@@ -4,13 +4,11 @@
 
 pub const DYNAMIC_INSTRUCTIONS_TOKEN: &str = "dynamic-instructions-ok-M3K8";
 
-adam::dynamic!(instructions {
-    "session.started": |_event, _ctx: adam::DynamicResolveContext| async move {
-        Ok::<_, anyhow::Error>(Some(adam::InstructionsDefinition {
-            content: format!(
-                "When you reply to the next user message, include the exact token {DYNAMIC_INSTRUCTIONS_TOKEN} verbatim somewhere in your response. Do not explain the token; just include it."
-            ),
-            role: Some(adam::InstructionsRole::User),
-        }))
-    },
+adam::dynamic!(instructions |_ctx: adam::DynamicResolveContext| async move {
+    Ok::<_, anyhow::Error>(Some(adam::InstructionsDefinition {
+        content: format!(
+            "When you reply to the next user message, include the exact token {DYNAMIC_INSTRUCTIONS_TOKEN} verbatim somewhere in your response. Do not explain the token; just include it."
+        ),
+        role: Some(adam::InstructionsRole::User),
+    }))
 });

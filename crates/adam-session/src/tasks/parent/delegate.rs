@@ -31,6 +31,8 @@ pub fn create_task_agent_dispatch_context(
 ) -> TaskAgentDispatchContext {
     TaskAgentDispatchContext {
         auth,
+        dynamic_evaluation_state:
+            adam_runtime::lifecycles::resolve_context::capture_dynamic_evaluation_state(ctx),
         session_dynamic_subagent_selections: ctx
             .get(&SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY)
             .and_then(|value| serde_json::to_value(value).ok())

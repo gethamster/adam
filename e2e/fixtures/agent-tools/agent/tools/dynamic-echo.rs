@@ -12,17 +12,22 @@ fn object_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject
     if !required.is_empty() {
         schema.insert(
             "required".into(),
-            JsonValue::Array(required.iter().map(|r| JsonValue::String((*r).into())).collect()),
+            JsonValue::Array(
+                required
+                    .iter()
+                    .map(|r| JsonValue::String((*r).into()))
+                    .collect(),
+            ),
         );
     }
     schema
 }
 
-async fn resolve_session(
-    _event: JsonValue,
-    _ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
-    let schema = object_schema(serde_json::json!({ "message": { "type": "string" } }), &["message"]);
+async fn resolve_session(_ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
+    let schema = object_schema(
+        serde_json::json!({ "message": { "type": "string" } }),
+        &["message"],
+    );
     let tool = ToolDefinition::new(
         "Smoke-test fixture for dynamic tools: echoes the input with a token. Only call when \
          the user explicitly asks to use `echo_dynamic`.",
@@ -46,6 +51,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve_session);

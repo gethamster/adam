@@ -3,7 +3,7 @@
 //!
 //! The case fills the process-wide durable-callback registry past its 1,024-session capacity,
 //! which would evict the bindings of unrelated tests running concurrently in the library test
-//! binary, so it lives in its own test binary and runs the three scopes sequentially.
+//! binary, so it lives in its own test binary for current per-model Step owners.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,25 +14,22 @@ use adam_context::durable_callbacks::{
     register_durable_dynamic_callback,
 };
 use adam_context::keys::{
-    RuntimeModelReference, SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY, SESSION_ID_KEY, SESSION_KEY,
-    STATIC_MODEL_REFERENCE_KEY,
+    RuntimeModelReference, SESSION_ID_KEY, SESSION_KEY, STATIC_MODEL_REFERENCE_KEY,
 };
 use adam_context::{ContextContainer, ContextReaderExt, SharedContext, scoped, share};
 use adam_definitions::agent::StaticModel;
 use adam_definitions::durable_callbacks::{
     DurableDynamicCallbackPhase, LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
 use adam_definitions::source_ref::ModuleSourceRef;
 use adam_definitions::tool::{DynamicToolResult, ToolDefinition, ToolOutcome};
 use adam_harness::dynamic_tools::{DurableExecuteCallback, build_dynamic_tools};
 use adam_harness::execute_tool::ToolExecuteOptions;
-use adam_protocol::{
-    JsonObject, JsonValue, SessionStartedData, StepStartedData, StreamEventBody, TurnStartedData,
-};
+use adam_protocol::{JsonObject, JsonValue, StepStartedData};
 use adam_runtime::lifecycles::dynamic_tool_lifecycle::{
-    DispatchDynamicToolEventInput, RefreshDynamicSessionToolsInput, dispatch_dynamic_tool_event,
-    refresh_dynamic_session_tools_for_runtime_revision,
+    EvaluateDynamicToolsInput, RestoreDynamicToolsInput, evaluate_dynamic_tools,
+    restore_dynamic_tools,
 };
 use adam_runtime::types::ResolvedDynamicToolResolver;
 use serde_json::json;
@@ -77,8 +74,8 @@ fn execute(output: JsonValue) -> DurableExecuteCallback {
     })
 }
 
-fn resolver(event: DynamicEvent) -> ResolvedDynamicToolResolver {
-    let handler: DynamicResolver<DynamicToolResult> = Arc::new(|_event, _ctx| {
+fn resolver() -> ResolvedDynamicToolResolver {
+    let handler: DynamicResolver<DynamicToolResult> = Arc::new(|_ctx| {
         let mut definition = ToolDefinition::new(
             "stub",
             JsonObject::new(),
@@ -99,32 +96,10 @@ fn resolver(event: DynamicEvent) -> ResolvedDynamicToolResolver {
     });
     ResolvedDynamicToolResolver {
         slug: "evicted".into(),
-        event_names: vec![event.as_str().to_string()],
-        definition: Arc::new(DynamicDefinition::new(BTreeMap::from([(event, handler)]))),
+        definition: Arc::new(DynamicDefinition::new(handler)),
         rebind_missing_callbacks: false,
         extension_namespace: None,
         source: ModuleSourceRef::new("src:tools/evicted.rs", "tools/evicted.rs"),
-    }
-}
-
-fn event_body(event: DynamicEvent) -> StreamEventBody {
-    match event {
-        DynamicEvent::SessionStarted => StreamEventBody::SessionStarted(SessionStartedData {
-            invocation: None,
-            runtime: None,
-            trace: None,
-        }),
-        DynamicEvent::TurnStarted => StreamEventBody::TurnStarted(TurnStartedData {
-            sequence: 1,
-            turn_id: "test-turn".into(),
-            trace: None,
-        }),
-        DynamicEvent::StepStarted => StreamEventBody::StepStarted(StepStartedData {
-            model_id: "test-model".into(),
-            sequence: 0,
-            step_index: 0,
-            turn_id: "test-turn".into(),
-        }),
     }
 }
 
@@ -145,68 +120,56 @@ async fn run_first_tool(ctx: &SharedContext) -> Result<JsonValue, String> {
 }
 
 #[tokio::test]
-async fn handles_eviction_of_bindings_without_calling_another_sessions_implementation() {
-    for (event, scope) in [
-        (
-            DynamicEvent::SessionStarted,
-            DynamicToolCallbackScope::Session,
-        ),
-        (DynamicEvent::TurnStarted, DynamicToolCallbackScope::Turn),
-        (DynamicEvent::StepStarted, DynamicToolCallbackScope::Step),
-    ] {
-        let session_id = format!("evicted-{}", scope.as_str());
-        let ctx = create_ctx(&session_id);
-        let resolver = resolver(event);
-        dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
-            ctx: &ctx,
-            resolvers: std::slice::from_ref(&resolver),
-            event: &event_body(event),
-            messages: &[],
-            channel_kind: None,
-        })
-        .await
-        .unwrap();
-        ctx.lock()
-            .set(&SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY, "stable".into());
-        for index in 0..1_024 {
-            register_durable_dynamic_callback(
-                Arc::new(execute(json!({ "wrong": true }))),
-                DurableDynamicCallbackPhase::Execute,
-                &DynamicToolCallbackOwner {
-                    session_id: format!("cache-pressure-{index}"),
-                    scope,
-                    resolver_slug: "evicted".into(),
-                    entry_key: "search".into(),
-                    name: "search".into(),
-                },
-            );
-        }
-        if scope == DynamicToolCallbackScope::Session {
-            refresh_dynamic_session_tools_for_runtime_revision(RefreshDynamicSessionToolsInput {
-                ctx: &ctx,
-                resolvers: std::slice::from_ref(&resolver),
-                event: &event_body(DynamicEvent::SessionStarted),
-                messages: &[],
-                runtime_revision: "stable",
-                channel_kind: None,
-            })
-            .await
-            .unwrap();
-            assert_eq!(run_first_tool(&ctx).await.unwrap(), json!({ "ok": true }));
-        } else {
-            let error = run_first_tool(&ctx).await.unwrap_err();
-            assert!(
-                error.contains("cannot replay its execute callback"),
-                "{scope:?}: {error}"
-            );
-        }
-        assert_eq!(
-            ctx.lock().get(&SESSION_ID_KEY).cloned(),
-            Some(session_id.clone())
+async fn restores_evicted_accepted_step_binding_without_borrowing_another_session() {
+    let session_id = "evicted-prepared-call";
+    let ctx = create_ctx(session_id);
+    let resolver = resolver();
+    evaluate_dynamic_tools(EvaluateDynamicToolsInput {
+        ctx: &ctx,
+        resolvers: std::slice::from_ref(&resolver),
+        step: &StepStartedData {
+            model_id: "test/model".into(),
+            sequence: 1,
+            step_index: 0,
+            turn_id: "test-turn".into(),
+        },
+        messages: &[],
+        channel_kind: None,
+    })
+    .await
+    .unwrap();
+    for index in 0..1_024 {
+        register_durable_dynamic_callback(
+            Arc::new(execute(json!({"wrong":true}))),
+            DurableDynamicCallbackPhase::Execute,
+            &DynamicToolCallbackOwner {
+                session_id: format!("cache-pressure-{index}"),
+                scope: DynamicToolCallbackScope::Step,
+                evaluation_id: None,
+                resolver_slug: "evicted".into(),
+                entry_key: "search".into(),
+                name: "search".into(),
+            },
         );
-        clear_durable_dynamic_callbacks(&session_id, None);
-        for index in 0..1_024 {
-            clear_durable_dynamic_callbacks(&format!("cache-pressure-{index}"), None);
-        }
+    }
+    let error = run_first_tool(&ctx).await.unwrap_err();
+    assert!(
+        error.contains("cannot replay its execute callback"),
+        "{error}"
+    );
+    restore_dynamic_tools(RestoreDynamicToolsInput {
+        ctx: &ctx,
+        resolvers: std::slice::from_ref(&resolver),
+    })
+    .await
+    .unwrap();
+    assert_eq!(run_first_tool(&ctx).await.unwrap(), json!({"ok":true}));
+    assert_eq!(
+        ctx.lock().get(&SESSION_ID_KEY).map(String::as_str),
+        Some(session_id)
+    );
+    clear_durable_dynamic_callbacks(session_id, None);
+    for index in 0..1_024 {
+        clear_durable_dynamic_callbacks(&format!("cache-pressure-{index}"), None);
     }
 }

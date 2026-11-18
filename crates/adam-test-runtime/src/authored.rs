@@ -6,11 +6,10 @@
 //! no programmatic module slot, so a dynamic subagent resolver is grafted onto an already
 //! loaded bundle instead ([`with_dynamic_subagent_resolver`]).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_compiler::source_graph::ProgrammaticAgentModule;
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
 use adam_definitions::instructions::DynamicInstructionsResult;
 use adam_definitions::memory::{
     MemoryDefinition, MemoryNamespaceDefinition, MemoryProvider, MemoryRecallResult,
@@ -22,37 +21,23 @@ use adam_definitions::tool::DynamicToolResult;
 use adam_definitions::{BoxError, BoxFuture, Export};
 use adam_runtime::runtime_context_keys::CompiledBundle;
 
-fn dynamic<R: 'static>(
-    events: &[DynamicEvent],
-    handler: DynamicResolver<R>,
-) -> DynamicDefinition<R> {
-    DynamicDefinition::new(
-        events
-            .iter()
-            .map(|event| (*event, Arc::clone(&handler)))
-            .collect::<BTreeMap<_, _>>(),
-    )
-}
-
-/// A `tools/<slug>` dynamic tool resolver answering `events` with `handler`.
+/// A `tools/<slug>` dynamic tool function.
 pub fn dynamic_tools_module(
     logical_path: &str,
-    events: &[DynamicEvent],
     handler: DynamicResolver<DynamicToolResult>,
 ) -> ProgrammaticAgentModule {
-    let definition = Arc::new(dynamic(events, handler));
+    let definition = Arc::new(DynamicDefinition::new(handler));
     ProgrammaticAgentModule::default_export(logical_path, move || {
         Ok(Export::DynamicTools(Arc::clone(&definition)))
     })
 }
 
-/// An `instructions/<slug>` dynamic instructions resolver answering `events` with `handler`.
+/// An `instructions/<slug>` dynamic instructions function.
 pub fn dynamic_instructions_module(
     logical_path: &str,
-    events: &[DynamicEvent],
     handler: DynamicResolver<DynamicInstructionsResult>,
 ) -> ProgrammaticAgentModule {
-    let definition = Arc::new(dynamic(events, handler));
+    let definition = Arc::new(DynamicDefinition::new(handler));
     ProgrammaticAgentModule::default_export(logical_path, move || {
         Ok(Export::DynamicInstructions(Arc::clone(&definition)))
     })
@@ -101,7 +86,6 @@ pub fn recall_memory_module(
 pub fn with_dynamic_subagent_resolver(
     bundle: &CompiledBundle,
     name: &str,
-    events: &[DynamicEvent],
     handler: DynamicResolver<DynamicSubagentResult>,
 ) -> CompiledBundle {
     use adam_runtime::graph::ResolvedRuntimeAgentNode;
@@ -111,11 +95,7 @@ pub fn with_dynamic_subagent_resolver(
     subagent_registry.dynamic_resolvers.push(
         adam_runtime::subagent_registry::ResolvedDynamicSubagentResolver {
             dynamic: adam_runtime::types::ResolvedDynamicSubagentDefinition {
-                event_names: events
-                    .iter()
-                    .map(|event| event.as_str().to_string())
-                    .collect(),
-                definition: Arc::new(dynamic(events, handler)),
+                definition: Arc::new(DynamicDefinition::new(handler)),
                 source: ModuleSourceRef::new(format!("test:{name}"), logical_path.clone()),
             },
             name: name.to_string(),

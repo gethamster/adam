@@ -17,7 +17,7 @@ use adam_definitions::{
     BoxError,
     authorization::AuthorizationSignal,
     connection::{ConnectionAuthError, ConnectionToolMetadata},
-    dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver},
+    dynamic::{DynamicDefinition, DynamicResolver},
     tool::{DynamicToolResult, ToolError, ToolOutcome},
 };
 use adam_protocol::JsonValue;
@@ -220,8 +220,8 @@ pub async fn resolve_connection_tools() -> Result<DynamicToolResult, BoxError> {
 }
 pub fn connection_tools() -> DynamicDefinition<DynamicToolResult> {
     let resolver: DynamicResolver<DynamicToolResult> =
-        Arc::new(|_, _| Box::pin(resolve_connection_tools()));
-    DynamicDefinition::new(BTreeMap::from([(DynamicEvent::StepStarted, resolver)]))
+        Arc::new(|_| Box::pin(resolve_connection_tools()));
+    DynamicDefinition::new(resolver)
 }
 #[cfg(test)]
 #[path = "connection_tools_tests.rs"]

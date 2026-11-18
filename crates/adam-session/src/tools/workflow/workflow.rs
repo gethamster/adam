@@ -518,6 +518,7 @@ impl BackgroundOwner {
             .cloned();
         let input = serde_json::json!({
             "answer": answer,
+            "parentSessionId": self.parent_session_id,
             "answerHookRunId": answer_hook_run_id,
             "requestIds": request_ids,
         });
@@ -540,8 +541,15 @@ impl BackgroundOwner {
                     )
                     .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
                     let remote = crate::tasks::child::notify::remote_task_input_delivery();
+                    let parent_session_id = input
+                        .get("parentSessionId")
+                        .and_then(JsonValue::as_str)
+                        .ok_or_else(|| {
+                            adam_workflow::StepError::fatal("Missing native task parent session.")
+                        })?;
                     let outcome = crate::tasks::child::notify::deliver_task_input_responses_step(
                         step.engine(),
+                        parent_session_id,
                         remote.as_deref(),
                         &answer,
                         answer_hook_run_id.as_deref(),

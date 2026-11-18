@@ -1158,6 +1158,11 @@ async fn agent_info_reports_selected_memory_and_provider_tool_wrapper_provenance
         .iter()
         .find(|tool| tool["slug"] == "profile")
         .expect("a memory-wrapper dynamic tool for the \"profile\" slot");
+    assert!(
+        profile_tool.get("eventNames").is_none(),
+        "ordinary dynamic functions have no event subscriptions"
+    );
+    assert_eq!(profile_tool["sourceKind"], "module");
     assert_eq!(
         profile_tool["binding"]["backing"]["dependencies"]["memory"],
         memory_source_id

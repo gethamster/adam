@@ -15,10 +15,7 @@ fn empty_object_schema() -> JsonObject {
     schema
 }
 
-async fn resolve_session(
-    _event: JsonValue,
-    _ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve_session(_ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     let tool = ToolDefinition::new(
         "Return the toolkit forecast token. Call when asked to run the toolkit forecast.",
         empty_object_schema(),
@@ -35,6 +32,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve_session);

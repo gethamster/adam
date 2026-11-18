@@ -1,12 +1,9 @@
 //! The environment-aware self-modification subagent (`extension/subagents/agent/agent.ts`).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_definitions::agent::{AgentDefinition, DEFAULT_AGENT_MODEL_ID};
-use adam_definitions::dynamic::{
-    DynamicDefinition, DynamicEvent, DynamicResolveContext, DynamicResolver,
-};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolveContext, DynamicResolver};
 use adam_definitions::subagent::DynamicSubagentResult;
 use adam_sandbox::env::SandboxEnv;
 
@@ -82,7 +79,7 @@ pub fn render_description(mode: SelfModificationMode) -> String {
     .join(" ")
 }
 
-/// Resolves the subagent for one event. Fail-closed: an unauthorized principal, a missing PAT, or
+/// Resolves the subagent for the current frame. Fail-closed: an unauthorized principal, a missing PAT, or
 /// an authorization policy that errors all resolve to nothing.
 pub async fn resolve_self_modification_agent(
     config: &ResolvedSelfModificationConfig,
@@ -144,17 +141,13 @@ pub fn define_self_modification_agent(
     options: SelfModificationAgentOptions,
     env: Arc<dyn SandboxEnv>,
 ) -> DynamicDefinition<DynamicSubagentResult> {
-    let resolve: DynamicResolver<DynamicSubagentResult> = Arc::new(move |_event, context| {
+    let resolve: DynamicResolver<DynamicSubagentResult> = Arc::new(move |context| {
         let (config, options, env) = (config.clone(), options.clone(), env.clone());
         Box::pin(async move {
             Ok(resolve_self_modification_agent(&config, &options, &context, env.as_ref()).await)
         })
     });
-    DynamicDefinition::new(BTreeMap::from([
-        (DynamicEvent::SessionStarted, resolve.clone()),
-        (DynamicEvent::TurnStarted, resolve),
-    ]))
-    .with_key_prefix("self-modification/agent")
+    DynamicDefinition::new(resolve).with_key_prefix("self-modification/agent")
 }
 
 #[cfg(test)]
@@ -167,8 +160,6 @@ mod tests {
     use crate::credentials::SELF_MODIFICATION_GITHUB_TOKEN_ENV;
     use crate::credentials::test_support::MapEnv;
     use crate::mode::SELF_MODIFICATION_DEV_ENV;
-    use adam_definitions::context::SessionAuth;
-    use adam_definitions::dynamic::{ResolveChannelInfo, ResolveSessionInfo};
 
     fn static_model_id(model: &adam_definitions::agent::AgentModel) -> &str {
         match model {
@@ -180,27 +171,21 @@ mod tests {
     }
 
     fn context() -> DynamicResolveContext {
-        DynamicResolveContext {
-            abort: None,
-            model: None,
-            session: ResolveSessionInfo {
-                id: "session".into(),
-                auth: SessionAuth {
-                    current: Some(adam_protocol::SessionAuthContext {
-                        attributes: Default::default(),
-                        authenticator: "local-dev".into(),
-                        issuer: None,
-                        principal_id: "local-dev".into(),
-                        principal_type: "local-dev".into(),
-                        subject: None,
-                    }),
-                    initiator: None,
-                },
-            },
-            channel: ResolveChannelInfo::default(),
-            conversation: None,
-            messages: Vec::new(),
-        }
+        let mut context = adam_context::ContextContainer::new();
+        context.set(&adam_context::keys::SESSION_ID_KEY, "session".into());
+        context.set(
+            &adam_context::keys::AUTH_KEY,
+            Some(adam_protocol::SessionAuthContext {
+                attributes: Default::default(),
+                authenticator: "local-dev".into(),
+                issuer: None,
+                principal_id: "local-dev".into(),
+                principal_type: "local-dev".into(),
+                subject: None,
+            }),
+        );
+        adam_context::dynamic_resolve_context::build_resolve_context(&context, Vec::new(), None)
+            .unwrap()
     }
 
     fn dev_env() -> MapEnv {
@@ -248,7 +233,7 @@ mod tests {
     #[tokio::test]
     async fn local_host_mode_does_not_authorize_other_callers() {
         let config = resolve_self_modification_config(&SelfModificationConfig::default()).unwrap();
-        let developer = context().session.auth.current.unwrap();
+        let developer = context().session.auth.current.clone().unwrap();
         for principal in [
             None,
             Some(adam_protocol::SessionAuthContext {
@@ -263,9 +248,9 @@ mod tests {
             }),
         ] {
             let mut caller = context();
-            caller.session.auth.current = principal;
+            caller.frame.session.auth.current = principal;
             // An original developer does not authorize a different current caller.
-            caller.session.auth.initiator = Some(developer.clone());
+            caller.frame.session.auth.initiator = Some(developer.clone());
             assert!(matches!(
                 resolve_self_modification_agent(
                     &config,
@@ -339,7 +324,7 @@ mod tests {
             (production, false),
         ] {
             let mut caller = context();
-            caller.session.auth.current = Some(principal);
+            caller.frame.session.auth.current = Some(principal);
             let result = resolve_self_modification_agent(
                 &config,
                 &SelfModificationAgentOptions::default(),
@@ -475,7 +460,7 @@ mod tests {
         assert_eq!(static_model_id(&definition.model), "provider/model");
 
         let mut parent = context();
-        parent.model = Some(adam_definitions::dynamic::ResolveModelRef {
+        parent.frame.model = Some(adam_definitions::dynamic::ResolveModelRef {
             id: "parent/model".into(),
         });
         let DynamicSubagentResult::Local(definition) = resolve_self_modification_agent(
@@ -507,17 +492,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handles_both_lifecycle_events() {
+    async fn evaluates_the_current_frame_repeatedly() {
         let config = resolve_self_modification_config(&SelfModificationConfig::default()).unwrap();
         let definition = define_self_modification_agent(
             config,
             SelfModificationAgentOptions::default(),
             Arc::new(dev_env()),
         );
-        for event in [DynamicEvent::SessionStarted, DynamicEvent::TurnStarted] {
-            let resolver = definition.handler(event).expect("both events are handled");
+        for _ in 0..2 {
             assert!(matches!(
-                resolver(serde_json::json!({}), context()).await.unwrap(),
+                (definition.evaluate)(context()).await.unwrap(),
                 DynamicSubagentResult::Local(_)
             ));
         }

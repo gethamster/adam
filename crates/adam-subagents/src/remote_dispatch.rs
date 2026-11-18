@@ -4,10 +4,11 @@
 //! parent performs before each outbound request.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use adam_channel::forwarded_principal::ForwardedPrincipal;
-use adam_context::keys::DynamicRemoteAgentConfig;
 use adam_definitions::subagent::HeadersValue;
+use adam_definitions::{BoxError, BoxFuture};
 use adam_harness::types::HarnessSession;
 use adam_protocol::agent_handle_error::AgentHandleError;
 use adam_protocol::baggage::{
@@ -154,8 +155,14 @@ struct CreateRemoteSessionBody<'a> {
     output_schema: Option<JsonObject>,
 }
 
+/// Invocation-local acknowledgement immediately before a remote create request is sent.
+pub type BeforeRemoteStart =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
+
 /// Input to [`start_remote_agent_session`].
 pub struct StartRemoteAgentSession<'a> {
+    /// Native durable acknowledgement after credentials resolve, immediately before HTTP send.
+    pub before_dispatch: Option<BeforeRemoteStart>,
     pub action: &'a RuntimeAgentDispatchRequest,
     /// The dispatching turn's session principal, forwarded when `remote.forward_principal` is set.
     pub auth: Option<&'a SessionAuthContext>,
@@ -279,8 +286,16 @@ pub async fn start_remote_agent_session(
     let url = create_remote_agent_route_url(&input.remote.url, &input.remote.path)
         .map_err(RemoteDispatchError::message)?;
     let request = HttpRequest::post(url)
+        .refusing_redirects()
         .with_json_body(&body)?
         .with_headers(headers);
+    if let Some(before_dispatch) = input.before_dispatch {
+        before_dispatch().await.map_err(|_| {
+            RemoteDispatchError::message(
+                "The remote child start dispatch could not be durably acknowledged.",
+            )
+        })?;
+    }
     let response = http.send(request).await?;
     if !response.ok() {
         return Err(RemoteDispatchError::message(format!(
@@ -433,6 +448,7 @@ pub async fn continue_remote_agent_session(
     let response = http
         .send(
             HttpRequest::post(url)
+                .refusing_redirects()
                 .with_json_body(&body)?
                 .with_headers(headers),
         )
@@ -497,7 +513,9 @@ pub async fn cancel_remote_agent_turn(
         &create_eve_session_cancel_route_path(session_id),
     )
     .map_err(RemoteDispatchError::message)?;
-    let mut request = HttpRequest::post(url).with_headers(headers);
+    let mut request = HttpRequest::post(url)
+        .refusing_redirects()
+        .with_headers(headers);
     if turn_id.is_some() || task_id.is_some() || tasks.is_some() {
         // eve's `JSON.stringify` drops an undefined guard; a `null` would reach the receiver.
         let mut guard = serde_json::Map::new();
@@ -574,6 +592,7 @@ pub async fn reset_remote_agent_session(
     let response = http
         .send(
             HttpRequest::post(url)
+                .refusing_redirects()
                 .with_json_body(&serde_json::json!({"reason": "Parent session ended"}))?
                 .with_headers(headers),
         )
@@ -604,43 +623,20 @@ pub async fn reset_remote_agent_session(
 // Resolution
 // -------------------------------------------------------------------------------------------
 
-/// Resolves the remote agent one action addresses, overlaying a dynamic selection's credentials
-/// and coordinates when the node is dynamic.
+/// Resolves only an authored static remote. Dynamic children require their private opening.
 pub fn resolve_remote_agent_for_action(
     registry: &RuntimeSubagentRegistry,
     node_id: &str,
     remote_agent_name: &str,
-    dynamic_remote_agent: Option<&DynamicRemoteAgentConfig>,
-    credentials: Option<&DynamicRemoteAgentCredentials>,
 ) -> RemoteDispatchResult<ResolvedRuntimeRemoteAgentNode> {
-    let registered = registry.subagents_by_node_id.get(node_id);
-    let definition = registered.map(|registered| &registered.definition);
-    if let Some(config) = dynamic_remote_agent {
-        let Some(definition) = definition else {
-            return Err(missing_remote_agent(remote_agent_name));
-        };
-        let source = definition.source().clone();
-        let credentials = match credentials {
-            Some(credentials) => credentials.clone(),
-            None => resolve_dynamic_remote_agent_credentials(config.credentials_step_id.as_deref())
-                .map_err(RemoteDispatchError::message)?,
-        };
-        return Ok(ResolvedRuntimeRemoteAgentNode {
-            name: remote_agent_name.to_string(),
-            node_id: node_id.to_string(),
-            description: config.description.clone(),
-            auth: credentials.auth,
-            forward_principal: config.forward_principal.unwrap_or(false),
-            headers: credentials.headers,
-            output_schema: config.output_schema.clone(),
-            path: config.path.clone(),
-            tool: config.tool,
-            url: config.url.clone(),
-            source,
-        });
-    }
-    match definition {
-        Some(ResolvedRuntimeDelegationNode::Remote(node)) => Ok(node.clone()),
+    match registry
+        .subagents_by_node_id
+        .get(node_id)
+        .map(|entry| &entry.definition)
+    {
+        Some(ResolvedRuntimeDelegationNode::Remote(remote)) if remote.name == remote_agent_name => {
+            Ok(remote.clone())
+        }
         _ => Err(missing_remote_agent(remote_agent_name)),
     }
 }
@@ -651,55 +647,45 @@ fn missing_remote_agent(remote_agent_name: &str) -> RemoteDispatchError {
     ))
 }
 
-pub use adam_runtime::dynamic_remote_credentials::DynamicRemoteAgentCredentials;
-use adam_runtime::dynamic_remote_credentials::resolve_dynamic_remote_agent_credentials;
-
-/// Resolves authored outbound headers for a server-authored remote child event
-/// (`resolveRemoteAgentStreamHeaders`).
-///
-/// `resolver_id` is the key persisted on the `subagent.called` event: it identifies the authored
-/// credential functions, never their resolved values. Lookup order mirrors how dispatch chose the
-/// key — first as a subagent node id (static remote definition), then as a `credentials_step_id`
-/// in the dynamic credential registry. The matched static definition must still agree with the
-/// event's `name`/`url`, so a stale or mismatched key fails closed rather than minting headers for
-/// the wrong upstream.
+/// Resolves an exact static destination. Dynamic lookup never falls back to a callsite map.
 pub async fn resolve_remote_agent_stream_headers(
     nodes: &[&RuntimeSubagentRegistry],
     name: &str,
     url: &str,
     resolver_id: Option<&str>,
-    dynamic_credentials: Option<&DynamicRemoteAgentCredentials>,
 ) -> RemoteDispatchResult<BTreeMap<String, String>> {
     let Some(resolver_id) = resolver_id else {
         return Ok(BTreeMap::new());
     };
-    for registry in nodes {
-        let Some(registered) = registry.subagents_by_node_id.get(resolver_id) else {
-            continue;
-        };
-        let ResolvedRuntimeDelegationNode::Remote(definition) = &registered.definition else {
-            return Err(RemoteDispatchError::message(
-                "Remote child stream resolver does not match the authored remote agent.",
-            ));
-        };
-        if definition.name != name || definition.url != url {
-            return Err(RemoteDispatchError::message(
-                "Remote child stream resolver does not match the authored remote agent.",
-            ));
-        }
-        return resolve_remote_agent_request_headers(
-            definition.headers.as_ref(),
-            definition.auth.as_ref(),
-        )
-        .await;
+    if crate::child_binding::is_dynamic_resolver(Some(resolver_id)) {
+        return Err(RemoteDispatchError::message(
+            "Dynamic remote credentials require their private child opening binding.",
+        ));
     }
-    let credentials = match dynamic_credentials {
-        Some(credentials) => credentials.clone(),
-        None => resolve_dynamic_remote_agent_credentials(Some(resolver_id))
-            .map_err(RemoteDispatchError::message)?,
+    let mut unique: Vec<&RuntimeSubagentRegistry> = Vec::new();
+    for registry in nodes {
+        if !unique.iter().any(|prior| std::ptr::eq(*prior, *registry)) {
+            unique.push(*registry);
+        }
+    }
+    let mut matches = unique
+        .into_iter()
+        .filter_map(|registry| registry.subagents_by_node_id.get(resolver_id));
+    let registered = matches.next().ok_or_else(|| missing_remote_agent(name))?;
+    if matches.next().is_some() {
+        return Err(RemoteDispatchError::message(
+            "Remote child credential resolver is ambiguous across runtime owners.",
+        ));
+    }
+    let ResolvedRuntimeDelegationNode::Remote(remote) = &registered.definition else {
+        return Err(missing_remote_agent(name));
     };
-    resolve_remote_agent_request_headers(credentials.headers.as_ref(), credentials.auth.as_ref())
-        .await
+    if remote.name != name || remote.url != url {
+        return Err(RemoteDispatchError::message(
+            "Remote child resolver does not match its retained name and URL.",
+        ));
+    }
+    resolve_remote_agent_request_headers(remote.headers.as_ref(), remote.auth.as_ref()).await
 }
 
 /// Merges authored static/resolver headers with the outbound auth hook's headers.
@@ -841,6 +827,7 @@ mod tests {
         parent: &'a SubagentParentContext,
     ) -> StartRemoteAgentSession<'a> {
         StartRemoteAgentSession {
+            before_dispatch: None,
             action,
             auth: None,
             callback_base_url: Some("https://parent.example"),
@@ -1191,217 +1178,6 @@ mod tests {
         );
     }
 
-    /// `resolveRemoteAgentForAction`: "overlays a selected dynamic remote config on the compiled
-    /// delegation node".
-    #[tokio::test]
-    async fn a_dynamic_selection_overlays_coordinates_without_losing_the_node() {
-        let mut registry = RuntimeSubagentRegistry::default();
-        registry.subagents_by_node_id.insert(
-            "node-1".to_string(),
-            adam_runtime::subagent_registry::RuntimeRegisteredSubagent {
-                definition: ResolvedRuntimeDelegationNode::Remote(remote("https://static.example")),
-                prepared: None,
-            },
-        );
-        let credentials_step_id = "eve:dynamic-remote-agent//selected-research";
-        adam_runtime::dynamic_remote_credentials::register_dynamic_remote_agent_credentials(
-            credentials_step_id,
-            DynamicRemoteAgentCredentials {
-                auth: Some(std::sync::Arc::new(|| {
-                    Box::pin(async {
-                        Ok(adam_definitions::subagent::OutboundAuth {
-                            headers: BTreeMap::from([(
-                                "authorization".to_string(),
-                                "Bearer selected".to_string(),
-                            )]),
-                        })
-                    })
-                })),
-                headers: Some(HeadersValue::Static(BTreeMap::from([(
-                    "x-selected".to_string(),
-                    "yes".to_string(),
-                )]))),
-            },
-        );
-        let dynamic = DynamicRemoteAgentConfig {
-            credentials_step_id: Some(credentials_step_id.into()),
-            description: "dynamic".into(),
-            forward_principal: Some(true),
-            output_schema: None,
-            path: "/eve/v1/session".into(),
-            tool: None,
-            url: "https://dynamic.example".into(),
-        };
-        let resolved = resolve_remote_agent_for_action(
-            &registry,
-            "node-1",
-            "researcher",
-            Some(&dynamic),
-            None,
-        )
-        .expect("resolved");
-        assert_eq!(resolved.url, "https://dynamic.example");
-        assert_eq!(resolved.description, "dynamic");
-        assert!(resolved.forward_principal);
-        assert_eq!(resolved.node_id, "node-1");
-        assert_eq!(
-            resolved
-                .headers
-                .as_ref()
-                .expect("headers")
-                .resolve()
-                .await
-                .unwrap(),
-            BTreeMap::from([("x-selected".to_string(), "yes".to_string())])
-        );
-        assert_eq!(
-            (resolved.auth.as_ref().expect("auth"))()
-                .await
-                .unwrap()
-                .headers,
-            BTreeMap::from([("authorization".to_string(), "Bearer selected".to_string())])
-        );
-
-        assert!(
-            resolve_remote_agent_for_action(&registry, "missing", "researcher", None, None)
-                .is_err()
-        );
-    }
-
-    /// `resolveRemoteAgentStreamHeaders`: "resolves static and dynamic authored credentials
-    /// without storing them in events" (static half; the dynamic half is below, in
-    /// `a_stream_resolver_resolves_dynamic_credentials_by_step_id`) and "rejects a static
-    /// resolver whose authored URL does not match the event".
-    #[tokio::test]
-    async fn a_stream_resolver_must_match_the_authored_remote() {
-        let mut registry = RuntimeSubagentRegistry::default();
-        registry.subagents_by_node_id.insert(
-            "node-1".to_string(),
-            adam_runtime::subagent_registry::RuntimeRegisteredSubagent {
-                definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
-                    auth: Some(std::sync::Arc::new(|| {
-                        Box::pin(async {
-                            Ok(adam_definitions::subagent::OutboundAuth {
-                                headers: BTreeMap::from([(
-                                    "authorization".to_string(),
-                                    "Bearer static".to_string(),
-                                )]),
-                            })
-                        })
-                    })),
-                    headers: Some(HeadersValue::Static(BTreeMap::from([(
-                        "x-tenant".to_string(),
-                        "acme".to_string(),
-                    )]))),
-                    ..remote("https://remote.example")
-                }),
-                prepared: None,
-            },
-        );
-        let registries = [&registry];
-        assert_eq!(
-            resolve_remote_agent_stream_headers(
-                &registries,
-                "researcher",
-                "https://remote.example",
-                Some("node-1"),
-                None
-            )
-            .await
-            .expect("headers"),
-            BTreeMap::from([
-                ("authorization".to_string(), "Bearer static".to_string()),
-                ("x-tenant".to_string(), "acme".to_string()),
-            ])
-        );
-        assert!(
-            resolve_remote_agent_stream_headers(
-                &registries,
-                "researcher",
-                "https://evil.example",
-                Some("node-1"),
-                None
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            resolve_remote_agent_stream_headers(&registries, "researcher", "x", None, None)
-                .await
-                .expect("headers")
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn a_dynamic_selection_whose_credentials_are_not_registered_fails_closed() {
-        let mut registry = RuntimeSubagentRegistry::default();
-        registry.subagents_by_node_id.insert(
-            "node-1".to_string(),
-            adam_runtime::subagent_registry::RuntimeRegisteredSubagent {
-                definition: ResolvedRuntimeDelegationNode::Remote(remote("https://static.example")),
-                prepared: None,
-            },
-        );
-        let dynamic = DynamicRemoteAgentConfig {
-            credentials_step_id: Some("eve:dynamic-remote-agent//never-registered".into()),
-            description: "dynamic".into(),
-            forward_principal: None,
-            output_schema: None,
-            path: "/eve/v1/session".into(),
-            tool: None,
-            url: "https://dynamic.example".into(),
-        };
-        let error = resolve_remote_agent_for_action(
-            &registry,
-            "node-1",
-            "researcher",
-            Some(&dynamic),
-            None,
-        )
-        .expect_err("unregistered credentials");
-        assert!(error.to_string().contains(
-            "Dynamic remote subagent credentials function \"eve:dynamic-remote-agent//never-registered\" is not registered."
-        ));
-    }
-
-    /// `resolveRemoteAgentStreamHeaders`: "resolves static and dynamic authored credentials
-    /// without storing them in events" (dynamic half; the static half is above).
-    #[tokio::test]
-    async fn a_stream_resolver_resolves_dynamic_credentials_by_step_id() {
-        let credentials_step_id = "eve:dynamic-remote-agent//stream-research";
-        adam_runtime::dynamic_remote_credentials::register_dynamic_remote_agent_credentials(
-            credentials_step_id,
-            DynamicRemoteAgentCredentials {
-                auth: Some(std::sync::Arc::new(|| {
-                    Box::pin(async {
-                        Ok(adam_definitions::subagent::OutboundAuth {
-                            headers: BTreeMap::from([(
-                                "authorization".to_string(),
-                                "Bearer dynamic".to_string(),
-                            )]),
-                        })
-                    })
-                })),
-                headers: None,
-            },
-        );
-        let registry = RuntimeSubagentRegistry::default();
-        let registries = [&registry];
-        assert_eq!(
-            resolve_remote_agent_stream_headers(
-                &registries,
-                "research",
-                "https://dynamic.example",
-                Some(credentials_step_id),
-                None
-            )
-            .await
-            .expect("headers"),
-            BTreeMap::from([("authorization".to_string(), "Bearer dynamic".to_string())])
-        );
-    }
-
     // ---- eve cases, one per `it` (`describe("startRemoteAgentSession")`) ----
 
     fn eve_session() -> HarnessSession {
@@ -1441,6 +1217,7 @@ mod tests {
         start_remote_agent_session(
             http,
             StartRemoteAgentSession {
+                before_dispatch: None,
                 action,
                 auth: None,
                 callback_base_url: Some("https://caller.example.com"),
@@ -1910,4 +1687,5 @@ mod tests {
     /// The trace-header, forwarded-principal and continue cases
     /// (`src/remote_dispatch/tests/eve_cases.rs`).
     mod eve_cases;
+    mod redirect_cases;
 }

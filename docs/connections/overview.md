@@ -34,13 +34,12 @@ filters.
 
 ## Dynamic connections
 
-Use `adam::dynamic!(connections { .. })` when the connection set depends on the authenticated
+Use `adam::dynamic!(connections |ctx| async move { .. })` when the connection set depends on the authenticated
 user, tenant, or another runtime lookup. Return one connection definition, a map of definitions,
-or nothing from `session.started` or `turn.started`:
+or nothing before each model call:
 
 ```rust title="agent/connections/accounts.rs"
-adam::dynamic!(connections {
-    "session.started": |_event, ctx| async move {
+adam::dynamic!(connections |ctx| async move {
         let accounts = list_accounts(ctx.session_auth_current()).await?;
         let mut map = std::collections::BTreeMap::new();
         for account in accounts {
@@ -62,8 +61,7 @@ adam::dynamic!(connections {
             );
         }
         Ok(adam::DynamicConnectionResult::Map(map))
-    },
-});
+    });
 ```
 
 (Illustrative — `adam::DynamicConnectionResult`'s exact variants and the session-context accessor
@@ -74,7 +72,7 @@ For a single returned definition, the filename supplies the connection name. For
 map key becomes a connection name. Every entry must use `define_mcp_client_connection` or
 `define_openapi_connection`. Authenticated entries must also set `instance_key` to a stable,
 non-secret account or tenant identifier. See
-[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-connections) for event scope,
+[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-connections) for evaluation, scoped memo,
 naming, conflicts, and durable recovery behavior.
 
 ## Static-token auth

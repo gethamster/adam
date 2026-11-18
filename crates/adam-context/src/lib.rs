@@ -21,6 +21,9 @@ pub mod container;
 #[doc(hidden)]
 pub mod credential_restore;
 pub mod durable_callbacks;
+#[doc(hidden)]
+pub mod dynamic_evaluation;
+pub mod dynamic_memo;
 pub mod dynamic_resolve_context;
 pub mod dynamic_tool_metadata;
 pub mod effective_model;

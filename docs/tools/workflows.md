@@ -100,7 +100,7 @@ or days later, the run resumes, deploys, and returns. The model sees one tool re
   See [Durable steps](#durable-steps-ctxstep).
 - The tool's input must be a JSON object (an ordinary `#[derive(Deserialize, JsonSchema)] struct
   Input`). Workflow bodies are for static tools under `agent/tools/`, not tools returned from
-  `dynamic!(tools { .. })` resolvers.
+  `dynamic!(tools |ctx| async move { .. })` resolvers.
 
 `ctx.agent()`, `ctx.agents()`, `ctx.ask()`, `ctx.step()`, and `ctx.create_webhook()` are
 available only on `WorkflowToolContext` in the workflow body. Ordinary tools, channel handlers,

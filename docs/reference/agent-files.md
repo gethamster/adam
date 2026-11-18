@@ -64,7 +64,7 @@ paths marked **Yes**.
 | `instructions.md` / `instructions.rs` / `instructions/` | Base system prompt | Yes | A flat file or directory of `.md` and `.rs` files. Required on the root, optional on subagents. See [Instructions](../instructions). |
 | `instrumentation/` | Telemetry providers and destinations | No | One path-named provider per file, via `adam::instrumentation!`. See [Instrumentation](../guides/instrumentation/instrumentation). |
 | `channels/` | HTTP and messaging entry points | No | See [Channels](../channels/overview). |
-| `connections/` | External MCP and OpenAPI services | Yes | Static files define path-named connections via `adam::connection!`; dynamic sources can resolve caller-specific connections via `adam::dynamic!(connections { .. })`. |
+| `connections/` | External MCP and OpenAPI services | Yes | Static files define path-named connections via `adam::connection!`; dynamic sources can resolve caller-specific connections via `adam::dynamic!(connections |ctx| async move { .. })`. |
 | `extensions/` | Mounted reusable capabilities | Yes | File mounts via `adam::mount!`. See [Extensions](../extensions). |
 | `hooks/` | Lifecycle and stream-event subscribers | Yes | Module-backed only (`adam::hook!`); recursive directories are supported. |
 | `skills/` | On-demand procedures and capability packs | Yes | Flat Markdown (`SKILL.md`/`<name>.md`) or `adam::skill!`-backed skills. |

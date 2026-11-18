@@ -243,6 +243,10 @@ impl RouteSessionCreator {
 /// Input for [`RemoteAgentStreamHeadersResolver`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteAgentStreamHeadersInput {
+    /// Actual route coordinates after the host authenticated ownership of the parent.
+    pub parent_session_id: String,
+    pub call_id: String,
+    pub child_session_id: String,
     pub name: String,
     pub resolver_id: Option<String>,
     pub url: String,

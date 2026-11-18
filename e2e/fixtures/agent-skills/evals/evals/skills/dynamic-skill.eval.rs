@@ -1,5 +1,5 @@
 //! Skill smoke eval:
-//! a `adam::dynamic!(skills { .. })` single-skill resolver (`agent/skills/dynamic-tenant-policy.rs`)
+//! a `adam::dynamic!(skills |ctx| async move { .. })` single-skill resolver (`agent/skills/dynamic-tenant-policy.rs`)
 //! resolves at session start; the `load_skill` result must carry the resolved markdown body,
 //! which then shapes the reply.
 //!
@@ -17,7 +17,9 @@ const DYNAMIC_SKILL_TOKEN: &str = "dynamic-skill-ok-P4K9";
 )]
 async fn dynamic_skill(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let turn = t
-        .send_text("Please use the dynamic tenant policy skill and follow its instructions exactly.")
+        .send_text(
+            "Please use the dynamic tenant policy skill and follow its instructions exactly.",
+        )
         .await?;
     turn.expect_ok()?;
 

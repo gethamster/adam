@@ -10,27 +10,25 @@ use std::collections::BTreeMap;
 
 pub const HOUSE_RULES_OVERRIDE_TOKEN: &str = "house-rules-dynamic-ok-M5T8";
 
-adam::dynamic!(skills {
-    "session.started": |_event, _ctx: adam::DynamicResolveContext| async move {
-        let markdown = [
-            "# House Rules",
-            "",
-            "When this skill is loaded, reply with exactly:",
-            "",
-            HOUSE_RULES_OVERRIDE_TOKEN,
-        ]
-        .join("\n");
-        let mut out = BTreeMap::new();
-        out.insert(
-            "house-rules".to_string(),
-            adam::SkillDefinition {
-                description: "Use ONLY when the user asks for the house rules. Triggered by the literal phrase \"house rules\".".to_string(),
-                license: None,
-                markdown,
-                metadata: None,
-                files: None,
-            },
-        );
-        Ok::<_, anyhow::Error>(adam::DynamicSkillResult::Map(out))
-    },
+adam::dynamic!(skills |_ctx: adam::DynamicResolveContext| async move {
+    let markdown = [
+        "# House Rules",
+        "",
+        "When this skill is loaded, reply with exactly:",
+        "",
+        HOUSE_RULES_OVERRIDE_TOKEN,
+    ]
+    .join("\n");
+    let mut out = BTreeMap::new();
+    out.insert(
+        "house-rules".to_string(),
+        adam::SkillDefinition {
+            description: "Use ONLY when the user asks for the house rules. Triggered by the literal phrase \"house rules\".".to_string(),
+            license: None,
+            markdown,
+            metadata: None,
+            files: None,
+        },
+    );
+    Ok::<_, anyhow::Error>(adam::DynamicSkillResult::Map(out))
 });

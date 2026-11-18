@@ -1,9 +1,9 @@
 use adam_evals::EvalAssertions;
-// The resolver increments a state counter and branches on it. If it truly runs once per
-// session, both turns see { branch: "first" }; a re-run would surface { branch: "reran" }.
+// Each preparation rebuilds the tool from one session-keyed memo observation. Both turns
+// retain the first branch and one actual producer invocation.
 use adam_evals::ToolCallMatchOptions;
 
-#[adam::eval(description: "Dynamic tools smoke: the resolver runs once per session, not per turn.")]
+#[adam::eval(description: "Dynamic tools smoke: the session-keyed memo producer runs once across turns.")]
 async fn conditional(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let first = t
         .send_text("Use the `check_stability` tool and tell me the branch and invocations values.")
@@ -12,7 +12,8 @@ async fn conditional(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalA
     first.expect_ok()?;
     first.called_tool(
         "check_stability",
-        ToolCallMatchOptions::default().output(serde_json::json!({ "branch": "first" })),
+        ToolCallMatchOptions::default()
+            .output(serde_json::json!({ "branch": "first", "invocations": 1 })),
     );
 
     let second = session
@@ -22,14 +23,15 @@ async fn conditional(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalA
         .await?;
     second.called_tool(
         "check_stability",
-        ToolCallMatchOptions::default().output(serde_json::json!({ "branch": "first" })),
+        ToolCallMatchOptions::default()
+            .output(serde_json::json!({ "branch": "first", "invocations": 1 })),
     );
 
     t.succeeded();
     t.called_tool(
         "check_stability",
         ToolCallMatchOptions::default()
-            .output(serde_json::json!({ "branch": "first" }))
+            .output(serde_json::json!({ "branch": "first", "invocations": 1 }))
             .count(2usize),
     );
     Ok(())

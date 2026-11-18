@@ -93,6 +93,7 @@ pub trait ProxiedDeliverTransport: Send + Sync {
     /// Authenticates a retained static remote destination before forwarding attribution.
     fn post_remote_answers_with_responder<'a>(
         &'a self,
+        _parent_session_id: &'a str,
         url: &'a str,
         responses: Vec<InputResponse>,
         _responder: Option<adam_protocol::ResponderIdentity>,
@@ -160,6 +161,7 @@ async fn remote_answer_target(
                     ..
                 },
             owner_id,
+            call_id,
             ..
         } = handle
         else {
@@ -183,6 +185,9 @@ async fn remote_answer_target(
             continue;
         };
         let candidate = adam_protocol::RemoteWorkflowAnswerTarget {
+            parent_session_id: Some(session.session_id.clone()),
+            child_session_id: Some(session_id.clone()),
+            call_id,
             owner_node_id: None,
             name: identity.name,
             url,
@@ -426,6 +431,7 @@ pub async fn route_proxied_deliver(
         } else if let Some(url) = &child.child_response_url {
             transport
                 .post_remote_answers_with_responder(
+                    &session.session_id,
                     url,
                     responses,
                     delivery_responder(&delivery),
@@ -736,7 +742,14 @@ mod tests {
                 }),
             },
         };
-        let session = write_handles(&HarnessSession::default(), vec![handle]).unwrap();
+        let session = write_handles(
+            &HarnessSession {
+                session_id: "parent-session".into(),
+                ..Default::default()
+            },
+            vec![handle],
+        )
+        .unwrap();
         let mut child = ChildBucket {
             answer_hook: None,
             child_continuation_token: token.into(),
@@ -770,6 +783,9 @@ mod tests {
         assert_eq!(
             target,
             adam_protocol::RemoteWorkflowAnswerTarget {
+                parent_session_id: Some("parent-session".into()),
+                child_session_id: Some("child-session".into()),
+                call_id: Some("call-1".into()),
                 owner_node_id: None,
                 name: "child".into(),
                 url: "https://remote.test".into(),

@@ -1,10 +1,10 @@
 use adam_evals::EvalAssertions;
-// session.started and turn.started resolvers merge: the turn-scoped `shared` wins over the
-// session-scoped one, while `session_only` remains available from session scope.
+// The current function replaces the base `shared` entry using its turn-keyed observation,
+// while the base `session_only` tool remains available.
 use adam_evals::ToolCallMatchOptions;
 
 #[adam::eval(
-    description: "Dynamic tools smoke: turn-scoped resolver tools win merges over session-scoped."
+    description: "Dynamic tools smoke: current turn tools replace base entries without losing other base tools."
 )]
 async fn overwrite(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let first = t

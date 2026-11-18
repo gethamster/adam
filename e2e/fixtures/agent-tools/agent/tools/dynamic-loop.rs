@@ -11,10 +11,7 @@ fn empty_object_schema() -> JsonObject {
     schema
 }
 
-async fn resolve_session(
-    _event: JsonValue,
-    _ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve_session(_ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     let mut map = std::collections::BTreeMap::new();
     for (index, name) in TOOL_NAMES.into_iter().enumerate() {
         let description = format!(
@@ -37,6 +34,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve_session);

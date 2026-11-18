@@ -52,7 +52,7 @@ adam-build = "0.1"
 
 `src/lib.rs` is `adam::extension!();` — no arguments, just like `adam::main!()` for an agent binary. Like `main!()`, it expands to code included from `OUT_DIR`, so it only compiles inside a crate whose `build.rs` runs `adam_build::extension()`; `docs/snippets` (this repo's compile-checked doc-sample crate) cannot exercise it directly for the same reason it can't exercise `adam::main!()` — see [Getting Started](./getting-started.md#install-manually). Treat this fenced block as a description of the real shape, verified against the macro's own source and `adam_build`'s codegen, not as a compiling doctest.
 
-Each listed slot accepts the same authored forms as its agent counterpart. Static and dynamic tools, connections, skills, and instructions all work in an extension: `extension/instructions.rs` is as valid as `extension/instructions.md`, and `extension/connections/` can contain a `dynamic!(connections { .. })` resolver.
+Each listed slot accepts the same authored forms as its agent counterpart. Static and dynamic tools, connections, skills, and instructions all work in an extension: `extension/instructions.rs` is as valid as `extension/instructions.md`, and `extension/connections/` can contain a `dynamic!(connections |ctx| async move { .. })` resolver.
 
 Names come from paths, so call the tool `search`, not `crm_search`; the consumer's mount adds the `crm__` prefix. The same prefix applies to channel, schedule, and parent-visible subagent IDs, while channel route paths and schedule cron expressions stay unchanged. Keep shared code in ordinary Rust modules under `extension/`.
 

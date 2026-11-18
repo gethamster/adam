@@ -9,7 +9,6 @@ use adam_compiler::manifest::{
 };
 use adam_compiler::module_map::CompiledModuleMap;
 use adam_definitions::Export;
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent};
 use adam_definitions::source_ref::ModuleSourceRef;
 
 use crate::error::ResolveAgentError;
@@ -20,32 +19,6 @@ use crate::types::{
     ResolvedDynamicConnectionResolver, ResolvedDynamicInstructionsResolver,
     ResolvedDynamicSkillResolver, ResolvedDynamicSubagentDefinition, ResolvedDynamicToolResolver,
 };
-
-/// Validates that every compiled event name has a live handler on the definition.
-fn require_handlers<R>(
-    definition: &DynamicDefinition<R>,
-    event_names: &[String],
-    kind: &str,
-    source: &ModuleSourceRef,
-) -> Result<(), String> {
-    for event_name in event_names {
-        let Some(event) = DynamicEvent::parse(event_name) else {
-            return Err(describe(
-                kind,
-                source,
-                &format!("to provide a handler for event \"{event_name}\""),
-            ));
-        };
-        if !definition.events.contains_key(&event) {
-            return Err(describe(
-                kind,
-                source,
-                &format!("to provide a handler for event \"{event_name}\""),
-            ));
-        }
-    }
-    Ok(())
-}
 
 fn failure(
     prefix: &str,
@@ -66,7 +39,6 @@ pub fn resolve_loaded_dynamic_tool_definition(
     value: Export,
     slug: &str,
     source: &ModuleSourceRef,
-    event_names: Option<&[String]>,
     extension_namespace: Option<&str>,
     rebind_missing_callbacks: bool,
 ) -> Result<ResolvedDynamicToolResolver, String> {
@@ -80,18 +52,8 @@ pub fn resolve_loaded_dynamic_tool_definition(
             ));
         }
     };
-    let event_names: Vec<String> = match event_names {
-        Some(names) => names.to_vec(),
-        None => definition
-            .event_names()
-            .iter()
-            .map(|n| n.to_string())
-            .collect(),
-    };
-    require_handlers(&definition, &event_names, "dynamic tool", source)?;
     Ok(ResolvedDynamicToolResolver {
         slug: slug.to_string(),
-        event_names,
         rebind_missing_callbacks: rebind_missing_callbacks || definition.rebind_missing_callbacks,
         definition,
         extension_namespace: extension_namespace.map(str::to_string),
@@ -114,7 +76,6 @@ pub fn resolve_dynamic_tool_definition(
         export,
         &definition.slug,
         &source,
-        Some(&definition.event_names),
         definition.extension_namespace.as_deref(),
         definition.rebind_missing_callbacks == Some(true),
     )
@@ -146,23 +107,12 @@ pub fn resolve_dynamic_skill_definition(
                 "Failed to resolve dynamic skill from",
                 &definition.logical_path,
                 &definition.source_id,
-                describe("dynamic skill", &source, "to provide an events object"),
+                describe("dynamic skill", &source, "to provide a dynamic evaluator"),
             ));
         }
     };
-    require_handlers(&resolved, &definition.event_names, "dynamic skill", &source).map_err(
-        |message| {
-            failure(
-                "Failed to resolve dynamic skill from",
-                &definition.logical_path,
-                &definition.source_id,
-                message,
-            )
-        },
-    )?;
     Ok(ResolvedDynamicSkillResolver {
         slug: definition.slug.clone(),
-        event_names: definition.event_names.clone(),
         definition: resolved,
         extension_namespace: definition.extension_namespace.clone(),
         source,
@@ -190,28 +140,13 @@ pub fn resolve_dynamic_instructions_definition(
                 describe(
                     "dynamic instructions",
                     &source,
-                    "to provide an events object",
+                    "to provide a dynamic evaluator",
                 ),
             ));
         }
     };
-    require_handlers(
-        &resolved,
-        &definition.event_names,
-        "dynamic instructions",
-        &source,
-    )
-    .map_err(|message| {
-        failure(
-            "Failed to resolve dynamic instructions from",
-            &definition.logical_path,
-            &definition.source_id,
-            message,
-        )
-    })?;
     Ok(ResolvedDynamicInstructionsResolver {
         slug: definition.slug.clone(),
-        event_names: definition.event_names.clone(),
         definition: resolved,
         source,
     })
@@ -239,23 +174,8 @@ pub fn resolve_dynamic_connection_definition(
             ));
         }
     };
-    require_handlers(
-        &resolved,
-        &definition.event_names,
-        "dynamic connection",
-        &source,
-    )
-    .map_err(|message| {
-        failure(
-            "Failed to resolve dynamic connection from",
-            &definition.logical_path,
-            &definition.source_id,
-            message,
-        )
-    })?;
     Ok(ResolvedDynamicConnectionResolver {
         slug: definition.slug.clone(),
-        event_names: definition.event_names.clone(),
         definition: resolved,
         extension_namespace: definition.extension_namespace.clone(),
         source,
@@ -294,11 +214,7 @@ pub fn normalize_resolved_dynamic_subagent_definition(
         &definition.logical_path,
         definition.export_name.as_deref(),
     );
-    let message = describe(
-        "dynamic subagent",
-        &source,
-        "to provide dynamic!({ events })",
-    );
+    let message = describe("dynamic subagent", &source, "to be created by dynamic!()");
     let resolved = match export {
         Export::Subagent(adam_definitions::subagent::SubagentExport::Dynamic {
             definition,
@@ -306,16 +222,7 @@ pub fn normalize_resolved_dynamic_subagent_definition(
         }) => definition,
         _ => return Err(message),
     };
-    for event_name in &definition.event_names {
-        let Some(event) = DynamicEvent::parse(event_name) else {
-            return Err(message);
-        };
-        if !resolved.events.contains_key(&event) {
-            return Err(message);
-        }
-    }
     Ok(ResolvedDynamicSubagentDefinition {
-        event_names: definition.event_names.clone(),
         definition: Arc::clone(&resolved),
         source,
     })

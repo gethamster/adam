@@ -37,14 +37,16 @@ where
     let mut session = initial_session;
     let mut step_input = initial_input;
     let mut completed_model_calls: u32 = 0;
+    let mut first_invocation = true;
     loop {
         let result = run_step(ModelCallBatchStep {
-            first_call: completed_model_calls == 0,
+            first_call: first_invocation,
             session: session.clone(),
             step_input: step_input.clone(),
         })
         .await?;
-        completed_model_calls += 1;
+        first_invocation = false;
+        completed_model_calls = completed_model_calls.saturating_add(result.model_calls());
         if steering.is_some_and(CancelToken::is_cancelled)
             || result.steered
             || !should_run_another_model_call(completed_model_calls, model_calls_per_step, &result)
@@ -186,5 +188,125 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+    }
+    #[tokio::test]
+    async fn budget_one_drains_accepted_work_once_before_one_actual_model_call() {
+        use adam_compiler::manifest::CompiledRuntimeModelReference;
+        use adam_context::keys::{RuntimeModelReference, STATIC_MODEL_REFERENCE_KEY};
+        use adam_context::{ContextContainer, scoped, share};
+        use adam_definitions::ModelRouting;
+        use adam_definitions::tool::ToolOutcome;
+        use adam_harness::types::{HarnessToolMap, ToolLoopHarnessConfig};
+        use adam_harness::{HarnessToolDefinition, ToolLoopHarness};
+        use adam_model::SharedModel;
+        use adam_model::mock::{MockModel, MockModelResponse};
+        use adam_protocol::{RunMode, StreamEventBody};
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+
+        let executions = Arc::new(AtomicU32::new(0));
+        let observed = executions.clone();
+        let mut tool = HarnessToolDefinition::new(
+            "saved",
+            "Saved work",
+            json!({"type":"object"}).as_object().unwrap().clone(),
+        );
+        tool.execute = Some(HarnessToolDefinition::execute_fn(move |_, _| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            async { Ok(ToolOutcome::Value(json!("done"))) }
+        }));
+        let provider_calls = Arc::new(AtomicU32::new(0));
+        let observed = provider_calls.clone();
+        let model: SharedModel = Arc::new(MockModel::respond(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            MockModelResponse::from("Finished")
+        }));
+        let mut config = ToolLoopHarnessConfig::new(
+            RunMode::Conversation,
+            HarnessToolMap::from([("saved".into(), tool)]),
+            Arc::new(move |_, _| {
+                let model = model.clone();
+                Box::pin(async move { Ok(model) })
+            }),
+        );
+        let preparations = Arc::new(AtomicU32::new(0));
+        let observed = preparations.clone();
+        config.prepare_dynamic_definitions = Some(Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }));
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = events.clone();
+        config.handle_event = Some(Arc::new(move |event, _| {
+            observed.lock().unwrap().push(event);
+            Box::pin(async { Ok(()) })
+        }));
+        let reference = RuntimeModelReference {
+            model: CompiledRuntimeModelReference {
+                id: "test/model".into(),
+                routing: ModelRouting::External {
+                    provider: "eve-mock".into(),
+                },
+                context_window_tokens: None,
+                max_output_tokens: None,
+                provider_options: None,
+                prompt_cache_ttl: None,
+                source: None,
+            },
+            reasoning: None,
+        };
+        let mut initial = session();
+        initial.agent.model_reference = Some(reference.clone());
+        initial.continuation_token = "http:sess_1".into();
+        initial.compaction.threshold = 100_000;
+        initial.history = serde_json::from_value(json!([
+            {"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"old-call","toolName":"saved","input":{}},
+                {"type":"tool-approval-request","approvalId":"approve","toolCallId":"old-call"}]},
+            {"role":"tool","content":[{"type":"tool-approval-response","approvalId":"approve","approved":true}]}
+        ])).unwrap();
+        let mut context = ContextContainer::default();
+        context.set(&STATIC_MODEL_REFERENCE_KEY, Some(reference));
+        let ctx = share(context);
+        let harness = ToolLoopHarness::new(config);
+        let invocations = Mutex::new(Vec::new());
+        let result = run_model_call_batch(None, None, initial, 1, |input| {
+            invocations
+                .lock()
+                .unwrap()
+                .push((input.first_call, input.step_input.is_some()));
+            let ctx = ctx.clone();
+            let harness = &harness;
+            async move {
+                scoped(ctx, harness.run_step(input.session, input.step_input))
+                    .await
+                    .map_err(crate::error::SessionError::from)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(executions.load(Ordering::SeqCst), 1);
+        assert_eq!(provider_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(preparations.load(Ordering::SeqCst), 1);
+        assert_eq!(result.model_calls(), 1);
+        assert_eq!(
+            *invocations.lock().unwrap(),
+            [(true, false), (false, false)]
+        );
+        let events = events.lock().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, StreamEventBody::StepStarted(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, StreamEventBody::StepCompleted(_)))
+                .count(),
+            1
+        );
     }
 }

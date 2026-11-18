@@ -1,4 +1,4 @@
-//! Private per-call turn-tool descriptors retained while an approved call is still resumable.
+//! Private per-call dynamic tool descriptors retained while an approved call is still resumable.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -7,7 +7,8 @@ use adam_context::dynamic_tool_metadata::{
     CurrentDynamicToolMetadata, PersistedDynamicToolMetadata,
 };
 use adam_context::keys::{
-    AUTH_KEY, SESSION_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY, TURN_DYNAMIC_TOOL_METADATA_KEY,
+    AUTH_KEY, SESSION_DYNAMIC_TOOL_METADATA_KEY, SESSION_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY,
+    TURN_DYNAMIC_TOOL_METADATA_KEY,
 };
 use adam_context::{ContextReaderExt, SharedContext, current_context};
 use adam_protocol::{
@@ -33,34 +34,46 @@ struct ApprovedBinding {
     responder: Option<SessionAuthContext>,
 }
 
-/// Captures only the turn definition that actually won this request's scope resolution.
+/// Captures the exact narrowest dynamic selection that authorized this request.
 pub(crate) fn capture(requests: &[InputRequest]) -> BTreeMap<String, CurrentDynamicToolMetadata> {
     let Some(context) = current_context() else {
         return BTreeMap::new();
     };
     let context = context.lock();
-    let step = context
-        .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
-        .cloned()
-        .unwrap_or_default();
-    let turn = context
-        .get(&TURN_DYNAMIC_TOOL_METADATA_KEY)
-        .cloned()
-        .unwrap_or_default();
     requests
         .iter()
         .filter(|request| crate::input_request_class::is_approval_request(request))
-        .filter(|request| {
-            !step
-                .iter()
-                .any(|entry| entry.name() == request.action.tool_name)
-        })
         .filter_map(|request| {
-            turn.iter().find_map(|entry| match entry {
-                PersistedDynamicToolMetadata::Current(metadata)
-                    if metadata.base.name == request.action.tool_name =>
-                {
-                    Some((request.action.call_id.clone(), metadata.clone()))
+            [
+                (
+                    &STEP_DYNAMIC_TOOL_METADATA_KEY,
+                    DynamicToolCallbackScope::Step,
+                ),
+                (
+                    &TURN_DYNAMIC_TOOL_METADATA_KEY,
+                    DynamicToolCallbackScope::Turn,
+                ),
+                (
+                    &SESSION_DYNAMIC_TOOL_METADATA_KEY,
+                    DynamicToolCallbackScope::Session,
+                ),
+            ]
+            .into_iter()
+            .find_map(|(key, scope)| {
+                context
+                    .get(key)
+                    .and_then(|entries| {
+                        entries
+                            .iter()
+                            .find(|entry| entry.name() == request.action.tool_name)
+                    })
+                    .map(|entry| (entry, scope))
+            })
+            .and_then(|(entry, scope)| match entry {
+                PersistedDynamicToolMetadata::Current(metadata) => {
+                    let mut metadata = metadata.clone();
+                    metadata.callback_scope = Some(metadata.callback_scope.unwrap_or(scope));
+                    Some((request.action.call_id.clone(), metadata))
                 }
                 _ => None,
             })
@@ -215,7 +228,7 @@ pub(crate) fn execution_context(
     Ok(adam_context::share(fork))
 }
 
-pub(crate) struct TurnMetadataScope {
+pub(crate) struct SelectedMetadataScope {
     context: SharedContext,
     previous: Option<Vec<PersistedDynamicToolMetadata>>,
 }
@@ -224,7 +237,7 @@ pub(crate) fn enter_pending(
     context: &SharedContext,
     session: &HarnessSession,
     request_id: &str,
-) -> Option<TurnMetadataScope> {
+) -> Option<SelectedMetadataScope> {
     crate::pending_input_batches::get_pending_input_batches(session.state.as_ref())
         .into_iter()
         .find_map(|batch| {
@@ -232,18 +245,18 @@ pub(crate) fn enter_pending(
                 .requests
                 .iter()
                 .find(|request| request.request_id == request_id)?;
-            Some(TurnMetadataScope::enter(
+            Some(SelectedMetadataScope::enter(
                 context,
                 batch.turn_tools.get(&request.action.call_id)?,
             ))
         })
 }
-impl TurnMetadataScope {
+impl SelectedMetadataScope {
     fn enter(context: &SharedContext, metadata: &CurrentDynamicToolMetadata) -> Self {
         let mut guard = context.lock();
-        let previous = guard.get(&TURN_DYNAMIC_TOOL_METADATA_KEY).cloned();
+        let previous = guard.get(&STEP_DYNAMIC_TOOL_METADATA_KEY).cloned();
         guard.set(
-            &TURN_DYNAMIC_TOOL_METADATA_KEY,
+            &STEP_DYNAMIC_TOOL_METADATA_KEY,
             vec![PersistedDynamicToolMetadata::Current(metadata.clone())],
         );
         Self {
@@ -252,15 +265,15 @@ impl TurnMetadataScope {
         }
     }
 }
-impl Drop for TurnMetadataScope {
+impl Drop for SelectedMetadataScope {
     fn drop(&mut self) {
         let mut guard = self.context.lock();
         match self.previous.take() {
             Some(metadata) => {
-                guard.set(&TURN_DYNAMIC_TOOL_METADATA_KEY, metadata);
+                guard.set(&STEP_DYNAMIC_TOOL_METADATA_KEY, metadata);
             }
             None => {
-                guard.delete(&TURN_DYNAMIC_TOOL_METADATA_KEY);
+                guard.delete(&STEP_DYNAMIC_TOOL_METADATA_KEY);
             }
         }
     }
@@ -295,7 +308,7 @@ pub(crate) async fn prepare(
         if let Some(context) = &call_context {
             if let Some(metadata) = metadata {
                 context.lock().set(
-                    &TURN_DYNAMIC_TOOL_METADATA_KEY,
+                    &STEP_DYNAMIC_TOOL_METADATA_KEY,
                     vec![PersistedDynamicToolMetadata::Current(metadata.clone())],
                 );
             }
@@ -322,7 +335,9 @@ pub(crate) async fn prepare(
             crate::dynamic_tools::replay_dynamic_tools(
                 std::slice::from_ref(metadata),
                 &session.session_id,
-                DynamicToolCallbackScope::Turn,
+                metadata
+                    .callback_scope
+                    .unwrap_or(DynamicToolCallbackScope::Turn),
             )
         };
         let mut restored = match &call_context {
@@ -458,9 +473,14 @@ mod tests {
             &STEP_DYNAMIC_TOOL_METADATA_KEY,
             vec![PersistedDynamicToolMetadata::Current(metadata("narrower"))],
         );
-        assert!(
-            with_context(&context, || capture(&[request])).is_empty(),
-            "a winning step binding must not borrow turn metadata"
+        let selected = with_context(&context, || capture(&[request]));
+        assert_eq!(
+            selected["original-call"].callbacks.execute.closure["captured"],
+            "narrower"
+        );
+        assert_eq!(
+            selected["original-call"].callback_scope,
+            Some(DynamicToolCallbackScope::Step)
         );
     }
     #[tokio::test]
@@ -538,10 +558,10 @@ mod tests {
         );
         let context = share(context);
         {
-            let _scope = TurnMetadataScope::enter(&context, &metadata("original"));
+            let _scope = SelectedMetadataScope::enter(&context, &metadata("original"));
             let current = context
                 .lock()
-                .get(&TURN_DYNAMIC_TOOL_METADATA_KEY)
+                .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
                 .cloned()
                 .unwrap();
             assert_eq!(current[0].base().description, "original tool");
@@ -549,6 +569,12 @@ mod tests {
                 assert_eq!(entry.callbacks.execute.closure["captured"], "original");
             }
         }
+        assert!(
+            context
+                .lock()
+                .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
+                .is_none()
+        );
         let current = context
             .lock()
             .get(&TURN_DYNAMIC_TOOL_METADATA_KEY)

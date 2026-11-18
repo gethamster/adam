@@ -89,15 +89,13 @@ fn rejects_unsupported_reasoning_effort() {
 /// eve: "accepts dynamic model definitions".
 #[test]
 fn accepts_dynamic_model_definitions() {
-    let tokens = expand_dynamic(quote!(model { "session.started": resolve }))
-        .unwrap()
-        .to_string();
+    let tokens = expand_dynamic(quote!(model resolve)).unwrap().to_string();
     assert!(tokens.contains("AgentModel :: Dynamic"), "{tokens}");
     assert!(
-        tokens.contains("DynamicEvent :: SessionStarted"),
+        tokens.contains("DynamicModelResult") && tokens.contains("dynamic_resolver"),
         "{tokens}"
     );
-    let agent = agent_tokens(quote!(model: adam::dynamic!(model { "session.started": resolve })));
+    let agent = agent_tokens(quote!(model: adam::dynamic!(model resolve)));
     assert!(agent.contains("AgentModel :: from"), "{agent}");
 }
 
@@ -111,7 +109,7 @@ fn rejects_fallback_shaped_dynamic_models() {
     .unwrap_err()
     .to_string();
     assert!(
-        error.contains("unknown dynamic event \"fallback\""),
+        error.contains("expected one dynamic resolver function"),
         "{error}"
     );
 }
@@ -402,26 +400,31 @@ fn rejects_a_define_dynamic_tool_export_carrying_a_fallback() {
     .unwrap_err()
     .to_string();
     assert!(
-        error.contains("unknown dynamic event \"fallback\""),
+        error.contains("expected one dynamic resolver function"),
         "{error}"
     );
 }
 
-/// eve: "handles defineDynamic with multiple events".
+/// Dynamic definitions accept one ordinary function and keep credential closures local.
 #[test]
-fn handles_define_dynamic_with_multiple_events() {
-    let tokens = expand_dynamic(quote!(tools {
-        "session.started": resolve,
-        "step.started": resolve
-    }))
+fn wraps_one_dynamic_function_without_hoisting_credentials() {
+    let tokens = expand_dynamic(quote!(
+        subagent
+            | ctx
+            | async move {
+                let credential = ctx.session.id.clone();
+                define_remote_agent(Input {
+                    auth: Some(credential),
+                    headers: None,
+                })
+            }
+    ))
     .unwrap()
     .to_string();
-    assert!(
-        tokens.contains("DynamicEvent :: SessionStarted"),
-        "{tokens}"
-    );
-    assert!(tokens.contains("DynamicEvent :: StepStarted"), "{tokens}");
-    assert!(tokens.contains("Export :: DynamicTools"), "{tokens}");
+    assert!(tokens.contains("dynamic_resolver"), "{tokens}");
+    assert!(tokens.contains("let credential"), "{tokens}");
+    assert!(!tokens.contains("inventory"), "{tokens}");
+    assert!(!tokens.contains("credentials_step_id"), "{tokens}");
 }
 
 #[test]

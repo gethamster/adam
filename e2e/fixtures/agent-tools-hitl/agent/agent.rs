@@ -12,9 +12,9 @@
 // framework crate needed touching and no extra process-start hook was required.
 use std::sync::Once;
 
+use adam::DynamicResolveContext;
 use adam::model::mock::{MockModelRequest, MockModelResponse, MockModelToolCall};
 use adam::model::resolve::register_mock_model;
-use adam::DynamicResolveContext;
 use regex::Regex;
 
 const MODEL_NAME: &str = "agent-tools-hitl";
@@ -32,12 +32,10 @@ fn ensure_mock_registered() {
 
 adam::agent! {
     description: "Approval/HITL smoke fixture: authored and dynamic tools behind every approval shape (always/once/response-policy/OAuth/scoped), plus ask_question.",
-    model: adam::dynamic!(model {
-        "session.started": |_event, _ctx: DynamicResolveContext| async move {
+    model: adam::dynamic!(model |_ctx: DynamicResolveContext| async move {
             ensure_mock_registered();
             Ok::<_, anyhow::Error>(e2e_config::e2e_model_selection(MODEL_NAME))
-        },
-    }),
+        }),
     // A mock instance is not in the gateway catalog; `e2e_model_selection` returns its context
     // window from the resolver selection (a dynamic model rejects a sibling
     // `model_context_window_tokens`, as eve's normalizer does).
@@ -83,16 +81,12 @@ fn tool_name_regex() -> &'static Regex {
 
 fn field_value_regex() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?i)\b(marker|note|scope)\s+"([^"]+)""#).expect("valid regex")
-    })
+    RE.get_or_init(|| Regex::new(r#"(?i)\b(marker|note|scope)\s+"([^"]+)""#).expect("valid regex"))
 }
 
 fn reply_directive_regex() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)reply with exactly ([A-Za-z0-9-]+)").expect("valid regex")
-    })
+    RE.get_or_init(|| Regex::new(r"(?i)reply with exactly ([A-Za-z0-9-]+)").expect("valid regex"))
 }
 
 /// Extracts every `(field, "value")` directive in `message` and pairs it with the single tool
@@ -100,7 +94,10 @@ fn reply_directive_regex() -> &'static Regex {
 /// "alpha" then "beta"), which drives a second call of the same tool once the first result comes
 /// back.
 fn extract_tool_directives(message: &str) -> Vec<ToolDirective> {
-    let Some(tool) = tool_name_regex().captures(message).map(|c| c[1].to_string()) else {
+    let Some(tool) = tool_name_regex()
+        .captures(message)
+        .map(|c| c[1].to_string())
+    else {
         return Vec::new();
     };
     field_value_regex()
@@ -153,10 +150,7 @@ fn is_ask_question_directive(message: &str) -> bool {
 /// Builds the ask_question tool call, or (once answered) a text reply that names the chosen
 /// option by label, mirroring what a real model naturally does when told to "confirm the color
 /// I chose by name" / "treat a late answer as stale".
-fn ask_question_response(
-    message: &str,
-    request: &MockModelRequest,
-) -> Option<MockModelResponse> {
+fn ask_question_response(message: &str, request: &MockModelRequest) -> Option<MockModelResponse> {
     if !is_ask_question_directive(message) {
         return None;
     }

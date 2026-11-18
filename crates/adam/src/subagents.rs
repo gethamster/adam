@@ -46,7 +46,8 @@ pub fn install_subagents(
     install_subagent_runtime(config);
     adam_session::install_default_prepared_tool_lowering(prepared_tool_lowering_fn());
 
-    let stream_headers_resolver = remote_agent_stream_headers_resolver(compiled_artifacts_source);
+    let stream_headers_resolver =
+        remote_agent_stream_headers_resolver(compiled_artifacts_source, engine.clone());
     SubagentRouting {
         session_callback: Some(session_callback_route_handler(engine.clone())),
         task_input: Some(task_input_route_handler(engine)),

@@ -18,9 +18,9 @@ use crate::agent_handle_errors::AGENT_UNREACHABLE;
 use crate::http::RemoteHttp;
 use crate::invocation::normalize_requested_output_schema;
 use crate::remote_dispatch::{
-    ContinueRemoteAgentSession, DynamicRemoteAgentCredentials, RemoteAgentCallback,
-    continue_remote_agent_session, is_ambiguous_remote_agent_continue_error,
-    is_retryable_remote_agent_continue_error, resolve_remote_agent_for_action,
+    ContinueRemoteAgentSession, RemoteAgentCallback, continue_remote_agent_session,
+    is_ambiguous_remote_agent_continue_error, is_retryable_remote_agent_continue_error,
+    resolve_remote_agent_for_action,
 };
 use crate::tool::{dispatch_action_name, read_dispatch_action, read_subagent_message};
 
@@ -88,9 +88,8 @@ pub struct DispatchToClaimedAgentAddress<'a> {
     pub auth: Option<SessionAuthContext>,
     /// Registry of the bundle the continuation resolves delivery configuration against.
     pub registry: &'a RuntimeSubagentRegistry,
-    /// Overlay of live dynamic credentials for a dynamic remote node.
-    pub dynamic_remote_agent: Option<&'a adam_context::keys::DynamicRemoteAgentConfig>,
-    pub dynamic_credentials: Option<&'a DynamicRemoteAgentCredentials>,
+    pub child_bindings: Option<&'a crate::ChildBindingLog>,
+    pub bundle: Option<&'a adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle>,
     pub current_session: HarnessSession,
     /// The claimed handle (`phase: "claimed"`).
     pub handle: &'a AgentHandle,
@@ -216,27 +215,60 @@ async fn deliver_to_agent_address(
         session_id,
         url,
         callback_base_url,
-        ..
+        credential_resolver,
     } = address
     {
-        let resolved_remote = match resolve_remote_agent_for_action(
-            input.registry,
-            &identity.node_id,
-            &identity.name,
-            input.dynamic_remote_agent,
-            input.dynamic_credentials,
-        ) {
+        let resolver_id = credential_resolver
+            .as_ref()
+            .and_then(|resolver| resolver.resolver_id.as_deref());
+        let resolved = async {
+            if crate::child_binding::is_dynamic_resolver(resolver_id) {
+                let bindings = input.child_bindings.ok_or_else(crate::child_binding::invalid)?;
+                let bundle = input.bundle.ok_or_else(crate::child_binding::invalid)?;
+                let (action_call, action_node, action_name, _) = read_dispatch_action(input.action);
+                if identity.node_id != action_node || identity.name != action_name
+                    || (matches!(input.reply, AgentReplyTarget::Reply { .. })
+                        && !matches!(input.handle, AgentHandle::Claimed { call_id: Some(recorded), .. } if recorded == action_call))
+                { return Err(crate::child_binding::invalid()); }
+                let remote = crate::child_credentials::resolve_child_remote(bundle, bindings,
+                    crate::child_credentials::ChildRemote {
+                        parent_session_id: &input.current_session.session_id,
+                        child_session_id: session_id, call_id: None,
+                        name: &identity.name, url, resolver_id,
+                        owner_node_id: Some(&bundle.node.node_id),
+                    }).await?;
+                Ok(remote)
+            } else {
+                let remote = resolve_remote_agent_for_action(input.registry, &identity.node_id, &identity.name)
+                    .map_err(|_| crate::child_binding::invalid())?;
+                if remote.url != *url { return Err(crate::child_binding::invalid()); }
+                Ok(remote)
+            }
+        }.await;
+        let resolved_remote = match resolved {
             Ok(remote) => remote,
-            // The agent's node is gone from the compiled bundle; no retry can reach this handle
-            // again.
-            Err(error) => {
+            Err(_) => {
                 return Err(DeliveryFailure {
-                    cause: error.to_string(),
+                    cause: "The retained remote child destination could not be verified.".into(),
                     delivery_ambiguous: false,
                     permanent: true,
                 });
             }
         };
+        if crate::child_binding::is_dynamic_resolver(resolver_id) {
+            // The exact claimed continuation association is durable before credentials or HTTP.
+            let bindings = input.child_bindings.ok_or_else(|| DeliveryFailure {
+                cause: "The private child opening store is unavailable.".into(),
+                delivery_ambiguous: false,
+                permanent: false,
+            })?;
+            if bindings.associate_call(session_id, call_id).await.is_err() {
+                return Err(DeliveryFailure {
+                    cause: "The child continuation association could not be confirmed; the existing child was retained.".into(),
+                    delivery_ambiguous: false, permanent: false,
+                });
+            }
+        }
         let callback = match &input.reply {
             AgentReplyTarget::Steer => None,
             AgentReplyTarget::Reply { parent_token, .. } => Some(RemoteAgentCallback {
@@ -250,10 +282,6 @@ async fn deliver_to_agent_address(
                 ),
             }),
         };
-        let remote = adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
-            url: url.clone(),
-            ..resolved_remote
-        };
         return continue_remote_agent_session(
             input.http,
             ContinueRemoteAgentSession {
@@ -262,7 +290,7 @@ async fn deliver_to_agent_address(
                 callback: callback.as_ref(),
                 message: read_subagent_message(action_input).to_string(),
                 output_schema: normalize_requested_output_schema(action_input.get("outputSchema")),
-                remote: &remote,
+                remote: &resolved_remote,
                 session_id,
             },
         )
@@ -270,7 +298,11 @@ async fn deliver_to_agent_address(
         .map_err(|error| DeliveryFailure {
             delivery_ambiguous: is_ambiguous_remote_agent_continue_error(&error),
             permanent: !is_retryable_remote_agent_continue_error(&error),
-            cause: error.to_string(),
+            cause: if crate::child_binding::is_dynamic_resolver(resolver_id) {
+                "The dynamic remote child request failed.".into()
+            } else {
+                error.to_string()
+            },
         });
     }
 
@@ -477,8 +509,8 @@ mod tests {
             action: &action,
             auth: None,
             registry: &registry,
-            dynamic_remote_agent: None,
-            dynamic_credentials: None,
+            child_bindings: None,
+            bundle: None,
             current_session: parent_session(),
             handle: &handle,
             reply: AgentReplyTarget::Steer,
@@ -524,8 +556,8 @@ mod tests {
             action: &action,
             auth: None,
             registry: &registry,
-            dynamic_remote_agent: None,
-            dynamic_credentials: None,
+            child_bindings: None,
+            bundle: None,
             current_session: parent_session(),
             handle: &handle,
             reply: AgentReplyTarget::Reply {
@@ -578,8 +610,8 @@ mod tests {
             action: &action,
             auth: None,
             registry: &registry,
-            dynamic_remote_agent: None,
-            dynamic_credentials: None,
+            child_bindings: None,
+            bundle: None,
             current_session: parent_session(),
             handle: &handle,
             reply: AgentReplyTarget::Steer,
@@ -650,8 +682,8 @@ mod tests {
             action: &action,
             auth: None,
             registry: &registry,
-            dynamic_remote_agent: None,
-            dynamic_credentials: None,
+            child_bindings: None,
+            bundle: None,
             current_session: parent_session(),
             handle: &handle,
             reply: AgentReplyTarget::Steer,

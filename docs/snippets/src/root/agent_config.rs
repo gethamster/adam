@@ -45,13 +45,12 @@ pub mod compaction_config {
     }
 }
 
-/// A dynamic model resolver: picks the model at `session.started` from the session's initiator
+/// A dynamic model resolver: picks the model before each call from the session's initiator
 /// attributes instead of a fixed config value.
 pub mod dynamic_model_config {
     adam::agent! {
         description: "Escalates to a stronger model for enterprise-plan callers.",
-        model: adam::dynamic!(model {
-            "session.started": |_event, ctx: adam::DynamicResolveContext| async move {
+        model: adam::dynamic!(model |ctx: adam::DynamicResolveContext| async move {
                 let is_enterprise = ctx
                     .session
                     .auth
@@ -65,8 +64,7 @@ pub mod dynamic_model_config {
                     "anthropic/claude-sonnet-5"
                 };
                 Ok::<_, anyhow::Error>(adam::ModelSelection::from(adam::StaticModel::from(id)))
-            },
-        }),
+            }),
     }
 }
 

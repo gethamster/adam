@@ -11,9 +11,9 @@ fn selected_step_started(events: &[adam_protocol::message::StreamEvent]) -> bool
     })
 }
 
-/// A session-scoped dynamic model resolves once and remains selected across turns.
+/// A dynamic function memoizes one session model selection across turns.
 #[adam::eval(
-    description: "A session-scoped dynamic model resolves once and remains selected across turns."
+    description: "A dynamic function memoizes one session model selection across turns."
 )]
 async fn session_selection(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let first = t
@@ -24,7 +24,7 @@ async fn session_selection(t: adam_evals::EvalContext) -> Result<(), adam_evals:
     first.message_includes("session model turn one");
     if !selected_step_started(&first.events) {
         return Err(adam_evals::EvalAbort::failed(
-            "the session resolver selects the configured model",
+            "the session memo selects the configured model",
         ));
     }
 

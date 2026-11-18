@@ -11,6 +11,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 const MAX_CACHED_SESSIONS: usize = 1_024;
+const MAX_CACHED_CALLBACKS_PER_SESSION: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -33,6 +34,8 @@ impl DynamicToolCallbackScope {
 /// Identity of one dynamic tool's callbacks within a session.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DynamicToolCallbackOwner {
+    /// Native evaluation partition; a string alone never establishes callback authority.
+    pub evaluation_id: Option<String>,
     pub session_id: String,
     pub scope: DynamicToolCallbackScope,
     pub resolver_slug: String,
@@ -62,6 +65,7 @@ fn callback_key(owner: &DynamicToolCallbackOwner, phase: DurableDynamicCallbackP
         &owner.resolver_slug,
         &owner.entry_key,
         &owner.name,
+        owner.evaluation_id.as_deref().unwrap_or(""),
         phase.as_str(),
     ])
     .expect("serializes")
@@ -81,10 +85,17 @@ pub fn register_durable_dynamic_callback(
             registry.shift_remove_index(0);
         }
     }
-    registry
+    let bindings = registry
         .get_mut(&owner.session_id)
-        .expect("session bindings present")
-        .insert(callback_key(owner, phase), callback);
+        .expect("session bindings present");
+    let key = callback_key(owner, phase);
+    bindings.shift_remove(&key);
+    bindings.insert(key, callback);
+    // An evicted implementation must reconstruct from its exact private evaluation capture.
+    // Live selected tools retain their Arc; eviction never transfers ownership to another frame.
+    if bindings.len() > MAX_CACHED_CALLBACKS_PER_SESSION {
+        bindings.shift_remove_index(0);
+    }
 }
 
 pub fn lookup_durable_dynamic_callback(
@@ -134,6 +145,8 @@ pub fn downcast_durable_dynamic_callback<F: 'static>(
 /// The persisted callbacks of one dynamic tool, with the identity fields that name them.
 #[derive(Clone, Copy, Debug)]
 pub struct DurableDynamicToolCallbacksRef<'a> {
+    pub callback_scope: Option<DynamicToolCallbackScope>,
+    pub evaluation: Option<&'a crate::dynamic_evaluation::DynamicEvaluationCapture>,
     pub callbacks: &'a DurableDynamicToolCallbacks,
     pub name: &'a str,
     pub resolver_slug: &'a str,
@@ -148,8 +161,9 @@ pub fn has_unregistered_durable_dynamic_callbacks(
 ) -> bool {
     metadata.iter().any(|entry| {
         let owner = DynamicToolCallbackOwner {
+            evaluation_id: entry.evaluation.map(|capture| capture.id()),
             session_id: session_id.to_string(),
-            scope,
+            scope: entry.callback_scope.unwrap_or(scope),
             resolver_slug: entry.resolver_slug.to_string(),
             entry_key: entry.entry_key.to_string(),
             name: entry.name.to_string(),

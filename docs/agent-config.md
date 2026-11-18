@@ -73,15 +73,14 @@ to compaction calls.
 
 ### Choose the model dynamically
 
-`model` also accepts a `dynamic!(model { .. })` resolver. Each matching handler must
-return the concrete model for its scope; a dynamic model has no compiled
+`model` also accepts a `dynamic!(model |ctx| async move { .. })` resolver. The function must
+return the concrete model before each call; a dynamic model has no compiled
 default.
 
 ```rust title="agent/agent.rs"
 adam::agent! {
     description: "Escalates to a stronger model for enterprise-plan callers.",
-    model: adam::dynamic!(model {
-        "session.started": |_event, ctx: adam::DynamicResolveContext| async move {
+    model: adam::dynamic!(model |ctx: adam::DynamicResolveContext| async move {
             let is_enterprise = ctx
                 .session
                 .auth
@@ -95,24 +94,17 @@ adam::agent! {
                 "anthropic/claude-sonnet-5"
             };
             Ok::<_, anyhow::Error>(adam::ModelSelection::from(adam::StaticModel::from(id)))
-        },
-    }),
+        }),
 }
 ```
 
-Handlers receive the shared dynamic resolver context and return a `ModelSelection` (a gateway model id, a direct-provider `StaticModel`, or the full selection struct below). Returning an error fails the turn.
+The function receives the dynamic resolver context and return a `ModelSelection` (a gateway model id, a direct-provider `StaticModel`, or the full selection struct below). Returning an error fails the turn.
 
-- **Scopes.** `session.started` (once per session), `turn.started` (once per
-  turn), `step.started` (every model step). Precedence: step > turn >
-  session. Prefer `session.started`: prompt caches are per model, so every
-  switch re-ingests the conversation at uncached prices. If no active
-  selection exists before model-dependent work begins, the turn fails.
-- **Failures stop the turn.** A resolver that errors, or returns an invalid selection, fails before the provider call. A selected
-  model without valid credentials fails at request time.
-- **Selection struct.** `ModelSelection { model, reasoning, model_context_window_tokens, model_options }`.
-  When `model_context_window_tokens` is omitted, adam resolves it from the
-  model catalog and caches successful metadata in durable session state for
-  24 hours. Set it explicitly for an unlisted or custom model.
+- **Evaluation.** The function runs before each model call against the current immutable frame.
+  Use `ctx.memo.get_or_init` with an explicit JSON key to reuse work for a session, principal,
+  turn, or other chosen scope.
+- **History.** `ctx.messages().await` reads live model history. History and sandbox access return
+  errors during restoration; retained frame values and memo observations rebuild the definition.
 
 The `session.started` runtime identity does not include a model id for a
 dynamic agent. Each public `step.started` event reports the concrete model id

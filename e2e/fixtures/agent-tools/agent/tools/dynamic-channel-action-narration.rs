@@ -11,10 +11,7 @@ fn empty_object_schema() -> JsonObject {
 
 /// Exposes the channel-side observation on the next model step after a streamed action request
 /// consumed pre-tool narration.
-async fn resolve_step(
-    _event: JsonValue,
-    ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve_step(ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     if ctx.channel.kind.as_deref() != Some("action-narration") {
         return Ok(DynamicToolResult::None);
     }
@@ -37,7 +34,9 @@ async fn resolve_step(
         Arc::new(move |_input: JsonValue, _ctx| {
             let narration = narration.clone();
             Box::pin(async move {
-                Ok::<_, ToolError>(ToolOutcome::Value(serde_json::json!({ "narration": narration })))
+                Ok::<_, ToolError>(ToolOutcome::Value(
+                    serde_json::json!({ "narration": narration }),
+                ))
             })
         }),
     );
@@ -46,6 +45,4 @@ async fn resolve_step(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "step.started": resolve_step,
-});
+adam::dynamic!(tools resolve_step);

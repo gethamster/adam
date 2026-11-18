@@ -20,9 +20,7 @@ use adam_compiler::namespace::ModuleNamespace;
 use adam_context::keys::{CachedModelMetadata, RUNTIME_MODEL_METADATA_CACHE_KEY};
 use adam_context::{ContextContainer, deserialize_context, serialize_context, share};
 use adam_definitions::agent::{AgentDefinition, ModelOptions, Reasoning};
-use adam_definitions::dynamic::{
-    DynamicEvent, DynamicResolveContext, ResolveChannelInfo, ResolveModelRef, ResolveSessionInfo,
-};
+use adam_definitions::dynamic::DynamicResolveContext;
 use adam_model::ModelResult;
 use adam_model::resolve::{DefaultModelResolver, EnvCredentials};
 use adam_protocol::{JsonObject, ModelMessage};
@@ -191,27 +189,24 @@ async fn resolves_a_source_free_eve_mock_model_through_the_explicit_test_seam() 
 #[tokio::test]
 async fn loads_resolver_only_definitions_and_normalizes_explicit_metadata() {
     let agent_source = source("agent.rs");
-    let definition = dynamic_definition::<ModelSelection>(
-        &[DynamicEvent::SessionStarted],
-        |_event, ctx: DynamicResolveContext| {
-            let model = if ctx.channel.kind.as_deref() == Some("slack") {
-                "openai/gpt-5.5-mini"
-            } else {
-                "openai/gpt-5.5"
-            };
-            let mut gateway = JsonObject::new();
-            gateway.insert("order".into(), json!(["openai"]));
-            Ok(ModelSelection {
-                model: StaticModel::Id(model.into()),
-                reasoning: None,
-                model_context_window_tokens: Some(128_000),
-                model_options: Some(ModelOptions {
-                    provider_options: Some([("gateway".to_string(), gateway)].into()),
-                    prompt_cache_ttl: None,
-                }),
-            })
-        },
-    );
+    let definition = dynamic_definition::<ModelSelection>(|ctx: DynamicResolveContext| {
+        let model = if ctx.channel.kind.as_deref() == Some("slack") {
+            "openai/gpt-5.5-mini"
+        } else {
+            "openai/gpt-5.5"
+        };
+        let mut gateway = JsonObject::new();
+        gateway.insert("order".into(), json!(["openai"]));
+        Ok(ModelSelection {
+            model: StaticModel::Id(model.into()),
+            reasoning: None,
+            model_context_window_tokens: Some(128_000),
+            model_options: Some(ModelOptions {
+                provider_options: Some([("gateway".to_string(), gateway)].into()),
+                prompt_cache_ttl: None,
+            }),
+        })
+    });
     let agent = AgentDefinition::new(AgentModel::Dynamic(definition));
     let mut modules = IndexMap::new();
     modules.insert(
@@ -228,35 +223,17 @@ async fn loads_resolver_only_definitions_and_normalizes_explicit_metadata() {
         node_id: None,
     };
     let dynamic_model = RuntimeDynamicModelReference {
-        event_names: vec!["session.started".into()],
         source: agent_source,
     };
 
     let definition = load_dynamic_runtime_model_definition(&dynamic_model, &scope).unwrap();
-    let handler = definition
-        .handler(DynamicEvent::SessionStarted)
-        .expect("session.started handler");
-    let result = handler(
-        json!({ "type": "session.started" }),
-        DynamicResolveContext {
-            abort: None,
-            model: Some(ResolveModelRef {
-                id: "openai/gpt-5.5".into(),
-            }),
-            session: ResolveSessionInfo {
-                id: "session-1".into(),
-                auth: Default::default(),
-            },
-            channel: ResolveChannelInfo {
-                kind: Some("slack".into()),
-                ..Default::default()
-            },
-            conversation: None,
-            messages: vec![ModelMessage::user_text("Hi")],
-        },
+    let resolve_context = crate::lifecycles::resolve_context::build_lifecycle_resolve_context(
+        &state(),
+        vec![ModelMessage::user_text("Hi")],
+        Some("slack".into()),
     )
-    .await
     .unwrap();
+    let result = (definition.evaluate)(resolve_context).await.unwrap();
 
     let resolved = resolve_runtime_model_selection(
         &CountingCatalog::new(),

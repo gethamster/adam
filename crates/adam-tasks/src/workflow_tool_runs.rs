@@ -52,6 +52,9 @@ pub struct WorkflowToolRunAddress {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskAgentDispatchContext {
     pub auth: SessionAuth,
+    /// Private creator observations for ordinary dynamic evaluation; never a public task fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_evaluation_state: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_dynamic_subagent_selections: Option<JsonObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +65,7 @@ impl TaskAgentDispatchContext {
     pub fn anonymous() -> Self {
         Self {
             auth: SessionAuth::default(),
+            dynamic_evaluation_state: None,
             session_dynamic_subagent_selections: None,
             turn_dynamic_subagent_selections: None,
         }
@@ -359,8 +363,9 @@ fn is_task_agent_dispatch_context(value: &JsonValue) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    const KEYS: [&str; 3] = [
+    const KEYS: [&str; 4] = [
         "auth",
+        "dynamicEvaluationState",
         "sessionDynamicSubagentSelections",
         "turnDynamicSubagentSelections",
     ];
@@ -379,6 +384,9 @@ fn is_task_agent_dispatch_context(value: &JsonValue) -> bool {
             .is_none_or(JsonValue::is_object)
         && object
             .get("turnDynamicSubagentSelections")
+            .is_none_or(JsonValue::is_object)
+        && object
+            .get("dynamicEvaluationState")
             .is_none_or(JsonValue::is_object)
 }
 

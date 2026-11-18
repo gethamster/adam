@@ -1,15 +1,18 @@
-//! Dynamic (runtime-resolved) definitions (`dynamic/definition.ts`).
+//! Ordinary dynamic definitions, rebuilt before each model call from an immutable session frame.
 
-use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::sync::Arc;
 
-use adam_protocol::{ConversationContext, JsonValue, ModelMessage};
+use adam_protocol::{ConversationContext, JsonValue, ModelMessage, SessionParent};
 use serde::{Deserialize, Serialize};
 
 use crate::context::{CancelToken, SessionAuth};
+use crate::sandbox::RuntimeSandboxSession;
 use crate::{BoxError, BoxFuture};
 
-/// Stream event types dynamic resolvers may key on.
+pub use crate::dynamic_memo::{DynamicMemo, DynamicMemoAccess, MemoOccurrence, MemoProducer};
+
+// Internal lifecycle coordinates are retained for memory/hook dispatch, not authored resolvers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DynamicEvent {
     #[serde(rename = "session.started")]
@@ -19,13 +22,12 @@ pub enum DynamicEvent {
     #[serde(rename = "step.started")]
     StepStarted,
 }
-
 impl DynamicEvent {
     pub fn as_str(self) -> &'static str {
         match self {
-            DynamicEvent::SessionStarted => "session.started",
-            DynamicEvent::TurnStarted => "turn.started",
-            DynamicEvent::StepStarted => "step.started",
+            Self::SessionStarted => "session.started",
+            Self::TurnStarted => "turn.started",
+            Self::StepStarted => "step.started",
         }
     }
     pub fn parse(value: &str) -> Option<Self> {
@@ -38,124 +40,129 @@ impl DynamicEvent {
     }
 }
 
-pub const ALLOWED_DYNAMIC_TOOL_EVENTS: [DynamicEvent; 3] = [
-    DynamicEvent::SessionStarted,
-    DynamicEvent::TurnStarted,
-    DynamicEvent::StepStarted,
-];
-/// Instructions and skills are restricted to session/turn boundaries.
-pub const ALLOWED_DYNAMIC_INSTRUCTION_EVENTS: [DynamicEvent; 2] =
-    [DynamicEvent::SessionStarted, DynamicEvent::TurnStarted];
-pub const ALLOWED_DYNAMIC_SKILL_EVENTS: [DynamicEvent; 2] =
-    [DynamicEvent::SessionStarted, DynamicEvent::TurnStarted];
-pub const ALLOWED_DYNAMIC_CONNECTION_EVENTS: [DynamicEvent; 2] =
-    [DynamicEvent::SessionStarted, DynamicEvent::TurnStarted];
-pub const ALLOWED_DYNAMIC_SUBAGENT_EVENTS: [DynamicEvent; 2] =
-    [DynamicEvent::SessionStarted, DynamicEvent::TurnStarted];
-
-/// Marker discriminator for a dynamic export (`eve:dynamic`).
 pub const DYNAMIC_SENTINEL_KIND: &str = "eve:dynamic";
 
-/// Effective model for a resolver, or `None` before dynamic model selection.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolveModelRef {
     pub id: String,
 }
 
-/// Channel metadata for the request that triggered a resolve.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ResolveChannelInfo {
     pub kind: Option<String>,
     pub continuation_token: Option<String>,
     pub metadata: Option<serde_json::Map<String, JsonValue>>,
 }
 
-/// Read-only session identity for a resolver.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolveSessionInfo {
     pub id: String,
     pub auth: SessionAuth,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionParent>,
 }
 
-/// Context passed to a dynamic resolver's event handler.
-#[derive(Clone, Debug)]
-pub struct DynamicResolveContext {
-    pub abort: Option<CancelToken>,
+/// The opening turn is stable through tool calls, steering, and pauses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DynamicTurnFrame {
+    pub id: String,
+    pub sequence: u64,
+    pub status: String,
+    pub input: Vec<adam_protocol::MessageReceivedPart>,
+}
+
+/// Serializable observations of one committed session position; no callbacks or sandbox handles.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DynamicFrame {
     pub model: Option<ResolveModelRef>,
     pub session: ResolveSessionInfo,
     pub channel: ResolveChannelInfo,
     pub conversation: Option<ConversationContext>,
-    /// Conversation history visible at this resolve point, oldest first.
-    pub messages: Vec<ModelMessage>,
+    pub turn: Option<DynamicTurnFrame>,
+    pub now: String,
+    pub position: u64,
 }
 
-/// One resolver: receives the triggering stream event (as JSON) and the resolve context.
-pub type DynamicResolver<R> = Arc<
-    dyn Fn(JsonValue, DynamicResolveContext) -> BoxFuture<'static, Result<R, BoxError>>
-        + Send
-        + Sync,
->;
+/// Read capabilities supplied by the runtime. Restoration deliberately supplies neither.
+pub trait DynamicContextAccess: Send + Sync {
+    fn messages(&self) -> BoxFuture<'_, Result<Vec<ModelMessage>, BoxError>>;
+    fn get_sandbox(&self) -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, BoxError>>;
+}
 
-/// A `defineDynamic({ events })` export. The slot directory decides what `R` is.
+/// One evaluation's immutable frame and scoped memo capability.
+#[derive(Clone)]
+pub struct DynamicResolveContext {
+    pub abort: Option<CancelToken>,
+    pub frame: DynamicFrame,
+    pub memo: DynamicMemo,
+    access: Arc<dyn DynamicContextAccess>,
+}
+impl DynamicResolveContext {
+    pub fn new(
+        frame: DynamicFrame,
+        memo: DynamicMemo,
+        access: Arc<dyn DynamicContextAccess>,
+        abort: Option<CancelToken>,
+    ) -> Self {
+        Self {
+            frame,
+            memo,
+            access,
+            abort,
+        }
+    }
+    pub fn messages(&self) -> BoxFuture<'_, Result<Vec<ModelMessage>, BoxError>> {
+        self.access.messages()
+    }
+    pub fn get_sandbox(&self) -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, BoxError>> {
+        self.access.get_sandbox()
+    }
+}
+impl Deref for DynamicResolveContext {
+    type Target = DynamicFrame;
+    fn deref(&self) -> &Self::Target {
+        &self.frame
+    }
+}
+impl std::fmt::Debug for DynamicResolveContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynamicResolveContext")
+            .field("session_id", &self.session.id)
+            .finish_non_exhaustive()
+    }
+}
+
+pub type DynamicResolver<R> =
+    Arc<dyn Fn(DynamicResolveContext) -> BoxFuture<'static, Result<R, BoxError>> + Send + Sync>;
+
+/// An ordinary function of the current session, evaluated before every model call.
 #[derive(Clone)]
 pub struct DynamicDefinition<R> {
-    pub events: BTreeMap<DynamicEvent, DynamicResolver<R>>,
+    pub evaluate: DynamicResolver<R>,
     pub definition_key: crate::DefinitionKey,
-    /// Marker set by framework-derived resolvers whose callback restoration must succeed
-    /// (`markDynamicCallbackRebind`).
     pub rebind_missing_callbacks: bool,
 }
-
 impl<R> DynamicDefinition<R> {
-    pub fn new(events: BTreeMap<DynamicEvent, DynamicResolver<R>>) -> Self {
-        let names: Vec<&str> = events.keys().map(|e| e.as_str()).collect();
-        let definition_key = crate::DefinitionKey::dynamic("dynamic", &names);
+    pub fn new(evaluate: DynamicResolver<R>) -> Self {
         Self {
-            events,
-            definition_key,
+            evaluate,
+            definition_key: crate::DefinitionKey::dynamic("dynamic"),
             rebind_missing_callbacks: false,
         }
     }
-
-    /// Requires successful callback restoration for a framework-derived resolver.
     pub fn with_callback_rebind(mut self) -> Self {
         self.rebind_missing_callbacks = true;
         self
     }
-
     pub fn with_key_prefix(mut self, prefix: &str) -> Self {
-        let names: Vec<&str> = self.events.keys().map(|e| e.as_str()).collect();
-        self.definition_key = crate::DefinitionKey::dynamic(prefix, &names);
+        self.definition_key = crate::DefinitionKey::dynamic(prefix);
         self
     }
-
-    /// Event names in stable (declaration) order, as the compiled manifest records them.
-    pub fn event_names(&self) -> Vec<&'static str> {
-        self.events.keys().map(|e| e.as_str()).collect()
-    }
-
-    pub fn handler(&self, event: DynamicEvent) -> Option<&DynamicResolver<R>> {
-        self.events.get(&event)
-    }
-
-    /// Ensures every declared event is allowed for the slot this definition was authored in.
-    pub fn validate_events(&self, allowed: &[DynamicEvent], slot: &str) -> Result<(), String> {
-        for event in self.events.keys() {
-            if !allowed.contains(event) {
-                return Err(format!(
-                    "dynamic {slot} resolvers do not support the \"{}\" event",
-                    event.as_str()
-                ));
-            }
-        }
-        Ok(())
-    }
 }
-
 impl<R> std::fmt::Debug for DynamicDefinition<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DynamicDefinition")
-            .field("events", &self.event_names())
-            .finish()
+            .field("definition_key", &self.definition_key)
+            .finish_non_exhaustive()
     }
 }

@@ -31,25 +31,21 @@ use crate::lifecycles::dynamic_connection_lifecycle::{
     BoundDynamicConnections, DynamicConnectionRegistry, bind_dynamic_connections,
 };
 use crate::lifecycles::dynamic_instruction_lifecycle::{
-    DispatchDynamicInstructionEventInput, dispatch_dynamic_instruction_event,
+    EvaluateDynamicInstructionsInput, evaluate_dynamic_instructions,
 };
 use crate::lifecycles::dynamic_model_lifecycle::{
-    DispatchDynamicModelEventInput, create_runtime_dynamic_model_event_dispatcher,
-    dispatch_dynamic_model_event,
+    EvaluateDynamicModelInput, evaluate_dynamic_model,
 };
 use crate::lifecycles::dynamic_skill_lifecycle::{
-    DispatchDynamicSkillEventInput, dispatch_dynamic_skill_event,
+    EvaluateDynamicSkillsInput, evaluate_dynamic_skills,
 };
 use crate::lifecycles::dynamic_subagent_lifecycle::{
-    DispatchDynamicSubagentEventInput, PreparedToolLoweringFn, RefreshDynamicSessionSubagentsInput,
-    create_dynamic_subagent_tools_fn, dispatch_dynamic_subagent_event,
-    refresh_dynamic_session_subagents_for_runtime_revision,
+    EvaluateDynamicSubagentsInput, PreparedToolLoweringFn, create_dynamic_subagent_tools_fn,
+    evaluate_dynamic_subagents,
 };
 use crate::lifecycles::dynamic_tool_lifecycle::{
-    DispatchDynamicToolEventInput, RESOLVED_STEP_DYNAMIC_TOOLS_KEY,
-    RefreshDynamicSessionToolsInput, StepDynamicToolsInput, dispatch_dynamic_tool_event,
-    prepare_persisted_step_dynamic_tool_metadata, rebind_missing_compiled_dynamic_tool_callbacks,
-    refresh_dynamic_session_tools_for_runtime_revision,
+    EvaluateDynamicToolsInput, RestoreDynamicToolsInput, evaluate_dynamic_tools,
+    restore_dynamic_tools,
 };
 use crate::lifecycles::memory_event_lifecycle::{
     DispatchMemoryLifecycleEventInput, dispatch_memory_lifecycle_stream_event,
@@ -214,75 +210,16 @@ impl SessionLifecycles {
             .await?
         };
 
-        if !matches!(event, StreamEventBody::StepStarted(_)) {
-            dispatch_dynamic_model_event(DispatchDynamicModelEventInput {
-                abort: self.abort.as_ref(),
-                ctx,
-                dynamic_model: self.dynamic_model(),
-                event,
-                messages: &lifecycle_messages,
-                scope: &self.model_scope(),
-                catalog: &*self.catalog,
-                channel_kind: channel_kind.clone(),
-                mock_authored_models: EnvCredentials::from_env().mock_authored_models,
-            })
-            .await
-            .map_err(|error| Box::new(error) as BoxError)?;
-        }
-
-        self.connections.dispatch(ctx, event).await?;
-
-        dispatch_dynamic_subagent_event(DispatchDynamicSubagentEventInput {
-            ctx,
-            catalog: &*self.catalog,
-            event,
-            messages: &lifecycle_messages,
-            resolvers: &self.bundle.subagent_registry().dynamic_resolvers,
-            channel_kind: channel_kind.clone(),
-        })
-        .await?;
-
-        dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
-            ctx,
-            resolvers: &self.dynamic_tool_resolvers,
-            event,
-            messages: &lifecycle_messages,
-            channel_kind: channel_kind.clone(),
-        })
-        .await?;
-
-        dispatch_dynamic_skill_event(DispatchDynamicSkillEventInput {
-            ctx,
-            resolvers: &self.bundle.resolved_agent().dynamic_skill_resolvers,
-            event,
-            messages: &lifecycle_messages,
-            channel_kind: channel_kind.clone(),
-        })
-        .await?;
-
-        dispatch_dynamic_instruction_event(DispatchDynamicInstructionEventInput {
-            ctx,
-            resolvers: &self.bundle.resolved_agent().dynamic_instructions_resolvers,
-            event,
-            messages: &lifecycle_messages,
-            channel_kind,
-        })
-        .await?;
-
         Ok(lifecycle_messages)
     }
 
     /// Seeds the runtime-revision markers for a session that has not started yet, so the first
     /// resolution counts as up to date (`execution/session/turn-step.ts`, `!sessionStarted`).
     pub fn seed_runtime_revision(&self, ctx: &SharedContext) {
-        let mut guard = ctx.lock();
-        guard.set(
-            &adam_context::keys::SESSION_DYNAMIC_SUBAGENT_RUNTIME_REVISION_KEY,
-            self.runtime_revision.clone(),
-        );
-        guard.set(
-            &adam_context::keys::SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-            self.runtime_revision.clone(),
+        crate::lifecycles::resolve_context::prepare_dynamic_revision(
+            ctx,
+            &self.runtime_revision,
+            self.abort.clone(),
         );
     }
 
@@ -294,13 +231,10 @@ impl SessionLifecycles {
         event: &StreamEventBody,
         messages: &[ModelMessage],
     ) -> Result<(), BoxError> {
-        let channel_kind = active_channel_kind(ctx);
-        rebind_missing_compiled_dynamic_tool_callbacks(DispatchDynamicToolEventInput {
+        let _ = (event, messages);
+        restore_dynamic_tools(RestoreDynamicToolsInput {
             ctx,
             resolvers: &self.dynamic_tool_resolvers,
-            event,
-            messages,
-            channel_kind,
         })
         .await
     }
@@ -313,28 +247,12 @@ impl SessionLifecycles {
         event: &SessionStartedData,
         messages: &[ModelMessage],
     ) -> Result<(), BoxError> {
-        let channel_kind = active_channel_kind(ctx);
-        let body = StreamEventBody::SessionStarted(event.clone());
-        refresh_dynamic_session_tools_for_runtime_revision(RefreshDynamicSessionToolsInput {
+        let _ = (event, messages);
+        self.seed_runtime_revision(ctx);
+        restore_dynamic_tools(RestoreDynamicToolsInput {
             ctx,
             resolvers: &self.dynamic_tool_resolvers,
-            event: &body,
-            messages,
-            runtime_revision: &self.runtime_revision,
-            channel_kind: channel_kind.clone(),
         })
-        .await?;
-        refresh_dynamic_session_subagents_for_runtime_revision(
-            RefreshDynamicSessionSubagentsInput {
-                ctx,
-                catalog: &*self.catalog,
-                event,
-                messages,
-                resolvers: &self.bundle.subagent_registry().dynamic_resolvers,
-                runtime_revision: &self.runtime_revision,
-                channel_kind,
-            },
-        )
         .await
     }
 
@@ -350,32 +268,25 @@ impl SessionLifecycles {
         config.on_compaction = Some(create_on_compaction_fn());
         let connections = self.connections.clone();
         let dynamic_tool_resolvers = self.dynamic_tool_resolvers.clone();
-        config.prepare_approval_turn = Some(Arc::new(move |ctx, event| {
+        config.prepare_approval_turn = Some(Arc::new(move |ctx, _event| {
             let connections = connections.clone();
             let resolvers = dynamic_tool_resolvers.clone();
             Box::pin(async move {
                 connections
-                    .dispatch(&ctx, &StreamEventBody::TurnStarted(event.clone()))
+                    .rehydrate(&ctx)
                     .await
                     .map_err(HarnessError::from_box)?;
-                rebind_missing_compiled_dynamic_tool_callbacks(DispatchDynamicToolEventInput {
+                restore_dynamic_tools(RestoreDynamicToolsInput {
                     ctx: &ctx,
                     resolvers: &resolvers,
-                    event: &StreamEventBody::TurnStarted(event),
-                    messages: &[],
-                    channel_kind: active_channel_kind(&ctx),
                 })
                 .await
-                .map_err(HarnessError::from_box)?;
-                // Restoring connections can replace resources captured by warm callbacks.
-                // Re-resolve only after this actual scope refresh, retaining the step memo otherwise.
-                ctx.lock()
-                    .set_virtual_context(&RESOLVED_STEP_DYNAMIC_TOOLS_KEY, None);
-                Ok(())
+                .map_err(HarnessError::from_box)
             })
         }));
         config.resolve_step_dynamic_tools = Some(self.resolve_step_dynamic_tools_fn());
         config.dispatch_dynamic_model_event = self.dispatch_dynamic_model_event_fn();
+        config.prepare_dynamic_definitions = Some(self.prepare_dynamic_definitions_fn());
         config.dynamic_subagent_tools = self
             .prepared_tool_lowering
             .clone()
@@ -389,13 +300,9 @@ impl SessionLifecycles {
         Arc::new(move |input: ResolveStepDynamicToolsInput| {
             let resolvers = resolvers.clone();
             Box::pin(async move {
-                let channel_kind = active_channel_kind(&input.ctx);
-                prepare_persisted_step_dynamic_tool_metadata(StepDynamicToolsInput {
+                restore_dynamic_tools(RestoreDynamicToolsInput {
                     ctx: &input.ctx,
                     resolvers: &resolvers,
-                    event: &input.event,
-                    messages: &input.messages,
-                    channel_kind,
                 })
                 .await
                 .map_err(HarnessError::from_box)
@@ -403,18 +310,109 @@ impl SessionLifecycles {
         })
     }
 
-    /// `dispatchDynamicModelEvent`: present only for an agent with a dynamic model.
     pub fn dispatch_dynamic_model_event_fn(
         &self,
     ) -> Option<adam_harness::types::DispatchDynamicModelEventFn> {
         let dynamic_model = self.dynamic_model()?.clone();
-        Some(create_runtime_dynamic_model_event_dispatcher(
-            self.model_scope(),
-            dynamic_model,
-            self.catalog.clone(),
-            self.abort.clone(),
-            None,
-        ))
+        let scope = self.model_scope();
+        let catalog = self.catalog.clone();
+        let abort = self.abort.clone();
+        let revision = self.runtime_revision.clone();
+        Some(Arc::new(move |input| {
+            let dynamic_model = dynamic_model.clone();
+            let scope = scope.clone();
+            let catalog = catalog.clone();
+            let abort = abort.clone();
+            let revision = revision.clone();
+            Box::pin(async move {
+                crate::lifecycles::resolve_context::prepare_dynamic_revision(
+                    &input.ctx,
+                    &revision,
+                    abort.clone(),
+                );
+                evaluate_dynamic_model(EvaluateDynamicModelInput {
+                    abort: abort.as_ref(),
+                    ctx: &input.ctx,
+                    dynamic_model: Some(&dynamic_model),
+                    messages: &input.messages,
+                    scope: &scope,
+                    catalog: &*catalog,
+                    channel_kind: active_channel_kind(&input.ctx),
+                    mock_authored_models: EnvCredentials::from_env().mock_authored_models,
+                })
+                .await
+            })
+        }))
+    }
+
+    fn prepare_dynamic_definitions_fn(&self) -> adam_harness::types::PrepareDynamicDefinitionsFn {
+        let connections = self.connections.clone();
+        let subagents = self.bundle.subagent_registry().dynamic_resolvers.clone();
+        let tools = self.dynamic_tool_resolvers.clone();
+        let skills = self.bundle.resolved_agent().dynamic_skill_resolvers.clone();
+        let instructions = self
+            .bundle
+            .resolved_agent()
+            .dynamic_instructions_resolvers
+            .clone();
+        let catalog = self.catalog.clone();
+        let revision = self.runtime_revision.clone();
+        let abort = self.abort.clone();
+        Arc::new(move |input| {
+            let connections = connections.clone();
+            let subagents = subagents.clone();
+            let tools = tools.clone();
+            let skills = skills.clone();
+            let instructions = instructions.clone();
+            let catalog = catalog.clone();
+            let revision = revision.clone();
+            let abort = abort.clone();
+            Box::pin(async move {
+                crate::lifecycles::resolve_context::prepare_dynamic_revision(
+                    &input.ctx, &revision, abort,
+                );
+                let kind = active_channel_kind(&input.ctx);
+                connections
+                    .evaluate(&input.ctx, &input.messages, kind.clone())
+                    .await
+                    .map_err(HarnessError::from_box)?;
+                evaluate_dynamic_subagents(EvaluateDynamicSubagentsInput {
+                    ctx: &input.ctx,
+                    catalog: &*catalog,
+                    messages: &input.messages,
+                    resolvers: &subagents,
+                    channel_kind: kind.clone(),
+                })
+                .await
+                .map_err(HarnessError::from_box)?;
+                evaluate_dynamic_tools(EvaluateDynamicToolsInput {
+                    ctx: &input.ctx,
+                    resolvers: &tools,
+                    step: &input.step,
+                    messages: &input.messages,
+                    channel_kind: kind.clone(),
+                })
+                .await
+                .map_err(HarnessError::from_box)?;
+                evaluate_dynamic_skills(EvaluateDynamicSkillsInput {
+                    ctx: &input.ctx,
+                    resolvers: &skills,
+                    messages: &input.messages,
+                    channel_kind: kind.clone(),
+                })
+                .await
+                .map_err(HarnessError::from_box)?;
+                evaluate_dynamic_instructions(EvaluateDynamicInstructionsInput {
+                    ctx: &input.ctx,
+                    resolvers: &instructions,
+                    messages: &input.messages,
+                    channel_kind: kind,
+                })
+                .await
+                .map_err(HarnessError::from_box)?;
+                Ok(())
+            })
+        })
     }
 
     /// The tool-loop hook set as a fresh config, for callers that build one from scratch.

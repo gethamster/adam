@@ -1,5 +1,6 @@
 //! The remaining cases of eve's `context/dynamic-tool-lifecycle.test.ts`, driven through the
-//! real lifecycle entry points and the harness replay (`buildDynamicTools`).
+//! ordinary per-model evaluation/restoration and the harness replay (`buildDynamicTools`).
+//! Historical event-partition cases use distinct committed model positions and capture owners.
 //!
 //! The eviction case (`handles eviction of %s bindings ...`) fills the process-wide callback
 //! registry past its capacity, so it runs in its own test binary
@@ -49,9 +50,7 @@ use adam_context::dynamic_tool_metadata::{
     CurrentDynamicToolMetadata, PersistedDynamicToolMetadata,
 };
 use adam_context::keys::{
-    SESSION_DYNAMIC_TOOL_METADATA_KEY, SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY, SESSION_ID_KEY,
-    SESSION_KEY, STATIC_MODEL_REFERENCE_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY,
-    TURN_DYNAMIC_TOOL_METADATA_KEY,
+    SESSION_ID_KEY, SESSION_KEY, STATIC_MODEL_REFERENCE_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY,
 };
 use adam_context::{
     ContextContainer, ContextReaderExt, SharedContext, build_callback_context_from,
@@ -70,7 +69,6 @@ use adam_definitions::durable_callbacks::{
     DurableDynamicCallbackPhase, LiveDurableDynamicLabelCallbacks, LiveDurableDynamicToolCallbacks,
     StampedDurableDynamicCallback,
 };
-use adam_definitions::dynamic::DynamicEvent;
 use adam_definitions::tool::{
     DynamicToolResult, ToolDefinition, ToolExecution, ToolLabel, ToolModelOutput, ToolOutcome,
 };
@@ -89,7 +87,7 @@ use serde_json::json;
 
 use super::*;
 use crate::lifecycles::test_support::{
-    model_reference, next_session_id, session_started, step_started, tool_resolver, turn_started,
+    model_reference, next_session_id, step_started_data, tool_resolver,
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -228,67 +226,35 @@ async fn run(
     }
 }
 
-async fn dispatch(
+async fn evaluate(
     ctx: &SharedContext,
     resolvers: &[ResolvedDynamicToolResolver],
-    event: StreamEventBody,
+    step: adam_protocol::StepStartedData,
 ) -> Result<(), BoxError> {
-    dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
+    // The real sink appends step.started before ordinary model preparation.
+    static APPENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let event =
+        adam_protocol::stamp_message_stream_event(StreamEventBody::StepStarted(step.clone()), None);
+    adam_context::dynamic_resolve_context::record_dynamic_commit(
+        &mut ctx.lock(),
+        &event,
+        APPENDS.fetch_add(1, Ordering::SeqCst) + 1,
+    );
+    evaluate_dynamic_tools(EvaluateDynamicToolsInput {
         ctx,
         resolvers,
-        event: &event,
+        step: &step,
         messages: &[],
         channel_kind: None,
     })
     .await
 }
 
-async fn refresh(
-    ctx: &SharedContext,
-    resolvers: &[ResolvedDynamicToolResolver],
-    revision: &str,
-) -> Result<(), BoxError> {
-    refresh_dynamic_session_tools_for_runtime_revision(RefreshDynamicSessionToolsInput {
-        ctx,
-        resolvers,
-        event: &session_started(),
-        messages: &[],
-        runtime_revision: revision,
-        channel_kind: None,
-    })
-    .await
-}
-
-async fn rebind(
+async fn restore(
     ctx: &SharedContext,
     resolvers: &[ResolvedDynamicToolResolver],
 ) -> Result<(), BoxError> {
-    rebind_missing_compiled_dynamic_tool_callbacks(DispatchDynamicToolEventInput {
-        ctx,
-        resolvers,
-        event: &turn_started(1),
-        messages: &[],
-        channel_kind: None,
-    })
-    .await
-}
-
-fn event_for(event: DynamicEvent) -> StreamEventBody {
-    match event {
-        DynamicEvent::SessionStarted => session_started(),
-        DynamicEvent::TurnStarted => turn_started(1),
-        DynamicEvent::StepStarted => step_started("test-turn", 0),
-    }
-}
-
-fn key_for(
-    event: DynamicEvent,
-) -> &'static adam_context::ContextKey<Vec<PersistedDynamicToolMetadata>> {
-    match event {
-        DynamicEvent::SessionStarted => &SESSION_DYNAMIC_TOOL_METADATA_KEY,
-        DynamicEvent::TurnStarted => &TURN_DYNAMIC_TOOL_METADATA_KEY,
-        DynamicEvent::StepStarted => &STEP_DYNAMIC_TOOL_METADATA_KEY,
-    }
+    restore_dynamic_tools(RestoreDynamicToolsInput { ctx, resolvers }).await
 }
 
 fn persisted(
@@ -387,6 +353,7 @@ fn owner(
     DynamicToolCallbackOwner {
         session_id: ctx_session.to_string(),
         scope,
+        evaluation_id: None,
         resolver_slug: resolver.into(),
         entry_key: entry.into(),
         name: name.into(),
@@ -516,7 +483,7 @@ fn validate_execute_capture(
         &owner(
             &next_session_id(),
             "captured",
-            DynamicToolCallbackScope::Session,
+            DynamicToolCallbackScope::Step,
             "test",
             "captured",
         ),
@@ -577,7 +544,7 @@ fn falls_back_to_the_tool_name_when_presentation_callbacks_are_not_durable() {
         &owner(
             &next_session_id(),
             "labeled",
-            DynamicToolCallbackScope::Session,
+            DynamicToolCallbackScope::Step,
             "test",
             "labeled",
         ),
@@ -609,7 +576,7 @@ fn still_requires_durable_behavioral_callbacks() {
         &owner(
             &next_session_id(),
             "guarded",
-            DynamicToolCallbackScope::Session,
+            DynamicToolCallbackScope::Step,
             "test",
             "guarded",
         ),
@@ -645,12 +612,12 @@ async fn reconstructs_tool_with_registered_step_function_and_closure_vars() {
         &owner(
             &session,
             "replay-tool",
-            DynamicToolCallbackScope::Session,
+            DynamicToolCallbackScope::Step,
             "test",
             "replay-tool",
         ),
     );
-    let tools = replay_dynamic_session_tools(
+    let tools = replay_prepared_dynamic_tools(
         &[replay_metadata(
             "replay-tool",
             json!({ "apiUrl": "https://api.example.com", "tenantName": "Acme" }),
@@ -683,7 +650,7 @@ async fn runs_the_latest_registered_implementation_after_a_redeploy_rebinds_the_
     let latest = owner(
         &session,
         "latest-tool",
-        DynamicToolCallbackScope::Session,
+        DynamicToolCallbackScope::Step,
         "test",
         "latest-tool",
     );
@@ -693,7 +660,7 @@ async fn runs_the_latest_registered_implementation_after_a_redeploy_rebinds_the_
         &latest,
     );
     let tools =
-        replay_dynamic_session_tools(&[replay_metadata("latest-tool", json!({}))], &[], &session)
+        replay_prepared_dynamic_tools(&[replay_metadata("latest-tool", json!({}))], &[], &session)
             .unwrap();
     assert_eq!(
         run(&ctx, &tools[0], json!({})).await.unwrap(),
@@ -705,7 +672,7 @@ async fn runs_the_latest_registered_implementation_after_a_redeploy_rebinds_the_
         &latest,
     );
     let rebound =
-        replay_dynamic_session_tools(&[replay_metadata("latest-tool", json!({}))], &[], &session)
+        replay_prepared_dynamic_tools(&[replay_metadata("latest-tool", json!({}))], &[], &session)
             .unwrap();
     assert_eq!(
         run(&ctx, &rebound[0], json!({})).await.unwrap(),
@@ -728,14 +695,14 @@ async fn replayed_tool_passes_stored_closure_vars_not_live_values() {
         &owner(
             &session,
             "snapshot-tool",
-            DynamicToolCallbackScope::Session,
+            DynamicToolCallbackScope::Step,
             "test",
             "snapshot-tool",
         ),
     );
     let mut metadata = replay_metadata("snapshot-tool", json!({ "counter": 1, "label": "v1" }));
     let tools =
-        replay_dynamic_session_tools(std::slice::from_ref(&metadata), &[], &session).unwrap();
+        replay_prepared_dynamic_tools(std::slice::from_ref(&metadata), &[], &session).unwrap();
     let first = run(&ctx, &tools[0], json!({})).await.unwrap();
     metadata
         .callbacks
@@ -756,16 +723,10 @@ fn reconstructs_multiple_tools_from_metadata() {
         register_durable_dynamic_callback(
             Arc::new(execute_callback(|_, _, _| Ok(JsonValue::Null))),
             DurableDynamicCallbackPhase::Execute,
-            &owner(
-                &session,
-                name,
-                DynamicToolCallbackScope::Session,
-                "test",
-                name,
-            ),
+            &owner(&session, name, DynamicToolCallbackScope::Step, "test", name),
         );
     }
-    let tools = replay_dynamic_session_tools(
+    let tools = replay_prepared_dynamic_tools(
         &[
             replay_metadata("tenant__query", json!({ "tenant": "acme" })),
             replay_metadata("tenant__export", json!({ "tenant": "acme" })),
@@ -782,48 +743,40 @@ fn reconstructs_multiple_tools_from_metadata() {
 // dispatchDynamicToolEvent
 // ------------------------------------------------------------------------------------------------
 
-/// eve: "replaces session tools with the current deployment's resolver output".
 #[tokio::test]
-async fn replaces_session_tools_with_the_current_deployments_resolver_output() {
+async fn replaces_current_model_tools_with_the_current_resolver_output() {
     let ctx = create_ctx();
-    let old = tool_resolver("old", &[DynamicEvent::SessionStarted], |_, _| {
+    let old = tool_resolver("old", |_| {
         Ok(map_of(vec![("old_tool", ok_tool("old deployment"))]))
     });
-    dispatch(&ctx, &[old], session_started()).await.unwrap();
-    ctx.lock().set(
-        &SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-        "deployment:dpl_old".into(),
-    );
-    assert_eq!(names_of(&built(&ctx)), ["old_tool"]);
-
-    let new = tool_resolver("new", &[DynamicEvent::SessionStarted], |_, _| {
+    evaluate(&ctx, &[old], step_started_data("test-turn", 0))
+        .await
+        .unwrap();
+    let accepted = built(&ctx).remove(0);
+    let new = tool_resolver("new", |_| {
         Ok(map_of(vec![("new_tool", ok_tool("new deployment"))]))
     });
-    refresh(&ctx, &[new], "deployment:dpl_new").await.unwrap();
-    assert_eq!(
-        ctx.lock()
-            .get(&SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY)
-            .cloned(),
-        Some("deployment:dpl_new".to_string())
-    );
+    evaluate(&ctx, &[new], step_started_data("test-turn", 1))
+        .await
+        .unwrap();
     assert_eq!(names_of(&built(&ctx)), ["new_tool"]);
+    assert_eq!(
+        run(&ctx, &accepted, json!({})).await.unwrap(),
+        json!({"ok":true})
+    );
 }
 
 /// eve: "reuses registered session callbacks without rerunning the resolver".
 #[tokio::test]
-async fn reuses_registered_session_callbacks_without_rerunning_the_resolver() {
+async fn reuses_registered_prepared_callbacks_without_rerunning_the_resolver() {
     let ctx = create_ctx();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let resolver = tool_resolver("live", &[DynamicEvent::SessionStarted], move |_, _| {
+    let resolver = tool_resolver("live", move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         Ok(map_of(vec![("tool", ok_tool("cached durable tool"))]))
     });
-    ctx.lock().set(
-        &SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-        "deployment:dpl_current".into(),
-    );
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let restored = round_trip(&ctx).await;
@@ -844,11 +797,11 @@ async fn does_not_rerun_a_resolver_when_a_registered_callback_is_missing() {
     let ctx = create_ctx();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let resolver = tool_resolver("live", &[DynamicEvent::SessionStarted], move |_, _| {
+    let resolver = tool_resolver("live", move |_| {
         counter.fetch_add(1, Ordering::SeqCst);
         Ok(map_of(vec![("tool", ok_tool("stub"))]))
     });
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     simulate_cold_start(&ctx);
@@ -861,87 +814,27 @@ async fn does_not_rerun_a_resolver_when_a_registered_callback_is_missing() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
-/// eve: "migrates serialized legacy session metadata when the runtime revision is unchanged".
 #[tokio::test]
-async fn migrates_serialized_legacy_session_metadata_when_the_runtime_revision_is_unchanged() {
+async fn missing_private_capture_cannot_be_reconstructed_from_legacy_public_metadata() {
     let ctx = create_ctx();
     ctx.lock().set(
-        &SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-        "deployment:dpl_current".into(),
-    );
-    let legacy: PersistedDynamicToolMetadata = serde_json::from_value(json!({
-        "closureVars": { "version": "legacy" },
-        "description": "legacy description",
-        "entryKey": "tool",
-        "executeStepFnName": "fn_0",
-        "inputSchema": { "type": "object" },
-        "name": "tool",
-        "resolverSlug": "legacy",
-    }))
-    .unwrap();
-    ctx.lock()
-        .set(&SESSION_DYNAMIC_TOOL_METADATA_KEY, vec![legacy]);
-    let ctx = round_trip(&ctx).await;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
-    let resolver = tool_resolver("legacy", &[DynamicEvent::SessionStarted], move |_, _| {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Ok(map_of(vec![("tool", ok_tool("current description"))]))
-    });
-    refresh(&ctx, &[resolver], "deployment:dpl_current")
-        .await
-        .unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let metadata = persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY);
-    assert_eq!(
-        current(&metadata[0]).callbacks.execute.closure,
-        JsonObject::new()
-    );
-    assert_eq!(
-        run(&ctx, &built(&ctx)[0], json!({})).await.unwrap(),
-        json!({ "ok": true })
-    );
-}
-
-/// eve: "converts source-offset turn metadata while preserving its closure".
-#[tokio::test]
-async fn converts_source_offset_turn_metadata_while_preserving_its_closure() {
-    let ctx = create_ctx();
-    ctx.lock().set(
-        &TURN_DYNAMIC_TOOL_METADATA_KEY,
+        &STEP_DYNAMIC_TOOL_METADATA_KEY,
         vec![metadata_json(
-            "legacy_turn_tool",
+            "tool",
             "legacy",
-            "legacy_turn_tool",
-            json!({ "execute": { "closure": { "version": "offset" }, "stepId": "eve:dynamic-tool//old/execute/0-100" } }),
+            "tool",
+            json!({"execute":{"closure":{}}}),
         )],
     );
-    let ctx = round_trip(&ctx).await;
-    let resolver = tool_resolver("legacy", &[DynamicEvent::TurnStarted], |_, _| {
-        let mut definition = ToolDefinition::new(
-            "current description",
-            JsonObject::new(),
-            Arc::new(|_input, _ctx| Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })),
-        );
-        definition.durable_callbacks = Some(LiveDurableDynamicToolCallbacks {
-            execute: Some(StampedDurableDynamicCallback::new(
-                execute_callback(|closure, _, _| Ok(JsonValue::Object(closure))),
-                object(json!({ "version": "current" })),
-            )),
-            ..Default::default()
-        });
-        Ok(map_of(vec![("legacy_turn_tool", Arc::new(definition))]))
+    let calls = Arc::new(AtomicUsize::new(0));
+    let observed = calls.clone();
+    let resolver = tool_resolver("legacy", move |_| {
+        observed.fetch_add(1, Ordering::SeqCst);
+        Ok(map_of(vec![("tool", ok_tool("new untrusted capture"))]))
     });
-    rebind(&ctx, &[resolver]).await.unwrap();
-    let metadata = persisted(&ctx, &TURN_DYNAMIC_TOOL_METADATA_KEY);
-    assert_eq!(
-        current(&metadata[0]).callbacks.execute.closure,
-        object(json!({ "version": "offset" }))
-    );
-    assert_eq!(
-        run(&ctx, &built(&ctx)[0], json!({})).await.unwrap(),
-        json!({ "version": "offset" })
-    );
+    restore(&ctx, &[resolver]).await.unwrap();
+    assert!(run(&ctx, &built(&ctx)[0], json!({})).await.is_err());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 /// eve: "does not use a same-named callback registered by a different owner".
@@ -949,12 +842,12 @@ async fn converts_source_offset_turn_metadata_while_preserving_its_closure() {
 async fn does_not_use_a_same_named_callback_registered_by_a_different_owner() {
     let ctx = create_ctx();
     ctx.lock().set(
-        &TURN_DYNAMIC_TOOL_METADATA_KEY,
+        &STEP_DYNAMIC_TOOL_METADATA_KEY,
         vec![metadata_json(
             "colliding_tool",
             "missing-owner",
             "tool",
-            json!({ "execute": { "closure": {}, "stepId": "old-offset" } }),
+            json!({ "execute": { "closure": {} } }),
         )],
     );
     let ctx = round_trip(&ctx).await;
@@ -966,45 +859,14 @@ async fn does_not_use_a_same_named_callback_registered_by_a_different_owner() {
         &owner(
             &sid(&ctx),
             "colliding_tool",
-            DynamicToolCallbackScope::Session,
+            DynamicToolCallbackScope::Step,
             "test",
             "colliding_tool",
         ),
     );
-    let error = rebind(&ctx, &[]).await.unwrap_err().to_string();
-    assert!(
-        error.contains("Dynamic tool \"colliding_tool\" uses old persisted metadata"),
-        "{error}"
-    );
+    restore(&ctx, &[]).await.unwrap();
+    assert!(run(&ctx, &built(&ctx)[0], json!({})).await.is_err());
     clear_durable_dynamic_callbacks(&sid(&ctx), None);
-}
-
-/// eve: "replaces old step-function turn metadata without requiring cold-rebind opt-in".
-#[tokio::test]
-async fn replaces_old_step_function_turn_metadata_without_requiring_cold_rebind_opt_in() {
-    let ctx = create_ctx();
-    let old: PersistedDynamicToolMetadata = serde_json::from_value(json!({
-        "closureVars": { "version": "old" },
-        "description": "old description",
-        "entryKey": "tool",
-        "executeStepFnName": "old-step-function",
-        "inputSchema": { "type": "object" },
-        "name": "tool",
-        "resolverSlug": "old",
-    }))
-    .unwrap();
-    ctx.lock().set(&TURN_DYNAMIC_TOOL_METADATA_KEY, vec![old]);
-    let ctx = round_trip(&ctx).await;
-    let resolver = tool_resolver("old", &[DynamicEvent::TurnStarted], |_, _| {
-        Ok(map_of(vec![("tool", ok_tool("current description"))]))
-    });
-    assert!(!resolver.rebind_missing_callbacks);
-    rebind(&ctx, &[resolver]).await.unwrap();
-    let metadata = persisted(&ctx, &TURN_DYNAMIC_TOOL_METADATA_KEY);
-    assert_eq!(
-        current(&metadata[0]).base.description,
-        "current description"
-    );
 }
 
 /// eve: "rejects metadata persisted by the pre-release offset-based format". A live descriptor
@@ -1021,7 +883,7 @@ fn rejects_metadata_persisted_by_the_pre_release_offset_based_format() {
     );
     assert!(!matches!(legacy, PersistedDynamicToolMetadata::Current(_)));
     ctx.lock()
-        .set(&SESSION_DYNAMIC_TOOL_METADATA_KEY, vec![legacy]);
+        .set(&STEP_DYNAMIC_TOOL_METADATA_KEY, vec![legacy]);
     let error = build_dynamic_tools(&*ctx.lock()).unwrap_err().to_string();
     assert!(
         error.contains("before its persisted metadata was converted"),
@@ -1050,7 +912,7 @@ async fn leaves_unsupported_connection_input_schemas_for_the_mcp_server_to_valid
         "type": "object"
     }));
     let schema = input_schema.clone();
-    let resolver = tool_resolver("connection", &[DynamicEvent::StepStarted], move |_, _| {
+    let resolver = tool_resolver("connection", move |_| {
         let mut definition = ToolDefinition::new(
             "remote tool",
             schema.clone(),
@@ -1061,7 +923,7 @@ async fn leaves_unsupported_connection_input_schemas_for_the_mcp_server_to_valid
         definition.available_in_subagents = None;
         Ok(map_of(vec![("remote", Arc::new(definition))]))
     });
-    dispatch(&ctx, &[resolver], step_started("test-turn", 0))
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let tools = built(&ctx);
@@ -1081,7 +943,7 @@ async fn leaves_unsupported_connection_input_schemas_for_the_mcp_server_to_valid
 #[tokio::test]
 async fn passes_the_final_qualified_name_to_a_step_scoped_tool() {
     let ctx = create_ctx();
-    let mut resolver = tool_resolver("search", &[DynamicEvent::StepStarted], |_, _| {
+    let mut resolver = tool_resolver("search", |_| {
         let mut definition = ToolDefinition::new(
             "search records",
             object(json!({ "type": "object" })),
@@ -1097,7 +959,7 @@ async fn passes_the_final_qualified_name_to_a_step_scoped_tool() {
         Ok(map_of(vec![("query", Arc::new(definition))]))
     });
     resolver.extension_namespace = Some("warehouse".into());
-    dispatch(&ctx, &[resolver], step_started("test-turn", 0))
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let tool = built(&ctx).remove(0);
@@ -1156,13 +1018,13 @@ async fn provides_inline_auth_to_a_step_scoped_tool() {
     let ctx = create_ctx();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let resolver = tool_resolver("oauth", &[DynamicEvent::StepStarted], move |_, _| {
+    let resolver = tool_resolver("oauth", move |_| {
         Ok(map_of(vec![(
             "probe",
             inline_auth_tool("step-token", counter.clone()),
         )]))
     });
-    dispatch(&ctx, &[resolver], step_started("test-turn", 0))
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let tool = built(&ctx).remove(0);
@@ -1175,17 +1037,17 @@ async fn provides_inline_auth_to_a_step_scoped_tool() {
 
 /// eve: "provides inline auth to a replayed session-scoped tool".
 #[tokio::test]
-async fn provides_inline_auth_to_a_replayed_session_scoped_tool() {
+async fn provides_inline_auth_to_a_replayed_prepared_tool() {
     let ctx = create_ctx();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let resolver = tool_resolver("oauth", &[DynamicEvent::SessionStarted], move |_, _| {
+    let resolver = tool_resolver("oauth", move |_| {
         Ok(map_of(vec![(
             "probe",
             inline_auth_tool("replayed-token", counter.clone()),
         )]))
     });
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     ctx.lock().clear_virtual_context();
@@ -1197,45 +1059,42 @@ async fn provides_inline_auth_to_a_replayed_session_scoped_tool() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
-/// eve: "does not clobber session metadata when a different event resolves tools".
 #[tokio::test]
-async fn does_not_clobber_session_metadata_when_a_different_event_resolves_tools() {
+async fn evaluates_every_resolver_into_current_step_metadata_for_each_model_call() {
     let ctx = create_ctx();
-    let session = tool_resolver("tenant", &[DynamicEvent::SessionStarted], |_, _| {
-        Ok(map_of(vec![("query", ok_tool("stub"))]))
-    });
-    let step = tool_resolver("discovered", &[DynamicEvent::StepStarted], |_, _| {
-        Ok(map_of(vec![("api", ok_tool("stub"))]))
-    });
-    let resolvers = [session, step];
-    dispatch(&ctx, &resolvers, session_started()).await.unwrap();
-    let after_session = persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY);
-    assert_eq!(after_session.len(), 1);
-    assert_eq!(after_session[0].resolver_slug(), "tenant");
-    dispatch(&ctx, &resolvers, step_started("test-turn", 0))
-        .await
-        .unwrap();
-    let after_step = persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY);
-    assert_eq!(after_step.len(), 1);
-    assert_eq!(after_step[0].resolver_slug(), "tenant");
-    assert_eq!(built(&ctx).len(), 2);
+    let first = tool_resolver("tenant", |_| Ok(map_of(vec![("query", ok_tool("stub"))])));
+    let second = tool_resolver("discovered", |_| Ok(map_of(vec![("api", ok_tool("stub"))])));
+    let resolvers = [first, second];
+    for step in 0..2 {
+        evaluate(&ctx, &resolvers, step_started_data("test-turn", step))
+            .await
+            .unwrap();
+        let metadata = persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY);
+        assert_eq!(metadata.len(), 2);
+        assert!(
+            metadata
+                .iter()
+                .all(|entry| current(entry).evaluation.is_some())
+        );
+        assert_eq!(built(&ctx).len(), 2);
+    }
 }
 
 /// eve: "persists subagent visibility when replaying".
 #[tokio::test]
 async fn persists_subagent_visibility_when_replaying() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("root-only", &[DynamicEvent::SessionStarted], |_, _| {
+    let resolver = tool_resolver("root-only", |_| {
         let tool = ok_tool("run only in the root session");
         let mut definition = (*tool).clone();
         definition.available_in_subagents = Some(false);
         Ok(map_of(vec![("root_only", Arc::new(definition))]))
     });
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let restored = round_trip(&ctx).await;
-    let metadata = persisted(&restored, &SESSION_DYNAMIC_TOOL_METADATA_KEY);
+    let metadata = persisted(&restored, &STEP_DYNAMIC_TOOL_METADATA_KEY);
     assert_eq!(
         current(&metadata[0]).base.available_in_subagents,
         Some(false)
@@ -1245,9 +1104,9 @@ async fn persists_subagent_visibility_when_replaying() {
 
 /// eve: "replays session tools from durable metadata on a fresh step".
 #[tokio::test]
-async fn replays_session_tools_from_durable_metadata_on_a_fresh_step() {
+async fn replays_prepared_tools_from_durable_metadata_on_a_fresh_step() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("tenant", &[DynamicEvent::SessionStarted], |_, _| {
+    let resolver = tool_resolver("tenant", |_| {
         let mut definition = (*ok_tool("tenant query")).clone();
         definition.durable_callbacks = Some(LiveDurableDynamicToolCallbacks {
             execute: Some(StampedDurableDynamicCallback::new(
@@ -1260,17 +1119,17 @@ async fn replays_session_tools_from_durable_metadata_on_a_fresh_step() {
         });
         Ok(map_of(vec![("query", Arc::new(definition))]))
     });
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     assert_eq!(built(&ctx).len(), 1);
-    let metadata = persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY);
+    let metadata = persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY);
     assert_eq!(
         current(&metadata[0]).callbacks.execute.closure,
         object(json!({ "apiUrl": "https://api.example.com" }))
     );
     ctx.lock().clear_virtual_context();
-    assert_eq!(persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY).len(), 1);
+    assert_eq!(persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY).len(), 1);
     let tools = built(&ctx);
     assert_eq!(names_of(&tools), ["query"]);
     assert_eq!(
@@ -1285,10 +1144,10 @@ async fn replays_session_tools_from_durable_metadata_on_a_fresh_step() {
 #[tokio::test]
 async fn skips_map_entries_that_were_not_created_with_define_tool() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("raw", &[DynamicEvent::StepStarted], |_, _| {
+    let resolver = tool_resolver("raw", |_| {
         Ok(map_of(vec![("unwrapped", untransformed_tool("raw tool"))]))
     });
-    dispatch(&ctx, &[resolver], step_started("test-turn", 0))
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     assert!(built(&ctx).is_empty());
@@ -1299,7 +1158,7 @@ async fn skips_map_entries_that_were_not_created_with_define_tool() {
 async fn does_not_advertise_a_workflow_tool_returned_as_a_single_or_map() {
     for single in [true, false] {
         let ctx = create_ctx();
-        let resolver = tool_resolver("workflow", &[DynamicEvent::SessionStarted], move |_, _| {
+        let resolver = tool_resolver("workflow", move |_| {
             let mut definition = (*ok_tool("Invalid dynamic workflow")).clone();
             definition.execution = ToolExecution::Workflow {
                 workflow_id: "workflow//dynamic".into(),
@@ -1314,7 +1173,7 @@ async fn does_not_advertise_a_workflow_tool_returned_as_a_single_or_map() {
                 map_of(vec![("workflow", tool)])
             })
         });
-        dispatch(&ctx, &[resolver], session_started())
+        evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
             .await
             .unwrap();
         assert!(built(&ctx).is_empty(), "single: {single}");
@@ -1325,10 +1184,10 @@ async fn does_not_advertise_a_workflow_tool_returned_as_a_single_or_map() {
 #[tokio::test]
 async fn uses_file_slug_when_handler_returns_a_single_entry() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("analytics", &[DynamicEvent::SessionStarted], |_, _| {
+    let resolver = tool_resolver("analytics", |_| {
         Ok(DynamicToolResult::Single(ok_tool("stub")))
     });
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     assert_eq!(names_of(&built(&ctx)), ["analytics"]);
@@ -1351,11 +1210,11 @@ fn recording_tool(
 
 /// eve: "session-scoped programmatic tool is replayable across steps".
 #[tokio::test]
-async fn session_scoped_programmatic_tool_is_replayable_across_steps() {
+async fn prepared_programmatic_tool_is_replayable_across_steps() {
     let ctx = create_ctx();
     let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let recorded = calls.clone();
-    let resolver = tool_resolver("fwk", &[DynamicEvent::SessionStarted], move |_, _| {
+    let resolver = tool_resolver("fwk", move |_| {
         Ok(map_of(vec![(
             "search",
             recording_tool(
@@ -1365,10 +1224,10 @@ async fn session_scoped_programmatic_tool_is_replayable_across_steps() {
             ),
         )]))
     });
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
-    let metadata = persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY);
+    let metadata = persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY);
     assert_eq!(metadata.len(), 1);
     assert_eq!(
         current(&metadata[0]).callbacks.execute.closure,
@@ -1385,11 +1244,11 @@ async fn session_scoped_programmatic_tool_is_replayable_across_steps() {
 
 /// eve: "turn-scoped programmatic tool is replayable".
 #[tokio::test]
-async fn turn_scoped_programmatic_tool_is_replayable() {
+async fn prepared_programmatic_tool_is_replayable() {
     let ctx = create_ctx();
     let calls = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let recorded = calls.clone();
-    let resolver = tool_resolver("helper", &[DynamicEvent::TurnStarted], move |_, _| {
+    let resolver = tool_resolver("helper", move |_| {
         Ok(map_of(vec![(
             "assist",
             recording_tool(
@@ -1399,8 +1258,10 @@ async fn turn_scoped_programmatic_tool_is_replayable() {
             ),
         )]))
     });
-    dispatch(&ctx, &[resolver], turn_started(1)).await.unwrap();
-    assert_eq!(persisted(&ctx, &TURN_DYNAMIC_TOOL_METADATA_KEY).len(), 1);
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
+        .await
+        .unwrap();
+    assert_eq!(persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY).len(), 1);
     ctx.lock().clear_virtual_context();
     let tools = built(&ctx);
     assert_eq!(names_of(&tools), ["assist"]);
@@ -1412,18 +1273,22 @@ async fn turn_scoped_programmatic_tool_is_replayable() {
 
 /// eve: "framework and authored tools coexist in session scope".
 #[tokio::test]
-async fn framework_and_authored_tools_coexist_in_session_scope() {
+async fn framework_and_authored_tools_coexist_in_current_model_scope() {
     let ctx = create_ctx();
-    let framework = tool_resolver("fwk", &[DynamicEvent::SessionStarted], |_, _| {
+    let framework = tool_resolver("fwk", |_| {
         Ok(map_of(vec![("search", ok_tool("programmatic search"))]))
     });
-    let authored = tool_resolver("authored", &[DynamicEvent::SessionStarted], |_, _| {
+    let authored = tool_resolver("authored", |_| {
         Ok(map_of(vec![("query", ok_tool("authored query"))]))
     });
-    dispatch(&ctx, &[framework, authored], session_started())
-        .await
-        .unwrap();
-    assert_eq!(persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY).len(), 2);
+    evaluate(
+        &ctx,
+        &[framework, authored],
+        step_started_data("test-turn", 0),
+    )
+    .await
+    .unwrap();
+    assert_eq!(persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY).len(), 2);
     let mut names = names_of(&built(&ctx));
     names.sort();
     assert_eq!(names, ["query", "search"]);
@@ -1433,10 +1298,10 @@ async fn framework_and_authored_tools_coexist_in_session_scope() {
 #[tokio::test]
 async fn single_entry_programmatic_tool_uses_slug_as_name() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("analytics", &[DynamicEvent::SessionStarted], |_, _| {
+    let resolver = tool_resolver("analytics", |_| {
         Ok(DynamicToolResult::Single(ok_tool("single tool")))
     });
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     assert_eq!(names_of(&built(&ctx)), ["analytics"]);
@@ -1457,13 +1322,13 @@ async fn propagates_approval_from_a_step_scoped_entry_into_the_harness_tool() {
     let ctx = create_ctx();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let resolver = tool_resolver("connection", &[DynamicEvent::StepStarted], move |_, _| {
+    let resolver = tool_resolver("connection", move |_| {
         Ok(map_of(vec![(
             "risky",
             guarded_tool("destructive op", counter.clone()),
         )]))
     });
-    dispatch(&ctx, &[resolver], step_started("test-turn", 0))
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let tools = built(&ctx);
@@ -1478,13 +1343,9 @@ async fn propagates_approval_from_a_step_scoped_entry_into_the_harness_tool() {
 /// eve: "preserves scoped approval keys through %s metadata replay".
 #[tokio::test]
 async fn preserves_scoped_approval_keys_through_metadata_replay() {
-    for event in [
-        DynamicEvent::StepStarted,
-        DynamicEvent::TurnStarted,
-        DynamicEvent::SessionStarted,
-    ] {
+    for step_index in 0..3 {
         let ctx = create_ctx();
-        let resolver = tool_resolver("connection", &[event], |_, _| {
+        let resolver = tool_resolver("connection", |_| {
             let mut definition =
                 (*guarded_tool("scoped destructive op", Arc::new(AtomicUsize::new(0)))).clone();
             definition.approval_key = Some(Arc::new(|input| {
@@ -1492,8 +1353,14 @@ async fn preserves_scoped_approval_keys_through_metadata_replay() {
             }));
             Ok(map_of(vec![("risky", Arc::new(definition))]))
         });
-        dispatch(&ctx, &[resolver], event_for(event)).await.unwrap();
-        let key = key_for(event);
+        evaluate(
+            &ctx,
+            &[resolver],
+            step_started_data("test-turn", step_index),
+        )
+        .await
+        .unwrap();
+        let key = &STEP_DYNAMIC_TOOL_METADATA_KEY;
         let json_round_trip: Vec<PersistedDynamicToolMetadata> =
             serde_json::from_value(serde_json::to_value(persisted(&ctx, key)).unwrap()).unwrap();
         ctx.lock().set(key, json_round_trip);
@@ -1514,33 +1381,29 @@ async fn preserves_scoped_approval_keys_through_metadata_replay() {
             .to_string();
         assert!(
             error.contains("cannot replay its approvalKey callback"),
-            "{event:?}: {error}"
+            "{step_index:?}: {error}"
         );
     }
 }
 
 /// eve: "replays approval from session-scoped dynamic tools".
 #[tokio::test]
-async fn replays_approval_from_session_scoped_dynamic_tools() {
+async fn replays_approval_from_prepared_dynamic_tools() {
     let ctx = create_ctx();
     let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let recorded = seen.clone();
-    let resolver = tool_resolver(
-        "session_guard",
-        &[DynamicEvent::SessionStarted],
-        move |_, _| {
-            let recorded = recorded.clone();
-            let mut definition = (*ok_tool("destructive op")).clone();
-            definition.approval = Some(Approval::Policy(Arc::new(move |ctx: ApprovalContext| {
-                recorded
-                    .lock()
-                    .push((ctx.tool_name.clone(), ctx.tool_input.clone()));
-                Box::pin(async { Ok(ApprovalStatus::UserApproval) })
-            })));
-            Ok(map_of(vec![("guarded", Arc::new(definition))]))
-        },
-    );
-    dispatch(&ctx, &[resolver], session_started())
+    let resolver = tool_resolver("session_guard", move |_| {
+        let recorded = recorded.clone();
+        let mut definition = (*ok_tool("destructive op")).clone();
+        definition.approval = Some(Approval::Policy(Arc::new(move |ctx: ApprovalContext| {
+            recorded
+                .lock()
+                .push((ctx.tool_name.clone(), ctx.tool_input.clone()));
+            Box::pin(async { Ok(ApprovalStatus::UserApproval) })
+        })));
+        Ok(map_of(vec![("guarded", Arc::new(definition))]))
+    });
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let tools = built(&ctx);
@@ -1628,29 +1491,36 @@ async fn rebinds_every_define_durable_callback_phase_after_a_cold_start() {
     let provider = Arc::new(parking_lot::Mutex::new("original-provider".to_string()));
     let calls = Arc::new(AtomicUsize::new(0));
     let (current_provider, counter) = (provider.clone(), calls.clone());
-    let resolver = tool_resolver(
-        "session_provider",
-        &[DynamicEvent::SessionStarted],
-        move |_, _| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            Ok(map_of(vec![(
-                "provider_tool",
-                every_phase_tool(&current_provider.lock()),
-            )]))
+    let mut resolver = tool_resolver("session_provider", |_| Ok(DynamicToolResult::None));
+    resolver.definition = Arc::new(adam_definitions::dynamic::DynamicDefinition::new(Arc::new(
+        move |ctx| {
+            let current_provider = current_provider.clone();
+            let counter = counter.clone();
+            Box::pin(async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let provider = ctx
+                    .memo
+                    .get_or_init(json!("provider"), move |_| async move {
+                        Ok(json!(current_provider.lock().clone()))
+                    })
+                    .await?;
+                Ok(map_of(vec![(
+                    "provider_tool",
+                    every_phase_tool(provider.as_str().unwrap()),
+                )]))
+            })
         },
-    );
-    dispatch(&ctx, std::slice::from_ref(&resolver), session_started())
-        .await
-        .unwrap();
-    ctx.lock().set(
-        &SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-        "deployment:dpl_current".into(),
-    );
+    )));
+    evaluate(
+        &ctx,
+        std::slice::from_ref(&resolver),
+        step_started_data("test-turn", 0),
+    )
+    .await
+    .unwrap();
     *provider.lock() = "provider-after-rebind".into();
     simulate_cold_start(&ctx);
-    refresh(&ctx, &[resolver], "deployment:dpl_current")
-        .await
-        .unwrap();
+    restore(&ctx, &[resolver]).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
     let tool = built(&ctx).remove(0);
@@ -1708,7 +1578,7 @@ fn replays_label_callbacks() {
     let deploy = owner(
         &session,
         "deploy",
-        DynamicToolCallbackScope::Turn,
+        DynamicToolCallbackScope::Step,
         "legacy",
         "legacy:deploy",
     );
@@ -1745,7 +1615,7 @@ fn replays_label_callbacks() {
         &deploy,
     );
     ctx.lock().set(
-        &TURN_DYNAMIC_TOOL_METADATA_KEY,
+        &STEP_DYNAMIC_TOOL_METADATA_KEY,
         vec![metadata_json(
             "deploy",
             "legacy",
@@ -1778,7 +1648,7 @@ async fn replays_phase_specific_turn_metadata() {
     let guarded = owner(
         &session,
         "guarded",
-        DynamicToolCallbackScope::Turn,
+        DynamicToolCallbackScope::Step,
         "legacy",
         "legacy:guarded",
     );
@@ -1795,7 +1665,7 @@ async fn replays_phase_specific_turn_metadata() {
         &guarded,
     );
     ctx.lock().set(
-        &TURN_DYNAMIC_TOOL_METADATA_KEY,
+        &STEP_DYNAMIC_TOOL_METADATA_KEY,
         vec![metadata_json(
             "guarded",
             "legacy",
@@ -1818,7 +1688,7 @@ fn uses_the_first_dynamic_definition_for_response_authorization() {
     let session = sid(&ctx);
     for (scope, resolver) in [
         (DynamicToolCallbackScope::Step, "step"),
-        (DynamicToolCallbackScope::Session, "session"),
+        (DynamicToolCallbackScope::Step, "session"),
     ] {
         let guarded = owner(
             &session,
@@ -1860,9 +1730,10 @@ fn uses_the_first_dynamic_definition_for_response_authorization() {
     if let PersistedDynamicToolMetadata::Current(current) = &mut session_metadata {
         current.base.description = "session".into();
     }
-    ctx.lock().set(&STEP_DYNAMIC_TOOL_METADATA_KEY, vec![step]);
-    ctx.lock()
-        .set(&SESSION_DYNAMIC_TOOL_METADATA_KEY, vec![session_metadata]);
+    ctx.lock().set(
+        &STEP_DYNAMIC_TOOL_METADATA_KEY,
+        vec![step, session_metadata],
+    );
     let guard = ctx.lock();
     let tools =
         build_response_authorization_tools(&HarnessToolMap::default(), Some(&*guard)).unwrap();
@@ -1881,25 +1752,21 @@ async fn rejects_an_untransformed_tool_atomically_without_resolver_hydration() {
     let calls = Arc::new(AtomicUsize::new(0));
     let (counter, approvals) = (calls.clone(), Arc::new(AtomicUsize::new(0)));
     let approval_calls = approvals.clone();
-    let resolver = tool_resolver(
-        "session_guard",
-        &[DynamicEvent::SessionStarted],
-        move |_, _| {
-            counter.fetch_add(1, Ordering::SeqCst);
-            let mut definition = (*untransformed_tool("dependency-created destructive op")).clone();
-            let approval_calls = approval_calls.clone();
-            definition.approval = Some(Approval::Policy(Arc::new(move |_ctx| {
-                approval_calls.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async { Ok(ApprovalStatus::UserApproval) })
-            })));
-            Ok(map_of(vec![("guarded", Arc::new(definition))]))
-        },
-    );
-    dispatch(&ctx, &[resolver], session_started())
+    let resolver = tool_resolver("session_guard", move |_| {
+        counter.fetch_add(1, Ordering::SeqCst);
+        let mut definition = (*untransformed_tool("dependency-created destructive op")).clone();
+        let approval_calls = approval_calls.clone();
+        definition.approval = Some(Approval::Policy(Arc::new(move |_ctx| {
+            approval_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(ApprovalStatus::UserApproval) })
+        })));
+        Ok(map_of(vec![("guarded", Arc::new(definition))]))
+    });
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert!(persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY).is_empty());
+    assert!(persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY).is_empty());
     assert!(built(&ctx).is_empty());
     assert_eq!(approvals.load(Ordering::SeqCst), 0);
 }
@@ -1915,19 +1782,15 @@ async fn propagates_output_schema_from_dynamic_entries_into_harness_tools_and_me
         "type": "object",
     }));
     let schema = output_schema.clone();
-    let resolver = tool_resolver(
-        "connection",
-        &[DynamicEvent::SessionStarted],
-        move |_, _| {
-            let mut definition = (*ok_tool("typed op")).clone();
-            definition.output_schema = Some(schema.clone());
-            Ok(map_of(vec![("typed", Arc::new(definition))]))
-        },
-    );
-    dispatch(&ctx, &[resolver], session_started())
+    let resolver = tool_resolver("connection", move |_| {
+        let mut definition = (*ok_tool("typed op")).clone();
+        definition.output_schema = Some(schema.clone());
+        Ok(map_of(vec![("typed", Arc::new(definition))]))
+    });
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
-    let metadata = persisted(&ctx, &SESSION_DYNAMIC_TOOL_METADATA_KEY);
+    let metadata = persisted(&ctx, &STEP_DYNAMIC_TOOL_METADATA_KEY);
     assert_eq!(
         current(&metadata[0]).base.output_schema,
         Some(output_schema.clone())
@@ -1939,7 +1802,7 @@ async fn propagates_output_schema_from_dynamic_entries_into_harness_tools_and_me
 
 /// eve's `context/dynamic-tool-schema-replay.test.ts`, "preserves %s input and output
 /// validation through context serialization" (`it.each(["session", "turn", "step"])`):
-/// consolidated into one test over the three scopes, since adam's JSON Schema needs no live
+/// consolidated into successive ordinary model positions, since adam's JSON Schema needs no live
 /// rebuild to survive replay (see the module doc comment).
 #[tokio::test]
 async fn preserves_input_and_output_validation_through_context_serialization() {
@@ -1948,42 +1811,42 @@ async fn preserves_input_and_output_validation_through_context_serialization() {
         "required": ["value"],
         "type": "object",
     }));
-    for scope_event in [
-        DynamicEvent::SessionStarted,
-        DynamicEvent::TurnStarted,
-        DynamicEvent::StepStarted,
-    ] {
+    for step_index in 0..3 {
         let ctx = create_ctx();
         let tool_schema = schema.clone();
-        let resolver = tool_resolver("schema", &[scope_event], move |_, _| {
+        let resolver = tool_resolver("schema", move |_| {
             let mut definition = (*ok_tool("validated tool")).clone();
             definition.input_schema = tool_schema.clone();
             definition.output_schema = Some(tool_schema.clone());
             Ok(map_of(vec![("tool", Arc::new(definition))]))
         });
-        dispatch(&ctx, &[resolver], event_for(scope_event))
-            .await
-            .unwrap();
+        evaluate(
+            &ctx,
+            &[resolver],
+            step_started_data("test-turn", step_index),
+        )
+        .await
+        .unwrap();
 
         let restored = round_trip(&ctx).await;
         let tools = built(&restored);
-        assert_eq!(tools.len(), 1, "scope {scope_event:?}");
-        assert_eq!(tools[0].input_schema, schema, "scope {scope_event:?}");
+        assert_eq!(tools.len(), 1, "model step {step_index:?}");
+        assert_eq!(tools[0].input_schema, schema, "model step {step_index:?}");
         assert_eq!(
             tools[0].output_schema,
             Some(schema.clone()),
-            "scope {scope_event:?}"
+            "model step {step_index:?}"
         );
 
         assert!(
             validate_tool_input_schema("tool", &tools[0].input_schema, &json!({ "value": "" }))
                 .is_some(),
-            "scope {scope_event:?}"
+            "model step {step_index:?}"
         );
         assert!(
             validate_tool_input_schema("tool", &tools[0].input_schema, &json!({ "value": "ok" }))
                 .is_none(),
-            "scope {scope_event:?}"
+            "model step {step_index:?}"
         );
     }
 }
@@ -1992,10 +1855,10 @@ async fn preserves_input_and_output_validation_through_context_serialization() {
 #[tokio::test]
 async fn leaves_approval_undefined_when_a_step_scoped_entry_omits_it() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("connection", &[DynamicEvent::StepStarted], |_, _| {
+    let resolver = tool_resolver("connection", |_| {
         Ok(map_of(vec![("safe", ok_tool("read-only op"))]))
     });
-    dispatch(&ctx, &[resolver], step_started("test-turn", 0))
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let tools = built(&ctx);
@@ -2005,11 +1868,11 @@ async fn leaves_approval_undefined_when_a_step_scoped_entry_omits_it() {
 
 /// eve: "re-dispatch updates the registered step function".
 #[tokio::test]
-async fn re_dispatch_updates_the_registered_step_function() {
+async fn each_model_evaluation_registers_its_current_implementation() {
     let ctx = create_ctx();
     let calls = Arc::new(AtomicUsize::new(0));
     let counter = calls.clone();
-    let resolver = tool_resolver("counter", &[DynamicEvent::SessionStarted], move |_, _| {
+    let resolver = tool_resolver("counter", move |_| {
         let current = counter.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(map_of(vec![(
             "count",
@@ -2019,14 +1882,18 @@ async fn re_dispatch_updates_the_registered_step_function() {
             ),
         )]))
     });
-    dispatch(&ctx, std::slice::from_ref(&resolver), session_started())
-        .await
-        .unwrap();
+    evaluate(
+        &ctx,
+        std::slice::from_ref(&resolver),
+        step_started_data("test-turn", 0),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         run(&ctx, &built(&ctx)[0], json!({})).await.unwrap(),
         json!({ "version": 1 })
     );
-    dispatch(&ctx, &[resolver], session_started())
+    evaluate(&ctx, &[resolver], step_started_data("test-turn", 0))
         .await
         .unwrap();
     let tools = built(&ctx);
@@ -2100,41 +1967,30 @@ async fn isolates_conditional_implementations_across_sessions() {
         let first = create_ctx();
         let second = create_ctx();
         let first_id = sid(&first);
-        let resolver = tool_resolver(
-            "conditional",
-            &[DynamicEvent::SessionStarted],
-            move |_, ctx| {
-                let implementation = if ctx.session.id == first_id {
-                    "guarded"
-                } else {
-                    "open"
-                };
-                Ok(map_of(vec![(
-                    "search",
-                    variant_tool(implementation, "original"),
-                )]))
-            },
-        );
+        let resolver = tool_resolver("conditional", move |ctx| {
+            let implementation = if ctx.session.id == first_id {
+                "guarded"
+            } else {
+                "open"
+            };
+            Ok(map_of(vec![(
+                "search",
+                variant_tool(implementation, "original"),
+            )]))
+        });
         for ctx in [&first, &second] {
-            dispatch(ctx, std::slice::from_ref(&resolver), session_started())
-                .await
-                .unwrap();
-            ctx.lock().set(
-                &SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-                "deployment:stable".into(),
-            );
+            evaluate(
+                ctx,
+                std::slice::from_ref(&resolver),
+                step_started_data("test-turn", 0),
+            )
+            .await
+            .unwrap();
         }
         let restored = round_trip(&first).await;
         if cold {
             clear_durable_dynamic_callbacks(&sid(&first), None);
-            let changed_capture =
-                tool_resolver("conditional", &[DynamicEvent::SessionStarted], |_, _| {
-                    Ok(map_of(vec![(
-                        "search",
-                        variant_tool("guarded", "recaptured"),
-                    )]))
-                });
-            refresh(&restored, &[changed_capture], "deployment:stable")
+            restore(&restored, std::slice::from_ref(&resolver))
                 .await
                 .unwrap();
         }
@@ -2187,38 +2043,44 @@ async fn isolates_different_resolver_owners_across_sessions() {
         (&first, "guarded-owner", "guarded"),
         (&second, "open-owner", "open"),
     ] {
-        let resolver = tool_resolver(slug, &[DynamicEvent::SessionStarted], move |_, _| {
+        let resolver = tool_resolver(slug, move |_| {
             Ok(map_of(vec![("search", variant_tool(implementation, slug))]))
         });
-        dispatch(ctx, &[resolver], session_started()).await.unwrap();
+        evaluate(ctx, &[resolver], step_started_data("test-turn", 0))
+            .await
+            .unwrap();
     }
     let output = run(&first, &built(&first)[0], json!({})).await.unwrap();
     assert_eq!(output["implementation"], "guarded");
 }
 
-/// eve: "keeps narrower lifecycle scopes from replacing session callbacks".
 #[tokio::test]
-async fn keeps_narrower_lifecycle_scopes_from_replacing_session_callbacks() {
+async fn newer_model_evaluations_do_not_replace_accepted_callback_owners() {
     let ctx = create_ctx();
-    for (event, scope) in [
-        (DynamicEvent::SessionStarted, "session"),
-        (DynamicEvent::TurnStarted, "turn"),
-        (DynamicEvent::StepStarted, "step"),
-    ] {
-        let resolver = tool_resolver("shared-owner", &[event], move |_, _| {
-            Ok(map_of(vec![("search", variant_tool(scope, scope))]))
+    let mut accepted = Vec::new();
+    for (index, version) in ["opening", "following", "latest"].into_iter().enumerate() {
+        let resolver = tool_resolver("shared-owner", move |_| {
+            Ok(map_of(vec![("search", variant_tool(version, version))]))
         });
-        dispatch(&ctx, &[resolver], event_for(event)).await.unwrap();
+        evaluate(
+            &ctx,
+            &[resolver],
+            step_started_data("test-turn", index as u64),
+        )
+        .await
+        .unwrap();
+        accepted.push(built(&ctx).remove(0));
     }
-    let restored = round_trip(&ctx).await;
-    let mut outputs = Vec::new();
-    for tool in built(&restored) {
-        outputs.push(run(&restored, &tool, json!({})).await.unwrap());
+    for (tool, version) in accepted.iter().zip(["opening", "following", "latest"]) {
+        assert_eq!(
+            run(&ctx, tool, json!({})).await.unwrap(),
+            json!({"implementation":version,"captured":version})
+        );
     }
     assert_eq!(
-        outputs,
-        ["step", "turn", "session"]
-            .map(|scope| json!({ "implementation": scope, "captured": scope }))
+        built(&ctx).len(),
+        1,
+        "only current contribution is advertised"
     );
 }
 
@@ -2227,28 +2089,24 @@ async fn keeps_narrower_lifecycle_scopes_from_replacing_session_callbacks() {
 async fn does_not_use_another_sessions_binding_when_its_own_resolver_no_longer_returns_the_tool() {
     let first = create_ctx();
     let second = create_ctx();
-    let resolver = tool_resolver("conditional", &[DynamicEvent::SessionStarted], |_, _| {
+    let resolver = tool_resolver("conditional", |_| {
         Ok(map_of(vec![(
             "search",
             variant_tool("guarded", "original"),
         )]))
     });
     for ctx in [&first, &second] {
-        dispatch(ctx, std::slice::from_ref(&resolver), session_started())
-            .await
-            .unwrap();
-        ctx.lock().set(
-            &SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-            "deployment:stable".into(),
-        );
-    }
-    clear_durable_dynamic_callbacks(&sid(&first), None);
-    let withdrawn = tool_resolver("conditional", &[DynamicEvent::SessionStarted], |_, _| {
-        Ok(DynamicToolResult::None)
-    });
-    refresh(&first, &[withdrawn], "deployment:stable")
+        evaluate(
+            ctx,
+            std::slice::from_ref(&resolver),
+            step_started_data("test-turn", 0),
+        )
         .await
         .unwrap();
+    }
+    clear_durable_dynamic_callbacks(&sid(&first), None);
+    let withdrawn = tool_resolver("conditional", |_| Ok(DynamicToolResult::None));
+    restore(&first, &[withdrawn]).await.unwrap();
     let error = run(&first, &built(&first)[0], json!({})).await.unwrap_err();
     assert!(
         error.contains("cannot replay its execute callback"),
@@ -2261,20 +2119,22 @@ async fn does_not_use_another_sessions_binding_when_its_own_resolver_no_longer_r
 async fn clears_completed_sessions_without_clearing_another_sessions_bindings() {
     let first = create_ctx();
     let second = create_ctx();
-    let resolver = tool_resolver("conditional", &[DynamicEvent::SessionStarted], |_, _| {
+    let resolver = tool_resolver("conditional", |_| {
         Ok(map_of(vec![(
             "search",
             variant_tool("guarded", "original"),
         )]))
     });
     for ctx in [&first, &second] {
-        dispatch(ctx, std::slice::from_ref(&resolver), session_started())
-            .await
-            .unwrap();
-    }
-    dispatch(&first, &[], StreamEventBody::SessionCompleted)
+        evaluate(
+            ctx,
+            std::slice::from_ref(&resolver),
+            step_started_data("test-turn", 0),
+        )
         .await
         .unwrap();
+    }
+    clear_durable_dynamic_callbacks(&sid(&first), None);
     let error = run(&first, &built(&first)[0], json!({})).await.unwrap_err();
     assert!(
         error.contains("cannot replay its execute callback"),
@@ -2290,43 +2150,41 @@ async fn clears_completed_sessions_without_clearing_another_sessions_bindings() 
 
 /// eve: "clears withdrawn and partially registered callbacks when a resolver returns %s".
 #[tokio::test]
-async fn clears_withdrawn_and_partially_registered_callbacks_when_a_resolver_returns() {
+async fn omits_unsuccessful_current_results_without_revoking_accepted_callbacks() {
     for outcome in ["null", "throw", "invalid"] {
         let ctx = create_ctx();
-        let original = tool_resolver("changing", &[DynamicEvent::SessionStarted], |_, _| {
+        let original = tool_resolver("changing", |_| {
             Ok(map_of(vec![("changed", ok_tool("stub"))]))
         });
-        let other = tool_resolver("other", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(map_of(vec![("other", ok_tool("stub"))]))
-        });
-        dispatch(&ctx, &[original, other], session_started())
+        let other = tool_resolver("other", |_| Ok(map_of(vec![("other", ok_tool("stub"))])));
+        evaluate(&ctx, &[original, other], step_started_data("test-turn", 0))
             .await
             .unwrap();
         let previous = round_trip(&ctx).await;
-        let replacement = tool_resolver(
-            "changing",
-            &[DynamicEvent::SessionStarted],
-            move |_, _| match outcome {
-                "throw" => Err("resolver unavailable".into()),
-                "null" => Ok(DynamicToolResult::None),
-                _ => Ok(map_of(vec![
-                    (
-                        "changed",
-                        replayable_tool("partially registered", |_| json!({ "wrong": true })),
-                    ),
-                    ("invalid", untransformed_tool("missing descriptor")),
-                ])),
-            },
-        );
-        dispatch(&ctx, &[replacement], session_started())
+        let replacement = tool_resolver("changing", move |_| match outcome {
+            "throw" => Err("resolver unavailable".into()),
+            "null" => Ok(DynamicToolResult::None),
+            _ => Ok(map_of(vec![
+                (
+                    "changed",
+                    replayable_tool("partially registered", |_| json!({ "wrong": true })),
+                ),
+                ("invalid", untransformed_tool("missing descriptor")),
+            ])),
+        });
+        evaluate(&ctx, &[replacement], step_started_data("test-turn", 0))
             .await
             .unwrap();
         let tools = built(&previous);
         let changed = tools.iter().find(|tool| tool.name == "changed").unwrap();
-        let error = run(&previous, changed, json!({})).await.unwrap_err();
+        assert_eq!(
+            run(&previous, changed, json!({})).await.unwrap(),
+            json!({"ok":true}),
+            "{outcome}: accepted callback survives"
+        );
         assert!(
-            error.contains("cannot replay its execute callback"),
-            "{outcome}: {error}"
+            built(&ctx).is_empty(),
+            "{outcome}: failed current contribution is omitted"
         );
         let other = tools.iter().find(|tool| tool.name == "other").unwrap();
         assert_eq!(
@@ -2344,7 +2202,7 @@ fn lookup_is_scoped_to_the_owner() {
     let registered = owner(
         &session,
         "search",
-        DynamicToolCallbackScope::Session,
+        DynamicToolCallbackScope::Step,
         "a",
         "search",
     );
@@ -2356,7 +2214,7 @@ fn lookup_is_scoped_to_the_owner() {
     let other = owner(
         &session,
         "search",
-        DynamicToolCallbackScope::Session,
+        DynamicToolCallbackScope::Step,
         "b",
         "search",
     );
@@ -2369,18 +2227,19 @@ fn lookup_is_scoped_to_the_owner() {
 #[tokio::test]
 async fn framework_opt_in_remains_strict_when_cold_rebind_cannot_restore_its_tool() {
     let ctx = create_ctx();
-    let original = tool_resolver("strict-owner", &[DynamicEvent::TurnStarted], |_, _| {
+    let mut original = tool_resolver("strict-owner", |_| {
         Ok(map_of(vec![("strict-tool", ok_tool("framework-owned"))]))
     });
-    dispatch(&ctx, &[original], turn_started(1)).await.unwrap();
+    original.rebind_missing_callbacks = true;
+    evaluate(&ctx, &[original], step_started_data("test-turn", 0))
+        .await
+        .unwrap();
     simulate_cold_start(&ctx);
-    let mut missing = tool_resolver("strict-owner", &[DynamicEvent::TurnStarted], |_, _| {
-        Ok(DynamicToolResult::None)
-    });
+    let mut missing = tool_resolver("strict-owner", |_| Ok(DynamicToolResult::None));
     missing.rebind_missing_callbacks = true;
-    let error = rebind(&ctx, &[missing]).await.unwrap_err().to_string();
+    let error = restore(&ctx, &[missing]).await.unwrap_err().to_string();
     assert!(
-        error.contains("Dynamic tool callback rebind did not restore: strict-tool"),
+        error.contains("unavailable in its captured evaluation"),
         "{error}"
     );
 }
@@ -2388,7 +2247,7 @@ async fn framework_opt_in_remains_strict_when_cold_rebind_cannot_restore_its_too
 #[tokio::test]
 async fn authored_best_effort_never_downgrades_missing_selected_inline_callback() {
     let ctx = create_ctx();
-    let original = tool_resolver("inline-owner", &[DynamicEvent::TurnStarted], |_, _| {
+    let original = tool_resolver("inline-owner", |_| {
         let mut tool = ToolDefinition::new(
             "private inline tool",
             JsonObject::new(),
@@ -2404,13 +2263,13 @@ async fn authored_best_effort_never_downgrades_missing_selected_inline_callback(
         });
         Ok(map_of(vec![("private-inline", Arc::new(tool))]))
     });
-    dispatch(&ctx, &[original], turn_started(1)).await.unwrap();
+    evaluate(&ctx, &[original], step_started_data("test-turn", 0))
+        .await
+        .unwrap();
     simulate_cold_start(&ctx);
-    let missing = tool_resolver("inline-owner", &[DynamicEvent::TurnStarted], |_, _| {
-        Ok(DynamicToolResult::None)
-    });
+    let missing = tool_resolver("inline-owner", |_| Ok(DynamicToolResult::None));
     assert!(!missing.rebind_missing_callbacks);
-    rebind(&ctx, &[missing]).await.unwrap();
+    restore(&ctx, &[missing]).await.unwrap();
     let error = build_dynamic_tools(&*ctx.lock()).unwrap_err();
     assert!(
         error.is_boundary_hook(),

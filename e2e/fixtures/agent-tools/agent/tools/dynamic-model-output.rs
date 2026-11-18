@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use adam::DynamicResolveContext;
-use adam::{DynamicToolResult, JsonObject, JsonValue, ToolDefinition, ToolError, ToolModelOutput, ToolOutcome};
+use adam::{
+    DynamicToolResult, JsonObject, JsonValue, ToolDefinition, ToolError, ToolModelOutput,
+    ToolOutcome,
+};
 
 pub const MODEL_OUTPUT_TOKEN: &str = "projected-X9K3";
 
@@ -19,10 +22,7 @@ fn value_schema() -> JsonObject {
 // The `action.result` stream event carries the RAW execute output (including the `secret`
 // field); the model only sees the `toModelOutput` projection below
 // (see evals/dynamic-tools/model-output.eval.rs).
-async fn resolve_session(
-    _event: JsonValue,
-    _ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve_session(_ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     let mut tool = ToolDefinition::new(
         "Returns a raw result with full metadata. The model sees a projected summary via \
          toModelOutput. Only call when the user explicitly asks to check model output.",
@@ -62,6 +62,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve_session);

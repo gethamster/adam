@@ -674,6 +674,7 @@ pub(super) fn dynamic_notify_with_execution_frames(
     let effects = f.world.effects.clone();
     f.dynamic = Some(Arc::new(move |input| {
         let owner = DynamicToolCallbackOwner {
+            evaluation_id: None,
             session_id: session.clone(),
             scope: DynamicToolCallbackScope::Step,
             resolver_slug: "notifications".into(),

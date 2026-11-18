@@ -42,7 +42,6 @@ use crate::handle_dispatch::{
     dispatch_to_claimed_agent_address,
 };
 use crate::http::RemoteHttp;
-use crate::remote_dispatch::DynamicRemoteAgentCredentials;
 use crate::token_budget::{forget_funded_call, record_funded_call};
 use crate::tool::read_dispatch_action;
 use crate::tools::invoke_preparation::OwnerAgentDispatchPlanEntry;
@@ -176,7 +175,7 @@ pub fn admit_task_agent_invocation(
         planning_context: Some(apply_task_dispatch_context(
             serialized_context,
             &entry.task.dispatch_context,
-        )),
+        )?),
         activity_work_identity,
     })
 }
@@ -186,8 +185,13 @@ pub fn admit_task_agent_invocation(
 pub fn apply_task_dispatch_context(
     parent: &JsonObject,
     task: &TaskAgentDispatchContext,
-) -> JsonObject {
+) -> Result<JsonObject, String> {
     let mut context = parent.clone();
+    adam_runtime::lifecycles::resolve_context::apply_dynamic_evaluation_state_to_serialized(
+        &mut context,
+        task.dynamic_evaluation_state.as_ref(),
+    )
+    .map_err(|_| "The task's opening dynamic observations could not be verified.".to_string())?;
     let to_json = |value: &Option<adam_protocol::SessionAuthContext>| {
         serde_json::to_value(value).unwrap_or(JsonValue::Null)
     };
@@ -218,7 +222,7 @@ pub fn apply_task_dispatch_context(
             }
         }
     }
-    context
+    Ok(context)
 }
 
 /// The observer a task-owned child reports to (`dispatchAgentInvocation`'s
@@ -252,7 +256,7 @@ pub struct DispatchAgentInvocation<'a> {
     pub task_id: Option<String>,
     pub local_runtime: Arc<dyn Runtime>,
     pub http: &'a dyn RemoteHttp,
-    pub dynamic_credentials: Option<&'a DynamicRemoteAgentCredentials>,
+    pub child_bindings: Option<&'a crate::ChildBindingLog>,
     /// The share of the parent's unreserved quota a fresh local child is started with and that
     /// stays reserved while its handle is live; `None` starts without a reservation.
     pub allowance: Option<adam_protocol::RunSessionLimits>,
@@ -287,7 +291,7 @@ pub async fn dispatch_agent_invocation(
         task_id,
         local_runtime,
         http,
-        dynamic_credentials,
+        child_bindings,
         allowance,
         start,
         ..
@@ -328,14 +332,8 @@ pub async fn dispatch_agent_invocation(
         }
     };
 
-    let (outcome, agent_id, dynamic_remote_agent) = match (&entry, resume) {
-        (
-            OwnerAgentDispatchPlanEntry::Resume {
-                dynamic_remote_agent,
-                ..
-            },
-            Some(agent_id),
-        ) => {
+    let (outcome, agent_id) = match (&entry, resume) {
+        (OwnerAgentDispatchPlanEntry::Resume { .. }, Some(agent_id)) => {
             let remote = matches!(
                 action,
                 adam_protocol::RuntimeAgentDispatchRequest::RemoteAgentCall { .. }
@@ -423,8 +421,8 @@ pub async fn dispatch_agent_invocation(
                     ctx.get(&adam_context::keys::AUTH_KEY).cloned().flatten()
                 },
                 registry: bundle.subagent_registry(),
-                dynamic_remote_agent: dynamic_remote_agent.as_ref(),
-                dynamic_credentials,
+                child_bindings,
+                bundle: Some(bundle.as_ref()),
                 current_session: session.clone(),
                 handle: &claimed,
                 reply: AgentReplyTarget::Reply {
@@ -449,11 +447,7 @@ pub async fn dispatch_agent_invocation(
                 );
                 session = next;
             }
-            (
-                outcome,
-                claimed.identity().id.clone(),
-                dynamic_remote_agent.clone(),
-            )
+            (outcome, claimed.identity().id.clone())
         }
         (OwnerAgentDispatchPlanEntry::Start { target }, _) => {
             let local = matches!(
@@ -537,6 +531,12 @@ pub async fn dispatch_agent_invocation(
             let outcome = start(target, session.clone(), start_mint.clone()).await;
             session = outcome.session().clone();
             match &outcome {
+                DispatchOutcome::Error {
+                    delivery_ambiguous: Some(true),
+                    ..
+                } => {
+                    // The private start barrier may have reached HTTP; keep this exact reservation.
+                }
                 DispatchOutcome::Error { .. } => {
                     let (_, next) = apply(
                         &session,
@@ -586,14 +586,7 @@ pub async fn dispatch_agent_invocation(
                     }
                 }
             }
-            let dynamic_remote_agent = match target {
-                crate::tools::start::SubagentStartTarget::Remote {
-                    dynamic_remote_agent,
-                    ..
-                } => dynamic_remote_agent.clone(),
-                _ => None,
-            };
-            (outcome, agent_id, dynamic_remote_agent)
+            (outcome, agent_id)
         }
         _ => unreachable!("reject was handled above"),
     };
@@ -612,15 +605,16 @@ pub async fn dispatch_agent_invocation(
     };
 
     let remote = match &address {
-        adam_harness::handles::store::AgentAddress::Remote { url, .. } => {
-            Some(SubagentRemoteInfo {
-                resolver_id: match &dynamic_remote_agent {
-                    None => Some(node_id.clone()),
-                    Some(dynamic) => dynamic.credentials_step_id.clone(),
-                },
-                url: url.clone(),
-            })
-        }
+        adam_harness::handles::store::AgentAddress::Remote {
+            url,
+            credential_resolver,
+            ..
+        } => Some(SubagentRemoteInfo {
+            resolver_id: credential_resolver
+                .as_ref()
+                .and_then(|resolver| resolver.resolver_id.clone()),
+            url: url.clone(),
+        }),
         _ => None,
     };
     let event = create_subagent_called_event(SubagentCalledInput {

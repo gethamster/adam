@@ -1,214 +1,254 @@
-//! A restarted process dispatches a stored dynamic remote selection with its credentials.
-//!
-//! eve registers the hoisted `__eve_dynamic_remote_credentials_*` factories when their module
-//! loads, so a durable selection resolves in a fresh process before any resolver runs. adam's
-//! `dynamic!(subagent { .. })` hoists the same factories and registers them at link time; this
-//! test simulates a restart by clearing the runtime credential map after the selection is stored.
+//! Native SQLite child openings retain their observations across actual process exit.
+#![allow(clippy::disallowed_methods)]
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+#[path = "dynamic_remote_restart/authored.rs"]
+mod authored;
+#[path = "dynamic_remote_restart/fixture.rs"]
+mod fixture;
 
-use adam::__private::DynamicRemoteAgentCredentials;
-use adam_context::keys::DynamicRemoteAgentConfig;
-use adam_definitions::BoxFuture;
-use adam_definitions::dynamic::{
-    DynamicEvent, DynamicResolveContext, ResolveChannelInfo, ResolveSessionInfo,
-};
-use adam_definitions::source_ref::ModuleSourceRef;
-use adam_definitions::subagent::{DynamicSubagentResult, SubagentExport};
-use adam_harness::types::HarnessSession;
-use adam_protocol::{JsonObject, JsonValue, RuntimeAgentDispatchRequest, SessionAuth};
-use adam_runtime::dynamic_remote_credentials::{
-    clear_dynamic_remote_agent_credentials, resolve_dynamic_remote_agent_credentials,
-};
-use adam_runtime::lifecycles::dynamic_subagent_config::normalize_dynamic_remote_agent_config;
-use adam_runtime::subagent_registry::{RuntimeRegisteredSubagent, RuntimeSubagentRegistry};
-use adam_runtime::types::{ResolvedRuntimeDelegationNode, ResolvedRuntimeRemoteAgentNode};
-use adam_subagents::http::{HttpRequest, HttpResponse, HttpResult, RemoteHttp};
-use adam_subagents::remote_dispatch::{
-    StartRemoteAgentSession, resolve_remote_agent_for_action, start_remote_agent_session,
-};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-const SELECTED_AUTHORIZATION: &str = "Bearer restarted-selection";
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
-mod remote_selection {
-    use super::SELECTED_AUTHORIZATION;
+const ROOT_ENV: &str = "ADAM_REMOTE_COLD_ROOT";
+const PHASE_ENV: &str = "ADAM_REMOTE_COLD_PHASE";
+type Log = Arc<Mutex<Vec<Value>>>;
 
-    adam::dynamic!(subagent {
-        "session.started": |_event: adam::JsonValue, _ctx: adam::DynamicResolveContext| async move {
-            let definition = adam::define_remote_agent(adam::RemoteAgentInput {
-                auth: None,
-                description: "Selected after a restart.".to_string(),
-                forward_principal: None,
-                headers: Some(adam::HeadersValue::Resolver(std::sync::Arc::new(|| {
-                    Box::pin(async move {
-                        Ok(std::collections::BTreeMap::from([(
-                            "authorization".to_string(),
-                            SELECTED_AUTHORIZATION.to_string(),
-                        )]))
-                    })
-                }))),
-                output_schema: None,
-                path: None,
-                tool: None,
-                url: Some(adam::RemoteAgentUrl::Static("https://remote.example".to_string())),
-            });
-            Ok::<adam::DynamicSubagentResult, ::std::convert::Infallible>(
-                adam::DynamicSubagentResult::Remote(definition),
-            )
+fn write(path: &Path, value: &Value) {
+    std::fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+}
+fn read(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+fn binary_digest() -> String {
+    use std::io::Read;
+    let mut file = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+    let mut digest = Sha256::new();
+    let mut bytes = [0; 8192];
+    loop {
+        let count = file.read(&mut bytes).unwrap();
+        if count == 0 {
+            break;
         }
-    });
-}
-
-#[derive(Default)]
-struct CapturingHttp {
-    requests: Mutex<Vec<HttpRequest>>,
-}
-
-impl RemoteHttp for CapturingHttp {
-    fn send<'a>(&'a self, request: HttpRequest) -> BoxFuture<'a, HttpResult<HttpResponse>> {
-        self.requests.lock().unwrap().push(request);
-        Box::pin(async {
-            Ok(HttpResponse {
-                status: 200,
-                body: r#"{"ok":true,"sessionId":"child-1","status":"accepted"}"#.to_string(),
-            })
-        })
+        digest.update(&bytes[..count]);
     }
+    format!("{:x}", digest.finalize())
 }
 
-fn resolve_context() -> DynamicResolveContext {
-    DynamicResolveContext {
-        abort: None,
-        model: None,
-        session: ResolveSessionInfo {
-            id: "parent-session".into(),
-            auth: SessionAuth::default(),
-        },
-        channel: ResolveChannelInfo::default(),
-        conversation: None,
-        messages: Vec::new(),
-    }
-}
-
-/// The static node the dynamic selection overlays (the registry the runtime rebuilds on boot).
-fn rebuilt_registry() -> RuntimeSubagentRegistry {
-    let mut registry = RuntimeSubagentRegistry::default();
-    registry.subagents_by_node_id.insert(
-        "node-1".to_string(),
-        RuntimeRegisteredSubagent {
-            definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
-                name: "selected".into(),
-                node_id: "node-1".into(),
-                description: String::new(),
-                auth: None,
-                forward_principal: false,
-                headers: None,
-                output_schema: None,
-                path: "/eve/v1/session".into(),
-                tool: None,
-                url: String::new(),
-                source: ModuleSourceRef::new("src", "agent/subagents/selected"),
-            }),
-            prepared: None,
-        },
-    );
-    registry
-}
-
-#[tokio::test]
-async fn a_stored_selection_dispatches_with_its_headers_after_a_restart() {
-    // Before the restart: the resolver runs and the selection is persisted (id only).
-    let adam::Export::Subagent(SubagentExport::Dynamic { definition, .. }) =
-        remote_selection::__adam_default()
-    else {
-        panic!("dynamic subagent export");
-    };
-    let resolver = definition
-        .handler(DynamicEvent::SessionStarted)
-        .expect("session.started");
-    let DynamicSubagentResult::Remote(selected) = resolver(JsonValue::Null, resolve_context())
-        .await
-        .expect("resolved")
-    else {
-        panic!("remote selection");
-    };
-    let selection = normalize_dynamic_remote_agent_config("selected", &selected)
-        .await
-        .expect("normalized");
-    let step_id = selection
-        .credentials_step_id
-        .clone()
-        .expect("credentials step id");
-    assert!(step_id.starts_with("eve:dynamic-remote-agent//__eve_dynamic_remote_credentials_"));
-    let stored = serde_json::to_string(&selection).expect("serialized");
-    assert!(!stored.contains(SELECTED_AUTHORIZATION));
-
-    // The restart: the runtime map is gone and nothing re-runs the resolver.
-    clear_dynamic_remote_agent_credentials();
-    let restored: DynamicRemoteAgentConfig = serde_json::from_str(&stored).expect("restored");
-    let registry = rebuilt_registry();
-    let remote =
-        resolve_remote_agent_for_action(&registry, "node-1", "selected", Some(&restored), None)
-            .expect("stored selection resolves from the linked registration");
-
-    let http = CapturingHttp::default();
-    let mut input = JsonObject::new();
-    input.insert("message".into(), JsonValue::String("go".into()));
-    let action = RuntimeAgentDispatchRequest::RemoteAgentCall {
-        call_id: "call-1".into(),
-        description: "selected".into(),
-        input,
-        name: "selected".into(),
-        node_id: "node-1".into(),
-        remote_agent_name: "selected".into(),
-    };
-    let session = HarnessSession {
-        continuation_token: "parent-token".into(),
-        session_id: "parent-session".into(),
-        ..Default::default()
-    };
-    let child = start_remote_agent_session(
-        &http,
-        StartRemoteAgentSession {
-            action: &action,
-            auth: None,
-            callback_base_url: Some("https://parent.example"),
-            origin_audience: None,
-            activity_observer: None,
-            initiator_auth: None,
-            operation_id: Some("op-1"),
-            parent: None,
-            remote: &remote,
-            session: &session,
-            task_id: None,
-        },
+async fn subprocess(root: &Path, phase: &str) -> Value {
+    let output = tokio::time::timeout(
+        Duration::from_secs(90),
+        tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "remote_process_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env(ROOT_ENV, root)
+            .env(PHASE_ENV, phase)
+            .env("TMPDIR", root)
+            .env("ADAM_DEV", "1")
+            .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
     )
     .await
-    .expect("dispatched");
-    assert_eq!(child.session_id, "child-1");
-    let requests = http.requests.lock().unwrap();
-    let request = requests.last().expect("request");
-    assert_eq!(request.url, "https://remote.example/eve/v1/session");
-    assert_eq!(
-        request.headers.get("authorization").map(String::as_str),
-        Some(SELECTED_AUTHORIZATION)
+    .unwrap()
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{phase}: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
+    let report = read(&root.join(format!("{phase}.json")));
+    assert_ne!(report["pid"], std::process::id());
+    assert_eq!(report["binarySha256"], binary_digest());
+    report
 }
 
-#[test]
-fn a_runtime_only_registration_is_lost_on_restart() {
-    // Only linked (macro-hoisted) factories survive; a runtime-only registration does not.
-    adam_runtime::dynamic_remote_credentials::register_dynamic_remote_agent_credentials(
-        "eve:dynamic-remote-agent//runtime-only",
-        DynamicRemoteAgentCredentials {
-            auth: None,
-            headers: Some(adam::HeadersValue::Static(BTreeMap::new())),
-        },
+async fn upstream(State(log): State<Log>, request: Request) -> impl IntoResponse {
+    if request.uri().path() == "/capture" {
+        return axum::Json(log.lock().unwrap().clone()).into_response();
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, 1024 * 1024).await.unwrap();
+    let path = parts.uri.path().to_string();
+    let tenant = if path.starts_with("/a/") { "a" } else { "b" };
+    log.lock().unwrap().push(json!({
+        "method":parts.method.as_str(),"path":path,
+        "authorization":parts.headers.get("authorization").map(|v|v.to_str().unwrap()),
+        "opening":parts.headers.get("x-opening").map(|v|serde_json::from_str::<Value>(v.to_str().unwrap()).unwrap()),
+        "body":serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null)
+    }));
+    if parts.method == http::Method::GET {
+        return (
+            StatusCode::OK,
+            [("content-type", "application/x-ndjson")],
+            Bytes::from_static(b"fixture-stream\n"),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::ACCEPTED,
+        axum::Json(json!({"ok":true,"sessionId":format!("child-{tenant}"),"status":"accepted"})),
+    )
+        .into_response()
+}
+
+fn observations<'a>(report: &'a Value, kind: &str) -> Vec<&'a Value> {
+    report["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["kind"] == kind)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dynamic_child_openings_survive_sqlite_os_process_restart() {
+    let root = tempfile::Builder::new()
+        .prefix("adam-remote-cold-")
+        .tempdir()
+        .unwrap();
+    let log: Log = Arc::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server_log = log.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(upstream).with_state(server_log),
+        )
+        .await
+        .unwrap()
+    });
+    write(
+        &root.path().join("settings.json"),
+        &json!({"origin":origin,"case":"restored"}),
     );
-    clear_dynamic_remote_agent_credentials();
-    assert!(
-        resolve_dynamic_remote_agent_credentials(Some("eve:dynamic-remote-agent//runtime-only"))
-            .is_err()
+    let before = subprocess(root.path(), "produce").await;
+    let original_db = root.path().join("original.sqlite");
+    std::fs::copy(root.path().join("session.sqlite"), &original_db).unwrap();
+    assert_eq!(
+        before["openingMemoProducers"], 6,
+        "three scoped observations per opening"
     );
+    let starts = log.lock().unwrap().clone();
+    assert_eq!(starts.len(), 2);
+    assert_ne!(starts[0]["opening"], starts[1]["opening"]);
+    let mut proofs = Vec::new();
+    for case in ["restored", "url", "name", "memo", "source", "truncated"] {
+        std::fs::copy(&original_db, root.path().join("session.sqlite")).unwrap();
+        write(
+            &root.path().join("settings.json"),
+            &json!({"origin":origin,"case":case}),
+        );
+        let boundary = log.lock().unwrap().len();
+        let after = subprocess(root.path(), "resume").await;
+        assert_ne!(before["pid"], after["pid"]);
+        let requests = log.lock().unwrap()[boundary..].to_vec();
+        if case == "restored" {
+            assert!(
+                observations(&after, "credential").len() >= 6,
+                "send, answer and proxy each rebuild fresh credentials for both children"
+            );
+            assert_eq!(after["rejectedCredentials"], 0);
+            assert_eq!(after["restorationMemoProducers"], 0);
+            for tenant in ["a", "b"] {
+                let original = starts
+                    .iter()
+                    .find(|r| {
+                        r["path"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with(&format!("/{tenant}/"))
+                    })
+                    .unwrap();
+                let child_requests: Vec<_> = requests
+                    .iter()
+                    .filter(|r| {
+                        r["path"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with(&format!("/{tenant}/"))
+                    })
+                    .collect();
+                assert!(child_requests.iter().any(|r| r["method"] == "GET"));
+                assert!(
+                    child_requests
+                        .iter()
+                        .any(|r| r["path"].as_str().unwrap().contains("task-input"))
+                );
+                assert!(child_requests.iter().any(|r| r["method"] == "POST"
+                    && r["path"] == format!("/{tenant}/eve/v1/session/child-{tenant}")));
+                for request in child_requests {
+                    assert_eq!(request["opening"], original["opening"], "{case}: {request}");
+                    assert!(
+                        request["authorization"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("Bearer fixture-resume-")
+                    );
+                }
+            }
+        } else {
+            assert!(
+                requests.is_empty(),
+                "{case} must perform zero upstream requests: {requests:?}"
+            );
+            assert!(
+                observations(&after, "credential").is_empty(),
+                "{case} must fail before credential production"
+            );
+            assert!(
+                observations(&after, "memo").is_empty(),
+                "restore-only memo never runs a producer"
+            );
+        }
+        for report in [&before, &after] {
+            let public = report["parents"].to_string();
+            assert!(!public.contains("Bearer fixture-"));
+            assert!(!public.contains("remoteChildBindings"));
+            assert!(!public.contains("\"capture\""));
+        }
+        for request in &requests {
+            let input = request["body"].to_string();
+            assert!(!input.contains("Bearer fixture-"));
+            assert!(!input.contains("remoteChildBindings"));
+            assert!(!input.contains("\"capture\""));
+        }
+        proofs.push(json!({"case":case,"resume":after,"upstream":requests}));
+        if let Some(path) = std::env::var_os("ADAM_REMOTE_COLD_EVIDENCE") {
+            write(
+                Path::new(&path),
+                &json!({"produce":before,"starts":starts,"proofs":proofs}),
+            );
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "owned subprocess invoked by the SQLite process-cold test"]
+async fn remote_process_child() {
+    let root = std::path::PathBuf::from(std::env::var_os(ROOT_ENV).unwrap());
+    let phase = std::env::var(PHASE_ENV).unwrap();
+    let settings = read(&root.join("settings.json"));
+    let log: Log = Arc::default();
+    let report = fixture::run(&root, &phase, &settings, log).await;
+    write(&root.join(format!("{phase}.json")), &report);
 }

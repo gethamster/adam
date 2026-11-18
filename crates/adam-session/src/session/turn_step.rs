@@ -916,20 +916,8 @@ async fn run_session_step_with_completion_journal(
                                         &STATIC_MODEL_REFERENCE_KEY,
                                         resume_static_model,
                                     );
-                                    // Restore private resources before approval work. Between
-                                    // turns the existing hook still selects each parked turn.
-                                    let connection_state =
-                                        adam_harness::emission_state::get_harness_emission_state(
-                                            session.state.as_ref(),
-                                        );
-                                    resume_connections
-                                        .rehydrate(
-                                            &resume_ctx,
-                                            &connection_state,
-                                            preamble_identity.clone(),
-                                            is_harness_between_turns(&session),
-                                        )
-                                        .await?;
+                                    // Restore the exact captured resources before approval work.
+                                    resume_connections.rehydrate(&resume_ctx).await?;
                                     let session = if resume_auths {
                                         resume_authorization_turn(ResumeAuthorizationTurn {
                                             ctx: &resume_ctx,
@@ -1024,10 +1012,7 @@ async fn run_session_step_with_completion_journal(
         reconcile_session_continuation_token(&*guard, &step_result.session)
     };
     let next_serialized_context = serialize_context(&ctx.lock())?;
-    let step_result = StepResult {
-        session: aliased,
-        ..step_result
-    };
+    let step_result = step_result.with_session(aliased);
     let mut durable = resolve_session_step_result(
         &step_result,
         next_serialized_context,

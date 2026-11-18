@@ -5,11 +5,10 @@
 //! once to migrate to the packaged extension. The live subagent is
 //! [`crate::extension::subagents::agent::agent`].
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent};
+use adam_definitions::dynamic::DynamicDefinition;
 use adam_definitions::subagent::DynamicSubagentResult;
 
 use crate::config::SelfModificationConfig;
@@ -48,44 +47,32 @@ pub fn define_self_modification_agent(
     dev: bool,
 ) -> DynamicDefinition<DynamicSubagentResult> {
     let resolve: adam_definitions::dynamic::DynamicResolver<DynamicSubagentResult> =
-        Arc::new(move |_event, _ctx| {
+        Arc::new(move |_ctx| {
             Box::pin(async move {
                 warn_retired_scaffold(dev);
                 Ok(DynamicSubagentResult::None)
             })
         });
-    DynamicDefinition::new(BTreeMap::from([
-        (DynamicEvent::SessionStarted, resolve.clone()),
-        (DynamicEvent::TurnStarted, resolve),
-    ]))
-    .with_key_prefix("self-modification/retired-scaffold")
+    DynamicDefinition::new(resolve).with_key_prefix("self-modification/retired-scaffold")
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(deprecated)]
     use super::*;
-    use adam_definitions::context::SessionAuth;
-    use adam_definitions::dynamic::{DynamicResolveContext, ResolveSessionInfo};
+    use adam_definitions::dynamic::DynamicResolveContext;
 
     fn context() -> DynamicResolveContext {
-        DynamicResolveContext {
-            abort: None,
-            model: None,
-            session: ResolveSessionInfo {
-                id: "session".into(),
-                auth: SessionAuth::default(),
-            },
-            channel: Default::default(),
-            conversation: None,
-            messages: Vec::new(),
-        }
+        let mut context = adam_context::ContextContainer::new();
+        context.set(&adam_context::keys::SESSION_ID_KEY, "session".into());
+        adam_context::dynamic_resolve_context::build_resolve_context(&context, Vec::new(), None)
+            .unwrap()
     }
 
     /// Covers eve's `it.each(["session.started", "turn.started"])("resolves to null on %s
     /// regardless of options", ...)`, both expanded cases.
     #[tokio::test]
-    async fn resolves_to_nothing_on_both_events_regardless_of_options() {
+    async fn resolves_to_nothing_across_evaluations_regardless_of_options() {
         let agent = define_self_modification_agent(
             SelfModificationAgentOptions {
                 config: Some(SelfModificationConfig::default()),
@@ -94,9 +81,8 @@ mod tests {
             },
             false,
         );
-        for event in [DynamicEvent::SessionStarted, DynamicEvent::TurnStarted] {
-            let resolver = agent.handler(event).expect("both events are handled");
-            let result = resolver(serde_json::json!({}), context()).await.unwrap();
+        for _ in 0..2 {
+            let result = (agent.evaluate)(context()).await.unwrap();
             assert!(matches!(result, DynamicSubagentResult::None));
         }
     }

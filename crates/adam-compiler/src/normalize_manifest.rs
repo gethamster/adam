@@ -306,10 +306,7 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
 
             let mut config: Option<CompiledAgentDefinition> = None;
             let mut dynamic_build_dependencies: Option<Vec<String>> = None;
-            let mut dynamic_resolver: Option<(
-                Option<adam_definitions::agent::BuildConfig>,
-                Vec<String>,
-            )> = None;
+            let mut dynamic_resolver = None;
             match normalized {
                 NormalizedSubagentConfig::Local { definition } => {
                     let compiled = compile_agent_config(
@@ -327,10 +324,10 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
                     apply_default_tool_policy(&mut phase_one, &compiled)?;
                     config = Some(compiled);
                 }
-                NormalizedSubagentConfig::Dynamic { build, event_names } => {
+                NormalizedSubagentConfig::Dynamic { build } => {
                     dynamic_build_dependencies =
                         build.as_ref().and_then(|b| b.external_dependencies.clone());
-                    dynamic_resolver = Some((build, event_names));
+                    dynamic_resolver = Some(build);
                 }
                 NormalizedSubagentConfig::Remote(_) => unreachable!("remote handled above"),
             }
@@ -370,7 +367,7 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
             resources.remote_agents = children.remote_agents;
             let agent = match config {
                 None => {
-                    let (build, event_names) = dynamic_resolver.expect("dynamic resolver");
+                    let build = dynamic_resolver.expect("dynamic resolver");
                     CompiledSubagentAgent::Dynamic {
                         agent: create_compiled_agent_resources(resources),
                         config_resolver: CompiledDynamicSubagentDefinition {
@@ -379,7 +376,6 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
                                     external_dependencies: build.external_dependencies,
                                 }
                             }),
-                            event_names,
                             export_name: selected_source.export_name.clone(),
                             logical_path: selected_source.logical_path.clone(),
                             source_id: selected_source.source_id.clone(),

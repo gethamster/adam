@@ -408,9 +408,6 @@ fn normalize_max_characters(value: Option<usize>) -> Result<usize, String> {
 mod tests {
     use super::*;
     use adam_definitions::context::{CancelToken, SessionContext, SessionInfo};
-    use adam_definitions::dynamic::{
-        DynamicResolveContext, ResolveChannelInfo, ResolveSessionInfo,
-    };
     use adam_definitions::memory::{MemoryScope, MemoryScopeValue, MemoryTurnContext};
     use adam_definitions::skill::SkillHandle;
     use adam_definitions::{BoxError, BoxFuture, sandbox::RuntimeSandboxSession};
@@ -489,21 +486,15 @@ mod tests {
     }
 
     fn tools_context() -> MemoryToolsContext {
+        let mut context = adam_context::ContextContainer::new();
+        context.set(&adam_context::keys::SESSION_ID_KEY, "session-1".into());
         MemoryToolsContext {
-            resolve: DynamicResolveContext {
-                abort: None,
-                model: None,
-                session: ResolveSessionInfo {
-                    id: "session-1".into(),
-                    auth: SessionAuth {
-                        current: None,
-                        initiator: None,
-                    },
-                },
-                channel: ResolveChannelInfo::default(),
-                conversation: None,
-                messages: Vec::new(),
-            },
+            resolve: adam_context::dynamic_resolve_context::build_resolve_context(
+                &context,
+                Vec::new(),
+                None,
+            )
+            .unwrap(),
             scope: scope(),
             slot: "facts".to_string(),
             turn: turn(),

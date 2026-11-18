@@ -162,19 +162,16 @@ impl std::fmt::Debug for ResolvedHookDefinition {
     }
 }
 
-/// Dynamic subagent resolver with live handlers.
+/// Dynamic subagent resolver with a live evaluator.
 #[derive(Clone)]
 pub struct ResolvedDynamicSubagentDefinition {
-    pub event_names: Vec<String>,
     pub definition: Arc<DynamicDefinition<DynamicSubagentResult>>,
     pub source: ModuleSourceRef,
 }
 
 impl std::fmt::Debug for ResolvedDynamicSubagentDefinition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ResolvedDynamicSubagentDefinition")
-            .field("event_names", &self.event_names)
-            .finish()
+        f.debug_struct("ResolvedDynamicSubagentDefinition").finish()
     }
 }
 
@@ -260,14 +257,12 @@ impl ResolvedRuntimeDelegationNode {
 /// Runtime-owned reference to a dynamic model resolver authored in `agent.rs`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeDynamicModelReference {
-    pub event_names: Vec<String>,
     pub source: ModuleSourceRef,
 }
 
 impl From<&CompiledDynamicModelDefinition> for RuntimeDynamicModelReference {
     fn from(value: &CompiledDynamicModelDefinition) -> Self {
         Self {
-            event_names: value.event_names.clone(),
             source: ModuleSourceRef {
                 source_kind: value.source_kind,
                 logical_path: value.logical_path.clone(),
@@ -309,11 +304,10 @@ pub struct ResolvedAgentMetadata {
     pub diagnostics_summary: DiscoverDiagnosticsSummary,
 }
 
-/// Runtime resolver for dynamic tools declared via `dynamic!({ events })`.
+/// Runtime resolver for dynamic tools declared via `dynamic!()`.
 #[derive(Clone)]
 pub struct ResolvedDynamicToolResolver {
     pub slug: String,
-    pub event_names: Vec<String>,
     pub definition: Arc<DynamicDefinition<DynamicToolResult>>,
     pub rebind_missing_callbacks: bool,
     pub extension_namespace: Option<String>,
@@ -324,7 +318,6 @@ pub struct ResolvedDynamicToolResolver {
 #[derive(Clone)]
 pub struct ResolvedDynamicConnectionResolver {
     pub slug: String,
-    pub event_names: Vec<String>,
     pub definition: Arc<DynamicDefinition<DynamicConnectionResult>>,
     pub extension_namespace: Option<String>,
     pub source: ModuleSourceRef,
@@ -334,7 +327,6 @@ pub struct ResolvedDynamicConnectionResolver {
 #[derive(Clone)]
 pub struct ResolvedDynamicSkillResolver {
     pub slug: String,
-    pub event_names: Vec<String>,
     pub definition: Arc<DynamicDefinition<DynamicSkillResult>>,
     pub extension_namespace: Option<String>,
     pub source: ModuleSourceRef,
@@ -344,7 +336,6 @@ pub struct ResolvedDynamicSkillResolver {
 #[derive(Clone)]
 pub struct ResolvedDynamicInstructionsResolver {
     pub slug: String,
-    pub event_names: Vec<String>,
     pub definition: Arc<DynamicDefinition<DynamicInstructionsResult>>,
     pub source: ModuleSourceRef,
 }
@@ -355,8 +346,7 @@ macro_rules! debug_resolver {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.debug_struct(stringify!($ty))
                     .field("slug", &self.slug)
-                    .field("event_names", &self.event_names)
-                    .finish()
+                            .finish()
             }
         }
     )*};

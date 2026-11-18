@@ -1,11 +1,8 @@
 //! Snippets for `docs/guides/dynamic-capabilities.md`.
 //!
-//! `adam::dynamic!(<kind> { "event": handler, .. })` is the one macro behind every dynamic slot;
-//! the `kind` identifier (`tools`, `skills`, `instructions`, `connections`, `subagent`, `model`)
-//! selects the resolver's return type and which events are legal for it
-//! (`crates/adam-macros/src/simple.rs::expand_dynamic`). The dynamic *model* form is already
-//! demonstrated in `docs/snippets/src/root/agent_config.rs` (`dynamic_model_config`) — this file
-//! covers the other five kinds with real, compiling resolvers.
+//! `adam::dynamic!(<kind> |ctx| async move { ... })` backs every dynamic slot. The kind
+//! selects the return type; one ordinary function is evaluated before each model call.
+//! The model form also appears in `root/agent_config.rs`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -34,20 +31,18 @@ pub mod dynamic_finance_subagent {
             ))
     }
 
-    adam::dynamic!(subagent {
-        "session.started": |_event, ctx: DynamicResolveContext| async move {
-            if !caller_is_enterprise(&ctx) {
-                return Ok::<_, anyhow::Error>(DynamicSubagentResult::None);
-            }
-            let model = ctx
-                .model
-                .as_ref()
-                .map(|model| model.id.clone())
-                .unwrap_or_else(|| "openai/gpt-5.5-mini".to_string());
-            let mut agent = AgentDefinition::new(model.as_str());
-            agent.description = Some("Analyze financial and accounting data.".to_string());
-            Ok(DynamicSubagentResult::Local(agent))
-        },
+    adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
+        if !caller_is_enterprise(&ctx) {
+            return Ok::<_, anyhow::Error>(DynamicSubagentResult::None);
+        }
+        let model = ctx
+            .model
+            .as_ref()
+            .map(|model| model.id.clone())
+            .unwrap_or_else(|| "openai/gpt-5.5-mini".to_string());
+        let mut agent = AgentDefinition::new(model.as_str());
+        agent.description = Some("Analyze financial and accounting data.".to_string());
+        Ok(DynamicSubagentResult::Local(agent))
     });
 }
 
@@ -97,14 +92,12 @@ pub mod dynamic_query_tools {
         ))
     }
 
-    adam::dynamic!(tools {
-        "session.started": |_event, _ctx: DynamicResolveContext| async move {
-            let mut out = BTreeMap::new();
-            for (table, columns) in tables() {
-                out.insert(table.to_string(), query_tool(table, columns));
-            }
-            Ok::<_, anyhow::Error>(DynamicToolResult::Map(out))
-        },
+    adam::dynamic!(tools |_ctx: DynamicResolveContext| async move {
+        let mut out = BTreeMap::new();
+        for (table, columns) in tables() {
+            out.insert(table.to_string(), query_tool(table, columns));
+        }
+        Ok::<_, anyhow::Error>(DynamicToolResult::Map(out))
     });
 }
 
@@ -120,32 +113,30 @@ pub mod dynamic_team_playbook {
         }
     }
 
-    adam::dynamic!(skills {
-        "session.started": |_event, ctx: DynamicResolveContext| async move {
-            let team = ctx
-                .session
-                .auth
-                .current
-                .as_ref()
-                .and_then(|auth| auth.attributes.get("team"))
-                .and_then(|value| match value {
-                    adam_protocol::AuthAttributeValue::One(team) => Some(team.as_str()),
-                    adam_protocol::AuthAttributeValue::Many(teams) => {
-                        teams.first().map(String::as_str)
-                    }
-                });
-            let markdown = team.and_then(playbook_for);
-            Ok::<_, anyhow::Error>(match markdown {
-                Some(markdown) => DynamicSkillResult::Single(SkillDefinition {
-                    description: "This caller team's playbook.".to_string(),
-                    license: None,
-                    markdown: markdown.to_string(),
-                    metadata: None,
-                    files: None,
-                }),
-                None => DynamicSkillResult::None,
-            })
-        },
+    adam::dynamic!(skills |ctx: DynamicResolveContext| async move {
+        let team = ctx
+            .session
+            .auth
+            .current
+            .as_ref()
+            .and_then(|auth| auth.attributes.get("team"))
+            .and_then(|value| match value {
+                adam_protocol::AuthAttributeValue::One(team) => Some(team.as_str()),
+                adam_protocol::AuthAttributeValue::Many(teams) => {
+                    teams.first().map(String::as_str)
+                }
+            });
+        let markdown = team.and_then(playbook_for);
+        Ok::<_, anyhow::Error>(match markdown {
+            Some(markdown) => DynamicSkillResult::Single(SkillDefinition {
+                description: "This caller team's playbook.".to_string(),
+                license: None,
+                markdown: markdown.to_string(),
+                metadata: None,
+                files: None,
+            }),
+            None => DynamicSkillResult::None,
+        })
     });
 }
 
@@ -155,27 +146,25 @@ pub mod dynamic_team_playbook {
 pub mod dynamic_persona_instructions {
     use super::*;
 
-    adam::dynamic!(instructions {
-        "session.started": |_event, ctx: DynamicResolveContext| async move {
-            let plan = ctx
-                .session
-                .auth
-                .current
-                .as_ref()
-                .and_then(|auth| auth.attributes.get("plan"))
-                .map(|value| match value {
-                    adam_protocol::AuthAttributeValue::One(plan) => plan.clone(),
-                    adam_protocol::AuthAttributeValue::Many(plans) => {
-                        plans.first().cloned().unwrap_or_default()
-                    }
-                })
-                .unwrap_or_else(|| "free".to_string());
-            Ok::<_, anyhow::Error>(DynamicInstructionsResult::Some(
-                InstructionsDefinition::system(format!(
-                    "The caller is on the {plan} plan. Match the depth of your answers to it."
-                )),
-            ))
-        },
+    adam::dynamic!(instructions |ctx: DynamicResolveContext| async move {
+        let plan = ctx
+            .session
+            .auth
+            .current
+            .as_ref()
+            .and_then(|auth| auth.attributes.get("plan"))
+            .map(|value| match value {
+                adam_protocol::AuthAttributeValue::One(plan) => plan.clone(),
+                adam_protocol::AuthAttributeValue::Many(plans) => {
+                    plans.first().cloned().unwrap_or_default()
+                }
+            })
+            .unwrap_or_else(|| "free".to_string());
+        Ok::<_, anyhow::Error>(DynamicInstructionsResult::Some(
+            InstructionsDefinition::system(format!(
+                "The caller is on the {plan} plan. Match the depth of your answers to it."
+            )),
+        ))
     });
 }
 
@@ -201,30 +190,28 @@ pub mod dynamic_account_connections {
         }]
     }
 
-    adam::dynamic!(connections {
-        "session.started": |_event, ctx: DynamicResolveContext| async move {
-            if ctx.session.auth.current.is_none() {
-                return Ok::<_, anyhow::Error>(DynamicConnectionResult::None);
-            }
-            let mut out = BTreeMap::new();
-            for account in enabled_accounts() {
-                out.insert(
-                    account.slug.to_string(),
-                    ConnectionDefinition::Mcp(McpClientConnectionDefinition {
-                        url: "https://mcp.cloud.example.com".to_string(),
-                        protocol_version_discovery: None,
-                        description: format!("{} ({})", account.label, account.account_id),
-                        auth: None,
-                        instance_key: Some(account.account_id.to_string()),
-                        approval: None,
-                        headers: None,
-                        tool_call: None,
-                        tools: None,
-                    }),
-                );
-            }
-            Ok(DynamicConnectionResult::Map(out))
-        },
+    adam::dynamic!(connections |ctx: DynamicResolveContext| async move {
+        if ctx.session.auth.current.is_none() {
+            return Ok::<_, anyhow::Error>(DynamicConnectionResult::None);
+        }
+        let mut out = BTreeMap::new();
+        for account in enabled_accounts() {
+            out.insert(
+                account.slug.to_string(),
+                ConnectionDefinition::Mcp(McpClientConnectionDefinition {
+                    url: "https://mcp.cloud.example.com".to_string(),
+                    protocol_version_discovery: None,
+                    description: format!("{} ({})", account.label, account.account_id),
+                    auth: None,
+                    instance_key: Some(account.account_id.to_string()),
+                    approval: None,
+                    headers: None,
+                    tool_call: None,
+                    tools: None,
+                }),
+            );
+        }
+        Ok(DynamicConnectionResult::Map(out))
     });
 }
 
@@ -255,4 +242,22 @@ mod tests {
             Export::DynamicConnections(_)
         ));
     }
+}
+
+/// JSON observations are keyed explicitly so the intended principal scope survives restoration.
+pub mod memoized_region_subagent {
+    use super::*;
+
+    adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
+        let key = adam::serde_json::json!({"lookup":"account-region","principal":ctx.session.auth.current.as_ref().map(|auth| &auth.principal_id)});
+        let region = ctx.memo.get_or_init(key, |occurrence| async move {
+            // A real lookup forwards these to its external request.
+            let _ = (&occurrence.idempotency_key, &occurrence.abort);
+            Ok(adam::serde_json::json!("us"))
+        }).await?;
+        if region != "us" {return Ok::<_, adam::BoxError>(DynamicSubagentResult::None);}
+        let mut agent = AgentDefinition::new("openai/gpt-5.5-mini");
+        agent.description = Some("Handle this region’s requests.".into());
+        Ok(DynamicSubagentResult::Local(agent))
+    });
 }

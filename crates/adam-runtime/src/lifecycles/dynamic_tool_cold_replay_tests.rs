@@ -1,38 +1,13 @@
-//! eve `test/scenarios/dynamic-tool-cold-replay.scenario.test.ts`: "resumes every callback phase
-//! from an imported factory in a fresh process".
-//!
-//! eve spins up a real dev server, crashes the OS process mid-approval, and restarts it with a
-//! changed `EVE_SCHEMA_TEST_SUFFIX` env var; the durable-tool factory module is freshly
-//! re-imported in the new process, which reruns the `session.started` resolver once more (the
-//! scenario's `.dynamic-resolver-runs` file gains exactly one more line), yet the two pending
-//! approvals still resolve against the *originally* captured closures. adam has no OS process and
-//! no bundler-inlined env var, so this port uses a Rust-native `generation` counter in place of
-//! `process.pid` — read live inside every callback body, exactly as eve reads the ambient
-//! `process.pid` on each call — while the durable closure captured at resolver-run time (the
-//! `suffix` field) stands in for eve's factory closing over `process.env.EVE_SCHEMA_TEST_SUFFIX`
-//! once per call. `simulate_cold_start` (shared with
-//! `rebinds_every_define_durable_callback_phase_after_a_cold_start` in
-//! `dynamic_tool_lifecycle_parity_tests.rs`) clears the process-wide durable-callback registry the
-//! way a crash empties it, and `refresh_dynamic_session_tools_for_runtime_revision` is the
-//! runtime's actual fresh-process re-entry path: with the deployed revision unchanged, it reruns
-//! the resolver only because the registered callbacks are gone, then keeps the *persisted* closure
-//! JSON untouched (`to_current_dynamic_tool_metadata`'s `PersistedDynamicToolMetadata::Current`
-//! short-circuit) while the freshly registered Rust closures replace the process-registry entries
-//! — precisely why `execute.suffix` below still reads back the pre-restart value even though the
-//! resolver observably ran again with a new generation. eve's Zod-transform/env-var nuance on
-//! `label` is schema-factory behavior already determined eve-only for
-//! `context/dynamic-tool-schema-replay.test.ts`'s "preserves Zod transforms after a cold start";
-//! this port keeps only the closure-persistence behavior that has an adam counterpart.
+//! Every callback phase restores from its original ordinary evaluation after the live registry
+//! is cleared. The memo producer supplies opening observations once; restored callback bodies
+//! use fresh process-local services while their closure values keep the accepted snapshot.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adam_context::durable_callbacks::clear_durable_dynamic_callbacks;
-use adam_context::keys::{
-    SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY, SESSION_ID_KEY, SESSION_KEY,
-    STATIC_MODEL_REFERENCE_KEY,
-};
+use adam_context::keys::{SESSION_ID_KEY, SESSION_KEY, STATIC_MODEL_REFERENCE_KEY};
 use adam_context::{ContextContainer, ContextReaderExt, SharedContext, scoped, share};
 use adam_definitions::BoxFuture;
 use adam_definitions::approval::{
@@ -46,7 +21,7 @@ use adam_definitions::connection::{
 use adam_definitions::durable_callbacks::{
     LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback,
 };
-use adam_definitions::dynamic::DynamicEvent;
+use adam_definitions::dynamic::DynamicDefinition;
 use adam_definitions::tool::{
     DynamicToolResult, ToolDefinition, ToolError, ToolModelOutput, ToolOutcome,
 };
@@ -60,11 +35,11 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 use super::{
-    DispatchDynamicToolEventInput, RefreshDynamicSessionToolsInput, dispatch_dynamic_tool_event,
-    refresh_dynamic_session_tools_for_runtime_revision,
+    EvaluateDynamicToolsInput, RestoreDynamicToolsInput, evaluate_dynamic_tools,
+    restore_dynamic_tools,
 };
 use crate::lifecycles::test_support::{
-    model_reference, next_session_id, session_started, tool_resolver,
+    model_reference, next_session_id, step_started_data, tool_resolver,
 };
 
 fn object(value: JsonValue) -> JsonObject {
@@ -245,12 +220,13 @@ fn marker(markers: &Markers, phase: &'static str, key: &str) -> Marker {
 fn durable_marker_tool(
     key: &'static str,
     generation: &Arc<AtomicUsize>,
+    captured_generation: usize,
     services: &Services,
     markers: &Markers,
 ) -> Arc<ToolDefinition> {
     let baked_generation = generation.load(Ordering::SeqCst);
     services.lock().insert(key.to_string(), baked_generation);
-    let closure = object(json!({ "suffix": baked_generation }));
+    let closure = object(json!({ "suffix": captured_generation }));
 
     let request: DurableApprovalRequestCallback = {
         let generation = Arc::clone(generation);
@@ -366,47 +342,74 @@ fn durable_marker_tool(
 
 /// eve: "resumes every callback phase from an imported factory in a fresh process".
 #[tokio::test]
-async fn resumes_every_callback_phase_from_an_imported_factory_in_a_fresh_process() {
+async fn restores_every_callback_phase_from_saved_evaluation_after_live_registry_loss() {
     let ctx = create_ctx();
     let generation = Arc::new(AtomicUsize::new(1));
     let services: Services = Arc::new(Mutex::new(BTreeMap::new()));
     let markers: Markers = Arc::new(Mutex::new(BTreeMap::new()));
     let resolver_runs: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
 
+    let producers = Arc::new(AtomicUsize::new(0));
     let resolver = {
         let generation = Arc::clone(&generation);
         let services = services.clone();
         let markers = markers.clone();
         let resolver_runs = Arc::clone(&resolver_runs);
-        tool_resolver(
-            "durable_dynamic",
-            &[DynamicEvent::SessionStarted],
-            move |_event, _resolve_ctx| {
+        let producers = producers.clone();
+        let mut resolver = tool_resolver("durable_dynamic", |_| Ok(DynamicToolResult::None));
+        resolver.definition = Arc::new(DynamicDefinition::new(Arc::new(move |ctx| {
+            let generation = generation.clone();
+            let services = services.clone();
+            let markers = markers.clone();
+            let resolver_runs = resolver_runs.clone();
+            let producers = producers.clone();
+            Box::pin(async move {
                 resolver_runs.lock().push(generation.load(Ordering::SeqCst));
-                let guarded = durable_marker_tool("guarded", &generation, &services, &markers);
-                let companion = durable_marker_tool("companion", &generation, &services, &markers);
+                let observed = generation.clone();
+                let captured = ctx
+                    .memo
+                    .get_or_init(json!(["generation", ctx.session.id]), move |_| async move {
+                        producers.fetch_add(1, Ordering::SeqCst);
+                        Ok(json!(observed.load(Ordering::SeqCst)))
+                    })
+                    .await?
+                    .as_u64()
+                    .unwrap() as usize;
                 Ok(DynamicToolResult::Map(BTreeMap::from([
-                    ("guarded_marker".to_string(), guarded),
-                    ("companion_marker".to_string(), companion),
+                    (
+                        "guarded_marker".into(),
+                        durable_marker_tool("guarded", &generation, captured, &services, &markers),
+                    ),
+                    (
+                        "companion_marker".into(),
+                        durable_marker_tool(
+                            "companion",
+                            &generation,
+                            captured,
+                            &services,
+                            &markers,
+                        ),
+                    ),
                 ])))
-            },
-        )
+            })
+        })));
+        resolver
     };
-
-    dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
+    evaluate_dynamic_tools(EvaluateDynamicToolsInput {
         ctx: &ctx,
         resolvers: std::slice::from_ref(&resolver),
-        event: &session_started(),
+        step: &step_started_data("test-turn", 0),
         messages: &[],
         channel_kind: None,
     })
     .await
     .unwrap();
-    ctx.lock().set(
-        &SESSION_DYNAMIC_TOOL_RUNTIME_REVISION_KEY,
-        "deployment:dpl_stable".into(),
+    assert_eq!(
+        *resolver_runs.lock(),
+        vec![1],
+        "one ordinary evaluation at opening"
     );
-    assert_eq!(*resolver_runs.lock(), vec![1], "one resolver run at start");
+    assert_eq!(producers.load(Ordering::SeqCst), 1);
 
     // "Call tools in parallel: guarded_marker, companion_marker": both approval requests fire
     // before the crash.
@@ -425,20 +428,22 @@ async fn resumes_every_callback_phase_from_an_imported_factory_in_a_fresh_proces
     // environment (eve's `EVE_SCHEMA_TEST_SUFFIX: ":changed"`).
     generation.store(2, Ordering::SeqCst);
     simulate_cold_start(&ctx);
-    refresh_dynamic_session_tools_for_runtime_revision(RefreshDynamicSessionToolsInput {
+    restore_dynamic_tools(RestoreDynamicToolsInput {
         ctx: &ctx,
         resolvers: std::slice::from_ref(&resolver),
-        event: &session_started(),
-        messages: &[],
-        runtime_revision: "deployment:dpl_stable",
-        channel_kind: None,
     })
     .await
     .unwrap();
-    // The fresh process rebinds persisted callbacks by re-running the session resolver exactly
-    // once for this session; the same resolver entry re-registers without disturbing the
-    // pre-restart run recorded above.
-    assert_eq!(*resolver_runs.lock(), vec![1, 2]);
+    assert_eq!(
+        *resolver_runs.lock(),
+        vec![1, 2, 2],
+        "each missing accepted entry restores its own saved evaluation"
+    );
+    assert_eq!(
+        producers.load(Ordering::SeqCst),
+        1,
+        "restoration never reruns the memo producer"
+    );
 
     let resumed = built(&ctx);
     for name in ["guarded_marker", "companion_marker"] {

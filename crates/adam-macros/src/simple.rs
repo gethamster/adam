@@ -3,7 +3,6 @@
 use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
-use syn::visit_mut::VisitMut;
 use syn::{Expr, Ident, Token};
 
 use crate::agent::json_object_tokens;
@@ -182,21 +181,21 @@ pub fn expand_sentinel(input: TokenStream, variant: &str) -> syn::Result<TokenSt
 
 struct DynamicInput {
     kind: Ident,
-    events: ConfigObject,
+    evaluate: Expr,
 }
 
 impl Parse for DynamicInput {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let kind: Ident = input.parse()?;
-        let content;
-        syn::braced!(content in input);
-        let events: ConfigObject = content.parse()?;
-        Ok(DynamicInput { kind, events })
+        let evaluate: Expr = input.parse().map_err(|error| {
+            syn::Error::new(input.span(), format!("expected one dynamic resolver function, for example `tools |ctx| async move {{ ... }}`: {error}"))
+        })?;
+        Ok(DynamicInput { kind, evaluate })
     }
 }
 
 pub fn expand_dynamic(input: TokenStream) -> syn::Result<TokenStream> {
-    let DynamicInput { kind, events } = syn::parse2(input)?;
+    let DynamicInput { kind, evaluate } = syn::parse2(input)?;
     let kind_name = kind.to_string();
     let (result_ty, wrap): (TokenStream, Option<TokenStream>) = match kind_name.as_str() {
         "tools" => (
@@ -226,143 +225,24 @@ pub fn expand_dynamic(input: TokenStream) -> syn::Result<TokenStream> {
             ));
         }
     };
-    let mut entries = Vec::new();
-    let mut hoister = RemoteCredentialsHoister::default();
-    for entry in &events.entries {
-        let key = &entry.key;
-        let mut handler = entry.value.expr()?.clone();
-        if kind_name == "subagent" {
-            hoister.visit_expr_mut(&mut handler);
-        }
-        let variant = match key.as_str() {
-            "session.started" => quote!(SessionStarted),
-            "turn.started" => quote!(TurnStarted),
-            "step.started" => quote!(StepStarted),
-            other => {
-                return Err(syn::Error::new(
-                    entry.key_span,
-                    format!(
-                        "unknown dynamic event {other:?}; expected \"session.started\", \"turn.started\" or \"step.started\""
-                    ),
-                ));
-            }
-        };
-        entries.push(quote! {
-            __events.insert(
-                ::adam::DynamicEvent::#variant,
-                ::adam::__private::dynamic_resolver::<#result_ty, _, _, _>(#handler),
-            );
-        });
-    }
     let definition = quote! {
-        {
-            let mut __events: ::std::collections::BTreeMap<::adam::DynamicEvent, ::adam::DynamicResolver<#result_ty>> =
-                ::std::collections::BTreeMap::new();
-            #(#entries)*
-            ::adam::DynamicDefinition::<#result_ty>::new(__events)
-        }
+        ::adam::DynamicDefinition::<#result_ty>::new(
+            ::adam::__private::dynamic_resolver::<#result_ty, _, _, _>(#evaluate),
+        )
     };
     Ok(match (kind_name.as_str(), wrap) {
         ("model", _) => quote!(::adam::AgentModel::Dynamic(::std::sync::Arc::new(#definition))),
-        ("subagent", _) => {
-            let hoisted = hoister.items;
-            let default = default_fn(quote! {
-                ::adam::Export::Subagent(::adam::SubagentExport::Dynamic {
-                    definition: ::std::sync::Arc::new(#definition),
-                    build: ::std::option::Option::None,
-                })
-            });
-            quote! {
-                #(#hoisted)*
-                #default
-            }
-        }
+        ("subagent", _) => default_fn(quote! {
+            ::adam::Export::Subagent(::adam::SubagentExport::Dynamic {
+                definition: ::std::sync::Arc::new(#definition),
+                build: ::std::option::Option::None,
+            })
+        }),
         (_, Some(variant)) => {
             default_fn(quote!(::adam::Export::#variant(::std::sync::Arc::new(#definition))))
         }
         (_, None) => unreachable!(),
     })
-}
-
-/// eve's `transformDynamicRemoteAgentCredentials`: every `define_remote_agent(Input { .. })` call
-/// inside a dynamic subagent resolver whose struct literal names `auth` and/or `headers` has those
-/// field expressions hoisted into a module-level credentials factory, registered at link time
-/// (`inventory`, eve's module-load `__eveStepRegistry.set(..)`) under a content-addressed step id
-/// (`sha256(<module path>//<call source>)`, eve's `<moduleId>//<call source>`). The call itself is
-/// rewrapped so the returned definition carries that same id. A process that restarts can then
-/// re-read the credentials for a durable selection without running the resolver again.
-///
-/// Like eve's hoist, the credential expressions move to module scope, so they may not reference
-/// the resolver's locals (the hoisted factory would not compile).
-#[derive(Default)]
-struct RemoteCredentialsHoister {
-    items: Vec<TokenStream>,
-}
-
-impl syn::visit_mut::VisitMut for RemoteCredentialsHoister {
-    fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        syn::visit_mut::visit_expr_mut(self, expr);
-        let Expr::Call(call) = expr else {
-            return;
-        };
-        let Expr::Path(callee) = call.func.as_ref() else {
-            return;
-        };
-        if callee
-            .path
-            .segments
-            .last()
-            .is_none_or(|segment| segment.ident != "define_remote_agent")
-            || call.args.len() != 1
-        {
-            return;
-        }
-        let Some(Expr::Struct(input)) = call.args.first() else {
-            return;
-        };
-        let field = |name: &str| {
-            input.fields.iter().find_map(|field| match &field.member {
-                syn::Member::Named(ident) if ident == name => Some(field.expr.clone()),
-                _ => None,
-            })
-        };
-        let (auth, headers) = (field("auth"), field("headers"));
-        if auth.is_none() && headers.is_none() {
-            return;
-        }
-        let none = quote!(::std::option::Option::None);
-        let auth = auth.map_or_else(|| none.clone(), |expr| quote!(#expr));
-        let headers = headers.map_or_else(|| none.clone(), |expr| quote!(#expr));
-        let index = self.items.len();
-        let factory = quote::format_ident!("__adam_dynamic_remote_credentials_{index}");
-        let step_id = quote::format_ident!("__adam_dynamic_remote_credentials_{index}_step_id");
-        let call_source = quote!(#call).to_string();
-        self.items.push(quote! {
-            #[doc(hidden)]
-            fn #step_id() -> ::std::string::String {
-                ::adam::__private::dynamic_remote_agent_credentials_step_id(
-                    ::std::concat!(::std::module_path!(), "//", #call_source),
-                )
-            }
-            #[doc(hidden)]
-            fn #factory() -> ::adam::__private::DynamicRemoteAgentCredentials {
-                ::adam::__private::DynamicRemoteAgentCredentials {
-                    auth: #auth,
-                    headers: #headers,
-                }
-            }
-            ::adam::__private::inventory::submit! {
-                ::adam::__private::DynamicRemoteCredentialsRegistration {
-                    step_id: #step_id,
-                    factory: #factory,
-                }
-            }
-        });
-        let original = call.clone();
-        *expr = syn::parse_quote! {
-            ::adam::__private::with_dynamic_remote_credentials_step_id(#original, #step_id())
-        };
-    }
 }
 
 struct MountInput {

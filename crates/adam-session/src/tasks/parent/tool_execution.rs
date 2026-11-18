@@ -1029,11 +1029,12 @@ impl BackgroundToolExecutor for BackgroundToolExecutionScope {
     fn decorate(&self, result: StepResult) -> StepResult {
         match self.decorate_fields() {
             None => result,
-            Some((session, tasks)) => StepResult {
-                background_task_session: Some(session),
-                background_tasks: Some(tasks),
-                ..result
-            },
+            Some((session, tasks)) => {
+                let mut decorated = result;
+                decorated.background_task_session = Some(session);
+                decorated.background_tasks = Some(tasks);
+                decorated
+            }
         }
     }
 }

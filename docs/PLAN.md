@@ -256,7 +256,7 @@ input.requested, session.failed/completed/waiting, authorization.required/comple
    `inventory` is allowed for framework-internal registrations only (context keys, durable-callback ids, approval policies).
 2. **Compilation is two-tier.** Tier 1 (build.rs, pure fs): discovery manifest v15, diagnostics, markdown lowering, resources.
    Tier 2 (inside the built binary, `<bin> adam-compile` and at boot): call the side-effect-free `__adam_default()`
-   constructors to freeze descriptions, `schemars` JSON schemas, routes/CORS, approval flags, dynamic event names → compiled
+   constructors to freeze descriptions, `schemars` JSON schemas, routes/CORS, approval flags, and dynamic source bindings → compiled
    manifest v50. No user code runs under `cargo build`; nothing with side effects runs at manifest compile.
 3. **One binary, supervisor dev loop.** `adam dev` is a supervisor (public port, reverse proxy, watcher, dev routes, TUI).
    Rebuild outcomes: `unchanged` / `runtime` (markdown, skills, workspace, env: overlay generation swapped in-process,

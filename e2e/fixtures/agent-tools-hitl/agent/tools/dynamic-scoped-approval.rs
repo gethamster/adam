@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam::{
-    Approval, ApprovalContext, ApprovalStatus, DynamicResolveContext, DynamicToolResult,
-    JsonValue, ToolContext, ToolDefinition, ToolOutcome,
+    Approval, ApprovalContext, ApprovalStatus, DynamicResolveContext, DynamicToolResult, JsonValue,
+    ToolContext, ToolDefinition, ToolOutcome,
 };
 use serde::{Deserialize, Serialize};
 
@@ -82,10 +82,8 @@ fn tool() -> Arc<ToolDefinition> {
     Arc::new(definition)
 }
 
-adam::dynamic!(tools {
-    "session.started": |_event, _ctx: DynamicResolveContext| async move {
-        let mut out = BTreeMap::new();
-        out.insert("dynamic_scoped_approval".to_string(), tool());
-        Ok::<_, anyhow::Error>(DynamicToolResult::Map(out))
-    },
+adam::dynamic!(tools |_ctx: DynamicResolveContext| async move {
+    let mut out = BTreeMap::new();
+    out.insert("dynamic_scoped_approval".to_string(), tool());
+    Ok::<_, anyhow::Error>(DynamicToolResult::Map(out))
 });

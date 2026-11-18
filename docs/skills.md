@@ -86,7 +86,7 @@ The handle exposes the skill's `name()` and `file(relative_path)`; file content 
 
 ## Dynamic skills
 
-To serve a different skill per principal, tenant, or channel (the caller's own team playbook, say), use `adam::dynamic!(skills { .. })` keyed on the session's auth. See [Dynamic capabilities](./guides/dynamic-capabilities.md).
+To serve a different skill per principal, tenant, or channel (the caller's own team playbook, say), use `adam::dynamic!(skills |ctx| async move { .. })` keyed on the session's auth. See [Dynamic capabilities](./guides/dynamic-capabilities.md).
 
 ## What to read next
 

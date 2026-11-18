@@ -58,10 +58,8 @@ fn tool() -> Arc<ToolDefinition> {
     Arc::new(definition)
 }
 
-adam::dynamic!(tools {
-    "session.started": |_event, _ctx: DynamicResolveContext| async move {
-        let mut out = BTreeMap::new();
-        out.insert("dynamic_guarded_echo".to_string(), tool());
-        Ok::<_, anyhow::Error>(DynamicToolResult::Map(out))
-    },
+adam::dynamic!(tools |_ctx: DynamicResolveContext| async move {
+    let mut out = BTreeMap::new();
+    out.insert("dynamic_guarded_echo".to_string(), tool());
+    Ok::<_, anyhow::Error>(DynamicToolResult::Map(out))
 });

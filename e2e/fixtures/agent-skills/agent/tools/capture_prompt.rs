@@ -57,8 +57,8 @@ fn capture_prompt_tool() -> Arc<ToolDefinition> {
     ))
 }
 
-fn requested_prefix_check(ctx: &DynamicResolveContext) -> bool {
-    ctx.messages.iter().any(|message| {
+fn requested_prefix_check(messages: &[ModelMessage]) -> bool {
+    messages.iter().any(|message| {
         matches!(
             message,
             ModelMessage::User {
@@ -69,12 +69,10 @@ fn requested_prefix_check(ctx: &DynamicResolveContext) -> bool {
     })
 }
 
-adam::dynamic!(tools {
-    "step.started": |_event, ctx: DynamicResolveContext| async move {
-        Ok::<_, anyhow::Error>(if requested_prefix_check(&ctx) {
-            DynamicToolResult::Single(capture_prompt_tool())
-        } else {
-            DynamicToolResult::None
-        })
-    },
+adam::dynamic!(tools |ctx: DynamicResolveContext| async move {
+    Ok::<_, anyhow::Error>(if requested_prefix_check(&ctx.messages().await.map_err(anyhow::Error::from_boxed)?) {
+        DynamicToolResult::Single(capture_prompt_tool())
+    } else {
+        DynamicToolResult::None
+    })
 });

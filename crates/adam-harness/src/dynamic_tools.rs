@@ -208,8 +208,9 @@ pub fn replay_dynamic_tools(
                 }
             };
             let owner = DynamicToolCallbackOwner {
+                evaluation_id: entry.evaluation.as_ref().map(|capture| capture.id()),
                 session_id: session_id.to_string(),
-                scope,
+                scope: entry.callback_scope.unwrap_or(scope),
                 resolver_slug: entry.base.resolver_slug.clone(),
                 entry_key: entry.base.entry_key.clone(),
                 name: entry.base.name.clone(),

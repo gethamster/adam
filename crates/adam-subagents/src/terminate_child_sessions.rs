@@ -19,9 +19,8 @@
 use std::collections::BTreeMap;
 
 use adam_channel::runtime::RuntimeExt;
-use adam_context::keys::DurableDynamicSubagentSelectionValue;
 use adam_definitions::source_ref::ModuleSourceRef;
-use adam_harness::handles::store::{AgentAddress, AgentHandle};
+use adam_harness::handles::store::{AgentAddress, AgentHandle, AgentIdentity};
 use adam_runtime::subagent_registry::RuntimeSubagentRegistry;
 use adam_runtime::types::ResolvedRuntimeRemoteAgentNode;
 
@@ -40,8 +39,8 @@ pub const PARENT_SESSION_ENDED: &str = "Parent session ended";
 pub struct RemoteTerminationContext<'a> {
     pub registry: &'a RuntimeSubagentRegistry,
     pub resolver_registries: Vec<&'a RuntimeSubagentRegistry>,
-    pub dynamic_selection:
-        &'a (dyn Fn(&str) -> Option<DurableDynamicSubagentSelectionValue> + Sync),
+    pub bundle: Option<&'a adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle>,
+    pub child_bindings: Option<&'a crate::ChildBindingLog>,
 }
 
 /// Terminates every addressed child in `handles`.
@@ -74,8 +73,8 @@ pub async fn terminate_child_handles(
                     reset_remote_child(
                         http,
                         remote,
-                        &identity.name,
-                        &identity.node_id,
+                        parent_session_id,
+                        identity,
                         session_id,
                         url,
                         credential_resolver
@@ -126,13 +125,43 @@ fn bare_remote(name: &str, node_id: &str, url: &str) -> ResolvedRuntimeRemoteAge
 async fn reset_remote_child(
     http: &dyn RemoteHttp,
     remote: &RemoteTerminationContext<'_>,
-    name: &str,
-    node_id: &str,
+    parent_session_id: &str,
+    identity: &AgentIdentity,
     session_id: &str,
     url: &str,
     credential_resolver: Option<Option<&str>>,
 ) -> Result<(), String> {
+    let name = identity.name.as_str();
+    let node_id = identity.node_id.as_str();
     let bare = bare_remote(name, node_id, url);
+    let resolver_id = credential_resolver.flatten();
+    if crate::child_binding::is_dynamic_resolver(resolver_id) {
+        let bundle = remote
+            .bundle
+            .ok_or("Dynamic child reset has no retained runtime owner.")?;
+        let bindings = remote
+            .child_bindings
+            .ok_or("Dynamic child reset has no private opening store.")?;
+        let resolved = crate::child_credentials::resolve_child_remote(
+            bundle,
+            bindings,
+            crate::child_credentials::ChildRemote {
+                parent_session_id,
+                child_session_id: session_id,
+                call_id: None,
+                name,
+                url,
+                resolver_id,
+                owner_node_id: Some(&bundle.node.node_id),
+            },
+        )
+        .await
+        .map_err(|_| "Dynamic child reset opening could not be verified.".to_string())?;
+        return reset_remote_agent_session(http, &resolved, session_id, None)
+            .await
+            .map(|_| ())
+            .map_err(|_| "Dynamic child reset failed.".to_string());
+    }
     match credential_resolver {
         Some(resolver_id) => {
             let headers = match resolver_id {
@@ -142,7 +171,6 @@ async fn reset_remote_child(
                     name,
                     url,
                     Some(resolver_id),
-                    None,
                 )
                 .await
                 .map_err(|error| error.to_string())?,
@@ -151,20 +179,8 @@ async fn reset_remote_child(
         }
         None => {
             // Compatibility for handles written before resolver identity was persisted.
-            let dynamic_remote_agent = match (remote.dynamic_selection)(node_id) {
-                Some(DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. }) => {
-                    Some(remote_agent)
-                }
-                _ => None,
-            };
-            let current = resolve_remote_agent_for_action(
-                remote.registry,
-                node_id,
-                name,
-                dynamic_remote_agent.as_ref(),
-                None,
-            )
-            .map_err(|error| error.to_string())?;
+            let current = resolve_remote_agent_for_action(remote.registry, node_id, name)
+                .map_err(|error| error.to_string())?;
             if current.url == url {
                 reset_remote_agent_session(http, &current, session_id, None).await
             } else {
@@ -297,10 +313,6 @@ mod tests {
         registry
     }
 
-    fn no_selection(_: &str) -> Option<DurableDynamicSubagentSelectionValue> {
-        None
-    }
-
     fn reset_ok() -> FakeRemoteHttp {
         FakeRemoteHttp::constant(200, r#"{"result":{"status":"no_active_session"}}"#)
     }
@@ -334,7 +346,8 @@ mod tests {
         let remote = RemoteTerminationContext {
             registry: &registry,
             resolver_registries: vec![&registry],
-            dynamic_selection: &no_selection,
+            bundle: None,
+            child_bindings: None,
         };
         terminate_child_handles(
             &handles(values),
@@ -438,15 +451,11 @@ mod tests {
         // The dynamic selection is never consulted for a handle with a persisted resolver.
         let http = reset_ok();
         let registry = registry(REMOTE_URL);
-        let selection_calls = std::sync::atomic::AtomicUsize::new(0);
-        let selection = |_: &str| {
-            selection_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            None
-        };
         let remote = RemoteTerminationContext {
             registry: &RuntimeSubagentRegistry::default(),
             resolver_registries: vec![&registry],
-            dynamic_selection: &selection,
+            bundle: None,
+            child_bindings: None,
         };
         terminate_child_handles(
             &handles(vec![parked(
@@ -461,7 +470,6 @@ mod tests {
             Some(&remote),
         )
         .await;
-        assert_eq!(selection_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         let resets = http.requests();
         assert_eq!(resets.len(), 1);
         assert_eq!(resets[0].url, reset_url("session-remote"));

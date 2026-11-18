@@ -1,30 +1,6 @@
-// eve's `agent.ts` scripts a *programmatic* mock model (`mockModel(respond)`) that branches on
-// `request.userMessages`/`request.toolResults` for every call. adam's authored `dynamic!(model {
-// .. })` resolver is the nearest declarative analogue, but the runtime's dynamic-model dispatch
-// currently never populates a session/turn model selection for a plain `agent! { model:
-// dynamic!(model { .. }) }` definition (every turn fails immediately with
-// `step.failed: MODEL_SELECTION_FAILED "Dynamic model selection is required before
-// model-dependent work begins."`, reproduced directly over HTTP, not just through the eval
-// harness — verified against a running `serve --dev` instance sending `WORKFLOW-DEPLOY-START`).
-// TODO(adam-runtime): `crates/adam-runtime/src/lifecycles/session_lifecycles.rs`'s
-// `dispatch_dynamic_model_event` is wired into `.observe()` for `session.started`/`turn.started`,
-// and the compiled manifest carries the right `dynamicModel.eventNames`
-// (`.adam/compile/compiled-agent-manifest.json`), but the model reference the resolver returns
-// never reaches `adam_context::effective_model::get_effective_model_selection`'s session/turn
-// keys before the harness's `resolve_effective_runtime_model` checks them, so the exact break is
-// somewhere between the compiled `dynamicModel` and the runtime's `RuntimeTurnAgentModel::Dynamic`
-// plumbing, not in this fixture's authored resolver.
-//
-// This fixture instead reaches the *lower-level* primitive `dynamic!(model { .. })` was going to
-// call into: `adam::model::resolve::register_mock_model`, the same process-global mock registry
-// `adam::models::register_scripted_mock_models` (the `ADAM_MOCK_SCRIPT` catalog loader) installs
-// into, with a hand-written `adam_model::mock::MockModel::respond(..)` closure that is a direct,
-// line-for-line Rust port of eve's own `respond()` — the exact `MockModelRequest` shape
-// (`user_messages`, `tool_results`, ...) that eve's `MockModelRequest` inspects already exists
-// here (`crates/adam-model/src/mock.rs`). The registration runs once, as a side effect of
-// evaluating the `model:` expression when `__adam_default()` builds this agent's definition (at
-// process boot, before any turn), exactly when `register_scripted_mock_models()` would run for a
-// `mock.json`-declared model — so this fixture needs no `mock.json` entry for `"workflow"` at all.
+// Deterministic workflow fixture model: register a programmatic responder that branches on
+// the latest directive and completed tool results. Registration happens while the static
+// agent definition is built; it does not depend on dynamic resolver evaluation.
 adam::agent! {
     description: "Exercises `defineWorkflowTool` end to end: blocking/background execution, task receipts, `ctx.agent()`, `ctx.ask()` and durable sleeps.",
     model: workflow_model(),

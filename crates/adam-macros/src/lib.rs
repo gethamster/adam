@@ -125,10 +125,10 @@ pub fn export(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Defines a dynamic resolver: `dynamic!(tools { "session.started": handler })`.
+/// Defines a dynamic resolver: `dynamic!(tools |ctx| async move { ... })`.
 ///
 /// Kinds: `tools`, `skills`, `instructions`, `connections`, `subagent` (slot exports) and
-/// `model` (an expression for `agent! { model: adam::dynamic!(model { .. }) }`).
+/// `model` (an expression for `agent! { model: adam::dynamic!(model |ctx| async move { .. }) }`).
 #[proc_macro]
 pub fn dynamic(input: TokenStream) -> TokenStream {
     simple::expand_dynamic(input.into())

@@ -1,33 +1,21 @@
-//! Dynamic connection dispatch (`context/dynamic-connection-lifecycle.ts`).
-//!
-//! eve reaches directly into `ConnectionRegistryImpl` to swap the session- or turn-scoped
-//! connection set. `adam-connections` is being written separately, so the registry appears here
-//! as the [`DynamicConnectionRegistry`] seam the connection tier implements and the facade
-//! installs; the dispatcher itself is a verbatim port.
-//!
-//! [`BoundDynamicConnections::rehydrate`] ports `execution/dynamic-connections.ts`
-//! (`execution/dynamic-connections.test.ts`): both cases, "rehydrates the active session and
-//! turn before a resumed step" and "rehydrates only the session while between turns", are ported
-//! in this module's tests.
+//! Dynamic connections evaluated per model call and restored from exact private captures.
 
 use std::sync::Arc;
 
-use adam_context::keys::{AUTH_KEY, INITIATOR_AUTH_KEY, SESSION_ID_KEY};
-use adam_context::{ContextReaderExt, SharedContext};
+use adam_context::{ContextReaderExt, SharedContext, context_key};
+use adam_definitions::BoxFuture;
 use adam_definitions::connection::{ConnectionDefinition, DynamicConnectionResult};
-use adam_definitions::context::SessionAuth;
-use adam_definitions::dynamic::{ALLOWED_DYNAMIC_CONNECTION_EVENTS, DynamicEvent};
 use adam_definitions::source_ref::ModuleSourceRef;
-use adam_definitions::{BoxFuture, dynamic::ResolveChannelInfo};
 use adam_discover::grammar::CONNECTION_SLUG_PATTERN;
-use adam_harness::active_turn_id::active_turn_id;
-use adam_harness::emission_state::HarnessEmissionState;
-use adam_protocol::{RuntimeIdentity, StreamEventBody};
+use adam_protocol::ModelMessage;
 use futures::future::join_all;
 use indexmap::IndexMap;
+use serde::{Deserialize, Serialize};
 
 use crate::BoxError;
-use crate::lifecycles::resolve_context::active_channel_kind;
+use crate::lifecycles::resolve_context::{
+    DynamicEvaluationCapture, check_dynamic_evaluation_abort, evaluate_dynamic, restore_dynamic,
+};
 use crate::types::{ResolvedConnectionDefinition, ResolvedDynamicConnectionResolver};
 
 /// Which lifecycle scope owns a replaced dynamic connection set.
@@ -56,30 +44,46 @@ pub trait DynamicConnectionRegistry: Send + Sync {
     ) -> BoxFuture<'a, Result<(), BoxError>>;
 }
 
-/// Read-only session/channel identity handed to a dynamic connection resolver
-/// (`DynamicConnectionResolveContext`).
-#[derive(Clone, Debug, Default)]
-pub struct DynamicConnectionResolveContext {
-    pub session_id: String,
-    pub auth: SessionAuth,
-    pub channel: ResolveChannelInfo,
+#[derive(Clone, Serialize, Deserialize)]
+struct PreparedConnectionEvaluation {
+    capture: DynamicEvaluationCapture,
+    descriptors: Vec<adam_protocol::JsonValue>,
 }
 
-fn build_connection_resolve_context(ctx: &SharedContext) -> DynamicConnectionResolveContext {
-    let kind = active_channel_kind(ctx);
-    let guard = ctx.lock();
-    DynamicConnectionResolveContext {
-        session_id: guard.get(&SESSION_ID_KEY).cloned().unwrap_or_default(),
-        auth: SessionAuth {
-            current: guard.get(&AUTH_KEY).cloned().flatten(),
-            initiator: guard.get(&INITIATOR_AUTH_KEY).cloned().flatten(),
-        },
-        channel: ResolveChannelInfo {
-            kind,
-            continuation_token: None,
-            metadata: None,
-        },
-    }
+context_key!(
+    /// Exact private captures stored together with their normalized connection descriptors.
+    static DYNAMIC_CONNECTION_EVALUATIONS_KEY: IndexMap<String, PreparedConnectionEvaluation> =
+        "eve.internal.dynamicConnectionEvaluations"
+);
+
+fn connection_descriptors(
+    connections: &[ResolvedConnectionDefinition],
+) -> Vec<adam_protocol::JsonValue> {
+    use adam_definitions::connection::OpenApiSpecSource;
+    connections.iter().map(|connection| {
+        let transport = match &*connection.definition {
+            ConnectionDefinition::Mcp(definition) => serde_json::json!({
+                "url": definition.url,
+                "discover": definition.protocol_version_discovery,
+                "tools": definition.tools,
+            }),
+            ConnectionDefinition::OpenApi(definition) => {
+                let spec = match &definition.spec {
+                    OpenApiSpecSource::Url(url) => serde_json::json!({"url": url}),
+                    OpenApiSpecSource::Inline(document) => serde_json::json!({"inline": document}),
+                };
+                serde_json::json!({"baseUrl": definition.base_url, "spec": spec, "operations": definition.operations})
+            }
+        };
+        serde_json::json!({
+            "name": connection.connection_name,
+            "description": connection.description,
+            "source": connection.source,
+            "instanceId": connection.instance_id,
+            "protocol": connection.definition.protocol(),
+            "transport": transport,
+        })
+    }).collect()
 }
 
 fn qualify_connection_names(
@@ -130,22 +134,20 @@ pub fn resolve_dynamic_connection_value(
     }
 }
 
-async fn resolve_connections(
-    ctx: &SharedContext,
-    event: &StreamEventBody,
-    event_name: DynamicEvent,
+/// Inputs for the current model call's connection set.
+pub struct EvaluateDynamicConnectionsInput<'a> {
+    pub ctx: &'a SharedContext,
+    pub resolvers: &'a [ResolvedDynamicConnectionResolver],
+    pub registry: Option<&'a dyn DynamicConnectionRegistry>,
+    pub messages: &'a [ModelMessage],
+    pub channel_kind: Option<String>,
+}
+
+fn normalize_connections(
     resolver: &ResolvedDynamicConnectionResolver,
+    value: &DynamicConnectionResult,
 ) -> Result<Vec<ResolvedConnectionDefinition>, BoxError> {
-    let Some(handler) = resolver.definition.handler(event_name) else {
-        return Ok(Vec::new());
-    };
-    let resolve_ctx = build_connection_resolve_context(ctx);
-    let value = handler(
-        serde_json::to_value(event)?,
-        to_dynamic_resolve_context(resolve_ctx),
-    )
-    .await?;
-    Ok(qualify_connection_names(resolver, &value)?
+    Ok(qualify_connection_names(resolver, value)?
         .into_iter()
         .map(|(name, definition)| {
             resolve_dynamic_connection_value(definition, name, &resolver.source)
@@ -153,101 +155,82 @@ async fn resolve_connections(
         .collect())
 }
 
-/// Dynamic connection resolvers share the generic resolver signature, so the narrower
-/// connection resolve context is widened onto it (eve types them separately).
-fn to_dynamic_resolve_context(
-    input: DynamicConnectionResolveContext,
-) -> adam_definitions::dynamic::DynamicResolveContext {
-    adam_definitions::dynamic::DynamicResolveContext {
-        abort: None,
-        model: None,
-        session: adam_definitions::dynamic::ResolveSessionInfo {
-            id: input.session_id,
-            auth: input.auth,
-        },
-        channel: input.channel,
-        conversation: None,
-        messages: Vec::new(),
-    }
-}
-
-/// Inputs to [`dispatch_dynamic_connection_event`].
-pub struct DispatchDynamicConnectionEventInput<'a> {
-    pub ctx: &'a SharedContext,
-    pub resolvers: &'a [ResolvedDynamicConnectionResolver],
-    pub event: &'a StreamEventBody,
-    pub registry: Option<&'a dyn DynamicConnectionRegistry>,
-}
-
-/// Resolves and replaces the dynamic connection set for one lifecycle scope.
-pub async fn dispatch_dynamic_connection_event(
-    input: DispatchDynamicConnectionEventInput<'_>,
+/// Replaces connections only after every resolver result has normalized successfully.
+pub async fn evaluate_dynamic_connections(
+    input: EvaluateDynamicConnectionsInput<'_>,
 ) -> Result<(), BoxError> {
-    let Some(event_name) = DynamicEvent::parse(input.event.event_type())
-        .filter(|event| ALLOWED_DYNAMIC_CONNECTION_EVENTS.contains(event))
-    else {
-        return Ok(());
-    };
-    let matching: Vec<&ResolvedDynamicConnectionResolver> = input
-        .resolvers
-        .iter()
-        .filter(|resolver| {
-            resolver
-                .event_names
-                .iter()
-                .any(|name| name == event_name.as_str())
-        })
-        .collect();
-    if matching.is_empty() {
-        return Ok(());
-    }
-    let Some(registry) = input.registry else {
-        return Err(
-            "Dynamic connection resolution requires the framework connection registry.".into(),
-        );
-    };
-
-    let outcomes = join_all(
-        matching
-            .iter()
-            .map(|resolver| resolve_connections(input.ctx, input.event, event_name, resolver)),
-    )
-    .await;
-
-    let mut updates: IndexMap<String, Vec<ResolvedConnectionDefinition>> = IndexMap::new();
-    let mut failed_resolver: Option<&ResolvedDynamicConnectionResolver> = None;
-    for (index, outcome) in outcomes.into_iter().enumerate() {
-        let resolver = matching[index];
-        match outcome {
-            Err(error) => {
-                tracing::error!(
-                    event = event_name.as_str(),
-                    logical_path = %resolver.source.logical_path,
-                    %error,
-                    "Dynamic connection resolver failed."
-                );
-                failed_resolver.get_or_insert(resolver);
-            }
-            Ok(connections) => {
-                updates.insert(resolver.slug.clone(), connections);
-            }
+    check_dynamic_evaluation_abort(input.ctx)?;
+    if input.resolvers.is_empty() {
+        if let Some(registry) = input.registry {
+            registry
+                .replace_dynamic_connections(DynamicConnectionScope::Turn, IndexMap::new())
+                .await?;
         }
+        check_dynamic_evaluation_abort(input.ctx)?;
+        input
+            .ctx
+            .lock()
+            .set(&DYNAMIC_CONNECTION_EVALUATIONS_KEY, IndexMap::new());
+        return Ok(());
     }
-    if let Some(failed) = failed_resolver {
-        return Err(format!(
-            "Dynamic connection resolver \"{}\" failed during \"{}\".",
-            failed.source.logical_path,
-            event_name.as_str()
+    let registry = input
+        .registry
+        .ok_or("Dynamic connection evaluation requires the framework connection registry.")?;
+    let outcomes = join_all(input.resolvers.iter().map(|resolver| async {
+        let scope = format!("connections:{}", resolver.slug);
+        let evaluation = evaluate_dynamic(
+            input.ctx,
+            &resolver.source,
+            &scope,
+            &resolver.definition,
+            input.messages.to_vec(),
+            input.channel_kind.clone(),
         )
-        .into());
+        .await
+        .map_err(|error| {
+            BoxError::from(format!(
+                "Dynamic connection resolver \"{}\" failed: {error}",
+                resolver.source.logical_path
+            ))
+        })?;
+        let (value, commit) = evaluation.into_parts();
+        let connections = normalize_connections(resolver, &value)?;
+        Ok::<_, BoxError>((resolver.slug.clone(), connections, commit))
+    }))
+    .await;
+    check_dynamic_evaluation_abort(input.ctx)?;
+    let mut updates = IndexMap::new();
+    let mut commits = Vec::new();
+    for outcome in outcomes {
+        let (slug, connections, commit) = outcome?;
+        updates.insert(slug, connections);
+        commits.push(commit);
     }
-
-    let scope = if event_name == DynamicEvent::SessionStarted {
-        DynamicConnectionScope::Session
-    } else {
-        DynamicConnectionScope::Turn
-    };
-    registry.replace_dynamic_connections(scope, updates).await
+    let descriptors: IndexMap<_, _> = updates
+        .iter()
+        .map(|(slug, values)| (slug.clone(), connection_descriptors(values)))
+        .collect();
+    check_dynamic_evaluation_abort(input.ctx)?;
+    registry
+        .replace_dynamic_connections(DynamicConnectionScope::Turn, updates)
+        .await?;
+    check_dynamic_evaluation_abort(input.ctx)?;
+    let mut captures = IndexMap::new();
+    for (resolver, commit) in input.resolvers.iter().zip(commits) {
+        captures.insert(
+            resolver.slug.clone(),
+            PreparedConnectionEvaluation {
+                capture: commit.capture().clone(),
+                descriptors: descriptors.get(&resolver.slug).cloned().unwrap_or_default(),
+            },
+        );
+        commit.commit()?;
+    }
+    input
+        .ctx
+        .lock()
+        .set(&DYNAMIC_CONNECTION_EVALUATIONS_KEY, captures);
+    Ok(())
 }
 
 /// Binds dynamic connection lifecycle dispatch to one execution context
@@ -289,57 +272,70 @@ impl BoundDynamicConnections {
         }
     }
 
-    pub async fn dispatch(
+    /// Evaluates connections as part of ordinary pre-model preparation.
+    pub async fn evaluate(
         &self,
         ctx: &SharedContext,
-        event: &StreamEventBody,
+        messages: &[ModelMessage],
+        channel_kind: Option<String>,
     ) -> Result<(), BoxError> {
-        dispatch_dynamic_connection_event(DispatchDynamicConnectionEventInput {
+        evaluate_dynamic_connections(EvaluateDynamicConnectionsInput {
             ctx,
             resolvers: &self.resolvers,
-            event,
+            messages,
+            channel_kind,
             registry: self.registry.as_deref(),
         })
         .await?;
-        if self.announce_connections && matches!(event, StreamEventBody::StepStarted(_)) {
+        if self.announce_connections {
             super::connection_announcement::announce_connections(ctx);
         }
         Ok(())
     }
 
-    /// Replays the session (and, mid-turn, the turn) boundary events after a durable step
-    /// boundary so the registry holds the same dynamic connections it did before the park.
-    pub async fn rehydrate(
-        &self,
-        ctx: &SharedContext,
-        state: &HarnessEmissionState,
-        runtime: RuntimeIdentity,
-        between_turns: bool,
-    ) -> Result<(), BoxError> {
-        if !state.session_started {
+    /// Restores the descriptors' exact captured frame and memo without ordinary evaluation.
+    pub async fn rehydrate(&self, ctx: &SharedContext) -> Result<(), BoxError> {
+        let captures = ctx
+            .lock()
+            .get(&DYNAMIC_CONNECTION_EVALUATIONS_KEY)
+            .cloned()
+            .unwrap_or_default();
+        if captures.is_empty() {
             return Ok(());
         }
-        self.dispatch(
-            ctx,
-            &StreamEventBody::SessionStarted(adam_protocol::SessionStartedData {
-                invocation: None,
-                runtime: Some(runtime),
-                trace: None,
-            }),
-        )
-        .await?;
-        if between_turns {
-            return Ok(());
+        let registry = self
+            .registry
+            .as_deref()
+            .ok_or("Dynamic connection restoration requires the framework connection registry.")?;
+        let mut updates = IndexMap::new();
+        for (slug, prepared) in captures {
+            let resolver = self
+                .resolvers
+                .iter()
+                .find(|resolver| resolver.slug == slug)
+                .ok_or_else(|| {
+                    format!(
+                        "Dynamic connection resolver \"{slug}\" is unavailable during restoration."
+                    )
+                })?;
+            let scope = format!("connections:{}", resolver.slug);
+            let value = restore_dynamic(
+                ctx,
+                &resolver.source,
+                &scope,
+                &resolver.definition,
+                &prepared.capture,
+            )
+            .await?;
+            let connections = normalize_connections(resolver, &value)?;
+            if connection_descriptors(&connections) != prepared.descriptors {
+                return Err(format!("Dynamic connection resolver \"{slug}\" changed its accepted descriptors during restoration.").into());
+            }
+            updates.insert(slug, connections);
         }
-        self.dispatch(
-            ctx,
-            &StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {
-                sequence: state.sequence,
-                turn_id: active_turn_id(state),
-                trace: None,
-            }),
-        )
-        .await
+        registry
+            .replace_dynamic_connections(DynamicConnectionScope::Turn, updates)
+            .await
     }
 }
 
@@ -348,7 +344,6 @@ mod tests {
     use super::*;
     use crate::lifecycles::test_support::*;
     use adam_definitions::connection::McpClientConnectionDefinition;
-    use adam_definitions::dynamic::DynamicEvent;
     use parking_lot::Mutex;
 
     #[derive(Default)]
@@ -401,9 +396,7 @@ mod tests {
 
     fn connection_resolver(
         slug: &str,
-        events: &[DynamicEvent],
         handler: impl Fn(
-            adam_protocol::JsonValue,
             adam_definitions::dynamic::DynamicResolveContext,
         ) -> Result<DynamicConnectionResult, BoxError>
         + Clone
@@ -413,8 +406,7 @@ mod tests {
     ) -> ResolvedDynamicConnectionResolver {
         ResolvedDynamicConnectionResolver {
             slug: slug.to_string(),
-            event_names: events.iter().map(|e| e.as_str().to_string()).collect(),
-            definition: dynamic_definition(events, handler),
+            definition: dynamic_definition(handler),
             extension_namespace: None,
             source: source(&format!("connections/{slug}.rs")),
         }
@@ -423,13 +415,13 @@ mod tests {
     async fn dispatch(
         ctx: &SharedContext,
         resolvers: &[ResolvedDynamicConnectionResolver],
-        event: &StreamEventBody,
         registry: &RecordingRegistry,
     ) -> Result<(), BoxError> {
-        dispatch_dynamic_connection_event(DispatchDynamicConnectionEventInput {
+        evaluate_dynamic_connections(EvaluateDynamicConnectionsInput {
             ctx,
             resolvers,
-            event,
+            messages: &[],
+            channel_kind: None,
             registry: Some(registry),
         })
         .await
@@ -439,7 +431,7 @@ mod tests {
     async fn resolves_a_mixed_connection_map_with_bare_map_key_names() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
-        let resolver = connection_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
+        let resolver = connection_resolver("pack", |_| {
             Ok(DynamicConnectionResult::Map(
                 [
                     ("alpha".to_string(), mcp("https://a", "A", None)),
@@ -449,11 +441,9 @@ mod tests {
                 .collect(),
             ))
         });
-        dispatch(&ctx, &[resolver], &session_started(), &registry)
-            .await
-            .unwrap();
+        dispatch(&ctx, &[resolver], &registry).await.unwrap();
         let (scope, updates) = registry.last();
-        assert_eq!(scope, DynamicConnectionScope::Session);
+        assert_eq!(scope, DynamicConnectionScope::Turn);
         assert_eq!(updates[0].0, "pack");
         assert_eq!(updates[0].1, ["alpha", "beta"]);
     }
@@ -462,45 +452,32 @@ mod tests {
     async fn names_one_returned_connection_after_its_file_slug() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
-        let resolver = connection_resolver("github", &[DynamicEvent::SessionStarted], |_, _| {
+        let resolver = connection_resolver("github", |_| {
             Ok(DynamicConnectionResult::Single(mcp(
                 "https://api.github.com",
                 "GitHub",
                 None,
             )))
         });
-        dispatch(&ctx, &[resolver], &session_started(), &registry)
-            .await
-            .unwrap();
+        dispatch(&ctx, &[resolver], &registry).await.unwrap();
         assert_eq!(registry.last().1[0].1, ["github"]);
     }
 
     #[tokio::test]
-    async fn lets_a_turn_result_replace_the_same_resolvers_session_result() {
+    async fn replaces_the_resolver_output_on_every_call() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
-        let resolver = connection_resolver(
-            "github",
-            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
-            |_, _| {
-                Ok(DynamicConnectionResult::Single(mcp(
-                    "https://api.github.com",
-                    "GitHub",
-                    None,
-                )))
-            },
-        );
-        dispatch(
-            &ctx,
-            std::slice::from_ref(&resolver),
-            &session_started(),
-            &registry,
-        )
-        .await
-        .unwrap();
-        dispatch(&ctx, &[resolver], &turn_started(1), &registry)
+        let resolver = connection_resolver("github", |_| {
+            Ok(DynamicConnectionResult::Single(mcp(
+                "https://api.github.com",
+                "GitHub",
+                None,
+            )))
+        });
+        dispatch(&ctx, std::slice::from_ref(&resolver), &registry)
             .await
             .unwrap();
+        dispatch(&ctx, &[resolver], &registry).await.unwrap();
         assert_eq!(registry.last().0, DynamicConnectionScope::Turn);
     }
 
@@ -512,47 +489,35 @@ mod tests {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let resolver = connection_resolver(
-            "accounts",
-            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
-            move |_, _| {
-                // `session.started` succeeds; the later `turn.started` lookup fails.
-                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
-                    return Err("account lookup failed".into());
-                }
-                Ok(DynamicConnectionResult::Map(
-                    std::collections::BTreeMap::from([(
-                        "production".to_string(),
-                        mcp(
-                            "https://dynamic.example.com/mcp",
-                            "Caller production account.",
-                            None,
-                        ),
-                    )]),
-                ))
-            },
-        );
-        dispatch(
-            &ctx,
-            std::slice::from_ref(&resolver),
-            &session_started(),
-            &registry,
-        )
-        .await
-        .unwrap();
-        let error = dispatch(&ctx, &[resolver], &turn_started(0), &registry)
+        let resolver = connection_resolver("accounts", move |_| {
+            // `session.started` succeeds; the later `turn.started` lookup fails.
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 {
+                return Err("account lookup failed".into());
+            }
+            Ok(DynamicConnectionResult::Map(
+                std::collections::BTreeMap::from([(
+                    "production".to_string(),
+                    mcp(
+                        "https://dynamic.example.com/mcp",
+                        "Caller production account.",
+                        None,
+                    ),
+                )]),
+            ))
+        });
+        dispatch(&ctx, std::slice::from_ref(&resolver), &registry)
+            .await
+            .unwrap();
+        let error = dispatch(&ctx, &[resolver], &registry)
             .await
             .expect_err("the turn resolver fails");
-        assert_eq!(
-            error.to_string(),
-            "Dynamic connection resolver \"connections/accounts.rs\" failed during \"turn.started\"."
-        );
+        assert!(error.to_string().contains("account lookup failed"));
         let calls = registry.calls.lock();
         assert_eq!(calls.len(), 1, "the failed turn never replaces a scope");
         assert_eq!(
             calls[0],
             (
-                DynamicConnectionScope::Session,
+                DynamicConnectionScope::Turn,
                 vec![("accounts".to_string(), vec!["production".to_string()])]
             )
         );
@@ -562,7 +527,7 @@ mod tests {
     async fn prefixes_map_keys_produced_by_an_extension_resolver() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
-        let mut resolver = connection_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
+        let mut resolver = connection_resolver("pack", |_| {
             Ok(DynamicConnectionResult::Map(
                 [("alpha".to_string(), mcp("https://a", "A", None))]
                     .into_iter()
@@ -570,9 +535,7 @@ mod tests {
             ))
         });
         resolver.extension_namespace = Some("ext".into());
-        dispatch(&ctx, &[resolver], &session_started(), &registry)
-            .await
-            .unwrap();
+        dispatch(&ctx, &[resolver], &registry).await.unwrap();
         assert_eq!(registry.last().1[0].1, ["ext__alpha"]);
     }
 
@@ -580,31 +543,25 @@ mod tests {
     async fn rejects_illegal_connection_names() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
-        let resolver = connection_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
+        let resolver = connection_resolver("pack", |_| {
             Ok(DynamicConnectionResult::Map(
                 [("Not Legal".to_string(), mcp("https://a", "A", None))]
                     .into_iter()
                     .collect(),
             ))
         });
-        let error = dispatch(&ctx, &[resolver], &session_started(), &registry)
+        let error = dispatch(&ctx, &[resolver], &registry)
             .await
             .expect_err("an illegal connection name fails the dispatch");
-        assert!(
-            error
-                .to_string()
-                .contains("failed during \"session.started\"")
-        );
+        assert!(error.to_string().contains("illegal connection name"));
     }
 
     #[tokio::test]
     async fn fails_the_dispatch_when_a_resolver_throws() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
-        let resolver = connection_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
-            Err("boom".into())
-        });
-        let error = dispatch(&ctx, &[resolver], &session_started(), &registry)
+        let resolver = connection_resolver("pack", |_| Err("boom".into()));
+        let error = dispatch(&ctx, &[resolver], &registry)
             .await
             .expect_err("a failing connection resolver is fatal");
         assert!(error.to_string().contains("connections/pack.rs"));
@@ -625,37 +582,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn passes_connection_resolvers_only_trusted_identity_and_channel_kind() {
+    async fn passes_the_shared_committed_frame_to_connection_resolvers() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
         let seen: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let sink = seen.clone();
-        let resolver =
-            connection_resolver("pack", &[DynamicEvent::SessionStarted], move |_, ctx| {
-                *sink.lock() = Some(ctx.session.id.clone());
-                assert!(
-                    ctx.messages.is_empty(),
-                    "resolvers see no conversation history"
-                );
-                assert!(ctx.model.is_none(), "resolvers see no model selection");
-                Ok(DynamicConnectionResult::None)
-            });
-        dispatch(&ctx, &[resolver], &session_started(), &registry)
-            .await
-            .unwrap();
+        let resolver = connection_resolver("pack", move |ctx| {
+            *sink.lock() = Some(ctx.session.id.clone());
+            assert_eq!(ctx.model.as_ref().unwrap().id, "test/model");
+            Ok(DynamicConnectionResult::None)
+        });
+        dispatch(&ctx, &[resolver], &registry).await.unwrap();
         assert_eq!(seen.lock().as_deref(), Some(session_id_of(&ctx).as_str()));
     }
 
     #[tokio::test]
     async fn requires_the_framework_connection_registry() {
         let ctx = test_context();
-        let resolver = connection_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(DynamicConnectionResult::None)
-        });
-        let error = dispatch_dynamic_connection_event(DispatchDynamicConnectionEventInput {
+        let resolver = connection_resolver("pack", |_| Ok(DynamicConnectionResult::None));
+        let error = evaluate_dynamic_connections(EvaluateDynamicConnectionsInput {
             ctx: &ctx,
             resolvers: &[resolver],
-            event: &session_started(),
+            messages: &[],
+            channel_kind: None,
             registry: None,
         })
         .await
@@ -668,125 +617,85 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ignores_events_outside_the_allowed_set() {
+    async fn cold_restoration_uses_the_descriptor_capture_and_never_reruns_a_memo_producer() {
+        use adam_definitions::dynamic::DynamicDefinition;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ctx = test_context();
+        let registry = Arc::new(RecordingRegistry::default());
+        let producers = Arc::new(AtomicUsize::new(0));
+        let counted = producers.clone();
+        let mut resolver = connection_resolver("accounts", |_| Ok(DynamicConnectionResult::None));
+        resolver.definition = Arc::new(DynamicDefinition::new(Arc::new(move |ctx| {
+            let counted = counted.clone();
+            Box::pin(async move {
+                let value = ctx
+                    .memo
+                    .get_or_init(serde_json::json!("account"), move |_| async move {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        Ok(serde_json::json!("production"))
+                    })
+                    .await?;
+                let name = value.as_str().ok_or("bad account")?.to_string();
+                Ok(DynamicConnectionResult::Map(
+                    [(name, mcp("https://a", "A", None))].into_iter().collect(),
+                ))
+            })
+        })));
+        let bound = bind_dynamic_connections(vec![resolver], Some(registry.clone()))
+            .with_connection_announcements(false);
+        bound.evaluate(&ctx, &[], None).await.unwrap();
+        let serialized = adam_context::serialize_context(&ctx.lock()).unwrap();
+        let restored =
+            adam_context::share(adam_context::deserialize_context(serialized).await.unwrap());
+        bound.rehydrate(&restored).await.unwrap();
+        assert_eq!(registry.last().1[0].1, ["production"]);
+        assert_eq!(producers.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn rejects_transport_drift_before_replacing_any_restored_connection() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let ctx = test_context();
+        let registry = Arc::new(RecordingRegistry::default());
+        let changed = Arc::new(AtomicBool::new(false));
+        let observed = changed.clone();
+        let resolver = connection_resolver("account", move |_| {
+            let url = if observed.load(Ordering::SeqCst) {
+                "https://new"
+            } else {
+                "https://original"
+            };
+            Ok(DynamicConnectionResult::Single(mcp(
+                url,
+                "Account",
+                Some("account-id"),
+            )))
+        });
+        let bound = bind_dynamic_connections(vec![resolver], Some(registry.clone()))
+            .with_connection_announcements(false);
+        bound.evaluate(&ctx, &[], None).await.unwrap();
+        changed.store(true, Ordering::SeqCst);
+        assert!(
+            bound
+                .rehydrate(&ctx)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("changed its accepted descriptors")
+        );
+        assert_eq!(registry.calls.lock().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn removed_connection_definitions_withdraw_the_previous_set() {
         let ctx = test_context();
         let registry = RecordingRegistry::default();
-        let resolver = connection_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(DynamicConnectionResult::None)
+        let resolver = connection_resolver("pack", |_| {
+            Ok(DynamicConnectionResult::Single(mcp("https://a", "A", None)))
         });
-        dispatch(&ctx, &[resolver], &step_started("turn_1", 0), &registry)
-            .await
-            .unwrap();
-        assert!(registry.calls.lock().is_empty());
+        dispatch(&ctx, &[resolver], &registry).await.unwrap();
+        dispatch(&ctx, &[], &registry).await.unwrap();
+        assert!(registry.last().1.is_empty());
     }
-
-    fn account_resolver() -> ResolvedDynamicConnectionResolver {
-        connection_resolver(
-            "accounts",
-            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
-            |event, _| {
-                let name = if event.get("type").and_then(adam_protocol::JsonValue::as_str)
-                    == Some("session.started")
-                {
-                    "session"
-                } else {
-                    "turn"
-                };
-                Ok(DynamicConnectionResult::Map(
-                    [(
-                        name.to_string(),
-                        mcp("https://mcp.example.com", "Account", None),
-                    )]
-                    .into_iter()
-                    .collect(),
-                ))
-            },
-        )
-    }
-
-    fn emission_state(
-        sequence: u64,
-        session_started: bool,
-        step_index: u64,
-        turn_id: &str,
-    ) -> HarnessEmissionState {
-        HarnessEmissionState {
-            assistant_output_started: None,
-            session_started,
-            sequence,
-            step_index,
-            turn_id: turn_id.to_string(),
-        }
-    }
-
-    fn runtime_identity() -> RuntimeIdentity {
-        RuntimeIdentity {
-            agent_id: "agent".to_string(),
-            agent_name: None,
-            eve_version: "test".to_string(),
-            build: None,
-        }
-    }
-
-    /// Port of eve's "rehydrates the active session and turn before a resumed step".
-    #[tokio::test]
-    async fn rehydrates_the_active_session_and_turn_before_a_resumed_step() {
-        let ctx = test_context();
-        let registry = Arc::new(RecordingRegistry::default());
-        let bound = bind_dynamic_connections(vec![account_resolver()], Some(registry.clone()));
-
-        bound
-            .rehydrate(
-                &ctx,
-                &emission_state(3, true, 1, "turn_3"),
-                runtime_identity(),
-                false,
-            )
-            .await
-            .unwrap();
-
-        let calls = registry.calls.lock().clone();
-        assert_eq!(
-            calls,
-            vec![
-                (
-                    DynamicConnectionScope::Session,
-                    vec![("accounts".to_string(), vec!["session".to_string()])]
-                ),
-                (
-                    DynamicConnectionScope::Turn,
-                    vec![("accounts".to_string(), vec!["turn".to_string()])]
-                ),
-            ]
-        );
-    }
-
-    /// Port of eve's "rehydrates only the session while between turns".
-    #[tokio::test]
-    async fn rehydrates_only_the_session_while_between_turns() {
-        let ctx = test_context();
-        let registry = Arc::new(RecordingRegistry::default());
-        let bound = bind_dynamic_connections(vec![account_resolver()], Some(registry.clone()));
-
-        bound
-            .rehydrate(
-                &ctx,
-                &emission_state(4, true, 0, ""),
-                runtime_identity(),
-                true,
-            )
-            .await
-            .unwrap();
-
-        let calls = registry.calls.lock().clone();
-        assert_eq!(
-            calls,
-            vec![(
-                DynamicConnectionScope::Session,
-                vec![("accounts".to_string(), vec!["session".to_string()])]
-            )]
-        );
-    }
-
     include!("dynamic_connection_before_session_tests.rs");
 }

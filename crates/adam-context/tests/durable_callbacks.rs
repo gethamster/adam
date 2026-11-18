@@ -17,6 +17,7 @@ use serde_json::json;
 
 fn owner(name: &str) -> DynamicToolCallbackOwner {
     DynamicToolCallbackOwner {
+        evaluation_id: None,
         session_id: name.into(),
         scope: DynamicToolCallbackScope::Session,
         resolver_slug: "test".into(),
@@ -54,6 +55,8 @@ fn checks_nested_label_references_by_their_registry_phases() {
     };
     assert!(!has_unregistered_durable_dynamic_callbacks(
         &[DurableDynamicToolCallbacksRef {
+            callback_scope: None,
+            evaluation: None,
             callbacks: &callbacks,
             name: &callback_owner.name,
             resolver_slug: &callback_owner.resolver_slug,
@@ -91,6 +94,8 @@ fn detects_a_missing_nested_label_phase() {
     };
     assert!(has_unregistered_durable_dynamic_callbacks(
         &[DurableDynamicToolCallbacksRef {
+            callback_scope: None,
+            evaluation: None,
             callbacks: &callbacks,
             name: &callback_owner.name,
             resolver_slug: &callback_owner.resolver_slug,

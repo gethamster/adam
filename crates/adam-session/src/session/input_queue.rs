@@ -1670,6 +1670,7 @@ mod tests {
                 metadata: metadata(),
                 dispatch_context: TaskAgentDispatchContext {
                     auth: SessionAuth::default(),
+                    dynamic_evaluation_state: None,
                     session_dynamic_subagent_selections: None,
                     turn_dynamic_subagent_selections: None,
                 },

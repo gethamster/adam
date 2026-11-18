@@ -30,6 +30,9 @@ pub struct ChaosStore {
     fail_at: AtomicUsize,
     mode: ChaosMode,
     failures: AtomicUsize,
+    stream_namespace: Option<String>,
+    stream_calls: AtomicUsize,
+    stream_fail_at: AtomicUsize,
 }
 
 impl ChaosStore {
@@ -40,6 +43,9 @@ impl ChaosStore {
             fail_at: AtomicUsize::new(fail_at_call),
             mode,
             failures: AtomicUsize::new(0),
+            stream_namespace: None,
+            stream_calls: AtomicUsize::new(0),
+            stream_fail_at: AtomicUsize::new(usize::MAX),
         }
     }
 
@@ -52,9 +58,21 @@ impl ChaosStore {
         self.failures.load(Ordering::SeqCst)
     }
 
+    /// Injects a failure for one named native stream, independently of workflow-event writes.
+    pub fn with_stream_write_failure(mut self, namespace: impl Into<String>, call: usize) -> Self {
+        self.stream_namespace = Some(namespace.into());
+        self.stream_fail_at.store(call, Ordering::SeqCst);
+        self
+    }
+
+    pub fn stream_write_calls(&self) -> usize {
+        self.stream_calls.load(Ordering::SeqCst)
+    }
+
     /// Disables further injected failures.
     pub fn disarm(&self) {
         self.fail_at.store(usize::MAX, Ordering::SeqCst);
+        self.stream_fail_at.store(usize::MAX, Ordering::SeqCst);
     }
 }
 
@@ -146,7 +164,26 @@ impl WorldStore for ChaosStore {
         name: &'a str,
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
-        self.inner.stream_write(run_id, name, chunks)
+        Box::pin(async move {
+            let selected = self.stream_namespace.as_deref() == Some(name);
+            let fail = selected
+                && self.stream_calls.fetch_add(1, Ordering::SeqCst) + 1
+                    == self.stream_fail_at.load(Ordering::SeqCst);
+            if fail && self.mode == ChaosMode::BeforeCommit {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: stream append failed before commit".into(),
+                ));
+            }
+            let result = self.inner.stream_write(run_id, name, chunks).await;
+            if fail {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: stream append failed after commit".into(),
+                ));
+            }
+            result
+        })
     }
     fn stream_close<'a>(
         &'a self,

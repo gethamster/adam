@@ -46,7 +46,7 @@ Static user-role instructions are appended to a new session's history once, in s
 
 ## Split instructions across a directory
 
-For more than one file, add an `agent/instructions/` directory. adam reads its entries non-recursively and accepts both `.md` files and `.rs` modules (an `.rs` file can wrap `adam::instructions!` or `adam::dynamic!(instructions { .. })`). Static entries apply in alphabetical order by filename: system entries compose in that order, and user entries enter new-session history in that order.
+For more than one file, add an `agent/instructions/` directory. adam reads its entries non-recursively and accepts both `.md` files and `.rs` modules (an `.rs` file can wrap `adam::instructions!` or `adam::dynamic!(instructions |ctx| async move { .. })`). Static entries apply in alphabetical order by filename: system entries compose in that order, and user entries enter new-session history in that order.
 
 A flat `agent/instructions.md` (or `.rs`) at the agent root and the directory can coexist. The root file's content comes first, then the sorted directory entries. You cannot author both `instructions.md` and `instructions.rs` at the root; that pairing is a compile error.
 
@@ -66,11 +66,11 @@ Static instructions never run code at runtime. When you need typed executable be
 
 ## Dynamic instructions
 
-To resolve instructions from session context (auth, tenant, channel, or external data), use `adam::dynamic!(instructions { .. })`. Instruction resolvers support `session.started` and `turn.started`, not `step.started`, and may return nothing to contribute.
+To resolve instructions from session context (auth, tenant, channel, or external data), use `adam::dynamic!(instructions |ctx| async move { .. })`. The function runs before each model call and may return nothing to contribute.
 
-A dynamic system result applies at its lifecycle scope. A dynamic user result is appended to durable history at that boundary: session results before turn results, and both before the current delivery. Completed durable steps are replay-safe, so parking, resuming, or replaying one does not append the message again.
+A dynamic system result contributes to the current model prompt. Use the user-role form for context that should join conversation history.
 
-The `messages` snapshot passed to a `session.started` resolver includes static user instructions. A `turn.started` resolver additionally sees user instructions produced at `session.started`. Other dynamic capability resolvers keep their existing snapshots.
+Read current model history with `ctx.messages().await`. During restoration, history and sandbox access fail; use retained frame values and scoped memo observations.
 
 See [Dynamic capabilities](./guides/dynamic-capabilities.md) for examples and failure behavior.
 

@@ -1,14 +1,16 @@
 use adam_evals::EvalAssertions;
-// The resolver's simulated I/O runs once; the durable cache replays its result on the second
-// turn so ioCallCount stays at 1.
+// The function runs each model preparation, while a session-keyed memo reuses simulated I/O
+// on the second turn so ioCallCount stays at 1.
 use adam_evals::ToolCallMatchOptions;
 
 #[adam::eval(
-    description: "Dynamic tools smoke: resolver I/O runs once and replays from the durable cache."
+    description: "Dynamic tools smoke: resolver I/O runs once and reuses a session-keyed memo."
 )]
 async fn io_once(t: adam_evals::EvalContext) -> Result<(), adam_evals::EvalAbort> {
     let first = t
-        .send_text("Use the `get_io_count` tool and tell me the ioCallCount number from the result.")
+        .send_text(
+            "Use the `get_io_count` tool and tell me the ioCallCount number from the result.",
+        )
         .await?;
     let session = first.session.clone();
     first.expect_ok()?;

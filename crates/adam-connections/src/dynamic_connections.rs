@@ -2,26 +2,17 @@
 //! (`context/dynamic-connection-lifecycle.ts`, `execution/dynamic-connections.ts`,
 //! `runtime/resolve-connection.ts`).
 //!
-//! A dynamic resolver runs at `session.started` and `turn.started` and returns one connection,
-//! a map of connections (whose keys become names), or nothing. Each scope is replaced wholesale
-//! so a resolver that stops returning a connection removes it.
+//! Pure normalization and instance validation helpers. Canonical per-model evaluation and
+//! private restoration are owned by adam-runtime’s dynamic connection lifecycle.
 
 use std::sync::Arc;
 
-use adam_context::keys::{AUTH_KEY, INITIATOR_AUTH_KEY, SESSION_ID_KEY};
-use adam_context::{ContextContainer, ContextReaderExt};
 use adam_definitions::connection::{ConnectionDefinition, DynamicConnectionResult};
-use adam_definitions::dynamic::{
-    ALLOWED_DYNAMIC_CONNECTION_EVENTS, DynamicDefinition, DynamicEvent, DynamicResolveContext,
-    ResolveChannelInfo, ResolveSessionInfo,
-};
-use adam_protocol::{JsonValue, SessionAuth};
-use indexmap::IndexMap;
+use adam_definitions::dynamic::DynamicDefinition;
 use regex::Regex;
 use std::sync::LazyLock;
 
 use crate::instance_identity::{ConnectionInstanceIdInput, create_connection_instance_id};
-use crate::registry::{ConnectionRegistry, DynamicScope};
 use crate::resolved::ResolvedConnection;
 
 /// `^[a-z][a-z0-9-]{0,63}$` (`discover/grammar.ts`).
@@ -46,7 +37,7 @@ impl std::fmt::Debug for ResolvedDynamicConnectionResolver {
         f.debug_struct("ResolvedDynamicConnectionResolver")
             .field("slug", &self.slug)
             .field("logical_path", &self.logical_path)
-            .field("events", &self.definition.event_names())
+            .field("definition_key", &self.definition.definition_key)
             .finish()
     }
 }
@@ -123,105 +114,6 @@ pub fn qualify_connection_names(
     }
 }
 
-/// Runs one resolver's handler for `event` and resolves its connections.
-pub async fn resolve_connections(
-    ctx: &ContextContainer,
-    event: DynamicEvent,
-    event_payload: &JsonValue,
-    resolver: &ResolvedDynamicConnectionResolver,
-) -> Result<Vec<ResolvedConnection>, String> {
-    let Some(handler) = resolver.definition.handler(event) else {
-        return Ok(Vec::new());
-    };
-    let value = handler(event_payload.clone(), build_connection_resolve_context(ctx))
-        .await
-        .map_err(|error| error.to_string())?;
-
-    let mut resolved = Vec::new();
-    for (name, definition) in qualify_connection_names(resolver, value)? {
-        resolved.push(resolve_dynamic_connection_value(
-            definition,
-            &DynamicConnectionSource {
-                connection_name: name,
-                logical_path: resolver.logical_path.clone(),
-                source_id: resolver.source_id.clone(),
-            },
-        )?);
-    }
-    Ok(resolved)
-}
-
-/// Resolves and replaces the dynamic connection set for one lifecycle scope
-/// (`dispatchDynamicConnectionEvent`).
-pub async fn dispatch_dynamic_connection_event(
-    ctx: &ContextContainer,
-    registry: &ConnectionRegistry,
-    resolvers: &[ResolvedDynamicConnectionResolver],
-    event: DynamicEvent,
-    event_payload: &JsonValue,
-) -> Result<(), String> {
-    if !ALLOWED_DYNAMIC_CONNECTION_EVENTS.contains(&event) {
-        return Ok(());
-    }
-    let matching: Vec<&ResolvedDynamicConnectionResolver> = resolvers
-        .iter()
-        .filter(|resolver| resolver.definition.handler(event).is_some())
-        .collect();
-    if matching.is_empty() {
-        return Ok(());
-    }
-
-    let mut updates: IndexMap<String, Vec<ResolvedConnection>> = IndexMap::new();
-    let mut failed: Option<&ResolvedDynamicConnectionResolver> = None;
-    for resolver in matching {
-        match resolve_connections(ctx, event, event_payload, resolver).await {
-            Ok(connections) => {
-                updates.insert(resolver.slug.clone(), connections);
-            }
-            Err(error) => {
-                tracing::error!(
-                    logical_path = %resolver.logical_path,
-                    event = event.as_str(),
-                    %error,
-                    "dynamic connection resolver failed"
-                );
-                failed.get_or_insert(resolver);
-            }
-        }
-    }
-    if let Some(resolver) = failed {
-        return Err(format!(
-            "Dynamic connection resolver \"{}\" failed during \"{}\".",
-            resolver.logical_path,
-            event.as_str()
-        ));
-    }
-
-    let scope = if event == DynamicEvent::SessionStarted {
-        DynamicScope::Session
-    } else {
-        DynamicScope::Turn
-    };
-    registry.replace_dynamic_connections(scope, updates).await
-}
-
-fn build_connection_resolve_context(ctx: &ContextContainer) -> DynamicResolveContext {
-    DynamicResolveContext {
-        abort: None,
-        model: None,
-        session: ResolveSessionInfo {
-            id: ctx.get(&SESSION_ID_KEY).cloned().unwrap_or_default(),
-            auth: SessionAuth {
-                current: ctx.get(&AUTH_KEY).cloned().flatten(),
-                initiator: ctx.get(&INITIATOR_AUTH_KEY).cloned().flatten(),
-            },
-        },
-        channel: ResolveChannelInfo::default(),
-        conversation: None,
-        messages: Vec::new(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -272,20 +164,10 @@ mod tests {
         }))
     }
 
-    fn resolver_for(result: DynamicConnectionResult) -> ResolvedDynamicConnectionResolver {
-        let result = Arc::new(parking_lot::Mutex::new(Some(result)));
-        let definition = define_dynamic_connections(BTreeMap::from([(
-            DynamicEvent::SessionStarted,
-            dynamic_connection_resolver(move |_event, _ctx| {
-                let result = Arc::clone(&result);
-                async move {
-                    Ok(result
-                        .lock()
-                        .take()
-                        .unwrap_or(DynamicConnectionResult::None))
-                }
-            }),
-        )]));
+    fn resolver_for() -> ResolvedDynamicConnectionResolver {
+        let definition = define_dynamic_connections(dynamic_connection_resolver(|_ctx| async {
+            Ok(DynamicConnectionResult::None)
+        }));
         ResolvedDynamicConnectionResolver {
             slug: "dynamic".into(),
             logical_path: "connections/dynamic.rs".into(),
@@ -347,7 +229,7 @@ mod tests {
 
     #[test]
     fn names_a_single_connection_after_the_resolver_slug() {
-        let resolver = resolver_for(DynamicConnectionResult::None);
+        let resolver = resolver_for();
         let qualified = qualify_connection_names(
             &resolver,
             DynamicConnectionResult::Single(mcp_definition("https://a.example", None, None)),
@@ -359,7 +241,7 @@ mod tests {
 
     #[test]
     fn uses_map_keys_as_connection_names() {
-        let resolver = resolver_for(DynamicConnectionResult::None);
+        let resolver = resolver_for();
         let qualified = qualify_connection_names(
             &resolver,
             DynamicConnectionResult::Map(BTreeMap::from([(
@@ -373,7 +255,7 @@ mod tests {
 
     #[test]
     fn namespaces_extension_map_keys() {
-        let mut resolver = resolver_for(DynamicConnectionResult::None);
+        let mut resolver = resolver_for();
         resolver.extension_namespace = Some("acme".into());
         let qualified = qualify_connection_names(
             &resolver,
@@ -388,7 +270,7 @@ mod tests {
 
     #[test]
     fn rejects_an_illegal_connection_name() {
-        let resolver = resolver_for(DynamicConnectionResult::None);
+        let resolver = resolver_for();
         let error = qualify_connection_names(
             &resolver,
             DynamicConnectionResult::Map(BTreeMap::from([(
@@ -398,89 +280,5 @@ mod tests {
         )
         .expect_err("rejected");
         assert!(error.contains("illegal connection name"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn replaces_the_session_scope_from_a_resolver() {
-        let registry = ConnectionRegistry::new(vec![]);
-        let resolver = resolver_for(DynamicConnectionResult::Map(BTreeMap::from([(
-            "linear".to_string(),
-            mcp_definition("https://a.example", None, None),
-        )])));
-        let ctx = ContextContainer::new();
-
-        dispatch_dynamic_connection_event(
-            &ctx,
-            &registry,
-            std::slice::from_ref(&resolver),
-            DynamicEvent::SessionStarted,
-            &JsonValue::Null,
-        )
-        .await
-        .expect("dispatched");
-        assert_eq!(registry.get_connection_names(), vec!["linear"]);
-
-        // The resolver's one-shot result is exhausted, so the next dispatch clears the scope.
-        dispatch_dynamic_connection_event(
-            &ctx,
-            &registry,
-            std::slice::from_ref(&resolver),
-            DynamicEvent::SessionStarted,
-            &JsonValue::Null,
-        )
-        .await
-        .expect("dispatched");
-        assert!(registry.get_connection_names().is_empty());
-    }
-
-    #[tokio::test]
-    async fn ignores_events_the_resolver_did_not_declare() {
-        let registry = ConnectionRegistry::new(vec![]);
-        let resolver = resolver_for(DynamicConnectionResult::Map(BTreeMap::from([(
-            "linear".to_string(),
-            mcp_definition("https://a.example", None, None),
-        )])));
-        let ctx = ContextContainer::new();
-        dispatch_dynamic_connection_event(
-            &ctx,
-            &registry,
-            &[resolver],
-            DynamicEvent::TurnStarted,
-            &JsonValue::Null,
-        )
-        .await
-        .expect("dispatched");
-        assert!(registry.get_connection_names().is_empty());
-    }
-
-    #[tokio::test]
-    async fn surfaces_a_failing_resolver() {
-        let definition = define_dynamic_connections(BTreeMap::from([(
-            DynamicEvent::SessionStarted,
-            dynamic_connection_resolver(|_event, _ctx| async { Err("boom".into()) }),
-        )]));
-        let resolver = ResolvedDynamicConnectionResolver {
-            slug: "dynamic".into(),
-            logical_path: "connections/dynamic.rs".into(),
-            source_id: "connections/dynamic".into(),
-            export_name: None,
-            extension_namespace: None,
-            definition,
-        };
-        let registry = ConnectionRegistry::new(vec![]);
-        let ctx = ContextContainer::new();
-        let error = dispatch_dynamic_connection_event(
-            &ctx,
-            &registry,
-            &[resolver],
-            DynamicEvent::SessionStarted,
-            &JsonValue::Null,
-        )
-        .await
-        .expect_err("rejected");
-        assert!(
-            error.contains("failed during \"session.started\""),
-            "{error}"
-        );
     }
 }

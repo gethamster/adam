@@ -100,8 +100,6 @@ pub struct Entry {
 pub struct DynamicResolverEntry {
     #[serde(flatten)]
     pub source: Source,
-    #[serde(rename = "eventNames")]
-    pub event_names: Vec<String>,
     pub slug: String,
 }
 
@@ -1248,7 +1246,6 @@ pub(crate) mod tests {
                     "logicalPath": "model.ts",
                     "owner": owner,
                 },
-                "eventNames": ["session.started"],
                 "logicalPath": "model.ts",
                 "owner": owner,
                 "slug": "model",

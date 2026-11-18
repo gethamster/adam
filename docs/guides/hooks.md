@@ -54,7 +54,7 @@ every event. Subscribe to any event in the runtime stream vocabulary documented 
 [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming), including the lifecycle
 events `session.started`, `turn.completed`, `message.completed`, `action.partial`, and
 `action.result`. Handlers are observe-only. They cannot inject model context. To contribute
-runtime model messages, use `dynamic!(instructions { .. })` in `agent/instructions/`.
+runtime model messages, use `dynamic!(instructions |ctx| async move { .. })` in `agent/instructions/`.
 
 ## Scope side effects to a channel
 

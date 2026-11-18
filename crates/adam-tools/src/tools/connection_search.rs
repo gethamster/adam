@@ -13,7 +13,7 @@ use adam_definitions::connection::{ConnectionAuthError, ConnectionToolMetadata};
 use adam_definitions::durable_callbacks::{
     LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
 use adam_definitions::tool::{
     DynamicToolResult, ToolContext, ToolDefinition, ToolError, ToolModelOutput, ToolOutcome,
 };
@@ -665,10 +665,8 @@ pub async fn resolve_connection_search_dynamic_tools() -> Result<DynamicToolResu
 /// Canonical definition for dynamic connection tool discovery (`tools/connection_search`).
 pub fn connection_search() -> DynamicDefinition<DynamicToolResult> {
     let resolver: DynamicResolver<DynamicToolResult> =
-        Arc::new(|_event, _ctx| Box::pin(resolve_connection_search_dynamic_tools()));
-    let mut events = BTreeMap::new();
-    events.insert(DynamicEvent::StepStarted, resolver);
-    DynamicDefinition::new(events)
+        Arc::new(|_ctx| Box::pin(resolve_connection_search_dynamic_tools()));
+    DynamicDefinition::new(resolver)
 }
 
 #[cfg(test)]

@@ -9,28 +9,25 @@
 //! text is a per-eval fixed script in `mock.json`. Because this fixture's tokens/paths are fixed
 //! constants (not randomly generated), the exact text a real sandbox command will produce is
 //! knowable ahead of time, so every wired eval's mock script is scripted with that real content.
-use adam::{DynamicResolveContext, JsonValue, ModelMessage, ModelSelection};
+use adam::{DynamicResolveContext, ModelMessage, ModelSelection};
 use adam_protocol::model_message::{UserMessageContent, UserMessageKind};
 use adam_protocol::user_content::UserContentPart;
 
 adam::agent! {
     description: "Exercises sandbox-backed tools (bash, grep, write_file, run_python, network-probe) against a real backend.",
-    model: adam::dynamic!(model {
-        "step.started": select_model
-    }),
+    model: adam::dynamic!(model select_model),
     reasoning: "high",
 }
 
-async fn select_model(
-    _event: JsonValue,
-    ctx: DynamicResolveContext,
-) -> Result<ModelSelection, anyhow::Error> {
+async fn select_model(ctx: DynamicResolveContext) -> Result<ModelSelection, anyhow::Error> {
     // `messages` is the full running history (oldest first), so by the second model call of a
     // turn `.last()` is a tool-result message, not the directive itself; find the most recent
     // *user* message instead so every step of a multi-step script keeps routing to the same
     // scripted mock model.
     let text = ctx
-        .messages
+        .messages()
+        .await
+        .map_err(anyhow::Error::from_boxed)?
         .iter()
         .rev()
         .find_map(user_text)
@@ -74,7 +71,10 @@ fn user_text(message: &ModelMessage) -> Option<String> {
             UserMessageContent::Parts(parts) => {
                 let mut text = String::new();
                 for part in parts {
-                    if let UserContentPart::Text { text: part_text, .. } = part {
+                    if let UserContentPart::Text {
+                        text: part_text, ..
+                    } = part
+                    {
                         text.push_str(&part_text);
                     }
                 }

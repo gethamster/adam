@@ -46,11 +46,8 @@ use adam_compiler::source_graph::AgentSourceRegistry;
 use adam_definitions::Export;
 use adam_definitions::agent::AgentDefinition;
 use adam_definitions::channel::{ChannelMethod, ChannelRouteMethod};
-use adam_definitions::context::{CancelToken, SessionAuth, SessionContext, SessionInfo};
-use adam_definitions::dynamic::{
-    DynamicDefinition, DynamicEvent, DynamicResolveContext, DynamicResolver, ResolveChannelInfo,
-    ResolveSessionInfo,
-};
+use adam_definitions::context::{CancelToken, SessionContext, SessionInfo};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolveContext, DynamicResolver};
 use adam_definitions::extension::{ExtensionCapabilityRequirements, ExtensionPackage};
 use adam_definitions::instructions::{DynamicInstructionsResult, InstructionsDefinition};
 use adam_definitions::sandbox::RuntimeSandboxSession;
@@ -160,24 +157,21 @@ fn key_tool() -> Arc<ToolDefinition> {
     ))
 }
 
-/// The `tools/dynamic.mjs` resolver: `session.started` -> `{ quote: <tool> }`.
+/// The `tools/dynamic.mjs` function returns `{ quote: <tool> }`.
 fn dynamic_tool_definition() -> Arc<DynamicDefinition<DynamicToolResult>> {
-    let mut events = BTreeMap::new();
-    let resolver: DynamicResolver<DynamicToolResult> = Arc::new(|_event, _ctx| {
+    let resolver: DynamicResolver<DynamicToolResult> = Arc::new(|_ctx| {
         Box::pin(async {
             let mut map = BTreeMap::new();
             map.insert("quote".to_string(), quote_tool());
             Ok(DynamicToolResult::Map(map))
         })
     });
-    events.insert(DynamicEvent::SessionStarted, resolver);
-    Arc::new(DynamicDefinition::new(events))
+    Arc::new(DynamicDefinition::new(resolver))
 }
 
-/// The `skills/oncall.mjs` resolver: `session.started` -> `{ escalation: <skill> }`.
+/// The `skills/oncall.mjs` function returns `{ escalation: <skill> }`.
 fn dynamic_skill_definition() -> Arc<DynamicDefinition<DynamicSkillResult>> {
-    let mut events = BTreeMap::new();
-    let resolver: DynamicResolver<DynamicSkillResult> = Arc::new(|_event, _ctx| {
+    let resolver: DynamicResolver<DynamicSkillResult> = Arc::new(|_ctx| {
         Box::pin(async {
             let mut map = BTreeMap::new();
             map.insert(
@@ -193,22 +187,19 @@ fn dynamic_skill_definition() -> Arc<DynamicDefinition<DynamicSkillResult>> {
             Ok(DynamicSkillResult::Map(map))
         })
     });
-    events.insert(DynamicEvent::SessionStarted, resolver);
-    Arc::new(DynamicDefinition::new(events))
+    Arc::new(DynamicDefinition::new(resolver))
 }
 
-/// The `instructions/dynamic.mjs` resolver: `session.started` -> a single instructions prompt.
+/// The `instructions/dynamic.mjs` function returns a single instructions prompt.
 fn dynamic_instructions_definition() -> Arc<DynamicDefinition<DynamicInstructionsResult>> {
-    let mut events = BTreeMap::new();
-    let resolver: DynamicResolver<DynamicInstructionsResult> = Arc::new(|_event, _ctx| {
+    let resolver: DynamicResolver<DynamicInstructionsResult> = Arc::new(|_ctx| {
         Box::pin(async {
             Ok(Some(InstructionsDefinition::system(
                 "Treat CRM results as authoritative.",
             )))
         })
     });
-    events.insert(DynamicEvent::SessionStarted, resolver);
-    Arc::new(DynamicDefinition::new(events))
+    Arc::new(DynamicDefinition::new(resolver))
 }
 
 /// The `channels/status.mjs` channel: `GET /crm/status` answering the bound API key as plain text.
@@ -462,17 +453,10 @@ async fn call(
 }
 
 fn resolve_context() -> DynamicResolveContext {
-    DynamicResolveContext {
-        abort: None,
-        model: None,
-        session: ResolveSessionInfo {
-            id: "session_1".into(),
-            auth: SessionAuth::default(),
-        },
-        channel: ResolveChannelInfo::default(),
-        conversation: None,
-        messages: Vec::new(),
-    }
+    let mut context = adam_context::ContextContainer::new();
+    context.set(&adam_context::keys::SESSION_ID_KEY, "session_1".into());
+    adam_context::dynamic_resolve_context::build_resolve_context(&context, Vec::new(), None)
+        .unwrap()
 }
 
 /// The extension's dist tree: every file `buildInstalledExtensionFiles()` writes in eve, minus
@@ -649,7 +633,6 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         "node_modules/@acme/installed-crm/dist/subagents/weather.mjs",
         Export::Subagent(SubagentExport::Remote(Arc::new(RemoteAgentDefinition {
             auth: None,
-            credentials_step_id: None,
             description: "Answer weather questions.".into(),
             forward_principal: None,
             headers: None,
@@ -909,12 +892,9 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         .iter()
         .find(|resolver| resolver.slug == "crm__dynamic")
         .unwrap_or_else(|| panic!("no composed dynamic tool resolver"));
-    let produced_tools = dynamic_tools
-        .definition
-        .handler(DynamicEvent::SessionStarted)
-        .expect("a session.started handler")(json!({}), resolve_context())
-    .await
-    .unwrap();
+    let produced_tools = (dynamic_tools.definition.evaluate)(resolve_context())
+        .await
+        .unwrap();
     let DynamicToolResult::Map(produced_tools) = produced_tools else {
         panic!("expected a map of produced tools");
     };
@@ -934,12 +914,9 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         .iter()
         .find(|resolver| resolver.slug == "crm__oncall")
         .unwrap_or_else(|| panic!("no composed dynamic skill resolver"));
-    let produced_skills = dynamic_skills
-        .definition
-        .handler(DynamicEvent::SessionStarted)
-        .expect("a session.started handler")(json!({}), resolve_context())
-    .await
-    .unwrap();
+    let produced_skills = (dynamic_skills.definition.evaluate)(resolve_context())
+        .await
+        .unwrap();
     let DynamicSkillResult::Map(produced_skills) = produced_skills else {
         panic!("expected a map of produced skills");
     };
@@ -958,11 +935,7 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         .iter()
         .find(|resolver| resolver.slug == "crm__dynamic")
         .unwrap_or_else(|| panic!("no composed dynamic instructions resolver"));
-    let produced_instructions =
-        dynamic_instructions
-            .definition
-            .handler(DynamicEvent::SessionStarted)
-            .expect("a session.started handler")(json!({}), resolve_context())
+    let produced_instructions = (dynamic_instructions.definition.evaluate)(resolve_context())
         .await
         .unwrap()
         .expect("a produced instructions prompt");

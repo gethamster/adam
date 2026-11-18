@@ -19,9 +19,10 @@ use adam_channel::adapter_context::AdapterContext;
 use adam_channel::{BoxError, BoxFuture};
 use adam_context::keys::{AUTH_KEY, CONTINUATION_TOKEN_KEY, MODE_KEY, SESSION_ID_KEY};
 use adam_context::{ContextContainer, ContextReaderExt as _};
-use adam_definitions::dynamic::{DynamicEvent, DynamicResolveContext, DynamicResolver};
+use adam_definitions::dynamic::{DynamicResolveContext, DynamicResolver};
 use adam_definitions::tool::{DynamicToolResult, ToolDefinition, ToolOutcome};
 use adam_harness::types::{HarnessSession, StepDone, StepInput, StepNext, StepResult};
+use adam_model::mock::{MockModel, MockModelRequest};
 use adam_protocol::{DeliverPayload, JsonObject, JsonValue, ModelMessage, RunMode};
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY, CompiledBundle};
 use adam_session::durable_session_store::{DurableSessionState, create_durable_session_state};
@@ -244,7 +245,7 @@ struct Step {
     input: Option<TurnStepPayload>,
     serialized_context: JsonObject,
     session_state: DurableSessionState,
-    harness_step: HarnessStepRunner,
+    harness_step: Option<HarnessStepRunner>,
     history_identity_stage: Option<HistoryIdentityStage>,
 }
 
@@ -269,7 +270,7 @@ async fn turn_step(
                     let (step, slot, ctx) = (step.clone(), slot.clone(), workflow_ctx.clone());
                     async move {
                         let mut deps = TurnStepDependencies::new(ctx.writable(None));
-                        deps.harness_step = Some(step.harness_step.clone());
+                        deps.harness_step = step.harness_step.clone();
                         deps.bundle_override = Some(step.bundle.clone());
                         deps.history_identity_stage = step.history_identity_stage.clone();
                         let input = TurnStepInput {
@@ -313,10 +314,14 @@ fn recording<R: Clone + Send + Sync + 'static>(
     seen: Arc<Mutex<Vec<Vec<ModelMessage>>>>,
     value: R,
 ) -> DynamicResolver<R> {
-    Arc::new(move |_event: JsonValue, ctx: DynamicResolveContext| {
-        seen.lock().push(ctx.messages.clone());
+    Arc::new(move |ctx: DynamicResolveContext| {
+        let seen = seen.clone();
         let value = value.clone();
-        Box::pin(async move { Ok(value) })
+        Box::pin(async move {
+            let messages = ctx.messages().await?;
+            seen.lock().push(messages);
+            Ok(value)
+        })
     })
 }
 
@@ -368,38 +373,37 @@ fn current_runtime_revision(bundle: &CompiledBundle) -> String {
 // describe("turnStep")
 // ---------------------------------------------------------------------------------------------
 
-/// eve: "prepares resumed-session history before dynamic runtime refresh".
+/// Actual model preparation sees projected prior history and the delivered current input.
 #[tokio::test(flavor = "multi_thread")]
-async fn prepares_resumed_session_history_before_dynamic_runtime_refresh() {
+async fn prepares_current_history_before_dynamic_evaluation_and_the_model_call() {
     let tool_seen: Arc<Mutex<Vec<Vec<ModelMessage>>>> = Arc::default();
     let subagent_seen: Arc<Mutex<Vec<Vec<ModelMessage>>>> = Arc::default();
+    let model = Arc::new(MockModel::text("ok"));
     let runtime = start(
-        TestApp::named("test-agent").with_module(dynamic_tools_module(
-            "tools/runtime.rs",
-            &[DynamicEvent::SessionStarted],
-            recording(tool_seen.clone(), DynamicToolResult::None),
-        )),
+        TestApp::named("test-agent")
+            .with_model(model.clone())
+            .with_module(dynamic_tools_module(
+                "tools/runtime.rs",
+                recording(tool_seen.clone(), DynamicToolResult::None),
+            )),
     )
     .await;
     let bundle = with_dynamic_subagent_resolver(
         &runtime.bundle().await,
         "runtime-agent",
-        &[DynamicEvent::SessionStarted],
         recording(
             subagent_seen.clone(),
             adam_definitions::subagent::DynamicSubagentResult::None,
         ),
     );
     let hidden =
-        message(json!({ "content": "HIDE_FROM_RUNTIME_REFRESH", "kind": "user", "role": "user" }));
+        message(json!({"content":"HIDE_FROM_RUNTIME_REFRESH","kind":"user","role":"user"}));
     let mut session = started(stub_session());
     session.history = vec![
-        message(json!({ "content": "first", "kind": "user", "role": "user" })),
+        message(json!({"content":"first","kind":"user","role":"user"})),
         hidden.clone(),
-        message(json!({ "content": "second", "role": "assistant" })),
+        message(json!({"content":"second","role":"assistant"})),
     ];
-    let observed: Observed<(Vec<ModelMessage>, Vec<ModelMessage>)> = Arc::default();
-    let seen = observed.clone();
     let (result, _) = turn_step(
         &runtime,
         Step {
@@ -408,43 +412,54 @@ async fn prepares_resumed_session_history_before_dynamic_runtime_refresh() {
                 thread_context_adapter(),
                 "http:thread-context",
                 RunMode::Conversation,
-                &[
-                    (
-                        "eve.sessionDynamicSubagentRuntimeRevision",
-                        json!("deployment:dpl_old"),
-                    ),
-                    (
-                        "eve.sessionDynamicToolRuntimeRevision",
-                        json!("deployment:dpl_old"),
-                    ),
-                ],
+                &[],
             ),
             bundle,
-            input: Some(deliver(json!({ "payloads": [{ "message": "follow up" }] }))),
+            input: Some(deliver(json!({"payloads":[{"message":"follow up"}]}))),
             session_state: create_durable_session_state(&session),
-            harness_step: script(move |call| {
-                *seen.lock() = Some((
-                    call.history_view.messages.clone(),
-                    call.session.history.clone(),
-                ));
-                done(call.session)
-            }),
+            harness_step: None,
             history_identity_stage: Some(hiding("HIDE_FROM_RUNTIME_REFRESH")),
         },
     )
     .await;
-    result.expect("turn step");
-
-    let expected_view = vec![
-        json!({ "content": "first", "kind": "user", "role": "user" }),
-        json!({ "content": "second", "role": "assistant" }),
-    ];
-    assert_eq!(shape(&tool_seen.lock()[0]), expected_view);
-    assert_eq!(shape(&subagent_seen.lock()[0]), expected_view);
-    let (harness_history, raw_history) = observed.lock().clone().expect("the harness ran");
-    assert_eq!(shape(&harness_history), expected_view);
-    assert_eq!(raw_history, session.history);
-    assert!(raw_history.contains(&hidden));
+    let result = result.expect("turn step");
+    for snapshots in [&tool_seen, &subagent_seen] {
+        let snapshots = snapshots.lock();
+        assert!(
+            !snapshots.is_empty(),
+            "the actual model path evaluated the dynamic function"
+        );
+        for view in snapshots.iter() {
+            let text = serde_json::to_string(view).unwrap();
+            assert!(
+                text.contains("first") && text.contains("second") && text.contains("follow up"),
+                "{view:?}"
+            );
+            assert!(!text.contains("HIDE_FROM_RUNTIME_REFRESH"), "{view:?}");
+        }
+    }
+    let calls = model.calls();
+    assert_eq!(calls.len(), 1);
+    let text = calls[0]
+        .messages
+        .iter()
+        .map(|message| message.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        text.contains("first") && text.contains("second") && text.contains("follow up"),
+        "{calls:?}"
+    );
+    assert!(!text.contains("HIDE_FROM_RUNTIME_REFRESH"));
+    assert!(
+        result
+            .fields
+            .session_state
+            .snapshot
+            .session
+            .history
+            .contains(&hidden)
+    );
     runtime.shutdown().await;
 }
 
@@ -453,16 +468,12 @@ async fn prepares_resumed_session_history_before_dynamic_runtime_refresh() {
 async fn fails_history_projection_before_authored_delivery_or_runtime_callbacks_run() {
     let resolved = Arc::new(AtomicUsize::new(0));
     let counter = resolved.clone();
-    let handler: DynamicResolver<DynamicToolResult> = Arc::new(move |_event, _ctx| {
+    let handler: DynamicResolver<DynamicToolResult> = Arc::new(move |_ctx| {
         counter.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(DynamicToolResult::None) })
     });
     let runtime = start(
-        TestApp::named("test-agent").with_module(dynamic_tools_module(
-            "tools/failure.rs",
-            &[DynamicEvent::SessionStarted],
-            handler,
-        )),
+        TestApp::named("test-agent").with_module(dynamic_tools_module("tools/failure.rs", handler)),
     )
     .await;
     let bundle = runtime.bundle().await;
@@ -486,10 +497,10 @@ async fn fails_history_projection_before_authored_delivery_or_runtime_callbacks_
             bundle,
             input: Some(deliver(json!({ "payloads": [{ "message": "hello" }] }))),
             session_state: create_durable_session_state(&session),
-            harness_step: script(move |call| {
+            harness_step: Some(script(move |call| {
                 ran.fetch_add(1, Ordering::SeqCst);
                 done(call.session)
-            }),
+            })),
             history_identity_stage: Some(Arc::new(|_messages, _state| {
                 Err("projection failed".into())
             })),
@@ -566,7 +577,7 @@ async fn uses_the_selected_dynamic_subagent_model_for_execution_identity() {
                 json!({ "payloads": [{ "message": "research this" }] }),
             )),
             session_state: create_durable_session_state(&stub_session()),
-            harness_step: script(move |call| {
+            harness_step: Some(script(move |call| {
                 *seen.lock() = call
                     .session
                     .agent
@@ -574,7 +585,7 @@ async fn uses_the_selected_dynamic_subagent_model_for_execution_identity() {
                     .as_ref()
                     .map(|reference| reference.id().to_string());
                 done(call.session)
-            }),
+            })),
             history_identity_stage: None,
         },
     )
@@ -588,39 +599,36 @@ async fn uses_the_selected_dynamic_subagent_model_for_execution_identity() {
     runtime.shutdown().await;
 }
 
-/// eve: "refreshes session-scoped dynamic tools from the current deployment". eve also spies
-/// on `ContextContainer.prototype.clearVirtualContext` to order the context scope's clear between
-/// the refresh and the execution; adam's scope clear has no spy seam, so the observable order is
-/// refresh before execution. Failed until the turn step ran the runtime-revision refresh at all
-/// (`SessionLifecycles::refresh_for_runtime_revision` had no caller).
+/// The current model preparation evaluates the current deployment before the real model call.
 #[tokio::test(flavor = "multi_thread")]
-async fn refreshes_session_scoped_dynamic_tools_from_the_current_deployment() {
+async fn evaluates_current_deployment_tools_before_the_model_call() {
     let order: Arc<Mutex<Vec<&'static str>>> = Arc::default();
     let calls = Arc::new(AtomicUsize::new(0));
     let handler: DynamicResolver<DynamicToolResult> = {
         let (order, calls) = (order.clone(), calls.clone());
-        Arc::new(move |_event, _ctx| {
-            order.lock().push("refresh");
+        Arc::new(move |_ctx| {
+            order.lock().push("evaluate");
             calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
                 Ok(DynamicToolResult::Map(BTreeMap::from([(
-                    "current_tool".to_string(),
+                    "current_tool".into(),
                     replayable_tool("Current deployment tool"),
                 )])))
             })
         })
     };
+    let executed = order.clone();
+    let model = Arc::new(MockModel::respond(move |_request: MockModelRequest| {
+        executed.lock().push("model");
+        "ok"
+    }));
     let runtime = start(
-        TestApp::named("test-agent").with_module(dynamic_tools_module(
-            "tools/current.rs",
-            &[DynamicEvent::SessionStarted],
-            handler,
-        )),
+        TestApp::named("test-agent")
+            .with_model(model.clone())
+            .with_module(dynamic_tools_module("tools/current.rs", handler)),
     )
     .await;
     let bundle = runtime.bundle().await;
-    let session = started(stub_session());
-    let executed = order.clone();
     let (result, _) = turn_step(
         &runtime,
         Step {
@@ -630,38 +638,44 @@ async fn refreshes_session_scoped_dynamic_tools_from_the_current_deployment() {
                 "http:thread-context",
                 RunMode::Conversation,
                 &[(
-                    "eve.sessionDynamicToolRuntimeRevision",
-                    json!("deployment:dpl_old"),
+                    "eve.internal.dynamicDefinitions",
+                    json!({"revision":"deployment:dpl_old","captures":{}}),
                 )],
             ),
             bundle: bundle.clone(),
-            input: Some(deliver(json!({ "payloads": [{ "message": "follow up" }] }))),
-            session_state: create_durable_session_state(&session),
-            harness_step: script(move |call| {
-                executed.lock().push("execute");
-                done(call.session)
-            }),
+            input: Some(deliver(json!({"payloads":[{"message":"follow up"}]}))),
+            session_state: create_durable_session_state(&started(stub_session())),
+            harness_step: None,
             history_identity_stage: None,
         },
     )
     .await;
     let result = result.expect("turn step");
-
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(order.lock().clone(), vec!["refresh", "execute"]);
+    assert_eq!(*order.lock(), vec!["evaluate", "model"]);
+    let requests = model.calls();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .tools
+            .iter()
+            .any(|tool| tool.name == "current_tool"),
+        "{requests:?}"
+    );
     let serialized = &result.fields.serialized_context;
     assert_eq!(
-        serialized.get("eve.sessionDynamicToolRuntimeRevision"),
-        Some(&json!(current_runtime_revision(&bundle)))
+        serialized["eve.internal.dynamicDefinitions"]["revision"],
+        json!(current_runtime_revision(&bundle))
     );
     let metadata = serialized
-        .get("eve.sessionDynamicToolMetadata")
+        .get("eve.stepDynamicToolMetadata")
         .and_then(JsonValue::as_array)
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(metadata.len(), 1, "{metadata:?}");
-    assert_eq!(metadata[0]["name"], "current_tool");
-    assert_eq!(metadata[0]["resolverSlug"], "current");
+        .expect("current preparation metadata");
+    let current = metadata
+        .iter()
+        .find(|entry| entry["name"] == "current_tool")
+        .expect("current tool");
+    assert_eq!(current["resolverSlug"], "current");
     runtime.shutdown().await;
 }
 
@@ -700,12 +714,10 @@ async fn auth_resume(with_memory: bool, input_kind: AuthInput) {
     let mut app = TestApp::named("test-agent")
         .with_module(dynamic_tools_module(
             "tools/auth.rs",
-            &[DynamicEvent::TurnStarted],
             recording(tool_seen.clone(), DynamicToolResult::None),
         ))
         .with_module(dynamic_instructions_module(
             "instructions/auth.rs",
-            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
             recording(instruction_seen.clone(), None),
         ));
     if with_memory {
@@ -776,14 +788,14 @@ async fn auth_resume(with_memory: bool, input_kind: AuthInput) {
             bundle,
             input: Some(deliver(json!({ "payloads": payloads }))),
             session_state: create_durable_session_state(&session),
-            harness_step: script(move |call| {
+            harness_step: Some(script(move |call| {
                 let pending = adam_harness::authorization::get_pending_authorization(
                     call.session.state.as_ref(),
                 )
                 .is_some();
                 *seen.lock() = Some((pending, call.input.clone()));
                 Ok(StepResult::new(StepNext::Park, call.session))
-            }),
+            })),
             history_identity_stage: Some(hiding("HIDE_FROM_AUTH_CONTINUATION")),
         },
     )

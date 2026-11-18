@@ -23,6 +23,7 @@ pub mod connection;
 pub mod context;
 pub mod durable_callbacks;
 pub mod dynamic;
+mod dynamic_memo;
 pub mod export;
 pub mod extension;
 pub mod extension_scope;
@@ -87,7 +88,7 @@ impl DefinitionKey {
     pub fn connection(identity: &str) -> Self {
         Self(format!("connection:{identity}"))
     }
-    pub fn dynamic(prefix: &str, event_names: &[&str]) -> Self {
-        Self(format!("{prefix}:{}", event_names.join(",")))
+    pub fn dynamic(prefix: &str) -> Self {
+        Self(prefix.to_string())
     }
 }

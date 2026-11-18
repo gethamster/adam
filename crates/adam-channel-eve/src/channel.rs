@@ -882,6 +882,9 @@ async fn subagent_stream_route(
     };
     let headers = match resolve_headers
         .resolve(RemoteAgentStreamHeadersInput {
+            parent_session_id: parent_session_id.clone(),
+            call_id: call_id.clone(),
+            child_session_id: child_session_id.clone(),
             name: binding.tool_name.clone(),
             resolver_id: remote.resolver_id.clone(),
             url: remote.url.clone(),

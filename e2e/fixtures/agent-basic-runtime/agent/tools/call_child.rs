@@ -24,19 +24,21 @@ use adam_protocol::user_content::UserContentPart;
 const CHILD_REQUEST: &str =
     "Call final_output exactly once with {\"answer\":\"client-recursion-ok\"}.";
 
-adam::dynamic!(tools {
-    "step.started": call_child_resolver
-});
+adam::dynamic!(tools call_child_resolver);
 
 async fn call_child_resolver(
-    _event: JsonValue,
     ctx: DynamicResolveContext,
 ) -> Result<DynamicToolResult, anyhow::Error> {
-    let requested = ctx.messages.iter().any(|message| {
-        user_text(message)
-            .map(|text| text.starts_with("Call call_child "))
-            .unwrap_or(false)
-    });
+    let requested = ctx
+        .messages()
+        .await
+        .map_err(anyhow::Error::from_boxed)?
+        .iter()
+        .any(|message| {
+            user_text(message)
+                .map(|text| text.starts_with("Call call_child "))
+                .unwrap_or(false)
+        });
     if !requested {
         return Ok(DynamicToolResult::None);
     }
@@ -75,7 +77,10 @@ fn user_text(message: &ModelMessage) -> Option<String> {
             UserMessageContent::Parts(parts) => {
                 let mut text = String::new();
                 for part in parts {
-                    if let UserContentPart::Text { text: part_text, .. } = part {
+                    if let UserContentPart::Text {
+                        text: part_text, ..
+                    } = part
+                    {
                         text.push_str(part_text.as_str());
                     }
                 }

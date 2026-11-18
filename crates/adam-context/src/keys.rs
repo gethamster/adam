@@ -389,8 +389,6 @@ pub struct DynamicSubagentAgentConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DynamicRemoteAgentConfig {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub credentials_step_id: Option<String>,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_principal: Option<bool>,

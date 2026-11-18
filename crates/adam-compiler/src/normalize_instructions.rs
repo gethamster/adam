@@ -1,7 +1,6 @@
 //! Compiles one authored instructions source (`compiler/normalize-instructions.ts`).
 
 use adam_definitions::Export;
-use adam_definitions::dynamic::ALLOWED_DYNAMIC_INSTRUCTION_EVENTS;
 use adam_definitions::instructions::InstructionsDefinition;
 use adam_definitions::source_ref::{MarkdownSourceRef, ModuleSourceRef};
 use adam_discover::filesystem::strip_logical_path_extension;
@@ -9,8 +8,8 @@ use adam_discover::filesystem::strip_logical_path_extension;
 use crate::error::CompileResult;
 use crate::manifest::{CompiledDynamicInstructionsDefinition, CompiledInstructionsDefinition};
 use crate::normalize_helpers::{
-    LoadModuleBackedDefinitionInput, SourceDefinitionCompileOptions, event_names,
-    load_module_backed_definition, require_module_backed_definition_load_options, shape_message,
+    LoadModuleBackedDefinitionInput, SourceDefinitionCompileOptions, load_module_backed_definition,
+    require_module_backed_definition_load_options, shape_message,
 };
 
 pub enum CompiledInstructionsEntry {
@@ -48,23 +47,10 @@ pub fn compile_module_instructions(
         source,
     })?;
     match loaded {
-        Some(Export::DynamicInstructions(definition)) => {
-            if let Some(unsupported) = definition
-                .events
-                .keys()
-                .find(|event| !ALLOWED_DYNAMIC_INSTRUCTION_EVENTS.contains(event))
-            {
-                return Err(compile_err!(
-                    "Expected the instructions export \"{}\" from \"{}\" to use only \"session.started\" or \"turn.started\" events. Unsupported event: \"{}\".",
-                    source.export_name.as_deref().unwrap_or("default"),
-                    source.logical_path,
-                    unsupported.as_str()
-                ));
-            }
+        Some(Export::DynamicInstructions(_)) => {
             let slug = strip_logical_path_extension(&source.logical_path);
             Ok(CompiledInstructionsEntry::Dynamic(
                 CompiledDynamicInstructionsDefinition {
-                    event_names: event_names(&definition),
                     export_name: source.export_name.clone(),
                     logical_path: source.logical_path.clone(),
                     slug: slug

@@ -6,11 +6,10 @@ use std::sync::Arc;
 use adam_channel::runtime::{Runtime, RuntimeExt};
 use adam_context::ContextContainer;
 use adam_context::ContextReaderExt;
-use adam_context::keys::DurableDynamicSubagentSelectionValue;
+use adam_context::keys::SESSION_ID_KEY;
 use adam_harness::handles::query::read_agent_handles;
 use adam_harness::handles::store::{AgentAddress, AgentHandle};
 use adam_harness::types::SessionStateMap;
-use adam_runtime::lifecycles::dynamic_subagent_lifecycle::get_dynamic_subagent_selection;
 use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 
 use crate::http::RemoteHttp;
@@ -24,6 +23,7 @@ pub async fn cancel_agent_invocation_owner(
     state: Option<&SessionStateMap>,
     local_runtime: Arc<dyn Runtime>,
     http: &dyn RemoteHttp,
+    child_bindings: Option<&crate::ChildBindingLog>,
 ) -> Result<(), String> {
     let handles: Vec<AgentHandle> = read_agent_handles(state)
         .into_iter()
@@ -41,33 +41,63 @@ pub async fn cancel_agent_invocation_owner(
         };
         match address {
             AgentAddress::Remote {
-                session_id, url, ..
+                session_id,
+                url,
+                credential_resolver,
+                ..
             } => {
                 let Some(bundle) = ctx.get(&BUNDLE_KEY).cloned() else {
                     failures.push("The compiled bundle is missing from the run context.".into());
                     continue;
                 };
                 let identity = handle.identity();
-                let selection = get_dynamic_subagent_selection(ctx, &identity.node_id);
-                let dynamic_remote_agent = match &selection {
-                    Some(DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. }) => {
-                        Some(remote_agent.clone())
-                    }
-                    _ => None,
-                };
-                match resolve_remote_agent_for_action(
-                    bundle.subagent_registry(),
-                    &identity.node_id,
-                    &identity.name,
-                    dynamic_remote_agent.as_ref(),
-                    None,
-                ) {
-                    Err(error) => failures.push(error.to_string()),
-                    Ok(remote) => {
-                        let remote = adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
-                            url: url.clone(),
-                            ..remote
+                let resolver_id = credential_resolver
+                    .as_ref()
+                    .and_then(|resolver| resolver.resolver_id.as_deref());
+                let resolved = async {
+                    if crate::child_binding::is_dynamic_resolver(resolver_id) {
+                        let parent = ctx
+                            .get(&SESSION_ID_KEY)
+                            .ok_or_else(crate::child_binding::invalid)?;
+                        let bindings = child_bindings.ok_or_else(crate::child_binding::invalid)?;
+                        let call = match handle {
+                            AgentHandle::Claimed {
+                                call_id: Some(call),
+                                ..
+                            } => call,
+                            _ => return Err(crate::child_binding::invalid()),
                         };
+                        return crate::child_credentials::resolve_child_remote(
+                            &bundle,
+                            bindings,
+                            crate::child_credentials::ChildRemote {
+                                parent_session_id: parent,
+                                child_session_id: session_id,
+                                call_id: Some(call),
+                                name: &identity.name,
+                                url,
+                                resolver_id,
+                                owner_node_id: Some(&bundle.node.node_id),
+                            },
+                        )
+                        .await;
+                    }
+                    let remote = resolve_remote_agent_for_action(
+                        bundle.subagent_registry(),
+                        &identity.node_id,
+                        &identity.name,
+                    )
+                    .map_err(|_| crate::child_binding::invalid())?;
+                    if remote.url != *url {
+                        return Err(crate::child_binding::invalid());
+                    }
+                    Ok(remote)
+                }
+                .await;
+                match resolved {
+                    Err(_) => failures
+                        .push("The owned remote child opening could not be verified.".into()),
+                    Ok(remote) => {
                         if let Err(error) = cancel_remote_agent_turn(
                             http,
                             &remote,
@@ -79,7 +109,13 @@ pub async fn cancel_agent_invocation_owner(
                         )
                         .await
                         {
-                            failures.push(error.to_string());
+                            failures.push(
+                                if crate::child_binding::is_dynamic_resolver(resolver_id) {
+                                    "The dynamic remote child cancellation failed.".to_string()
+                                } else {
+                                    error.to_string()
+                                },
+                            );
                         }
                     }
                 }
@@ -170,6 +206,7 @@ mod tests {
             Some(&state),
             runtimes.runtime.clone(),
             &FakeRemoteHttp::constant(500, ""),
+            None,
         )
         .await
     }
@@ -278,9 +315,16 @@ mod tests {
             json!({ "ok": true, "sessionId": "remote", "status": "accepted" }).to_string(),
         );
         let runtimes = RecordingRuntimes::new("unused", None);
-        cancel_agent_invocation_owner(&ctx, "owner", Some(&state), runtimes.runtime.clone(), &http)
-            .await
-            .expect("remote cancellation succeeds");
+        cancel_agent_invocation_owner(
+            &ctx,
+            "owner",
+            Some(&state),
+            runtimes.runtime.clone(),
+            &http,
+            None,
+        )
+        .await
+        .expect("remote cancellation succeeds");
         let request = http.last_request().expect("cancel request");
         assert!(
             request.url.starts_with("https://original.example/"),

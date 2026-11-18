@@ -82,10 +82,16 @@ fn deserialize_responder<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
-/// Retained authored static remote destination used to re-resolve answer transport credentials.
+/// Server-derived remote answer coordinates. IDs locate private authority; they do not grant it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteWorkflowAnswerTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
     /// Parent runtime node whose registry authored the remote. Missing on older retained routes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_node_id: Option<String>,

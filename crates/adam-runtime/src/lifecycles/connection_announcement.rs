@@ -125,7 +125,7 @@ mod tests {
     use adam_harness::{
         announcements::get_pending_announcements, current_messages::CurrentMessages,
     };
-    use adam_protocol::{JsonValue, ModelMessage, StepStartedData, StreamEventBody};
+    use adam_protocol::{JsonValue, ModelMessage};
     use adam_tools::connections::{
         CONNECTION_REGISTRY_KEY, ConnectionRegistryAccess, ConnectionSummary, ConnectionToolCall,
         ConnectionToolError, StartedAuthorization,
@@ -249,18 +249,7 @@ mod tests {
         let ctx = context(&[("z", ""), ("a", "first")]);
         let bound =
             crate::lifecycles::dynamic_connection_lifecycle::bind_dynamic_connections(vec![], None);
-        bound
-            .dispatch(
-                &ctx,
-                &StreamEventBody::StepStarted(StepStartedData {
-                    model_id: "test".into(),
-                    sequence: 0,
-                    step_index: 0,
-                    turn_id: "turn".into(),
-                }),
-            )
-            .await
-            .unwrap();
+        bound.evaluate(&ctx, &[], None).await.unwrap();
         let pending = get_pending_announcements(&ctx.lock());
         assert!(pending.contains_key("connections"));
         let current = (pending["connections"].render)(None).unwrap();
@@ -274,18 +263,7 @@ mod tests {
         let ctx = context(&[("linear", "issues")]);
         let bound = crate::lifecycles::bind_dynamic_connections(vec![], None)
             .with_connection_announcements(false);
-        bound
-            .dispatch(
-                &ctx,
-                &StreamEventBody::StepStarted(StepStartedData {
-                    model_id: "test".into(),
-                    sequence: 0,
-                    step_index: 0,
-                    turn_id: "turn".into(),
-                }),
-            )
-            .await
-            .unwrap();
+        bound.evaluate(&ctx, &[], None).await.unwrap();
         assert!(get_pending_announcements(&ctx.lock()).is_empty());
     }
 
@@ -293,11 +271,10 @@ mod tests {
     fn selects_legacy_mode_only_for_the_old_compiled_slot() {
         use super::uses_legacy_connection_tools;
         use crate::lifecycles::test_support::tool_resolver;
-        use adam_definitions::dynamic::DynamicEvent;
-        let legacy = tool_resolver("connection_search", &[DynamicEvent::StepStarted], |_, _| {
+        let legacy = tool_resolver("connection_search", |_| {
             Ok(adam_definitions::tool::DynamicToolResult::None)
         });
-        let modern = tool_resolver("connection_tools", &[DynamicEvent::StepStarted], |_, _| {
+        let modern = tool_resolver("connection_tools", |_| {
             Ok(adam_definitions::tool::DynamicToolResult::None)
         });
         assert!(uses_legacy_connection_tools(std::slice::from_ref(&legacy)));

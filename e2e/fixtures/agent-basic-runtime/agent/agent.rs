@@ -11,7 +11,7 @@
 //! base branching logic itself is expressed as a deterministic per-eval script in `mock.json`
 //! instead of Rust; this resolver's only job is picking WHICH named mock model a step uses,
 //! mirroring eve's dynamic model switch exactly.
-use adam::{DynamicResolveContext, JsonValue, ModelMessage, ModelSelection};
+use adam::{DynamicResolveContext, ModelMessage, ModelSelection};
 use adam_protocol::model_message::UserMessageContent;
 use adam_protocol::user_content::UserContentPart;
 
@@ -21,9 +21,7 @@ const CHILD_REQUEST: &str =
 
 adam::agent! {
     description: "Core session/turn lifecycle smoke fixture.",
-    model: adam::dynamic!(model {
-        "step.started": select_model
-    }),
+    model: adam::dynamic!(model select_model),
     // A dynamic model config does not accept a sibling `model_context_window_tokens`
     // (`adam-definitions::agent::AgentDefinition::validate`'s `DynamicModelMetadata` rule,
     // mirroring eve's type system): a mock instance is not in the gateway catalog, so every
@@ -33,16 +31,17 @@ adam::agent! {
     limits: { session_timeout_ms: 3_600_000 },
 }
 
-async fn select_model(
-    _event: JsonValue,
-    ctx: DynamicResolveContext,
-) -> Result<ModelSelection, anyhow::Error> {
+async fn select_model(ctx: DynamicResolveContext) -> Result<ModelSelection, anyhow::Error> {
     let is_child = ctx
-        .messages
+        .messages()
+        .await
+        .map_err(anyhow::Error::from_boxed)?
         .iter()
         .any(|message| user_text(message).as_deref() == Some(CHILD_REQUEST));
     let is_disabled_probe = ctx
-        .messages
+        .messages()
+        .await
+        .map_err(anyhow::Error::from_boxed)?
         .iter()
         .any(|message| user_text(message).as_deref() == Some(DISABLED_AGENT_TOOL_REQUEST));
     if is_disabled_probe {
@@ -63,7 +62,9 @@ async fn select_model(
     // all) or a follow-up that doesn't repeat the opening message's distinguishing words (see
     // `route`'s doc comment).
     let history = ctx
-        .messages
+        .messages()
+        .await
+        .map_err(anyhow::Error::from_boxed)?
         .iter()
         .filter_map(user_text)
         .collect::<Vec<_>>()
@@ -125,7 +126,10 @@ fn user_text(message: &ModelMessage) -> Option<String> {
             UserMessageContent::Parts(parts) => {
                 let mut text = String::new();
                 for part in parts {
-                    if let UserContentPart::Text { text: part_text, .. } = part {
+                    if let UserContentPart::Text {
+                        text: part_text, ..
+                    } = part
+                    {
                         text.push_str(part_text.as_str());
                     }
                 }

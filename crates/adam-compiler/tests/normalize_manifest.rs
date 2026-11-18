@@ -25,7 +25,6 @@ use adam_definitions::agent::{
 };
 use adam_definitions::channel::{ChannelCors, ChannelCorsOptions, ChannelRouteMethod, CorsOrigin};
 use adam_definitions::connection::{ConnectionDefinition, McpClientConnectionDefinition};
-use adam_definitions::dynamic::DynamicEvent;
 use adam_definitions::hook::{HookDefinition, HookEventKey};
 use adam_definitions::instructions::InstructionsDefinition;
 use adam_definitions::instrumentation::InstrumentationExport;
@@ -195,7 +194,6 @@ fn omits_default_tools_while_preserving_authored_tools_and_same_slug_overrides()
         .map(|t| t.slug.as_str())
         .collect();
     assert_eq!(dynamic, ["connection_tools"]);
-    assert_eq!(compiled.dynamic_tools[0].event_names, ["step.started"]);
     assert_eq!(
         compiled
             .tools
@@ -493,7 +491,7 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
         ),
         module(
             "instructions/dynamic.ts",
-            Export::DynamicInstructions(Arc::new(stub_dynamic(&[DynamicEvent::SessionStarted]))),
+            Export::DynamicInstructions(Arc::new(stub_dynamic())),
         ),
         module(
             "skills/static.ts",
@@ -505,7 +503,7 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
         ),
         module(
             "skills/dynamic.ts",
-            Export::DynamicSkills(Arc::new(stub_dynamic(&[DynamicEvent::SessionStarted]))),
+            Export::DynamicSkills(Arc::new(stub_dynamic())),
         ),
         module(
             "schedules/prompt.ts",
@@ -524,7 +522,7 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
         module("tools/executable.ts", Export::Tool(stub_tool("Execute."))),
         module(
             "tools/dynamic.ts",
-            Export::DynamicTools(Arc::new(stub_dynamic(&[DynamicEvent::SessionStarted]))),
+            Export::DynamicTools(Arc::new(stub_dynamic())),
         ),
         module(
             "tools/web_search.ts",
@@ -536,7 +534,7 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
         ),
         module(
             "connections/accounts.ts",
-            Export::DynamicConnections(Arc::new(stub_dynamic(&[DynamicEvent::TurnStarted]))),
+            Export::DynamicConnections(Arc::new(stub_dynamic())),
         ),
         module("hooks/audit.ts", Export::Hook(Arc::new(hook))),
         module(
@@ -548,7 +546,7 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
     let dynamic_connections = json(&compiled.dynamic_connections);
     assert!(contains_object(
         dynamic_connections.as_array().unwrap(),
-        &json!({"eventNames": ["turn.started"], "logicalPath": "connections/accounts.ts", "slug": "accounts"})
+        &json!({"logicalPath": "connections/accounts.ts", "slug": "accounts"})
     ));
     let usage = |logical_path: &str| {
         let binding = compiled
@@ -576,22 +574,6 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
     assert_eq!(usage("tools/dynamic.ts"), (true, true));
     assert_eq!(usage("tools/executable.ts"), (true, true));
     assert_eq!(usage("tools/web_search.ts"), (true, false));
-}
-
-#[test]
-fn rejects_step_scoped_dynamic_connections() {
-    let test = TestEnvironment::eve();
-    let source_registry = registry(vec![
-        module("agent.ts", agent("openai/gpt-5.4")),
-        module(
-            "connections/accounts.ts",
-            Export::DynamicConnections(Arc::new(stub_dynamic(&[DynamicEvent::StepStarted]))),
-        ),
-    ]);
-    let error = compile(&test, vec![&source_registry], &manifest()).unwrap_err();
-    assert!(error.message().contains(
-        "Dynamic connections support only \"session.started\" and \"turn.started\" handlers."
-    ));
 }
 
 /// eve `compiler/normalize-manifest.test.ts` "projects the root node once and finalizes its
@@ -624,8 +606,7 @@ fn classifies_dynamic_and_source_backed_model_configs_as_runtime_entries() {
     let test = TestEnvironment::eve();
     let dynamic_registry = registry(vec![module("agent.ts", {
         let mut definition = AgentDefinition::new("x");
-        definition.model =
-            AgentModel::Dynamic(Arc::new(stub_dynamic(&[DynamicEvent::SessionStarted])));
+        definition.model = AgentModel::Dynamic(Arc::new(stub_dynamic()));
         config(definition)
     })]);
     let dynamic = compile(&test, vec![&dynamic_registry], &manifest()).unwrap();
@@ -636,10 +617,7 @@ fn classifies_dynamic_and_source_backed_model_configs_as_runtime_entries() {
             runtime_entry: true
         }
     );
-    assert_eq!(
-        dynamic.config.dynamic_model.as_ref().unwrap().event_names,
-        ["session.started"]
-    );
+    assert!(dynamic.config.dynamic_model.is_some());
 
     let direct_registry = registry(vec![module("agent.ts", {
         let mut definition = AgentDefinition::new("x");
@@ -1070,7 +1048,6 @@ fn compiles_a_selected_memory_and_its_provider_tool_wrapper_through_total_bindin
     assert_eq!(memory.logical_path, "memory/profile.ts");
     assert_eq!(memory.slot, "profile");
     assert_eq!(json(&memory.visibility), json!("scope"));
-    assert_eq!(wrapper.event_names, ["turn.started"]);
     assert_eq!(wrapper.logical_path, "tools/profile.ts");
     assert_eq!(wrapper.rebind_missing_callbacks, Some(true));
     assert_match_object(

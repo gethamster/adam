@@ -12,7 +12,7 @@ use adam_discover::filesystem::strip_logical_path_extension;
 use crate::error::CompileResult;
 use crate::manifest::{BackgroundExecution, CompiledDynamicToolDefinition, CompiledToolDefinition};
 use crate::normalize_helpers::{
-    LoadModuleBackedDefinitionInput, ModuleBackedDefinitionLoadOptions, event_names,
+    LoadModuleBackedDefinitionInput, ModuleBackedDefinitionLoadOptions,
     load_module_backed_definition, serialize_schema, shape_message,
 };
 
@@ -60,7 +60,6 @@ pub fn compile_tool_entry(
     match loaded {
         Some(Export::DynamicTools(definition)) => Ok(CompiledToolEntry::Dynamic {
             definition: CompiledDynamicToolDefinition {
-                event_names: event_names(&definition),
                 export_name: source.export_name.clone(),
                 logical_path: source.logical_path.clone(),
                 rebind_missing_callbacks: definition.rebind_missing_callbacks.then_some(true),

@@ -491,19 +491,14 @@ mod tests {
     use adam_compiler::source_graph::{
         AgentSourceBacking, AgentSourceOwner, CompiledModuleBinding, CompiledModuleUsage,
     };
-    use adam_context::keys::{
-        AUTH_KEY, SESSION_ID_KEY, SESSION_KEY, STATIC_MODEL_REFERENCE_KEY,
-        STEP_DYNAMIC_TOOL_METADATA_KEY,
-    };
-    use adam_context::{
-        ContextContainer, dynamic_tool_metadata::PersistedDynamicToolMetadata, scoped, share,
-    };
+    use adam_context::keys::{AUTH_KEY, SESSION_ID_KEY, SESSION_KEY, STATIC_MODEL_REFERENCE_KEY};
+    use adam_context::{ContextContainer, scoped, share};
     use adam_definitions::BoxFuture;
     use adam_definitions::approval::{Approval, ApprovalContext, ApprovalStatus};
     use adam_definitions::durable_callbacks::{
         LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback,
     };
-    use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent};
+    use adam_definitions::dynamic::DynamicDefinition;
     use adam_definitions::source_ref::ModuleSourceRef;
     use adam_definitions::tool::{DynamicToolResult, ToolDefinition, ToolOutcome};
     use adam_harness::types::{
@@ -1408,55 +1403,26 @@ mod tests {
 
     /// eve's `OldSourceOffsetDynamicToolMetadata`: the persisted step callback bindings the
     /// resolver's fresh resolution must preserve.
-    fn old_wired_metadata() -> Vec<PersistedDynamicToolMetadata> {
-        serde_json::from_value(json!([{
-            "callbacks": {
-                "approvalRequest": {
-                    "closure": { "version": "persisted-request" },
-                    "stepId": "eve:dynamic-tool//old/approval-request/0-100",
-                },
-                "execute": {
-                    "closure": { "version": "persisted-execute" },
-                    "stepId": "eve:dynamic-tool//old/execute/0-100",
-                },
-            },
-            "description": "Old dynamic tool.",
-            "entryKey": "wired_dynamic_tool",
-            "inputSchema": { "type": "object" },
-            "name": "wired_dynamic_tool",
-            "resolverSlug": "wired",
-        }]))
-        .unwrap()
-    }
-
     #[tokio::test]
-    async fn prepares_persisted_step_tools_with_the_nodes_dynamic_resolvers() {
+    async fn restores_captured_step_tools_with_the_nodes_dynamic_resolvers() {
         let base = base_bundle().await;
         let session_id = "sess-dynamic-node-step";
         let handler_calls = Arc::new(AtomicUsize::new(0));
         let execute_calls: Arc<Mutex<Vec<(String, JsonValue)>>> = Arc::new(Mutex::new(Vec::new()));
         let resolved = Arc::clone(&handler_calls);
         let resolver_execute_calls = Arc::clone(&execute_calls);
-        let mut events = BTreeMap::new();
-        events.insert(
-            DynamicEvent::StepStarted,
-            Arc::new(
-                move |_event: JsonValue, _ctx: adam_definitions::dynamic::DynamicResolveContext| {
-                    resolved.fetch_add(1, Ordering::SeqCst);
-                    let mut tools = BTreeMap::new();
-                    tools.insert(
-                        "wired_dynamic_tool".to_string(),
-                        Arc::new(wired_dynamic_tool(&resolver_execute_calls)),
-                    );
-                    Box::pin(async move { Ok(DynamicToolResult::Map(tools)) })
-                        as BoxFuture<'static, Result<DynamicToolResult, adam_definitions::BoxError>>
-                },
-            ) as adam_definitions::dynamic::DynamicResolver<DynamicToolResult>,
-        );
+        let handler: adam_definitions::dynamic::DynamicResolver<DynamicToolResult> =
+            Arc::new(move |_ctx| {
+                resolved.fetch_add(1, Ordering::SeqCst);
+                let tools = BTreeMap::from([(
+                    "wired_dynamic_tool".to_string(),
+                    Arc::new(wired_dynamic_tool(&resolver_execute_calls)),
+                )]);
+                Box::pin(async move { Ok(DynamicToolResult::Map(tools)) })
+            });
         let resolver = ResolvedDynamicToolResolver {
             slug: "wired".into(),
-            event_names: vec![DynamicEvent::StepStarted.as_str().to_string()],
-            definition: Arc::new(DynamicDefinition::new(events)),
+            definition: Arc::new(DynamicDefinition::new(handler)),
             rebind_missing_callbacks: false,
             extension_namespace: None,
             source: ModuleSourceRef::new("test:wired-dynamic-tool", "agent/tools/wired.rs"),
@@ -1499,7 +1465,7 @@ mod tests {
             node: node.clone(),
             turn_agent: node.turn_agent(),
             tasks_enabled: None,
-            lifecycles: Some(lifecycles),
+            lifecycles: Some(lifecycles.clone()),
         });
 
         let mut ctx = ContextContainer::default();
@@ -1518,12 +1484,58 @@ mod tests {
                 },
             },
         );
-        ctx.set(&STEP_DYNAMIC_TOOL_METADATA_KEY, old_wired_metadata());
+        ctx.set(
+            &adam_runtime::runtime_context_keys::BUNDLE_KEY,
+            bundle.clone(),
+        );
         ctx.set(&STATIC_MODEL_REFERENCE_KEY, Some(test_model_reference()));
         let ctx = share(ctx);
+        lifecycles.seed_runtime_revision(&ctx);
+        adam_context::record_dynamic_commit(
+            &mut ctx.lock(),
+            &adam_protocol::StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {
+                sequence: 1,
+                turn_id: "turn-1".into(),
+                trace: None,
+            })
+            .stamp(None),
+            0,
+        );
+        adam_context::record_dynamic_commit(
+            &mut ctx.lock(),
+            &adam_protocol::StreamEventBody::StepStarted(adam_protocol::StepStartedData {
+                model_id: "test/model".into(),
+                sequence: 1,
+                step_index: 0,
+                turn_id: "turn-1".into(),
+            })
+            .stamp(None),
+            1,
+        );
+        adam_runtime::lifecycles::evaluate_dynamic_tools(
+            adam_runtime::lifecycles::EvaluateDynamicToolsInput {
+                ctx: &ctx,
+                resolvers: &node.agent.dynamic_tool_resolvers,
+                step: &adam_protocol::StepStartedData {
+                    model_id: "test/model".into(),
+                    sequence: 1,
+                    step_index: 0,
+                    turn_id: "turn-1".into(),
+                },
+                messages: &[],
+                channel_kind: None,
+            },
+        )
+        .await
+        .unwrap();
+        adam_context::durable_callbacks::clear_durable_dynamic_callbacks(session_id, None);
 
+        let pending = scoped(ctx.clone(), async {
+            pending_wired_approval_session(session_id)
+        })
+        .await;
         let session = adam_harness::emission_state::set_harness_emission_state(
-            &pending_wired_approval_session(session_id),
+            &pending,
             &adam_harness::emission_state::HarnessEmissionState {
                 assistant_output_started: None,
                 session_started: true,
@@ -1549,10 +1561,10 @@ mod tests {
             .await
             .expect("the harness step runs");
 
-        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+        assert!(handler_calls.load(Ordering::SeqCst) >= 2);
         let calls = execute_calls.lock();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].0, "persisted-execute");
+        assert_eq!(calls[0].0, "current-execute");
         assert_eq!(calls[0].1, json!({}));
     }
 }

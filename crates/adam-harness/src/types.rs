@@ -302,6 +302,7 @@ pub struct StartedBackgroundTask {
 /// Result returned by one harness step invocation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepResult {
+    model_calls: u32,
     pub steered: bool,
     /// Background-tool effects projected onto the session that entered this step.
     pub background_task_session: Option<HarnessSession>,
@@ -315,6 +316,7 @@ pub struct StepResult {
 impl StepResult {
     pub fn new(next: StepNext, session: HarnessSession) -> Self {
         StepResult {
+            model_calls: 1,
             steered: false,
             background_task_session: None,
             background_tasks: None,
@@ -322,6 +324,18 @@ impl StepResult {
             session,
             settled_turn: None,
         }
+    }
+    /// Logical provider calls performed by this native invocation, excluding retries.
+    pub fn model_calls(&self) -> u32 {
+        self.model_calls
+    }
+    pub(crate) fn without_model_call(mut self) -> Self {
+        self.model_calls = 0;
+        self
+    }
+    pub fn with_session(mut self, session: HarnessSession) -> Self {
+        self.session = session;
+        self
     }
     pub fn park(session: HarnessSession) -> Self {
         Self::new(StepNext::Park, session)
@@ -359,6 +373,16 @@ pub struct DispatchDynamicModelEventInput {
     pub event: StreamEventBody,
     pub messages: Vec<ModelMessage>,
 }
+
+/// Runtime preparation after model selection and the committed step boundary, before tools.
+pub struct PrepareDynamicDefinitionsInput {
+    pub ctx: SharedContext,
+    pub step: StepStartedData,
+    pub messages: Vec<ModelMessage>,
+}
+pub type PrepareDynamicDefinitionsFn = Arc<
+    dyn Fn(PrepareDynamicDefinitionsInput) -> BoxFuture<'static, HarnessResult<()>> + Send + Sync,
+>;
 
 /// Restores current runtime resources for an approval request's originating turn.
 pub type PrepareApprovalTurnFn = Arc<
@@ -589,6 +613,7 @@ pub struct ToolLoopHarnessConfig {
     /// Resolves persisted step-scoped tools before an approval policy reads them.
     pub resolve_step_dynamic_tools: Option<ResolveStepDynamicToolsFn>,
     pub dispatch_dynamic_model_event: Option<DispatchDynamicModelEventFn>,
+    pub prepare_dynamic_definitions: Option<PrepareDynamicDefinitionsFn>,
     pub resolve_model: ResolveModelFn,
     pub runtime_identity: Option<RuntimeIdentity>,
     pub tools: HarnessToolMap,
@@ -634,6 +659,7 @@ impl ToolLoopHarnessConfig {
             prepare_approval_turn: None,
             resolve_step_dynamic_tools: None,
             dispatch_dynamic_model_event: None,
+            prepare_dynamic_definitions: None,
             resolve_model,
             runtime_identity: None,
             tools,

@@ -153,10 +153,15 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                     .cloned()
                 };
                 let stamped = stamp_message_stream_event(to_emit, delivery_ids.as_deref());
-                stream
+                let position = stream
                     .write(encode_message_stream_event(&stamped))
                     .await
                     .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
+                adam_context::dynamic_resolve_context::record_dynamic_commit(
+                    &mut ctx.lock(),
+                    &stamped,
+                    position,
+                );
                 stamped
             } else {
                 let delivery_ids = adam_context::ContextReaderExt::get(

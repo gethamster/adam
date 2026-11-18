@@ -455,6 +455,7 @@ mod deliver_task_input_responses_step_tests {
             assert!(
                 deliver_task_input_responses_step(
                     &engine,
+                    "parent",
                     None,
                     &input,
                     Some(&run_id),
@@ -467,6 +468,7 @@ mod deliver_task_input_responses_step_tests {
             input.workflow_responder = Some(forwarded.clone());
             deliver_task_input_responses_step(
                 &engine,
+                "parent",
                 None,
                 &input,
                 Some(&run_id),
@@ -484,10 +486,16 @@ mod deliver_task_input_responses_step_tests {
     async fn delivers_a_local_child_answer_through_the_child_session_inbox() {
         let answer = answer();
         let (engine, run_id) = park_hook(&answer.child_continuation_token).await;
-        let outcome =
-            deliver_task_input_responses_step(&engine, None, &answer, None, &["req-1".to_string()])
-                .await
-                .expect("delivery succeeds");
+        let outcome = deliver_task_input_responses_step(
+            &engine,
+            "parent",
+            None,
+            &answer,
+            None,
+            &["req-1".to_string()],
+        )
+        .await
+        .expect("delivery succeeds");
         assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
         let received = drive_and_read(&engine, &run_id).await;
         let delivery_id = received["taskDeliveryId"].as_str().expect("delivery ID");
@@ -513,9 +521,16 @@ mod deliver_task_input_responses_step_tests {
                 "principalId": person, "principalType": "user" }));
             answer.input_responses[0].option_id = Some(option.into());
             let (engine, run_id) = park_hook(&answer.child_continuation_token).await;
-            deliver_task_input_responses_step(&engine, None, &answer, None, &["req-1".into()])
-                .await
-                .expect("answer delivered");
+            deliver_task_input_responses_step(
+                &engine,
+                "parent",
+                None,
+                &answer,
+                None,
+                &["req-1".into()],
+            )
+            .await
+            .expect("answer delivered");
             let received = drive_and_read(&engine, &run_id).await;
             ids.push(received["taskDeliveryId"].as_str().unwrap().to_owned());
         }
@@ -538,10 +553,16 @@ mod deliver_task_input_responses_step_tests {
             park_hook_with_metadata(&physical, Some(json!({ "sessionId": "original-child" })))
                 .await;
 
-        let outcome =
-            deliver_task_input_responses_step(&engine, None, &answer, None, &["req-1".to_string()])
-                .await
-                .expect("delivery succeeds");
+        let outcome = deliver_task_input_responses_step(
+            &engine,
+            "parent",
+            None,
+            &answer,
+            None,
+            &["req-1".to_string()],
+        )
+        .await
+        .expect("delivery succeeds");
         assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
         let received = drive_and_read(&engine, &run_id).await;
         assert_eq!(
@@ -572,6 +593,7 @@ mod deliver_task_input_responses_step_tests {
         let remote = FakeRemote { ok: true };
         let outcome = deliver_task_input_responses_step(
             &engine,
+            "parent",
             Some(&remote),
             &answer,
             None,
@@ -590,6 +612,7 @@ mod deliver_task_input_responses_step_tests {
         let remote = FakeRemote { ok: false };
         let outcome = deliver_task_input_responses_step(
             &engine,
+            "parent",
             Some(&remote),
             &answer,
             None,
@@ -607,6 +630,7 @@ mod deliver_task_input_responses_step_tests {
         let (engine, run_id) = park_hook_raw(&answer.child_continuation_token).await;
         let outcome = deliver_task_input_responses_step(
             &engine,
+            "parent",
             None,
             &answer,
             Some("run-1"),

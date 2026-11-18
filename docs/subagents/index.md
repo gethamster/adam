@@ -76,114 +76,26 @@ the root. Its location under `subagents/` is the only thing that marks it as a s
 one when the child needs a clearly different prompt, role, or tool surface.
 
 ```rust title="agent/subagents/researcher/agent.rs"
-adam::agent! {
-    description: "Investigate ambiguous questions before the parent agent responds.",
-    model: "anthropic/claude-opus-4.8",
-}
-```
+use adam::{AgentDefinition, DynamicResolveContext, DynamicSubagentResult};
 
-(Real, compiling: `examples/weather-agent/agent/subagents/researcher/agent.rs`.)
-
-`description` is required. The parent reads it to decide whether to delegate, so the compiler
-rejects any subagent whose `agent.rs` leaves it out. The path-derived invocation name `agent` is
-reserved for the built-in root-copy target; rename a declared subagent at
-`agent/subagents/agent/`. Namespaced names such as `crm__agent` do not collide and remain valid.
-Set `tool: false` to keep the subagent out of the parent model's tools while allowing an authored
-[workflow tool](../tools/workflows) to call it by name through `ctx.agent()`:
-
-```rust title="agent/subagents/researcher/agent.rs"
-adam::agent! {
-    description: "Investigate ambiguous questions for the routing workflow.",
-    model: "anthropic/claude-opus-4.8",
-    tool: false,
-}
-```
-
-The parent can alternatively export `adam::disable_tool!()` from a same-named tool path, such as
-`agent/tools/researcher.rs`. This suppresses the derived model tool without removing `researcher`
-from the workflow invocation registry. A same-named authored tool replaces the model-facing
-surface while the workflow can still call the underlying subagent with `ctx.agent("researcher",
-...)`.
-
-Every declared local or remote subagent runs as a durable background task: the call returns
-`{ status: "working", taskId, agentId }` immediately, then task notifications wake the parent with
-completion, failure, or cancellation. Human input requests surface separately on the parent
-session.
-
-The `task_cancel` framework tool is available to sessions that own background tasks, including a
-child that starts nested background work.
-
-A mounted extension can also contribute declared subagents from `extension/subagents/`. The mount
-namespace prefixes the subagent visible to the consuming agent node: mounting an extension as
-`crm` exposes its `reviewer` subagent as `crm__reviewer`. The contributed subagent keeps its own
-isolated tools, connections, skills, hooks, instructions, sandbox, and nested subagents, and its
-modules can read configuration from the extension handle. See [Extensions](../extensions#add-a-subagent)
-for the authoring and override behavior.
-
-### Remote and workspace subagents
-
-eve calls one Vercel-workspace peer as a remote subagent with `defineWorkspaceAgent`. adam has no
-Vercel-specific workspace runtime, but the same shape exists generically: `adam::subagent_remote!`
-for any HTTP-reachable adam deployment (see [Remote agents](../guides/remote-agents) for the full
-transport/auth story), and `adam::subagent_workspace!` for a peer agent app in the same repo:
-
-```rust title="agent/subagents/research.rs"
-adam::subagent_remote! {
-    url: "https://research-agent.example.com",
-    description: "Delegate research questions to the research agent.",
-}
-```
-
-```rust title="agent/subagents/research.rs"
-adam::subagent_workspace! {
-    name: "research",
-    transport: {
-        url: "https://research-agent.internal.example.com",
-    },
-}
-```
-
-`subagent_workspace!` uses the peer's own root `adam::agent! { description }` value as the
-model-visible tool description by default; pass `description` to override it for this caller.
-Unlike eve's Vercel-workspace default transport (which resolves automatically inside `vercel dev`
-or a Vercel deployment), adam has no equivalent auto-discovery yet — always supply an explicit
-`transport { url, auth?, headers? }`. Set `forward_principal: true` only when the peer trusts the
-caller to forward user identity, as described in
-[Remote agents](../guides/remote-agents#forward-the-callers-identity).
-
-### Conditional availability
-
-To expose a declared subagent only for certain sessions or turns, use `adam::dynamic!(subagent {
-.. })` from that subagent's `agent.rs`. Return an agent configuration to expose the subagent, or
-nothing to omit it from the parent's tools:
-
-```rust title="agent/subagents/researcher/agent.rs"
-adam::dynamic!(subagent {
-    "session.started": |_event, ctx| async move {
-        if ctx.session_auth_current_attribute("research") == Some("true") {
-            Ok(Some(adam::AgentDefinition {
-                description: Some("Investigate ambiguous questions before the parent responds.".to_string()),
-                model: "anthropic/claude-opus-4.8".into(),
-                ..Default::default()
-            }))
-        } else {
-            Ok(None)
-        }
-    },
+adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
+    let enabled = ctx.session.auth.current.as_ref()
+        .and_then(|auth| auth.attributes.get("research"))
+        == Some(&adam_protocol::AuthAttributeValue::One("true".to_string()));
+    if !enabled {
+        return Ok::<_, anyhow::Error>(DynamicSubagentResult::None);
+    }
+    let mut agent = AgentDefinition::new("anthropic/claude-opus-4.8");
+    agent.description = Some("Investigate ambiguous questions before the parent responds.".into());
+    Ok(DynamicSubagentResult::Local(agent))
 });
 ```
 
-(Illustrative — the exact session-context accessor names and `AgentDefinition`'s `Default` impl
-are unverified here; confirm against `adam_definitions::agent::AgentDefinition` and
-`adam-context`'s `SessionContext` before relying on this verbatim. The `dynamic!` macro shape
-itself — kinds, event names — is verified; see [Reference: Rust API](../reference/rust-api).)
-
-Resolvers run at `session.started` or `turn.started`; `step.started` is not supported for
-subagents. A nullish result removes the subagent's description and tool definition from the
-model-visible surface. The subagent's filesystem manifest is always compiled; a non-nullish result
-injects the returned agent configuration when the child runs. See
-[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-subagents) for scope precedence,
-failure behavior, and the dispatch-time guard.
+The function runs before each model call. `DynamicSubagentResult::None` removes the subagent’s
+description and tool definition from the model-visible surface. The declared subagent filesystem
+is always compiled; a returned configuration supplies its runtime behavior. See
+[Dynamic capabilities](../guides/dynamic-capabilities#dynamic-subagents) for the immutable frame,
+scoped memo, and restoration contract.
 
 Minimum files:
 

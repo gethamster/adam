@@ -3,8 +3,8 @@
 
 use adam_context::ContextReaderExt;
 use adam_context::keys::{
-    DurableDynamicSubagentSelectionValue, DynamicRemoteAgentConfig,
-    SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY, TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY,
+    DurableDynamicSubagentSelectionValue, SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY,
+    TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY,
 };
 use adam_context::{ContextContainer, ContextReader};
 use adam_harness::handles::query::read_agent_handles;
@@ -34,7 +34,6 @@ pub enum OwnerAgentDispatchPlanEntry {
     Resume {
         action: RuntimeAgentDispatchRequest,
         agent_id: String,
-        dynamic_remote_agent: Option<DynamicRemoteAgentConfig>,
     },
     /// Refuse the call without touching the handle store.
     Reject { result: SubagentDispatchFailure },
@@ -70,7 +69,7 @@ pub fn plan_agent_dispatch(
             .map(|handle| handle.identity().id.clone())
             .collect(),
     };
-    let (call_id, node_id, _, action_input) = read_dispatch_action(action);
+    let (call_id, _node_id, _, action_input) = read_dispatch_action(action);
     let agent_id = action_input
         .get("agentId")
         .and_then(JsonValue::as_str)
@@ -78,23 +77,9 @@ pub fn plan_agent_dispatch(
 
     if let Some(agent_id) = agent_id {
         if known.iter().any(|id| id == agent_id) {
-            let dynamic_selection = bundle
-                .subagent_registry()
-                .dynamic_node_ids
-                .contains(node_id)
-                .then(|| get_dynamic_subagent_selection(ctx, node_id))
-                .flatten();
-            let dynamic_remote_agent = match (&action, &dynamic_selection) {
-                (
-                    RuntimeAgentDispatchRequest::RemoteAgentCall { .. },
-                    Some(DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. }),
-                ) => Some(remote_agent.clone()),
-                _ => None,
-            };
             return OwnerAgentDispatchPlanEntry::Resume {
                 action: action.clone(),
                 agent_id: agent_id.to_string(),
-                dynamic_remote_agent,
             };
         }
         tracing::warn!(
@@ -356,6 +341,47 @@ pub fn resolve_agent_invocation_action(
         ));
     };
 
+    action_for_invocation(
+        name,
+        node_id,
+        description,
+        is_remote,
+        invocation,
+        invocation_id,
+    )
+}
+
+/// Retained handles select continuation identity independently of current dynamic availability.
+pub(crate) fn resolve_retained_agent_invocation_action(
+    handle: &adam_harness::handles::store::AgentHandle,
+    invocation: &InternalAgentInput,
+    invocation_id: &str,
+) -> Result<RuntimeAgentDispatchRequest, String> {
+    let identity = handle.identity();
+    let address = handle
+        .address()
+        .ok_or("The retained agent has no confirmed child address.")?;
+    if invocation.agent_id.as_deref() != Some(&identity.id) || invocation.target != identity.name {
+        return Err("The requested agent does not match its retained handle.".into());
+    }
+    action_for_invocation(
+        identity.name.clone(),
+        identity.node_id.clone(),
+        String::new(),
+        address.is_remote(),
+        invocation,
+        invocation_id,
+    )
+}
+
+fn action_for_invocation(
+    name: String,
+    node_id: String,
+    description: String,
+    is_remote: bool,
+    invocation: &InternalAgentInput,
+    invocation_id: &str,
+) -> Result<RuntimeAgentDispatchRequest, String> {
     crate::session_model_override::validate_model_override_input(invocation)?;
     if is_remote && invocation.model.is_some() {
         return Err(format!(

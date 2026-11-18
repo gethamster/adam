@@ -15,8 +15,11 @@ mod callback_http;
 pub mod callback_route;
 pub mod callback_step;
 pub mod cancel_descendant_turns;
+mod child_binding;
+mod child_credentials;
 pub mod child_runtime;
-pub mod continuation_bundle;
+#[doc(hidden)]
+pub use child_binding::ChildBindingLog;
 pub mod dynamic_tools;
 pub mod event_proxy_step;
 pub mod execute_workflow;

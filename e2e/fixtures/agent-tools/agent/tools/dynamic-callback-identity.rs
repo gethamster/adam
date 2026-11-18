@@ -36,10 +36,7 @@ fn identity_tool(implementation: &'static str, topic: String) -> ToolDefinition 
 // any session is created from it, so `ctx.channel.kind` here is always that prefixed form
 // (`"channel:metadata-provider"`), never the bare `.kind_hint(..)` string authored in
 // `agent/channels/metadata-provider.rs`.
-async fn resolve_session(
-    _event: JsonValue,
-    ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve(ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     if ctx.channel.kind.as_deref() != Some("channel:metadata-provider") {
         return Ok(DynamicToolResult::None);
     }
@@ -48,9 +45,17 @@ async fn resolve_session(
         .metadata
         .as_ref()
         .and_then(|metadata| metadata.get("topic"))
-        .and_then(JsonValue::as_str);
-
-    let tool = match topic {
+        .cloned()
+        .unwrap_or(JsonValue::Null);
+    let topic = ctx
+        .memo
+        .get_or_init(
+            serde_json::json!({"lookup":"callback-topic","sessionId":ctx.session.id}),
+            move |_occurrence| async move { Ok(topic) },
+        )
+        .await
+        .map_err(anyhow::Error::from_boxed)?;
+    let tool = match topic.as_str() {
         Some("callback-guarded") => identity_tool("guarded", "callback-guarded".to_string()),
         Some("callback-open") => identity_tool("open", "callback-open".to_string()),
         _ => return Ok(DynamicToolResult::None),
@@ -60,6 +65,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve);

@@ -13,7 +13,6 @@ use adam_definitions::connection::{
     DynamicConnectionResult, HeaderValue, HeadersDefinition, McpClientConnectionDefinition,
     OpenApiConnectionDefinition, OpenApiSpecSource, ProvidedArgumentValue,
 };
-use adam_definitions::dynamic::DynamicEvent;
 use serde_json::json;
 
 use super::dynamic::{define_dynamic_connections, dynamic_connection_resolver};
@@ -78,24 +77,28 @@ fn is_resolver(tool_call: Option<&ConnectionToolCallDefinition>) -> bool {
 
 // public/definitions/connections/dynamic.test.ts
 
-#[test]
-fn creates_the_shared_dynamic_sentinel() {
-    let definition = define_dynamic_connections(BTreeMap::from([(
-        DynamicEvent::SessionStarted,
-        dynamic_connection_resolver(|_event, _ctx| async {
-            Ok(DynamicConnectionResult::Single(ConnectionDefinition::Mcp(
-                mcp("Current account.", "https://mcp.example.com/current"),
-            )))
-        }),
-    )]));
-    assert_eq!(
-        definition.events.keys().collect::<Vec<_>>(),
-        vec![&DynamicEvent::SessionStarted]
-    );
-    assert_eq!(
-        definition.definition_key.0,
-        "dynamic-connections:session.started"
-    );
+#[tokio::test]
+async fn creates_an_ordinary_dynamic_connection_function() {
+    let definition = define_dynamic_connections(dynamic_connection_resolver(|ctx| async move {
+        Ok(DynamicConnectionResult::Single(ConnectionDefinition::Mcp(
+            mcp(
+                "Current account.",
+                &format!("https://mcp.example.com/{}", ctx.session.id),
+            ),
+        )))
+    }));
+    assert_eq!(definition.definition_key.0, "dynamic-connections");
+    let mut context = adam_context::ContextContainer::new();
+    context.set(&adam_context::keys::SESSION_ID_KEY, "current".into());
+    let context =
+        adam_context::dynamic_resolve_context::build_resolve_context(&context, Vec::new(), None)
+            .unwrap();
+    let DynamicConnectionResult::Single(ConnectionDefinition::Mcp(connection)) =
+        (definition.evaluate)(context).await.unwrap()
+    else {
+        panic!("expected current account connection");
+    };
+    assert_eq!(connection.url, "https://mcp.example.com/current");
 }
 
 // public/definitions/connections/mcp.test.ts

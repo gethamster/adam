@@ -1,9 +1,9 @@
-//! Session-start tools rebuilt from the owning mount's current typed configuration.
+//! Tools rebuilt from the owning mount's current typed configuration.
 use crate::{Config, GitHubConfig, GitHubShellInput};
 use adam_definitions::{
     approval::{Approval, ApprovalStatus},
     connection::CredentialOwner,
-    dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver},
+    dynamic::{DynamicDefinition, DynamicResolver},
     tool::{DynamicToolResult, ToolContext, ToolDefinition, ToolError, ToolLabel, ToolOutcome},
 };
 use adam_protocol::{JsonObject, JsonValue};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 mod tests;
 
 pub fn dynamic_tools() -> DynamicDefinition<DynamicToolResult> {
-    let resolver: DynamicResolver<DynamicToolResult> = Arc::new(|_, _| {
+    let resolver: DynamicResolver<DynamicToolResult> = Arc::new(|_| {
         Box::pin(async {
             let config = Config::current()?;
             config.validate()?;
@@ -31,7 +31,7 @@ pub fn dynamic_tools() -> DynamicDefinition<DynamicToolResult> {
             Ok(DynamicToolResult::Map(tools))
         })
     });
-    DynamicDefinition::new(BTreeMap::from([(DynamicEvent::SessionStarted, resolver)]))
+    DynamicDefinition::new(resolver)
         .with_key_prefix("adam.git.tools")
         .with_callback_rebind()
 }

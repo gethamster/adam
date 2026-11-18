@@ -1,11 +1,15 @@
 //! Starting one remote subagent after dispatch planning selected its target
 //! (`subagents/start-remote.ts`).
 
+use crate::child_binding::{ChildBindingLog, StartState, dynamic_resolver_id};
 use adam_context::keys::DynamicRemoteAgentConfig;
 use adam_harness::handles::store::{AgentAddress, CredentialResolverRef};
 use adam_harness::types::HarnessSession;
 use adam_protocol::activity::ActivityWorkKind;
 use adam_protocol::{ActivityObserverConfig, RuntimeAgentDispatchRequest, SessionAuthContext};
+use adam_runtime::dynamic_remote_credentials::{
+    DynamicRemoteOpeningBinding, restore_dynamic_remote_opening,
+};
 use adam_runtime::subagent_registry::RuntimeSubagentRegistry;
 
 use crate::activity_work::derive_child_activity_observer_config;
@@ -14,11 +18,10 @@ use crate::handle_dispatch::{DispatchOutcome, create_agent_error_result};
 use crate::http::RemoteHttp;
 use crate::invocation::SubagentParentContext;
 use crate::remote_dispatch::{
-    DynamicRemoteAgentCredentials, StartRemoteAgentSession, resolve_remote_agent_for_action,
-    start_remote_agent_session,
+    StartRemoteAgentSession, resolve_remote_agent_for_action, start_remote_agent_session,
 };
 use crate::tool::{dispatch_action_name, read_dispatch_action};
-use crate::tools::receipt_identity::mint_start_operation;
+use crate::tools::receipt_identity::{StartOperationMint, mint_start_operation};
 
 /// Input to [`start_remote_subagent`].
 pub struct StartRemoteSubagent<'a> {
@@ -28,7 +31,10 @@ pub struct StartRemoteSubagent<'a> {
     pub callback_base_url: Option<&'a str>,
     pub current_session: HarnessSession,
     pub dynamic_remote_agent: Option<&'a DynamicRemoteAgentConfig>,
-    pub dynamic_credentials: Option<&'a DynamicRemoteAgentCredentials>,
+    pub opening: Option<DynamicRemoteOpeningBinding>,
+    pub bundle: Option<adam_runtime::runtime_context_keys::CompiledBundle>,
+    pub start_operation: Option<StartOperationMint>,
+    pub bindings: Option<ChildBindingLog>,
     pub initiator_auth: Option<&'a SessionAuthContext>,
     pub parent: &'a SubagentParentContext,
     pub activity_observer: Option<&'a ActivityObserverConfig>,
@@ -72,43 +78,170 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             call_id,
         );
     };
-    let resolved_remote = match resolve_remote_agent_for_action(
-        input.registry,
-        node_id,
-        remote_agent_name,
-        input.dynamic_remote_agent,
-        input.dynamic_credentials,
-    ) {
-        Ok(remote) => remote,
-        Err(error) => {
+    let mut operation = input.start_operation.clone().unwrap_or_else(|| {
+        mint_start_operation(
+            call_id,
+            remote_agent_name,
+            node_id,
+            &input.session.session_id,
+            &parent_turn_id,
+        )
+    });
+    let mut known_child = None;
+    let (resolved_remote, bindings) = if input.dynamic_remote_agent.is_some() {
+        let binding = match input.opening {
+            Some(binding) => binding,
+            None => {
+                return remote_start_failure(
+                    input.action,
+                    input.current_session,
+                    "Dynamic remote start requires its retained opening evaluation.",
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+        };
+        let bindings = match input.bindings {
+            Some(bindings) => bindings,
+            None => {
+                return remote_start_failure(
+                    input.action,
+                    input.current_session,
+                    "Dynamic remote start requires private parent binding storage.",
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+        };
+        let reserved = adam_harness::handles::query::read_agent_handles(input.current_session.state.as_ref())
+            .iter().any(|handle| matches!(handle,
+                adam_harness::handles::store::AgentHandle::Reserved { identity, operation_id, call_id: recorded_call, .. }
+                if identity == &operation.identity && operation_id == operation.operation_id()
+                    && recorded_call.as_deref() == Some(call_id)
+            ));
+        if !reserved
+            || input.current_session.session_id != input.session.session_id
+            || input
+                .dynamic_remote_agent
+                .is_some_and(|config| config.url != binding.destination_url())
+        {
             return remote_start_failure(
                 input.action,
                 input.current_session,
-                &error.to_string(),
+                "Dynamic remote opening could not be committed for this parent reservation.",
                 remote_agent_name,
                 node_id,
                 call_id,
             );
         }
+        operation = match bindings.prepare(&operation, &binding).await {
+            Ok(original) => original,
+            Err(_) => {
+                return ambiguous_start_failure(
+                    input.action,
+                    input.current_session,
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+        };
+        match bindings.start_state(operation.operation_id()).await {
+            Ok(StartState::Prepared) => {}
+            Ok(StartState::Started(child)) => known_child = Some(child),
+            _ => {
+                return ambiguous_start_failure(
+                    input.action,
+                    input.current_session,
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+        }
+        let bundle = match input.bundle {
+            Some(bundle) => bundle,
+            None => {
+                return remote_start_failure(
+                    input.action,
+                    input.current_session,
+                    "Dynamic remote start requires its retained runtime source.",
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+        };
+        // Prepare is durable before any reconstruction or credential callback can execute.
+        let remote = match restore_dynamic_remote_opening(&bundle, &binding).await {
+            Ok(remote) => remote,
+            Err(_) => {
+                return remote_start_failure(
+                    input.action,
+                    input.current_session,
+                    "Dynamic remote opening source or destination could not be reconstructed.",
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+        };
+        (remote, Some(bindings))
+    } else {
+        let remote =
+            match resolve_remote_agent_for_action(input.registry, node_id, remote_agent_name) {
+                Ok(remote) => remote,
+                Err(_) => {
+                    return remote_start_failure(
+                        input.action,
+                        input.current_session,
+                        "The authored remote start destination could not be verified.",
+                        remote_agent_name,
+                        node_id,
+                        call_id,
+                    );
+                }
+            };
+        (remote, None)
     };
-
-    let operation = mint_start_operation(
-        call_id,
-        remote_agent_name,
-        node_id,
-        &input.session.session_id,
-        &parent_turn_id,
-    );
     let credential_resolver = CredentialResolverRef {
         resolver_id: match input.dynamic_remote_agent {
             None => Some(node_id.to_string()),
-            Some(dynamic) => dynamic.credentials_step_id.clone(),
+            Some(_) => Some(dynamic_resolver_id(node_id)),
         },
     };
 
+    if let Some(session_id) = known_child {
+        return DispatchOutcome::Called {
+            address: AgentAddress::Remote {
+                session_id,
+                url: resolved_remote.url.clone(),
+                callback_base_url: callback_base_url.to_string(),
+                credential_resolver: Some(credential_resolver),
+            },
+            call_id: call_id.to_string(),
+            name,
+            session: input.current_session,
+            tool_name: remote_agent_name.to_string(),
+        };
+    }
+    let before_dispatch: Option<crate::remote_dispatch::BeforeRemoteStart> =
+        bindings.as_ref().map(|bindings| {
+            let bindings = bindings.clone();
+            let operation_id = operation.operation_id().to_string();
+            std::sync::Arc::new(move || {
+                let bindings = bindings.clone();
+                let operation_id = operation_id.clone();
+                Box::pin(async move { bindings.request_start(&operation_id).await })
+                    as adam_definitions::BoxFuture<'static, Result<(), adam_definitions::BoxError>>
+            }) as crate::remote_dispatch::BeforeRemoteStart
+        });
     match start_remote_agent_session(
         input.http,
         StartRemoteAgentSession {
+            before_dispatch,
             action: input.action,
             auth: input.auth,
             callback_base_url: Some(callback_base_url),
@@ -124,27 +257,92 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
     )
     .await
     {
-        Ok(child) => DispatchOutcome::Called {
-            address: AgentAddress::Remote {
-                session_id: child.session_id,
-                url: resolved_remote.url.clone(),
-                callback_base_url: callback_base_url.to_string(),
-                credential_resolver: Some(credential_resolver),
-            },
-            call_id: call_id.to_string(),
-            name,
-            session: input.current_session,
-            tool_name: remote_agent_name.to_string(),
-        },
-        Err(error) => remote_start_failure(
-            input.action,
-            input.current_session,
-            &error.to_string(),
-            remote_agent_name,
-            node_id,
-            call_id,
-        ),
+        Ok(child) => {
+            if let Some(bindings) = &bindings
+                && bindings
+                    .started(operation.operation_id(), &child.session_id)
+                    .await
+                    .is_err()
+            {
+                return ambiguous_start_failure(
+                    input.action,
+                    input.current_session,
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+            DispatchOutcome::Called {
+                address: AgentAddress::Remote {
+                    session_id: child.session_id,
+                    url: resolved_remote.url.clone(),
+                    callback_base_url: callback_base_url.to_string(),
+                    credential_resolver: Some(credential_resolver),
+                },
+                call_id: call_id.to_string(),
+                name,
+                session: input.current_session,
+                tool_name: remote_agent_name.to_string(),
+            }
+        }
+        Err(error) => {
+            if let Some(bindings) = &bindings
+                && !matches!(
+                    bindings.start_state(operation.operation_id()).await,
+                    Ok(StartState::Prepared)
+                )
+            {
+                return ambiguous_start_failure(
+                    input.action,
+                    input.current_session,
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+            remote_start_failure(
+                input.action,
+                input.current_session,
+                &if input.dynamic_remote_agent.is_some() {
+                    "The dynamic remote child start was refused before dispatch.".to_string()
+                } else {
+                    error.to_string()
+                },
+                remote_agent_name,
+                node_id,
+                call_id,
+            )
+        }
     }
+}
+
+fn ambiguous_start_failure(
+    action: &RuntimeAgentDispatchRequest,
+    session: HarnessSession,
+    name: &str,
+    node_id: &str,
+    call_id: &str,
+) -> DispatchOutcome {
+    let mut failure = remote_start_failure(
+        action,
+        session,
+        "The remote child start may have been accepted; its opening binding requires reconciliation before retry.",
+        name,
+        node_id,
+        call_id,
+    );
+    if let DispatchOutcome::Error {
+        delivery_ambiguous,
+        result,
+        ..
+    } = &mut failure
+    {
+        *delivery_ambiguous = Some(true);
+        if let Some(output) = result.output.as_object_mut() {
+            output.insert("deliveryAmbiguous".into(), serde_json::Value::Bool(true));
+        }
+    }
+    failure
 }
 
 fn remote_start_failure(
@@ -169,6 +367,10 @@ fn remote_start_failure(
         session,
     }
 }
+
+#[cfg(test)]
+#[path = "start_remote_binding_tests.rs"]
+mod binding_tests;
 
 #[cfg(test)]
 mod tests {
@@ -270,7 +472,10 @@ mod tests {
             callback_base_url: Some("https://parent.example"),
             current_session: session.clone(),
             dynamic_remote_agent: None,
-            dynamic_credentials: None,
+            opening: None,
+            bundle: None,
+            start_operation: None,
+            bindings: None,
             initiator_auth: None,
             parent: &parent,
             activity_observer: Some(&task_observer),

@@ -106,15 +106,14 @@ adam::subagent_remote! {
 
 ## Dynamic remote agents
 
-Resolve a remote target per session, exactly like a [dynamic subagent](./dynamic-capabilities#dynamic-subagents)
+Resolve a remote target before each model call, exactly like a [dynamic subagent](./dynamic-capabilities#dynamic-subagents)
 — here, available only to callers in the `"us"` region:
 
 ```rust title="agent/subagents/weather.rs"
 use adam::{DynamicResolveContext, DynamicSubagentResult};
 use adam_definitions::subagent::{RemoteAgentInput, define_remote_agent};
 
-adam::dynamic!(subagent {
-    "session.started": |_event, ctx: DynamicResolveContext| async move {
+adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
         let is_us = ctx.session.auth.current.as_ref()
             .and_then(|auth| auth.attributes.get("region"))
             == Some(&adam_protocol::AuthAttributeValue::One("us".to_string()));
@@ -127,8 +126,7 @@ adam::dynamic!(subagent {
             ..Default::default()
         });
         Ok(DynamicSubagentResult::Remote(remote))
-    },
-});
+    });
 ```
 
 (Compiled version: `docs/snippets/src/guides/remote_agents.rs`, module
@@ -138,6 +136,27 @@ adam::dynamic!(subagent {
 same-process copy (see [Dynamic subagents](./dynamic-capabilities#dynamic-subagents)) and
 `Remote(RemoteAgentDefinition)` for an HTTP target, alongside `None` to omit the subagent entirely
 for a given caller.
+
+### Credentials for an existing dynamic child
+
+A dynamic child retains the immutable parent frame and successful memo observations that selected
+its opening destination. Later sends, answers, stream proxy requests, and cancellation reconstruct
+the current resolver against those opening observations. Credential callbacks run freshly only
+after the source, name, and URL still match that child. A later parent selection cannot supply
+credentials to an older child's destination.
+
+Use memos for observations such as tenant IDs, then construct credential callbacks outside the
+memo. Memo values are data, not authorization capabilities. Reconstruction cannot run a producer
+for a new memo key, read conversation messages, or access the parent sandbox; a resolver that
+requires any of those must open a new child. Missing or corrupt opening records refuse delivery.
+The opening record stays in private parent-run storage: resolved credentials, headers, callbacks,
+and the binding itself never enter public child facts or outbound request bodies. Stream proxy
+ownership is authenticated before private lookup or credential evaluation.
+
+Remote requests refuse redirects, so credential headers stay at the validated destination. A
+confirmed private start record reuses that exact child on retry without another create request.
+If a request may have been dispatched but its child binding is unconfirmed, the original start
+stays reserved. An authorization refusal before dispatch leaves it resumable.
 
 ## What to read next
 

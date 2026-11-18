@@ -107,7 +107,6 @@ fn resume() -> OwnerAgentDispatchPlanEntry {
     OwnerAgentDispatchPlanEntry::Resume {
         action: action(),
         agent_id: "agent-1".into(),
-        dynamic_remote_agent: None,
     }
 }
 
@@ -124,7 +123,6 @@ fn resume_with_call_id(call_id: &str) -> OwnerAgentDispatchPlanEntry {
         }))
         .unwrap(),
         agent_id: "agent-1".into(),
-        dynamic_remote_agent: None,
     }
 }
 
@@ -207,7 +205,7 @@ impl Dispatch {
             task_id: task_id.map(str::to_string),
             local_runtime: self.runtimes.runtime.clone(),
             http: &http,
-            dynamic_credentials: None,
+            child_bindings: None,
             allowance: None,
             start: Box::new(move |target, current_session, _mint| {
                 let started = started.clone();

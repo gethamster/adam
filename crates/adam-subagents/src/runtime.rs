@@ -327,6 +327,7 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
     }
     fn post_remote_answers_with_responder<'a>(
         &'a self,
+        parent_session_id: &'a str,
         url: &'a str,
         responses: Vec<adam_protocol::InputResponse>,
         responder: Option<adam_protocol::ResponderIdentity>,
@@ -334,15 +335,17 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
         target: Option<adam_protocol::RemoteWorkflowAnswerTarget>,
     ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(async move {
-            match crate::workflow_answer::post_answers(
-                self.http(),
-                &self.config.compiled_artifacts_source,
+            match crate::workflow_answer::post_answers(crate::workflow_answer::PostRemoteAnswers {
+                http: self.http(),
+                source: &self.config.compiled_artifacts_source,
+                engine: self.engine(),
+                parent_session_id,
                 url,
-                &responses,
-                responder.as_ref(),
+                responses: &responses,
+                responder: responder.as_ref(),
                 child_token,
-                target.as_ref(),
-            )
+                target: target.as_ref(),
+            })
             .await
             .map_err(SessionError::message)?
             {
@@ -376,6 +379,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         session_state: &'a DurableSessionState,
     ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(crate::cancel_descendant_turns::cancel_descendant_turns(
+            Some(self.engine()),
             &self.config,
             self.http(),
             serialized_context,
@@ -418,24 +422,17 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 .ok_or_else(|| {
                     SessionError::message("Child finalization requires serialized runtime context.")
                 })?;
-            let mut resolver_registries = vec![bundle.subagent_registry()];
-            resolver_registries.push(&bundle.graph.root.subagent_registry);
-            resolver_registries.extend(
-                bundle
-                    .graph
-                    .nodes_by_node_id
-                    .values()
-                    .map(|node| &node.subagent_registry),
-            );
-            let dynamic_selection = |node_id: &str| {
-                adam_runtime::lifecycles::dynamic_subagent_lifecycle::get_dynamic_subagent_selection(
-                    &container, node_id,
-                )
-            };
+            let resolver_registries = vec![bundle.subagent_registry()];
+            let bindings = crate::child_binding::ChildBindingLog::for_parent(
+                self.engine(),
+                &session_state.session_id,
+            )
+            .map_err(|_| SessionError::message("Private child binding storage is unavailable."))?;
             let remote = RemoteTerminationContext {
                 registry: bundle.subagent_registry(),
                 resolver_registries,
-                dynamic_selection: &dynamic_selection,
+                bundle: Some(bundle.as_ref()),
+                child_bindings: Some(&bindings),
             };
             terminate_child_handles(
                 &handles,
@@ -694,12 +691,18 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 .await
                 .map_err(SessionError::from)?;
             let session = session_from_durable(session_state)?;
+            let bindings = crate::child_binding::ChildBindingLog::for_parent(
+                self.engine(),
+                &session.session_id,
+            )
+            .map_err(|_| SessionError::message("Private child binding storage is unavailable."))?;
             cancel_agent_invocation_owner(
                 &container,
                 task_id,
                 session.state.as_ref(),
                 self.runtime_for(None),
                 self.http(),
+                Some(&bindings),
             )
             .await
             .map_err(SessionError::message)
@@ -858,12 +861,18 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             let container = deserialize_context(serialized_context.clone())
                 .await
                 .map_err(SessionError::from)?;
+            let bindings = crate::child_binding::ChildBindingLog::for_parent(
+                self.engine(),
+                &session.session_id,
+            )
+            .map_err(|_| SessionError::message("Private child binding storage is unavailable."))?;
             if let Err(error) = cancel_agent_invocation_owner(
                 &container,
                 owner_id,
                 session.state.as_ref(),
                 self.runtime_for(None),
                 self.http(),
+                Some(&bindings),
             )
             .await
             {
@@ -1160,7 +1169,22 @@ impl SubagentChildRuntime {
             SessionError::message("The compiled bundle is missing from the run context.")
         })?;
 
-        let action = match resolve_agent_invocation_action(&container, input, invocation_id) {
+        let retained = input.agent_id.as_ref().and_then(|id| {
+            read_agent_handles(session.state.as_ref())
+                .into_iter()
+                .find(|handle| &handle.identity().id == id)
+        });
+        let resolved_action = match retained.as_ref() {
+            Some(handle) => {
+                crate::tools::invoke_preparation::resolve_retained_agent_invocation_action(
+                    handle,
+                    input,
+                    invocation_id,
+                )
+            }
+            None => resolve_agent_invocation_action(&container, input, invocation_id),
+        };
+        let action = match resolved_action {
             Ok(action) => action,
             Err(message) => {
                 let failure = create_local_dispatch_failure(
@@ -1238,6 +1262,30 @@ impl SubagentChildRuntime {
             None,
             None,
         );
+        let bindings =
+            crate::child_binding::ChildBindingLog::for_parent(self.engine(), &session_id).map_err(
+                |_| SessionError::message("Private child binding storage is unavailable."),
+            )?;
+        let opening_for_start = match &entry {
+            crate::tools::invoke_preparation::OwnerAgentDispatchPlanEntry::Start {
+                target:
+                    SubagentStartTarget::Remote {
+                        dynamic_remote_agent: Some(_),
+                        ..
+                    },
+            } => Some(
+                adam_runtime::dynamic_remote_credentials::capture_dynamic_remote_opening(
+                    &container, &node_id,
+                )
+                .map_err(|_| {
+                    SessionError::message(
+                        "The dynamic child opening observations could not be captured.",
+                    )
+                })?,
+            ),
+            _ => None,
+        };
+        let bindings_for_start = bindings.clone();
         let bundle_for_start = bundle.clone();
         // `dispatchAgentInvocation` → `startSubagent({ taskId })`: a child started for a
         // background task carries the owning task on its run input and adapter state.
@@ -1264,9 +1312,9 @@ impl SubagentChildRuntime {
             task_id: task_id.map(str::to_string),
             local_runtime,
             http: self.http(),
-            dynamic_credentials: None,
+            child_bindings: Some(&bindings),
             allowance,
-            start: Box::new(move |target, current_session, _start_mint| {
+            start: Box::new(move |target, current_session, start_mint| {
                 Box::pin(async move {
                     match target {
                         SubagentStartTarget::Local {
@@ -1343,7 +1391,10 @@ impl SubagentChildRuntime {
                                 callback_base_url: callback_base_url_for_start.as_deref(),
                                 current_session: current_session.clone(),
                                 dynamic_remote_agent: dynamic_remote_agent.as_ref(),
-                                dynamic_credentials: None,
+                                opening: opening_for_start,
+                                bundle: Some(bundle_for_start.clone()),
+                                start_operation: Some(start_mint),
+                                bindings: Some(bindings_for_start),
                                 initiator_auth: initiator_auth.as_ref(),
                                 parent: &parent,
                                 activity_observer: activity_observer.as_ref(),
@@ -1603,6 +1654,7 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
     ));
     adam_session::tasks::child::notify::install_remote_task_input_delivery(Arc::new(
         HttpRemoteTaskInputDelivery {
+            engine: runtime.config().engine.clone(),
             http: runtime.config().http.clone(),
             source: runtime.config().compiled_artifacts_source.clone(),
         },
@@ -1614,6 +1666,7 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
 /// Posts a task run's answers to a remote child's task-input capability URL
 /// (`deliverTaskInputResponsesStep`'s remote branch).
 struct HttpRemoteTaskInputDelivery {
+    engine: Arc<Engine>,
     http: Arc<dyn RemoteHttp>,
     source: adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource,
 }
@@ -1649,6 +1702,7 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
     }
     fn post_input_responses_with_responder<'a>(
         &'a self,
+        parent_session_id: &'a str,
         url: &'a str,
         responses: &'a [adam_protocol::InputResponse],
         responder: Option<&'a adam_protocol::ResponderIdentity>,
@@ -1656,13 +1710,17 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
         target: Option<&'a adam_protocol::RemoteWorkflowAnswerTarget>,
     ) -> BoxFuture<'a, Result<bool, String>> {
         Box::pin(crate::workflow_answer::post_answers(
-            self.http.as_ref(),
-            &self.source,
-            url,
-            responses,
-            responder,
-            child_token,
-            target,
+            crate::workflow_answer::PostRemoteAnswers {
+                http: self.http.as_ref(),
+                source: &self.source,
+                engine: &self.engine,
+                parent_session_id,
+                url,
+                responses,
+                responder,
+                child_token,
+                target,
+            },
         ))
     }
 }
@@ -1722,7 +1780,13 @@ mod redirect_tests {
                 body: String::new(),
             })
         });
+        let engine = adam_workflow::Engine::new(
+            Arc::new(adam_workflow::MemoryStore::new()),
+            adam_workflow::WorkflowRegistry::new(),
+            adam_workflow::EngineConfig::for_deployment("build:test"),
+        );
         let delivery = HttpRemoteTaskInputDelivery {
+            engine,
             http: Arc::new(http.clone()),
             source: adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource::bundled(),
         };

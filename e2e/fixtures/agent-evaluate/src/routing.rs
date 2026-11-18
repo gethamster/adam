@@ -24,7 +24,6 @@
 //! and `requests` — the number of routing evaluations this session has run, one per model step —
 //! is the number of assistant steps already in the prompt plus this one.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam::models::{MockModelRequest, MockModelResponse};
@@ -32,7 +31,7 @@ use adam_definitions::BoxError;
 use adam_definitions::agent::{
     AgentModel, DynamicModelResult, ModelInstance, Reasoning, StaticModel,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolveContext};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolveContext};
 use adam_model::auto::routing_state;
 use adam_model::evaluate::{EvaluateInput, EvaluationModel, EvaluationQuestion, evaluate_with};
 use adam_model::mock::{MockModel, MockModelUsage};
@@ -139,21 +138,18 @@ pub fn fixture_model(name: &str, respond: Responder) -> AgentModel {
         });
         mock_names.push(mock_name);
     }
-    let mut events: BTreeMap<
-        DynamicEvent,
-        adam_definitions::dynamic::DynamicResolver<DynamicModelResult>,
-    > = BTreeMap::new();
-    events.insert(DynamicEvent::StepStarted, resolver(Arc::new(mock_names)));
-    AgentModel::Dynamic(Arc::new(DynamicDefinition::new(events)))
+    AgentModel::Dynamic(Arc::new(DynamicDefinition::new(resolver(Arc::new(
+        mock_names,
+    )))))
 }
 
 fn resolver(
     mock_names: Arc<Vec<String>>,
 ) -> adam_definitions::dynamic::DynamicResolver<DynamicModelResult> {
-    Arc::new(move |_event, ctx: DynamicResolveContext| {
+    Arc::new(move |ctx: DynamicResolveContext| {
         let mock_names = Arc::clone(&mock_names);
         Box::pin(async move {
-            let state = routing_state(&ctx)?;
+            let state = routing_state(&ctx).await?;
             let mut questions = IndexMap::new();
             questions.insert(
                 "route".to_string(),

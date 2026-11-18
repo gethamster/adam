@@ -751,6 +751,7 @@ async fn records_the_scoped_key_for_an_approval_of_a_dynamic_tool(scope: &str, r
     let ctx = approval_context(&session_id);
     let dynamic_calls = StdArc::new(std::sync::atomic::AtomicUsize::new(0));
     let owner = DynamicToolCallbackOwner {
+        evaluation_id: None,
         session_id: session_id.clone(),
         scope: match scope {
             "step" => DynamicToolCallbackScope::Step,

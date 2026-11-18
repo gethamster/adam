@@ -27,16 +27,16 @@ fn value_schema() -> JsonObject {
     schema
 }
 
-async fn resolve_session(
-    _event: JsonValue,
-    _ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve_session(_ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     let tool = ToolDefinition::new(
         "Returns the validated value. Call only when explicitly asked for schema_validate.",
         value_schema(),
         Arc::new(|input: JsonValue, _ctx| {
             Box::pin(async move {
-                let raw = input.get("value").and_then(JsonValue::as_str).unwrap_or_default();
+                let raw = input
+                    .get("value")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or_default();
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {
                     return Err(ToolError::InvalidInput(
@@ -52,6 +52,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve_session);

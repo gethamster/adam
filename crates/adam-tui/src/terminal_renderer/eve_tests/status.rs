@@ -19,7 +19,6 @@ fn dynamic_model_info() -> adam_client::agent_info::AgentInfoResult {
         "routing": {
             "kind": "dynamic",
             "resolver": {
-                "eventNames": ["step.started"],
                 "slug": "model",
                 "logicalPath": "agent.ts",
                 "owner": {"kind": "application"},

@@ -1,193 +1,352 @@
-//! Registry of dynamic remote-agent credential factories (eve's `@workflow/core//registeredSteps`
-//! entries for `eve:dynamic-remote-agent//...` step ids).
-//!
-//! eve hoists a dynamic `defineRemoteAgent({ auth, headers })` call's credential properties into a
-//! registered factory at bundle time, so the durable subagent selection stores only the
-//! factory's step id. adam has no bundle transform: [`define_remote_agent`] records its call site
-//! as the definition's `credentials_step_id`, and the dynamic-subagent normalizer registers the
-//! definition's live `auth`/`headers` here under that id when the resolver runs. Dispatch, cancel,
-//! continue and stream-proxy paths then re-read the live functions by id; neither the closures nor
-//! their resolved values ever enter workflow state.
-//!
-//! The registry is process-wide (like eve's global step registry) and keyed per authored call
-//! site, so it stays bounded no matter how many sessions resolve the same agent.
-//!
-//! ## Restarts: link-time registration
-//!
-//! eve's transform also registers each hoisted factory when its module loads, so a restarted
-//! process can dispatch, cancel or continue a durable selection before the resolver runs again.
-//! adam does the same at link time: `adam::dynamic!(subagent { .. })` hoists the `auth`/`headers`
-//! fields of every inline `define_remote_agent(Input { .. })` call into a module-level factory
-//! and submits a [`DynamicRemoteCredentialsRegistration`] through `inventory`, keyed by a
-//! content-addressed id (`sha256(<module path>//<call source>)`, eve's
-//! `<moduleId>//<call source>`) that the rewritten call also stamps on the returned definition.
-//! A lookup that misses the runtime map falls back to those linked registrations (the "module
-//! load"), so the id resolves in a fresh process. Only a `define_remote_agent` call the macro
-//! cannot see (built outside the resolver body, or from a non-literal input) still depends on
-//! the resolver having run in this process, and fails closed with eve's "is not registered"
-//! error otherwise.
-//!
-//! [`define_remote_agent`]: adam_definitions::subagent::define_remote_agent
+//! Opening-bound dynamic remote reconstruction. No per-callsite credential authority is retained.
 
-use std::collections::HashMap;
-use std::sync::{LazyLock, RwLock};
+use crate::BoxError;
+use crate::compiled_agent_cache::CompiledRuntimeAgentBundle;
+use crate::lifecycles::resolve_context::{
+    DynamicEvaluationCapture, capture_dynamic_evaluation, restore_dynamic,
+};
+use crate::runtime_context_keys::BUNDLE_KEY;
+use crate::subagent_registry::ResolvedDynamicSubagentResolver;
+use crate::types::ResolvedRuntimeRemoteAgentNode;
+use adam_context::keys::DynamicRemoteAgentConfig;
+use adam_context::{ContextContainer, ContextReaderExt, SharedContext};
+use adam_definitions::source_ref::ModuleSourceRef;
+use adam_definitions::subagent::{DynamicSubagentResult, RemoteAgentDefinition};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
-use adam_definitions::subagent::{HeadersValue, OutboundAuthFn, RemoteAgentDefinition};
-
-/// Live credentials a dynamic remote subagent's `credentials_step_id` resolves to.
-#[derive(Clone, Default)]
-pub struct DynamicRemoteAgentCredentials {
-    pub auth: Option<OutboundAuthFn>,
-    pub headers: Option<HeadersValue>,
+/// Serialized only in the private parent-run child binding log, never public facts or input.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DynamicRemoteOpeningBinding {
+    version: u8,
+    node_id: String,
+    name: String,
+    url: String,
+    capture: DynamicEvaluationCapture,
 }
-
-impl std::fmt::Debug for DynamicRemoteAgentCredentials {
+impl DynamicRemoteOpeningBinding {
+    pub fn owner_node_id(&self) -> &str {
+        self.capture.owner_node_id()
+    }
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+    pub fn source(&self) -> &ModuleSourceRef {
+        self.capture.source()
+    }
+    pub fn destination_name(&self) -> &str {
+        &self.name
+    }
+    pub fn destination_url(&self) -> &str {
+        &self.url
+    }
+    pub fn parent_session_id(&self) -> &str {
+        &self.capture.frame().session.id
+    }
+}
+impl std::fmt::Debug for DynamicRemoteOpeningBinding {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DynamicRemoteAgentCredentials")
-            .field("auth", &self.auth.is_some())
-            .field("headers", &self.headers.is_some())
-            .finish()
+        f.debug_struct("DynamicRemoteOpeningBinding")
+            .field("node_id", &self.node_id)
+            .finish_non_exhaustive()
     }
 }
-
-/// One linked (compile-time hoisted) credentials factory, submitted by the `adam::dynamic!`
-/// expansion (eve: the transform's `__eveStepRegistry.set(stepId, factory)` at module load).
-pub struct DynamicRemoteCredentialsRegistration {
-    /// The content-addressed credentials step id.
-    pub step_id: fn() -> String,
-    /// Builds the live `auth`/`headers` (eve: the hoisted `__eve_dynamic_remote_credentials_*`).
-    pub factory: fn() -> DynamicRemoteAgentCredentials,
-}
-
-inventory::collect!(DynamicRemoteCredentialsRegistration);
-
-/// Finds the linked factory registered under `step_id` and caches its credentials.
-fn linked_credentials(step_id: &str) -> Option<DynamicRemoteAgentCredentials> {
-    let registration = inventory::iter::<DynamicRemoteCredentialsRegistration>
-        .into_iter()
-        .find(|registration| (registration.step_id)() == step_id)?;
-    let credentials = (registration.factory)();
-    register_dynamic_remote_agent_credentials(step_id, credentials.clone());
-    Some(credentials)
-}
-
-static REGISTRY: LazyLock<RwLock<HashMap<String, DynamicRemoteAgentCredentials>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-/// Registers (or replaces) the credential factory behind `step_id`.
-pub fn register_dynamic_remote_agent_credentials(
-    step_id: &str,
-    credentials: DynamicRemoteAgentCredentials,
-) {
-    REGISTRY
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(step_id.to_string(), credentials);
-}
-
-/// Registers a returned dynamic remote definition's `auth`/`headers` under its
-/// `credentials_step_id`, returning that id. `None` when the definition carries no credentials
-/// or no call-site id.
-pub fn register_remote_agent_definition_credentials(
-    definition: &RemoteAgentDefinition,
-) -> Option<String> {
-    if definition.auth.is_none() && definition.headers.is_none() {
-        return None;
+fn remote(
+    resolver: &ResolvedDynamicSubagentResolver,
+    raw: &RemoteAgentDefinition,
+    config: &DynamicRemoteAgentConfig,
+) -> ResolvedRuntimeRemoteAgentNode {
+    ResolvedRuntimeRemoteAgentNode {
+        name: resolver.name.clone(),
+        node_id: resolver.node_id.clone(),
+        description: config.description.clone(),
+        auth: raw.auth.clone(),
+        forward_principal: config.forward_principal.unwrap_or(false),
+        headers: raw.headers.clone(),
+        output_schema: config.output_schema.clone(),
+        path: config.path.clone(),
+        tool: config.tool,
+        url: config.url.clone(),
+        source: resolver.dynamic.source.clone(),
     }
-    let step_id = definition.credentials_step_id.clone()?;
-    register_dynamic_remote_agent_credentials(
-        &step_id,
-        DynamicRemoteAgentCredentials {
-            auth: definition.auth.clone(),
-            headers: definition.headers.clone(),
-        },
-    );
-    Some(step_id)
 }
-
-/// Looks up the live credentials registered for `step_id` (`resolveDynamicRemoteAgentCredentials`).
-pub fn resolve_dynamic_remote_agent_credentials(
-    step_id: Option<&str>,
-) -> Result<DynamicRemoteAgentCredentials, String> {
-    let Some(step_id) = step_id else {
-        return Ok(DynamicRemoteAgentCredentials::default());
+/// Reads only the retained normalized destination and successful evaluator memento.
+/// The caller must durably prepare this binding before reconstructing any credential callbacks.
+pub fn capture_dynamic_remote_opening(
+    ctx: &ContextContainer,
+    node_id: &str,
+) -> Result<DynamicRemoteOpeningBinding, BoxError> {
+    let bundle = ctx.require(&BUNDLE_KEY)?;
+    let selection =
+        crate::lifecycles::dynamic_subagent_lifecycle::get_dynamic_subagent_selection(ctx, node_id);
+    let Some(adam_context::keys::DurableDynamicSubagentSelectionValue::Remote {
+        remote_agent: config,
+        ..
+    }) = selection
+    else {
+        return Err("No retained dynamic remote selection exists for this opening.".into());
     };
-    let registered = REGISTRY
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(step_id)
-        .cloned();
-    registered
-        .or_else(|| linked_credentials(step_id))
-        .ok_or_else(|| {
-            format!("Dynamic remote subagent credentials function \"{step_id}\" is not registered.")
-        })
+    let resolver = bundle
+        .subagent_registry()
+        .dynamic_resolvers
+        .iter()
+        .find(|resolver| resolver.node_id == node_id)
+        .ok_or("Dynamic remote opening resolver is absent from its retained owner.")?;
+    let capture = capture_dynamic_evaluation(
+        ctx,
+        &resolver.dynamic.source,
+        &format!("subagent:{node_id}"),
+    )?;
+    if capture.definition_key() != &resolver.dynamic.definition.definition_key
+        || capture.frame().session.id.is_empty()
+        || ctx
+            .get(&adam_context::keys::SESSION_ID_KEY)
+            .is_none_or(|id| id != &capture.frame().session.id)
+    {
+        return Err("Dynamic remote opening memento does not match its retained parent.".into());
+    }
+    Ok(DynamicRemoteOpeningBinding {
+        version: 1,
+        node_id: node_id.into(),
+        name: resolver.name.clone(),
+        url: config.url,
+        capture,
+    })
 }
 
-/// Empties the runtime map, as a process restart does. Linked registrations stay resolvable.
-#[doc(hidden)]
-pub fn clear_dynamic_remote_agent_credentials() {
-    REGISTRY
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+/// Rebuilds only the opening observations. Auth/header callbacks are returned after validation.
+pub async fn restore_dynamic_remote_opening(
+    bundle: &CompiledRuntimeAgentBundle,
+    binding: &DynamicRemoteOpeningBinding,
+) -> Result<ResolvedRuntimeRemoteAgentNode, BoxError> {
+    if binding.version != 1 || binding.parent_session_id().is_empty() {
+        return Err("Remote child opening binding is unrecognized.".into());
+    }
+    let node = crate::graph::get_resolved_runtime_agent_node(
+        &bundle.graph,
+        Some(binding.owner_node_id()),
+    )?;
+    let resolver = node
+        .subagent_registry
+        .dynamic_resolvers
+        .iter()
+        .find(|r| r.node_id == binding.node_id)
+        .cloned()
+        .ok_or("Remote child opening resolver no longer exists.")?;
+    if resolver.name != binding.name || resolver.dynamic.source != *binding.source() {
+        return Err("Remote child opening source or destination changed.".into());
+    }
+    let owned_bundle = Arc::new(CompiledRuntimeAgentBundle {
+        adapter_registry: bundle.adapter_registry.clone(),
+        compiled_artifacts_source: bundle.compiled_artifacts_source.clone(),
+        graph: bundle.graph.clone(),
+        module_map: bundle.module_map.clone(),
+        node_id: Some(binding.owner_node_id().to_string()),
+        node,
+    });
+    let mut context = ContextContainer::new();
+    context.set(&BUNDLE_KEY, owned_bundle);
+    context.set(
+        &adam_context::keys::SESSION_ID_KEY,
+        binding.parent_session_id().to_string(),
+    );
+    let context = adam_context::share(context);
+    let result = restore_dynamic(
+        &context,
+        &resolver.dynamic.source,
+        &format!("subagent:{}", resolver.node_id),
+        &resolver.dynamic.definition,
+        &binding.capture,
+    )
+    .await?;
+    let DynamicSubagentResult::Remote(raw) = result else {
+        return Err("Remote child now resolves to another destination. Open a new child.".into());
+    };
+    let scope =
+        crate::lifecycles::resolve_context::restoration_scope(&context, binding.capture.frame());
+    let config = adam_context::scoped(
+        scope.clone(),
+        crate::lifecycles::dynamic_subagent_config::normalize_dynamic_remote_agent_config(
+            &binding.name,
+            &raw,
+        ),
+    )
+    .await?;
+    if config.url != binding.url {
+        return Err("Remote child now resolves to another destination. Open a new child.".into());
+    }
+    Ok(scoped_callbacks(remote(&resolver, &raw, &config), scope))
+}
+
+fn scoped_callbacks(
+    mut remote: ResolvedRuntimeRemoteAgentNode,
+    scope: SharedContext,
+) -> ResolvedRuntimeRemoteAgentNode {
+    if let Some(auth) = remote.auth.take() {
+        let scope = scope.clone();
+        remote.auth = Some(Arc::new(move || {
+            let scope = adam_context::share(scope.lock().fork());
+            let future = adam_context::with_context(&scope, || auth());
+            Box::pin(adam_context::scoped(scope, future))
+        }));
+    }
+    let saved_headers = remote.headers.take();
+    if let Some(adam_definitions::subagent::HeadersValue::Resolver(headers)) = saved_headers.clone()
+    {
+        let scope = scope.clone();
+        remote.headers = Some(adam_definitions::subagent::HeadersValue::Resolver(
+            Arc::new(move || {
+                let scope = adam_context::share(scope.lock().fork());
+                let future = adam_context::with_context(&scope, || headers());
+                Box::pin(adam_context::scoped(scope, future))
+            }),
+        ));
+    } else {
+        remote.headers = saved_headers;
+    }
+    remote
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
-
+    use adam_definitions::dynamic::DynamicDefinition;
+    use adam_definitions::subagent::{OutboundAuth, RemoteAgentInput, RemoteAgentUrl};
+    use adam_protocol::{SessionAuthContext, StreamEventBody, TurnStartedData};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    fn principal() -> String {
+        let context = adam_context::load_context().unwrap();
+        context
+            .lock()
+            .get(&adam_context::keys::AUTH_KEY)
+            .cloned()
+            .flatten()
+            .unwrap()
+            .principal_id
+    }
+    fn auth(id: &str) -> SessionAuthContext {
+        SessionAuthContext {
+            principal_id: id.into(),
+            principal_type: "user".into(),
+            authenticator: "fixture".into(),
+            issuer: None,
+            subject: None,
+            attributes: Default::default(),
+        }
+    }
     #[tokio::test]
-    async fn resolves_registered_credentials_by_step_id() {
-        register_dynamic_remote_agent_credentials(
-            "eve:dynamic-remote-agent//registry-test",
-            DynamicRemoteAgentCredentials {
-                auth: None,
-                headers: Some(HeadersValue::Static(BTreeMap::from([(
-                    "x-selected".to_string(),
-                    "yes".to_string(),
-                )]))),
+    async fn url_and_credential_resolvers_use_the_opening_ambient_scope() {
+        let auth_calls = Arc::new(AtomicUsize::new(0));
+        let seen = auth_calls.clone();
+        let definition = Arc::new(DynamicDefinition::new(Arc::new(move |_ctx| {
+            let seen = seen.clone();
+            Box::pin(async move {
+                Ok(DynamicSubagentResult::Remote(
+                    adam_definitions::subagent::define_remote_agent(RemoteAgentInput {
+                        description: "Opening-bound remote".into(),
+                        url: Some(RemoteAgentUrl::Resolver(Arc::new(|| {
+                            Box::pin(async { Ok(format!("https://{}.example", principal())) })
+                        }))),
+                        auth: Some(Arc::new(move || {
+                            let seen = seen.clone();
+                            Box::pin(async move {
+                                seen.fetch_add(1, Ordering::SeqCst);
+                                Ok(OutboundAuth {
+                                    headers: BTreeMap::from([("x-owner".into(), principal())]),
+                                })
+                            })
+                        })),
+                        ..Default::default()
+                    }),
+                ))
+            })
+        })));
+        let resolver = ResolvedDynamicSubagentResolver {
+            dynamic: crate::types::ResolvedDynamicSubagentDefinition {
+                definition,
+                source: ModuleSourceRef::new("fixture:remote", "subagents/remote.rs"),
             },
-        );
-        let credentials = resolve_dynamic_remote_agent_credentials(Some(
-            "eve:dynamic-remote-agent//registry-test",
-        ))
-        .unwrap();
-        assert_eq!(
-            credentials.headers.unwrap().resolve().await.unwrap(),
-            BTreeMap::from([("x-selected".to_string(), "yes".to_string())])
-        );
-    }
-
-    #[test]
-    fn a_missing_step_id_resolves_to_no_credentials() {
-        let credentials = resolve_dynamic_remote_agent_credentials(None).unwrap();
-        assert!(credentials.auth.is_none() && credentials.headers.is_none());
-    }
-
-    #[test]
-    fn an_unregistered_step_id_fails_closed() {
-        let error =
-            resolve_dynamic_remote_agent_credentials(Some("eve:dynamic-remote-agent//missing"))
-                .unwrap_err();
-        assert_eq!(
-            error,
-            "Dynamic remote subagent credentials function \"eve:dynamic-remote-agent//missing\" is not registered."
-        );
-    }
-
-    #[test]
-    fn a_definition_without_credentials_registers_nothing() {
-        let definition = adam_definitions::subagent::define_remote_agent(
-            adam_definitions::subagent::RemoteAgentInput {
-                description: "No credentials.".into(),
-                url: Some("https://remote.example".into()),
+            name: "remote".into(),
+            node_id: "remote-node".into(),
+            tool: None,
+            logical_path: "subagents/remote.rs".into(),
+            source_id: "fixture:remote".into(),
+        };
+        let mut bundle = crate::lifecycles::test_support::minimal_compiled_bundle();
+        let old = &bundle.node;
+        let node = Arc::new(crate::graph::ResolvedRuntimeAgentNode {
+            approval: old.approval.clone(),
+            agent: old.agent.clone(),
+            channels: old.channels.clone(),
+            hook_registry: old.hook_registry.clone(),
+            node_id: old.node_id.clone(),
+            sandbox_registry: parking_lot::RwLock::new(old.sandbox_registry()),
+            source_id: old.source_id.clone(),
+            subagent_registry: crate::subagent_registry::RuntimeSubagentRegistry {
+                dynamic_resolvers: vec![resolver.clone()],
                 ..Default::default()
             },
+            tool_registry: old.tool_registry.clone(),
+            turn_agent: parking_lot::RwLock::new(old.turn_agent()),
+        });
+        bundle.node = node.clone();
+        bundle.graph.root = node.clone();
+        bundle
+            .graph
+            .nodes_by_node_id
+            .insert(node.node_id.clone(), node);
+        let bundle = Arc::new(bundle);
+        let mut context = ContextContainer::new();
+        context.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
+        context.set(&BUNDLE_KEY, bundle.clone());
+        context.set(&adam_context::keys::SESSION_ID_KEY, "parent".into());
+        context.set(&adam_context::keys::AUTH_KEY, Some(auth("opening")));
+        adam_context::record_dynamic_commit(
+            &mut context,
+            &StreamEventBody::TurnStarted(TurnStartedData {
+                sequence: 0,
+                turn_id: "turn".into(),
+                trace: None,
+            })
+            .stamp(None),
+            0,
         );
-        assert!(definition.credentials_step_id.is_none());
-        assert!(register_remote_agent_definition_credentials(&definition).is_none());
+        let context = adam_context::share(context);
+        adam_context::scoped(
+            context.clone(),
+            crate::lifecycles::dynamic_subagent_lifecycle::evaluate_dynamic_subagents(
+                crate::lifecycles::dynamic_subagent_lifecycle::EvaluateDynamicSubagentsInput {
+                    ctx: &context,
+                    catalog: &adam_model::catalog::GatewayModelCatalog::new(None),
+                    messages: &[],
+                    resolvers: &[resolver],
+                    channel_kind: None,
+                },
+            ),
+        )
+        .await
+        .unwrap();
+        let binding = capture_dynamic_remote_opening(&context.lock(), "remote-node").unwrap();
+        assert_eq!(binding.destination_url(), "https://opening.example");
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
+        context
+            .lock()
+            .set(&adam_context::keys::AUTH_KEY, Some(auth("receiving")));
+        let restored = adam_context::scoped(
+            context.clone(),
+            restore_dynamic_remote_opening(&bundle, &binding),
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored.url, "https://opening.example");
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
+        let headers = adam_context::scoped(context, restored.auth.unwrap()())
+            .await
+            .unwrap()
+            .headers;
+        assert_eq!(headers.get("x-owner").map(String::as_str), Some("opening"));
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 1);
     }
 }

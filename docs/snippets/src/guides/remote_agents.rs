@@ -74,25 +74,23 @@ pub mod dynamic_remote_subagent {
     use super::*;
     use adam_definitions::subagent::{RemoteAgentInput, define_remote_agent};
 
-    adam::dynamic!(subagent {
-        "session.started": |_event, ctx: DynamicResolveContext| async move {
-            let is_us = ctx
-                .session
-                .auth
-                .current
-                .as_ref()
-                .and_then(|auth| auth.attributes.get("region"))
-                == Some(&adam_protocol::AuthAttributeValue::One("us".to_string()));
-            if !is_us {
-                return Ok::<_, anyhow::Error>(DynamicSubagentResult::None);
-            }
-            let remote = define_remote_agent(RemoteAgentInput {
-                description: "Answers weather questions for US customers.".to_string(),
-                url: Some("https://us-weather-agent.example.com".into()),
-                ..Default::default()
-            });
-            Ok(DynamicSubagentResult::Remote(remote))
-        },
+    adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
+        let is_us = ctx
+            .session
+            .auth
+            .current
+            .as_ref()
+            .and_then(|auth| auth.attributes.get("region"))
+            == Some(&adam_protocol::AuthAttributeValue::One("us".to_string()));
+        if !is_us {
+            return Ok::<_, anyhow::Error>(DynamicSubagentResult::None);
+        }
+        let remote = define_remote_agent(RemoteAgentInput {
+            description: "Answers weather questions for US customers.".to_string(),
+            url: Some("https://us-weather-agent.example.com".into()),
+            ..Default::default()
+        });
+        Ok(DynamicSubagentResult::Remote(remote))
     });
 }
 

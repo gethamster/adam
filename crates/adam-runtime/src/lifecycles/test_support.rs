@@ -1,7 +1,6 @@
 //! Shared fixtures for the lifecycle dispatcher tests (eve's per-test-file `createTestContext`
 //! helpers, collected in one place).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_compiler::manifest::CompiledRuntimeModelReference;
@@ -11,15 +10,13 @@ use adam_definitions::agent::StaticModel;
 use adam_definitions::durable_callbacks::{
     LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolveContext};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolveContext};
 use adam_definitions::source_ref::ModuleSourceRef;
 use adam_definitions::tool::{DynamicToolResult, ToolContext, ToolDefinition, ToolOutcome};
 use adam_definitions::{BoxError, BoxFuture};
 use adam_model::ModelResult;
 use adam_model::catalog::{RuntimeModelCatalog, RuntimeModelMetadata};
-use adam_protocol::{
-    JsonObject, JsonValue, SessionStartedData, StepStartedData, StreamEventBody, TurnStartedData,
-};
+use adam_protocol::{JsonObject, JsonValue, StepStartedData, StreamEventBody, TurnStartedData};
 
 use crate::types::{
     ResolvedAgent, ResolvedAgentMetadata, ResolvedDynamicInstructionsResolver,
@@ -65,15 +62,6 @@ pub fn model_reference(id: &str) -> RuntimeModelReference {
         reasoning: None,
     }
 }
-
-pub fn session_started() -> StreamEventBody {
-    StreamEventBody::SessionStarted(SessionStartedData {
-        invocation: None,
-        runtime: None,
-        trace: None,
-    })
-}
-
 pub fn turn_started(sequence: u64) -> StreamEventBody {
     StreamEventBody::TurnStarted(TurnStartedData {
         sequence,
@@ -99,43 +87,26 @@ pub fn source(logical_path: &str) -> ModuleSourceRef {
     ModuleSourceRef::new(format!("src:{logical_path}"), logical_path)
 }
 
-/// Builds a `dynamic!({ events })` definition whose every listed event runs `handler`.
+/// Builds a unary dynamic definition for an ordinary evaluation.
 pub fn dynamic_definition<R: Send + 'static>(
-    events: &[DynamicEvent],
-    handler: impl Fn(JsonValue, DynamicResolveContext) -> Result<R, BoxError>
-    + Clone
-    + Send
-    + Sync
-    + 'static,
+    evaluate: impl Fn(DynamicResolveContext) -> Result<R, BoxError> + Send + Sync + 'static,
 ) -> Arc<DynamicDefinition<R>> {
-    let mut map: BTreeMap<DynamicEvent, adam_definitions::dynamic::DynamicResolver<R>> =
-        BTreeMap::new();
-    for event in events {
-        let handler = handler.clone();
-        map.insert(
-            *event,
-            Arc::new(move |value, ctx| {
-                let outcome = handler(value, ctx);
-                Box::pin(async move { outcome })
-            }),
-        );
-    }
-    Arc::new(DynamicDefinition::new(map))
+    Arc::new(DynamicDefinition::new(Arc::new(move |ctx| {
+        let outcome = evaluate(ctx);
+        Box::pin(async move { outcome })
+    })))
 }
 
 pub fn tool_resolver(
     slug: &str,
-    events: &[DynamicEvent],
-    handler: impl Fn(JsonValue, DynamicResolveContext) -> Result<DynamicToolResult, BoxError>
-    + Clone
+    evaluate: impl Fn(DynamicResolveContext) -> Result<DynamicToolResult, BoxError>
     + Send
     + Sync
     + 'static,
 ) -> ResolvedDynamicToolResolver {
     ResolvedDynamicToolResolver {
         slug: slug.to_string(),
-        event_names: events.iter().map(|e| e.as_str().to_string()).collect(),
-        definition: dynamic_definition(events, handler),
+        definition: dynamic_definition(evaluate),
         rebind_missing_callbacks: false,
         extension_namespace: None,
         source: source(&format!("tools/{slug}.rs")),
@@ -144,40 +115,33 @@ pub fn tool_resolver(
 
 pub fn instructions_resolver(
     slug: &str,
-    events: &[DynamicEvent],
-    handler: impl Fn(
-        JsonValue,
+    evaluate: impl Fn(
         DynamicResolveContext,
-    ) -> Result<adam_definitions::instructions::DynamicInstructionsResult, BoxError>
-    + Clone
+    )
+        -> Result<adam_definitions::instructions::DynamicInstructionsResult, BoxError>
     + Send
     + Sync
     + 'static,
 ) -> ResolvedDynamicInstructionsResolver {
     ResolvedDynamicInstructionsResolver {
         slug: slug.to_string(),
-        event_names: events.iter().map(|e| e.as_str().to_string()).collect(),
-        definition: dynamic_definition(events, handler),
+        definition: dynamic_definition(evaluate),
         source: source(&format!("instructions/{slug}.rs")),
     }
 }
 
 pub fn skill_resolver(
     slug: &str,
-    events: &[DynamicEvent],
-    handler: impl Fn(
-        JsonValue,
+    evaluate: impl Fn(
         DynamicResolveContext,
     ) -> Result<adam_definitions::skill::DynamicSkillResult, BoxError>
-    + Clone
     + Send
     + Sync
     + 'static,
 ) -> ResolvedDynamicSkillResolver {
     ResolvedDynamicSkillResolver {
         slug: slug.to_string(),
-        event_names: events.iter().map(|e| e.as_str().to_string()).collect(),
-        definition: dynamic_definition(events, handler),
+        definition: dynamic_definition(evaluate),
         extension_namespace: None,
         source: source(&format!("skills/{slug}.rs")),
     }

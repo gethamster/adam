@@ -190,22 +190,15 @@ fn dynamic<R: Send + 'static>(
     scope: &ExtensionConfigScope,
     project: fn(R, &ExtensionConfigScope) -> R,
 ) -> Arc<DynamicDefinition<R>> {
-    let events = definition
-        .events
-        .iter()
-        .map(|(event, callback)| {
-            let callback = callback.clone();
-            let scope = scope.clone();
-            let wrapped: crate::dynamic::DynamicResolver<R> = Arc::new(move |event, context| {
-                let future = scope.call_future(|| callback(event, context));
-                let scope = scope.clone();
-                Box::pin(async move { future.await.map(|result| project(result, &scope)) })
-            });
-            (*event, wrapped)
-        })
-        .collect();
+    let callback = definition.evaluate.clone();
+    let scope = scope.clone();
+    let evaluate: crate::dynamic::DynamicResolver<R> = Arc::new(move |context| {
+        let future = scope.call_future(|| callback(context));
+        let scope = scope.clone();
+        Box::pin(async move { future.await.map(|result| project(result, &scope)) })
+    });
     Arc::new(DynamicDefinition {
-        events,
+        evaluate,
         definition_key: definition.definition_key.clone(),
         rebind_missing_callbacks: definition.rebind_missing_callbacks,
     })

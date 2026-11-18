@@ -442,6 +442,7 @@ pub trait RemoteTaskInputDelivery: Send + Sync {
     /// Preserves legacy transports while the built-in transport authenticates static forwarding.
     fn post_input_responses_with_responder<'a>(
         &'a self,
+        _parent_session_id: &'a str,
         url: &'a str,
         input_responses: &'a [InputResponse],
         _responder: Option<&'a adam_protocol::ResponderIdentity>,
@@ -487,6 +488,7 @@ pub enum DeliverTaskInputOutcome {
 /// working when nothing received the answer.
 pub async fn deliver_task_input_responses_step(
     engine: &Engine,
+    parent_session_id: &str,
     remote: Option<&dyn RemoteTaskInputDelivery>,
     answer: &TaskInboundAnswerInput,
     answer_hook_run_id: Option<&str>,
@@ -540,6 +542,7 @@ pub async fn deliver_task_input_responses_step(
         };
         return match remote
             .post_input_responses_with_responder(
+                parent_session_id,
                 url,
                 &responses,
                 responder.as_ref(),

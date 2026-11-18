@@ -13,13 +13,16 @@ fn optional_label_schema() -> JsonObject {
     schema
 }
 
-async fn resolve_step(
-    _event: JsonValue,
-    ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
-    let message_count = ctx.messages.len();
+async fn resolve_step(ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
+    let message_count = ctx
+        .messages()
+        .await
+        .map_err(anyhow::Error::from_boxed)?
+        .len();
     let tool_result_count = ctx
-        .messages
+        .messages()
+        .await
+        .map_err(anyhow::Error::from_boxed)?
         .iter()
         .filter(|message| message.role() == "tool")
         .count();
@@ -30,7 +33,10 @@ async fn resolve_step(
         optional_label_schema(),
         Arc::new(move |input: JsonValue, _ctx| {
             Box::pin(async move {
-                let label = input.get("label").and_then(JsonValue::as_str).map(str::to_string);
+                let label = input
+                    .get("label")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
                 Ok::<_, ToolError>(ToolOutcome::Value(serde_json::json!({
                     "label": label,
                     "messageCount": message_count,
@@ -44,6 +50,4 @@ async fn resolve_step(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "step.started": resolve_step,
-});
+adam::dynamic!(tools resolve_step);

@@ -12,13 +12,11 @@ use std::future::Future;
 use std::time::Duration;
 
 use adam_channel::runtime::RuntimeExt;
-use adam_context::keys::DurableDynamicSubagentSelectionValue;
-use adam_context::{ContextContainer, ContextReaderExt, deserialize_context};
+use adam_context::{ContextReaderExt, deserialize_context};
 use adam_harness::coordination::get_pending_coordination_batch;
 use adam_harness::handles::query::read_agent_handles;
 use adam_harness::handles::store::{AgentAddress, AgentHandle};
 use adam_protocol::{CancelCommand, CancelTurnResult, JsonObject};
-use adam_runtime::lifecycles::dynamic_subagent_lifecycle::get_dynamic_subagent_selection;
 use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 use adam_runtime::subagent_registry::RuntimeSubagentRegistry;
 use adam_session::durable_session_store::DurableSessionState;
@@ -42,13 +40,16 @@ const CANCEL_RETRY_MAX_DELAY: Duration = Duration::from_millis(1_500);
 /// What a remote cancel resolves against: the compiled bundle's subagent registry plus the
 /// context a dynamic remote selection is read from.
 struct RemoteCancelContext<'a> {
-    ctx: &'a ContextContainer,
+    bundle: &'a adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle,
+    bindings: Option<crate::ChildBindingLog>,
+    parent_session_id: &'a str,
     registry: &'a RuntimeSubagentRegistry,
 }
 
 /// Cancels every descendant turn this session's handle store still shows running, plus every
 /// task-owned handle claimed by a workflow tool run still blocking the turn.
 pub async fn cancel_descendant_turns(
+    engine: Option<&adam_workflow::Engine>,
     runtimes: &dyn ChildRuntimeFactory,
     http: &dyn RemoteHttp,
     serialized_context: &JsonObject,
@@ -69,7 +70,15 @@ pub async fn cancel_descendant_turns(
         Some(Err(error)) => Some(Err(error.to_string())),
         Some(Ok(ctx)) => Some(match ctx.get(&BUNDLE_KEY) {
             Some(bundle) => Ok(RemoteCancelContext {
-                ctx,
+                bundle: bundle.as_ref(),
+                bindings: engine.and_then(|engine| {
+                    crate::child_binding::ChildBindingLog::for_parent(
+                        engine,
+                        &session_state.session_id,
+                    )
+                    .ok()
+                }),
+                parent_session_id: &session_state.session_id,
                 registry: bundle.subagent_registry(),
             }),
             None => Err("The session context is missing its bundle.".to_string()),
@@ -187,7 +196,10 @@ async fn cancel_remote_descendant(
 ) {
     let identity = handle.identity();
     let AgentAddress::Remote {
-        session_id, url, ..
+        session_id,
+        url,
+        credential_resolver,
+        ..
     } = address
     else {
         return;
@@ -206,37 +218,49 @@ async fn cancel_remote_descendant(
         }
         None => return,
     };
-    let selection = get_dynamic_subagent_selection(remote_context.ctx, &identity.node_id);
-    let dynamic_remote_agent = match &selection {
-        Some(DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. }) => {
-            Some(remote_agent.clone())
+    let resolver_id = credential_resolver
+        .as_ref()
+        .and_then(|resolver| resolver.resolver_id.as_deref());
+    let resolved = async {
+        if crate::child_binding::is_dynamic_resolver(resolver_id) {
+            let bindings = remote_context
+                .bindings
+                .as_ref()
+                .ok_or_else(crate::child_binding::invalid)?;
+            return crate::child_credentials::resolve_child_remote(
+                remote_context.bundle,
+                bindings,
+                crate::child_credentials::ChildRemote {
+                    parent_session_id: remote_context.parent_session_id,
+                    child_session_id: session_id,
+                    call_id: handle_call_id(handle),
+                    name: &identity.name,
+                    url,
+                    resolver_id,
+                    owner_node_id: Some(&remote_context.bundle.node.node_id),
+                },
+            )
+            .await;
         }
-        _ => None,
-    };
-    let resolved = match resolve_remote_agent_for_action(
-        remote_context.registry,
-        &identity.node_id,
-        &identity.name,
-        dynamic_remote_agent.as_ref(),
-        None,
-    ) {
-        Ok(resolved) => resolved,
-        Err(error) => {
-            tracing::error!(
-                agent_id = %identity.id,
-                call_id = handle_call_id(handle),
-                child_session_id = %session_id,
-                %error,
-                "failed to cancel remote descendant turn"
-            );
+        let remote = resolve_remote_agent_for_action(
+            remote_context.registry,
+            &identity.node_id,
+            &identity.name,
+        )
+        .map_err(|_| crate::child_binding::invalid())?;
+        if remote.url != *url {
+            return Err(crate::child_binding::invalid());
+        }
+        Ok(remote)
+    }
+    .await;
+    let remote_agent = match resolved {
+        Ok(remote) => remote,
+        Err(_) => {
+            tracing::error!(agent_id = %identity.id, child_session_id = %session_id,
+                "remote descendant opening could not be verified; cancellation was not dispatched");
             return;
         }
-    };
-    // Cancel where the child actually runs: the registry URL may point at a newer deployment
-    // than the one that adopted this child, so the dispatch-recorded URL wins.
-    let remote_agent = adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
-        url: url.clone(),
-        ..resolved
     };
 
     let outcome = cancel_with_retry(
@@ -256,11 +280,16 @@ async fn cancel_remote_descendant(
             );
         }
         Err(error) => {
+            let diagnostic = if crate::child_binding::is_dynamic_resolver(resolver_id) {
+                "The dynamic remote child cancellation failed.".to_string()
+            } else {
+                error.to_string()
+            };
             tracing::error!(
                 agent_id = %identity.id,
                 call_id = handle_call_id(handle),
                 child_session_id = %session_id,
-                %error,
+                error = %diagnostic,
                 "failed to cancel remote descendant turn"
             );
         }
@@ -429,7 +458,9 @@ mod tests {
     fn remote_cancel_context(ctx: &ContextContainer) -> Result<RemoteCancelContext<'_>, String> {
         let bundle = ctx.get(&BUNDLE_KEY).expect("a bundle was set");
         Ok(RemoteCancelContext {
-            ctx,
+            bundle: bundle.as_ref(),
+            bindings: None,
+            parent_session_id: "parent-session",
             registry: bundle.subagent_registry(),
         })
     }
@@ -531,7 +562,7 @@ mod tests {
 
         let runtimes = RecordingRuntimes::new("unused", None);
         let http = FakeRemoteHttp::constant(500, "");
-        cancel_descendant_turns(&runtimes, &http, &JsonObject::new(), &state)
+        cancel_descendant_turns(None, &runtimes, &http, &JsonObject::new(), &state)
             .await
             .expect("cancellation completes");
 
@@ -550,7 +581,7 @@ mod tests {
         context.insert("eve.bundle".into(), json!("not-a-bundle"));
         let state = durable_state(vec![local_running_handle()]);
 
-        let result = cancel_descendant_turns(&runtimes, &http, &context, &state).await;
+        let result = cancel_descendant_turns(None, &runtimes, &http, &context, &state).await;
 
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(
@@ -560,7 +591,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn uses_the_selected_dynamic_remote_config_when_cancelling() {
+    async fn an_unbound_dynamic_child_never_borrows_the_current_selection() {
         let runtimes = RecordingRuntimes::new("unused", None);
         // A registry-only resolution would succeed against this endpoint; the dynamic selection
         // below points at credentials that can never resolve, so success here proves the
@@ -572,9 +603,6 @@ mod tests {
         let context = context_with_registry(
             remote_registry(),
             Some(DynamicRemoteAgentConfig {
-                credentials_step_id: Some(
-                    "cancel-descendant-turns-test-missing-credentials-step".into(),
-                ),
                 description: "Selected remote.".into(),
                 forward_principal: None,
                 output_schema: None,
@@ -585,11 +613,24 @@ mod tests {
         )
         .await;
         let remote = remote_cancel_context(&context);
-        let handles = vec![remote_running_handle()];
+        let mut handle = remote_running_handle();
+        let resolver = crate::child_binding::dynamic_resolver_id(&handle.identity().node_id);
+        if let AgentHandle::Running {
+            address:
+                AgentAddress::Remote {
+                    credential_resolver,
+                    ..
+                },
+            ..
+        } = &mut handle
+        {
+            *credential_resolver = Some(adam_harness::handles::store::CredentialResolverRef {
+                resolver_id: Some(resolver),
+            });
+        }
+        cancel_running_handles(&[handle], &runtimes, &http, Some(&remote)).await;
 
-        cancel_running_handles(&handles, &runtimes, &http, Some(&remote)).await;
-
-        // The dynamic selection's unresolvable credentials step means the cancel never went out.
+        // A live selection cannot replace the absent private opening record.
         assert!(http.requests().is_empty());
     }
 
@@ -606,7 +647,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(500, "");
         let state = durable_state(vec![handle]);
 
-        cancel_descendant_turns(&runtimes, &http, &JsonObject::new(), &state)
+        cancel_descendant_turns(None, &runtimes, &http, &JsonObject::new(), &state)
             .await
             .expect("cancellation completes");
 
@@ -684,7 +725,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(500, "");
         let state = durable_state(vec![local_running_handle()]);
 
-        cancel_descendant_turns(&runtimes, &http, &JsonObject::new(), &state)
+        cancel_descendant_turns(None, &runtimes, &http, &JsonObject::new(), &state)
             .await
             .expect("cancellation completes without accepting");
 
@@ -700,7 +741,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(500, "");
         let state = create_durable_session_state(&HarnessSession::default());
 
-        cancel_descendant_turns(&runtimes, &http, &JsonObject::new(), &state)
+        cancel_descendant_turns(None, &runtimes, &http, &JsonObject::new(), &state)
             .await
             .expect("cancellation completes");
 

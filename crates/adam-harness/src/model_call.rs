@@ -375,6 +375,27 @@ fn approval_id_for(tool_call_id: &str) -> String {
 
 /// Runs one model call with inline tool execution.
 pub fn run_model_step(settings: ModelCallSettings, messages: Vec<ModelMessage>) -> ModelStepRun {
+    run_driver(settings, messages, DriverMode::Model)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DriverMode {
+    Model,
+    AcceptedWork,
+}
+
+pub(crate) fn run_accepted_work(
+    settings: ModelCallSettings,
+    messages: Vec<ModelMessage>,
+) -> ModelStepRun {
+    run_driver(settings, messages, DriverMode::AcceptedWork)
+}
+
+fn run_driver(
+    settings: ModelCallSettings,
+    messages: Vec<ModelMessage>,
+    mode: DriverMode,
+) -> ModelStepRun {
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let (part_tx, part_rx) = mpsc::unbounded_channel::<HarnessStreamPart>();
     let ambient = current_context();
@@ -382,7 +403,7 @@ pub fn run_model_step(settings: ModelCallSettings, messages: Vec<ModelMessage>) 
     let driver_finished = finished.clone();
     let driver = async move {
         let _finish = FinishStream(driver_finished);
-        let outcome = drive(settings, messages, part_tx).await;
+        let outcome = drive(settings, messages, part_tx, mode).await;
         let _ = result_tx.send(outcome);
     };
     match ambient {
@@ -752,6 +773,7 @@ async fn drive(
     settings: ModelCallSettings,
     messages: Vec<ModelMessage>,
     part_tx: mpsc::UnboundedSender<HarnessStreamPart>,
+    mode: DriverMode,
 ) -> HarnessResult<HarnessStepResult> {
     let applied = crate::applied_session::current();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Executed>();
@@ -965,6 +987,23 @@ async fn drive(
     }
 
     check_inline_admission(&settings, &part_tx).await?;
+
+    if mode == DriverMode::AcceptedWork {
+        let tool_results = content
+            .iter()
+            .filter_map(|part| match part {
+                StepContentPart::ToolResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        return Ok(HarnessStepResult {
+            content,
+            response_messages,
+            tool_results,
+            finish_reason: adam_model::FinishReason::ToolCalls,
+            ..Default::default()
+        });
+    }
 
     // --- Model call ----------------------------------------------------------------------
     let mut request = ModelRequest::new(prompt.clone());

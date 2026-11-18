@@ -6,7 +6,7 @@ use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_context::keys::RuntimeModelReference;
 use adam_definitions::agent::ModelInstance;
 use adam_definitions::approval::Approval;
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
 use adam_definitions::tool::{DynamicToolResult, ToolDefinition, ToolOutcome};
 use adam_definitions::{BoxFuture, Export};
 use adam_model::mock::{MockModel, MockModelResponse, MockModelToolCall};
@@ -137,13 +137,14 @@ pub(super) async fn install(case: &str, phase: &str, log: Log) {
     let observations = log.clone();
     input.modules.push(ProgrammaticAgentModule::default_export("tools/authored.ts",move || {
         let phase=resolver_phase.clone();let case=resolver_case.clone();let log=observations.clone();
-        let handler: DynamicResolver<DynamicToolResult> = Arc::new(move |event,_context| {
+        let handler: DynamicResolver<DynamicToolResult> = Arc::new(move |context| {
             let phase=phase.clone();let case=case.clone();let log=log.clone();
             Box::pin(async move {
-                log.lock().unwrap().push(json!({"kind":"resolver","phase":phase,"turnId":event["data"]["turnId"],"sequence":event["data"]["sequence"]}));
+                log.lock().unwrap().push(json!({"kind":"resolver","phase":phase,"turnId":context.turn.as_ref().map(|turn|turn.id.clone()),"sequence":context.turn.as_ref().map(|turn|turn.sequence)}));
                 if phase=="resume" && case.ends_with("error") {return Err("authored resolver unavailable".into());}
                 if phase=="resume" && case.ends_with("missing") {return Ok(DynamicToolResult::None);}
-                let captured=if phase=="produce" {"original"} else {"replacement"};
+                let observed=context.memo.get_or_init(json!(["captured",context.turn.as_ref().map(|t|t.id.clone())]),move |_|async move{Ok(json!(if phase=="produce" {"original"} else {"replacement"}))}).await?;
+                let captured=observed.as_str().ok_or("invalid captured observation")?;
                 let observations=log.clone();
                 let mut tool=ToolDefinition::new_durable(format!("Captured authored {captured}"),json!({"type":"object"}).as_object().unwrap().clone(),json!({"captured":captured}).as_object().unwrap().clone(),Arc::new(move |closure,_,_| {
                     observations.lock().unwrap().push(json!({"kind":"execute","closure":closure}));
@@ -153,7 +154,7 @@ pub(super) async fn install(case: &str, phase: &str, log: Log) {
                 Ok(DynamicToolResult::Map(BTreeMap::from([("saved".into(),Arc::new(tool))])))
             })
         });
-        let definition=DynamicDefinition::new(BTreeMap::from([(DynamicEvent::TurnStarted,handler)]));
+        let definition=DynamicDefinition::new(handler);
         assert!(!definition.rebind_missing_callbacks,"ordinary authored definition has no framework opt-in");
         Ok(Export::DynamicTools(Arc::new(definition)))
     }));

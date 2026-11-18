@@ -140,7 +140,7 @@ model list, either key cancels. `Ctrl+C` cancels from any step.
 
 Changes apply together after the final choice, then the picker returns to chat. Cancelling leaves
 your model and settings unchanged. A successful login or model change takes effect on the next
-prompt. Dynamic or custom model expressions (`adam::dynamic!(model { .. })`) must be edited in
+prompt. Dynamic or custom model expressions (`adam::dynamic!(model |ctx| async move { .. })`) must be edited in
 `agent.rs`.
 
 Bare `/model` lists the gateway model catalog (featured models first, then newest first) and falls

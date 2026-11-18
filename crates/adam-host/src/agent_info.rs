@@ -133,11 +133,9 @@ fn dynamic_resolver(
     source_id: &str,
     logical_path: &str,
     export_name: Option<&str>,
-    event_names: &[String],
     slug: &str,
 ) -> Value {
     let mut obj = module_source(bindings, source_id, logical_path, "module", export_name);
-    obj["eventNames"] = json!(event_names);
     obj["slug"] = json!(slug);
     obj
 }
@@ -395,7 +393,6 @@ fn subagents_local(manifest: &CompiledAgentManifest, bindings: &Bindings) -> Val
                     &config_resolver.source_id,
                     &config_resolver.logical_path,
                     config_resolver.export_name.as_deref(),
-                    &config_resolver.event_names,
                     "config",
                 );
             }
@@ -659,7 +656,6 @@ pub fn build_agent_info_response_with(
             &dynamic.source_id,
             &dynamic.logical_path,
             dynamic.export_name.as_deref(),
-            &dynamic.event_names,
             "model",
         );
         let mut obj = json!({ "routing": { "kind": "dynamic", "resolver": resolver } });
@@ -735,7 +731,7 @@ pub fn build_agent_info_response_with(
         }).collect::<Vec<_>>(),
         "instructions": {
             "dynamic": manifest.dynamic_instructions.iter().map(|d| {
-                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.event_names, &d.slug)
+                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.slug)
             }).collect::<Vec<_>>(),
             "static": manifest.instructions.iter().map(|i| {
                 let (owner, source_kind) = match i {
@@ -785,7 +781,7 @@ pub fn build_agent_info_response_with(
         }).collect::<Vec<_>>(),
         "skills": {
             "dynamic": manifest.dynamic_skills.iter().map(|d| {
-                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.event_names, &d.slug)
+                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.slug)
             }).collect::<Vec<_>>(),
             "static": manifest.skills.iter().map(|s| {
                 let source_kind = match s.source_kind {
@@ -805,7 +801,7 @@ pub fn build_agent_info_response_with(
         "subagents": subagents_local(manifest, bindings),
         "tools": {
             "dynamic": manifest.dynamic_tools.iter().map(|d| {
-                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.event_names, &d.slug)
+                dynamic_resolver(bindings, &d.source_id, &d.logical_path, d.export_name.as_deref(), &d.slug)
             }).collect::<Vec<_>>(),
             "static": manifest.tools.iter().map(|t| {
                 let mut obj = module_source(bindings, &t.source_id, &t.logical_path, "module", t.export_name.as_deref());

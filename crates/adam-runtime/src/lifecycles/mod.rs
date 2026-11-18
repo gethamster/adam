@@ -37,15 +37,11 @@ pub use resolve_context::*;
 pub use run_step::*;
 pub use session_lifecycles::*;
 
-// `dynamic_skill_lifecycle` and `dynamic_tool_lifecycle` both declare `SINGLE_ENTRY_KEY`, and
-// both declare a `DispatchDynamic*EventInput`; they stay behind their module paths.
+// Keep the shared single-entry constants behind their owning module paths.
 pub use dynamic_skill_lifecycle::{
-    DispatchDynamicSkillEventInput, dispatch_dynamic_skill_event, format_dynamic_skill_announcement,
+    EvaluateDynamicSkillsInput, evaluate_dynamic_skills, format_dynamic_skill_announcement,
 };
 pub use dynamic_tool_lifecycle::{
-    DispatchDynamicToolEventInput, RefreshDynamicSessionToolsInput, ResolvedStepDynamicTools,
-    StepDynamicToolsInput, dispatch_dynamic_tool_event,
-    prepare_persisted_step_dynamic_tool_metadata, rebind_missing_compiled_dynamic_tool_callbacks,
-    refresh_dynamic_session_tools_for_runtime_revision, replay_dynamic_session_tools,
-    resolve_step_dynamic_tools, validate_durable_dynamic_tool_callbacks,
+    EvaluateDynamicToolsInput, RestoreDynamicToolsInput, evaluate_dynamic_tools,
+    replay_prepared_dynamic_tools, restore_dynamic_tools, validate_durable_dynamic_tool_callbacks,
 };

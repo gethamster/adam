@@ -77,6 +77,7 @@ async fn eve_start(
     start_remote_agent_session(
         http,
         StartRemoteAgentSession {
+            before_dispatch: None,
             action: &action,
             auth: input.auth,
             callback_base_url: Some("https://caller.example.com"),

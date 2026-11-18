@@ -11,16 +11,15 @@ use adam_compiler::workspace_resources::{
 use adam_context::keys::{DYNAMIC_SKILL_MANIFEST_KEY, DurableDynamicSkillMetadata, SANDBOX_KEY};
 use adam_context::lifecycles::PENDING_SKILL_ANNOUNCEMENT_KEY;
 use adam_context::{ContextReaderExt, SandboxAccess, SharedContext};
-use adam_definitions::dynamic::{ALLOWED_DYNAMIC_SKILL_EVENTS, DynamicEvent};
 use adam_definitions::sandbox::SandboxSession;
 use adam_definitions::skill::{DynamicSkillResult, NamedSkillDefinition, SkillDefinition};
-use adam_protocol::{ModelMessage, StreamEventBody};
+use adam_protocol::ModelMessage;
 use adam_sandbox::skills::{remove_skill_package, resolve_skill_root, write_skill_package};
 use futures::future::join_all;
 use indexmap::IndexMap;
 
 use crate::BoxError;
-use crate::lifecycles::resolve_context::build_lifecycle_resolve_context;
+use crate::lifecycles::resolve_context::{check_dynamic_evaluation_abort, evaluate_dynamic};
 use crate::skills::{AvailableSkillDescription, format_available_skills_section};
 use crate::types::ResolvedDynamicSkillResolver;
 
@@ -107,64 +106,18 @@ struct DynamicSkillUpdate {
     skills: Vec<NamedSkillDefinition>,
 }
 
-/// Inputs to [`dispatch_dynamic_skill_event`].
-pub struct DispatchDynamicSkillEventInput<'a> {
+/// Inputs to [`evaluate_dynamic_skills`].
+pub struct EvaluateDynamicSkillsInput<'a> {
     pub ctx: &'a SharedContext,
     pub resolvers: &'a [ResolvedDynamicSkillResolver],
-    pub event: &'a StreamEventBody,
     pub messages: &'a [ModelMessage],
     pub channel_kind: Option<String>,
 }
 
-/// Dispatches a stream event to dynamic skill resolvers. On a matching event: runs handlers,
-/// materializes resolved skills to the sandbox, cleans up removed skills, and stores a pending
-/// announcement for the tool loop to inject.
-pub async fn dispatch_dynamic_skill_event(
-    input: DispatchDynamicSkillEventInput<'_>,
+/// Evaluates skills for the current model call and materializes their validated packages.
+pub async fn evaluate_dynamic_skills(
+    input: EvaluateDynamicSkillsInput<'_>,
 ) -> Result<(), BoxError> {
-    // Build phase: rebuild the announcement from the durable manifest when the virtual key is
-    // empty (a step boundary was crossed). Sandbox files persist; only the announcement needs
-    // rebuilding.
-    let pending_missing = input
-        .ctx
-        .lock()
-        .get(&PENDING_SKILL_ANNOUNCEMENT_KEY)
-        .is_none();
-    if pending_missing {
-        let manifest = input.ctx.lock().get(&DYNAMIC_SKILL_MANIFEST_KEY).cloned();
-        if let Some(manifest) = manifest
-            && !manifest.is_empty()
-        {
-            let announcement = format_dynamic_skill_announcement(input.ctx, &manifest).await?;
-            input
-                .ctx
-                .lock()
-                .set_virtual_context(&PENDING_SKILL_ANNOUNCEMENT_KEY, announcement);
-        }
-    }
-
-    let Some(event_name) = DynamicEvent::parse(input.event.event_type())
-        .filter(|event| ALLOWED_DYNAMIC_SKILL_EVENTS.contains(event))
-    else {
-        return Ok(());
-    };
-    let matching: Vec<&ResolvedDynamicSkillResolver> = input
-        .resolvers
-        .iter()
-        .filter(|resolver| {
-            resolver
-                .event_names
-                .iter()
-                .any(|name| name == event_name.as_str())
-        })
-        .collect();
-    if matching.is_empty() {
-        return Ok(());
-    }
-
-    let resolve_ctx =
-        build_lifecycle_resolve_context(input.ctx, input.messages.to_vec(), input.channel_kind)?;
-    let event_value = serde_json::to_value(input.event)?;
     let manifest = input
         .ctx
         .lock()
@@ -172,34 +125,48 @@ pub async fn dispatch_dynamic_skill_event(
         .cloned()
         .unwrap_or_default();
 
-    let outcomes = join_all(matching.iter().map(|resolver| {
-        let resolve_ctx = resolve_ctx.clone();
-        let event_value = event_value.clone();
+    let outcomes = join_all(input.resolvers.iter().map(|resolver| {
+        let input = &input;
         async move {
-            let Some(handler) = resolver.definition.handler(event_name) else {
-                return Ok(None);
-            };
-            let raw_result = handler(event_value, resolve_ctx).await?;
-            Ok::<_, BoxError>(Some((
-                *resolver,
-                qualify_dynamic_skill_names(resolver, &raw_result),
-            )))
+            let scope = format!("skills:{}", resolver.slug);
+            let evaluation = evaluate_dynamic(
+                input.ctx,
+                &resolver.source,
+                &scope,
+                &resolver.definition,
+                input.messages.to_vec(),
+                input.channel_kind.clone(),
+            )
+            .await?;
+            let (result, commit) = evaluation.into_parts();
+            let named = qualify_dynamic_skill_names(resolver, &result);
+            Ok::<_, BoxError>((resolver, named, commit))
         }
     }))
     .await;
+    check_dynamic_evaluation_abort(input.ctx)?;
+    let mut commits = Vec::new();
 
-    let mut updates: Vec<DynamicSkillUpdate> = Vec::new();
+    // Removed definitions withdraw their packages even when no remaining resolver runs.
+    let active: BTreeSet<&str> = input.resolvers.iter().map(|r| r.slug.as_str()).collect();
+    let mut updates: Vec<DynamicSkillUpdate> = manifest
+        .keys()
+        .filter(|slug| !active.contains(slug.as_str()))
+        .map(|slug| DynamicSkillUpdate {
+            resolver_slug: slug.clone(),
+            skills: Vec::new(),
+        })
+        .collect();
     for outcome in outcomes {
         match outcome {
             Err(error) => {
                 tracing::error!(
-                    event = event_name.as_str(),
                     %error,
                     "Dynamic skill resolver threw — skipping."
                 );
             }
-            Ok(None) => {}
-            Ok(Some((resolver, named))) => {
+            Ok((resolver, named, commit)) => {
+                commits.push(commit);
                 let mut skills = Vec::with_capacity(named.len());
                 for (name, skill) in named {
                     validate_dynamic_skill_package(&name, &skill)?;
@@ -252,7 +219,9 @@ pub async fn dispatch_dynamic_skill_event(
         }
     }
 
+    check_dynamic_evaluation_abort(input.ctx)?;
     if let Some(session) = sandbox_session(input.ctx).await? {
+        check_dynamic_evaluation_abort(input.ctx)?;
         let root = resolve_skill_root(&*session).await;
         let final_names: BTreeSet<&str> = new_manifest
             .values()
@@ -268,20 +237,26 @@ pub async fn dispatch_dynamic_skill_event(
             }
         }
         for name in removed_names {
+            check_dynamic_evaluation_abort(input.ctx)?;
             remove_skill_package(&*session, &root, name).await?;
         }
         for update in &updates {
             for skill in &update.skills {
+                check_dynamic_evaluation_abort(input.ctx)?;
                 write_skill_package(&*session, &root, skill).await?;
             }
         }
     }
 
+    let announcement = format_dynamic_skill_announcement(input.ctx, &new_manifest).await?;
+    check_dynamic_evaluation_abort(input.ctx)?;
+    for commit in commits {
+        commit.commit()?;
+    }
     input
         .ctx
         .lock()
         .set(&DYNAMIC_SKILL_MANIFEST_KEY, new_manifest.clone());
-    let announcement = format_dynamic_skill_announcement(input.ctx, &new_manifest).await?;
     input
         .ctx
         .lock()
@@ -350,12 +325,10 @@ mod tests {
     async fn dispatch(
         ctx: &SharedContext,
         resolvers: &[ResolvedDynamicSkillResolver],
-        event: &StreamEventBody,
     ) -> Result<(), BoxError> {
-        dispatch_dynamic_skill_event(DispatchDynamicSkillEventInput {
+        evaluate_dynamic_skills(EvaluateDynamicSkillsInput {
             ctx,
             resolvers,
-            event,
             messages: &[],
             channel_kind: None,
         })
@@ -383,10 +356,8 @@ mod tests {
     #[tokio::test]
     async fn names_map_entries_by_their_bare_key() {
         let ctx = skill_context();
-        let resolver = skill_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(skill_map(&[("forecasting", "Weather")]))
-        });
-        dispatch(&ctx, &[resolver], &session_started())
+        let resolver = skill_resolver("pack", |_| Ok(skill_map(&[("forecasting", "Weather")])));
+        dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .unwrap();
         assert_eq!(manifest_names(&ctx), ["forecasting"]);
@@ -396,11 +367,9 @@ mod tests {
     #[tokio::test]
     async fn prefixes_map_entries_with_the_mount_namespace_for_an_extension_resolver() {
         let ctx = skill_context();
-        let mut resolver = skill_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(skill_map(&[("forecasting", "Weather")]))
-        });
+        let mut resolver = skill_resolver("pack", |_| Ok(skill_map(&[("forecasting", "Weather")])));
         resolver.extension_namespace = Some("ext".into());
-        dispatch(&ctx, &[resolver], &session_started())
+        dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .unwrap();
         assert_eq!(manifest_names(&ctx), ["ext__forecasting"]);
@@ -413,10 +382,10 @@ mod tests {
     #[tokio::test]
     async fn lets_a_dynamic_skill_override_a_same_named_authored_skill_instead_of_throwing() {
         let ctx = skill_context();
-        let resolver = skill_resolver("custom", &[DynamicEvent::SessionStarted], |_, _| {
+        let resolver = skill_resolver("custom", |_| {
             Ok(skill_map(&[("talk-like-a-dog", "Dynamic override")]))
         });
-        dispatch(&ctx, &[resolver], &session_started())
+        dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .expect("a dynamic skill may shadow an authored one");
         let manifest = ctx
@@ -436,10 +405,10 @@ mod tests {
     #[tokio::test]
     async fn collapses_a_directly_returned_single_define_skill_to_the_bare_slug() {
         let ctx = skill_context();
-        let resolver = skill_resolver("forecasting", &[DynamicEvent::SessionStarted], |_, _| {
+        let resolver = skill_resolver("forecasting", |_| {
             Ok(DynamicSkillResult::Single(skill("Weather")))
         });
-        dispatch(&ctx, &[resolver], &session_started())
+        dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .unwrap();
         assert_eq!(manifest_names(&ctx), ["forecasting"]);
@@ -448,17 +417,11 @@ mod tests {
     #[tokio::test]
     async fn announces_when_all_dynamic_skills_are_withdrawn() {
         let ctx = skill_context();
-        let present = skill_resolver("pack", &[DynamicEvent::TurnStarted], |_, _| {
-            Ok(skill_map(&[("forecasting", "Weather")]))
-        });
-        dispatch(&ctx, &[present], &turn_started(1)).await.unwrap();
+        let present = skill_resolver("pack", |_| Ok(skill_map(&[("forecasting", "Weather")])));
+        dispatch(&ctx, &[present]).await.unwrap();
         assert!(announcement(&ctx).contains("forecasting"));
-        let withdrawn = skill_resolver("pack", &[DynamicEvent::TurnStarted], |_, _| {
-            Ok(DynamicSkillResult::None)
-        });
-        dispatch(&ctx, &[withdrawn], &turn_started(2))
-            .await
-            .unwrap();
+        let withdrawn = skill_resolver("pack", |_| Ok(DynamicSkillResult::None));
+        dispatch(&ctx, &[withdrawn]).await.unwrap();
         assert!(manifest_names(&ctx).is_empty());
         assert_eq!(announcement(&ctx), "Available skills: none");
     }
@@ -467,20 +430,12 @@ mod tests {
     async fn keeps_remaining_dynamic_skills_in_the_announcement_when_one_resolver_removes_its_skill()
      {
         let ctx = skill_context();
-        let keep = skill_resolver("keep", &[DynamicEvent::TurnStarted], |_, _| {
-            Ok(skill_map(&[("kept", "Kept")]))
-        });
-        let drop = skill_resolver("drop", &[DynamicEvent::TurnStarted], |_, _| {
-            Ok(skill_map(&[("dropped", "Dropped")]))
-        });
-        dispatch(&ctx, &[keep.clone(), drop], &turn_started(1))
-            .await
-            .unwrap();
+        let keep = skill_resolver("keep", |_| Ok(skill_map(&[("kept", "Kept")])));
+        let drop = skill_resolver("drop", |_| Ok(skill_map(&[("dropped", "Dropped")])));
+        dispatch(&ctx, &[keep.clone(), drop]).await.unwrap();
         assert_eq!(manifest_names(&ctx), ["kept", "dropped"]);
-        let dropped = skill_resolver("drop", &[DynamicEvent::TurnStarted], |_, _| {
-            Ok(DynamicSkillResult::None)
-        });
-        dispatch(&ctx, &[dropped], &turn_started(2)).await.unwrap();
+        let dropped = skill_resolver("drop", |_| Ok(DynamicSkillResult::None));
+        dispatch(&ctx, &[keep, dropped]).await.unwrap();
         assert_eq!(manifest_names(&ctx), ["kept"]);
         assert!(announcement(&ctx).contains("- kept: Kept"));
     }
@@ -488,10 +443,8 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_resolved_dynamic_skill_with_an_unsafe_name() {
         let ctx = skill_context();
-        let resolver = skill_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(skill_map(&[("tenant;touch-x", "Bad")]))
-        });
-        let error = dispatch(&ctx, &[resolver], &session_started())
+        let resolver = skill_resolver("pack", |_| Ok(skill_map(&[("tenant;touch-x", "Bad")])));
+        let error = dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .expect_err("an unsafe dynamic skill name must not be written");
         assert!(error.to_string().contains("Expected skill name"), "{error}");
@@ -506,12 +459,12 @@ mod tests {
             "../escape.md".to_string(),
             adam_definitions::skill::SkillFileContent::Text("nope".to_string()),
         )]));
-        let resolver = skill_resolver("pack", &[DynamicEvent::SessionStarted], move |_, _| {
+        let resolver = skill_resolver("pack", move |_| {
             Ok(DynamicSkillResult::Map(std::collections::BTreeMap::from([
                 ("forecasting".to_string(), escaping_skill.clone()),
             ])))
         });
-        let error = dispatch(&ctx, &[resolver], &session_started())
+        let error = dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .expect_err("an unsafe dynamic skill file path must not be written");
         assert!(
@@ -524,13 +477,9 @@ mod tests {
     #[tokio::test]
     async fn throws_and_recommends_manual_namespacing_when_two_resolvers_emit_the_same_name() {
         let ctx = skill_context();
-        let first = skill_resolver("a", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(skill_map(&[("shared", "A")]))
-        });
-        let second = skill_resolver("b", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(skill_map(&[("shared", "B")]))
-        });
-        let error = dispatch(&ctx, &[first, second], &session_started())
+        let first = skill_resolver("a", |_| Ok(skill_map(&[("shared", "A")])));
+        let second = skill_resolver("b", |_| Ok(skill_map(&[("shared", "B")])));
+        let error = dispatch(&ctx, &[first, second])
             .await
             .expect_err("colliding dynamic skill names are fatal");
         assert!(error.to_string().contains("Namespace the map key manually"));
@@ -539,10 +488,8 @@ mod tests {
     #[tokio::test]
     async fn rebuilds_the_announcement_from_the_durable_manifest_after_a_step_boundary() {
         let ctx = skill_context();
-        let resolver = skill_resolver("pack", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(skill_map(&[("forecasting", "Weather")]))
-        });
-        dispatch(&ctx, &[resolver], &session_started())
+        let resolver = skill_resolver("pack", |_| Ok(skill_map(&[("forecasting", "Weather")])));
+        dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .unwrap();
         ctx.lock().clear_virtual_context();
@@ -551,24 +498,25 @@ mod tests {
             Arc::new(NoSandboxAccess) as Arc<dyn SandboxAccess>,
         );
         assert!(announcement(&ctx).is_empty());
-        dispatch(&ctx, &[], &StreamEventBody::SessionCompleted)
-            .await
-            .unwrap();
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert!(announcement(&ctx).contains("- forecasting: Weather"));
     }
 
     #[tokio::test]
     async fn logs_and_skips_throwing_resolvers() {
         let ctx = skill_context();
-        let failing = skill_resolver("bad", &[DynamicEvent::SessionStarted], |_, _| {
-            Err("boom".into())
-        });
-        let working = skill_resolver("good", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(skill_map(&[("ok", "Ok")]))
-        });
-        dispatch(&ctx, &[failing, working], &session_started())
-            .await
-            .unwrap();
+        let failing = skill_resolver("bad", |_| Err("boom".into()));
+        let working = skill_resolver("good", |_| Ok(skill_map(&[("ok", "Ok")])));
+        dispatch(&ctx, &[failing, working]).await.unwrap();
         assert_eq!(manifest_names(&ctx), ["ok"]);
+    }
+    #[tokio::test]
+    async fn removed_definitions_withdraw_their_skill_packages_and_announcement() {
+        let ctx = skill_context();
+        let resolver = skill_resolver("pack", |_| Ok(skill_map(&[("forecasting", "Weather")])));
+        dispatch(&ctx, &[resolver]).await.unwrap();
+        dispatch(&ctx, &[]).await.unwrap();
+        assert!(manifest_names(&ctx).is_empty());
+        assert_eq!(announcement(&ctx), "Available skills: none");
     }
 }

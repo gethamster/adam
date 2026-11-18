@@ -35,8 +35,8 @@
 const PREFIX_REQUEST: &str = "Verify the durable prompt prefix.";
 const MOCK_MODEL_CONTEXT_WINDOW_TOKENS: u64 = 1_000_000;
 
-fn mock_queue_for(ctx: &adam::DynamicResolveContext) -> &'static str {
-    let requested_prefix_check = ctx.messages.iter().any(|message| {
+fn mock_queue_for(messages: &[adam::ModelMessage]) -> &'static str {
+    let requested_prefix_check = messages.iter().any(|message| {
         matches!(
             message,
             adam::ModelMessage::User {
@@ -48,7 +48,7 @@ fn mock_queue_for(ctx: &adam::DynamicResolveContext) -> &'static str {
     if requested_prefix_check {
         return "agent-skills-prefix";
     }
-    let latest_user_text = ctx.messages.iter().rev().find_map(|message| match message {
+    let latest_user_text = messages.iter().rev().find_map(|message| match message {
         adam::ModelMessage::User {
             content: adam_protocol::UserMessageContent::Text(text),
             ..
@@ -66,15 +66,13 @@ fn mock_queue_for(ctx: &adam::DynamicResolveContext) -> &'static str {
 
 adam::agent! {
     description: "Loads static and dynamically-resolved skills, honors dynamic user instructions, and swaps to a second mock model to verify the durable prompt prefix.",
-    model: adam::dynamic!(model {
-        "step.started": |_event, ctx: adam::DynamicResolveContext| async move {
+    model: adam::dynamic!(model |ctx: adam::DynamicResolveContext| async move {
             Ok::<_, anyhow::Error>(adam::ModelSelection {
-                model: adam::models::mock(mock_queue_for(&ctx)),
+                model: adam::models::mock(mock_queue_for(&ctx.messages().await.map_err(anyhow::Error::from_boxed)?)),
                 reasoning: ::std::option::Option::None,
                 model_context_window_tokens: ::std::option::Option::Some(MOCK_MODEL_CONTEXT_WINDOW_TOKENS),
                 model_options: ::std::option::Option::None,
             })
-        },
-    }),
+        }),
     reasoning: "high",
 }

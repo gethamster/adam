@@ -143,6 +143,11 @@ impl adam_session::tasks::parent::steer_seam::BackgroundAgentSteerer
             let Some(config) = crate::runtime::installed_subagent_tier_config() else {
                 return Err("The subagent runtime is not installed.".into());
             };
+            let bindings = crate::child_binding::ChildBindingLog::for_parent(
+                &config.engine,
+                &session.session_id,
+            )
+            .map_err(|_| "Private child binding storage is unavailable.".to_string())?;
             crate::tools::steer::steer_background_agent(
                 ctx,
                 handle,
@@ -151,7 +156,7 @@ impl adam_session::tasks::parent::steer_seam::BackgroundAgentSteerer
                 session,
                 config.child_runtime(None, None),
                 config.http.as_ref(),
-                None,
+                Some(&bindings),
             )
             .await
         })

@@ -7,9 +7,7 @@ use adam_definitions::connection::{
     HeadersDefinition, McpClientConnectionDefinition, StaticAuthorization, TokenRequest,
     TokenResult,
 };
-use adam_definitions::dynamic::{
-    DynamicDefinition, DynamicEvent, DynamicResolveContext, ResolveSessionInfo,
-};
+use adam_definitions::dynamic::DynamicDefinition;
 use adam_definitions::hook::{HookContext, HookDefinition, HookEventKey};
 use adam_definitions::tool::{DurableToolExecuteFn, DynamicToolResult};
 
@@ -150,19 +148,17 @@ fn app(values: [&str; 3]) -> App {
 }
 
 fn add_callbacks(mut app: App, prefix: &str, read: fn() -> String) -> App {
-    let dynamic = DynamicDefinition::new(BTreeMap::from([(
-        DynamicEvent::SessionStarted,
-        Arc::new(
-            move |_, _| -> BoxFuture<'static, Result<DynamicToolResult, BoxError>> {
-                let before = read();
-                Box::pin(async move {
-                    tokio::task::yield_now().await;
-                    assert_eq!(read(), before);
-                    Ok(DynamicToolResult::Single(scope_echo_tool(read)))
-                })
-            },
-        ) as adam_definitions::dynamic::DynamicResolver<DynamicToolResult>,
-    )]));
+    let dynamic = DynamicDefinition::new(Arc::new(
+        move |_| -> BoxFuture<'static, Result<DynamicToolResult, BoxError>> {
+            let before = read();
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                assert_eq!(read(), before);
+                Ok(DynamicToolResult::Single(scope_echo_tool(read)))
+            })
+        },
+    )
+        as adam_definitions::dynamic::DynamicResolver<DynamicToolResult>);
     app = app.app_export(
         &format!("{prefix}/tools/dynamic.mjs"),
         Export::DynamicTools(Arc::new(dynamic)),
@@ -385,23 +381,20 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
             let Export::DynamicTools(cold_definition) = export else {
                 panic!("cold source resolver")
             };
-            let input = DynamicResolveContext {
-                abort: None,
-                model: None,
-                session: ResolveSessionInfo {
-                    id: format!("session-{}", node.node_id),
-                    auth: Default::default(),
-                },
-                channel: Default::default(),
-                conversation: None,
-                messages: vec![],
-            };
-            let DynamicToolResult::Single(tool) = cold_definition
-                .handler(DynamicEvent::SessionStarted)
-                .unwrap()(json!({}), input)
-            .await
-            .unwrap() else {
-                panic!("dynamic tool")
+            let mut input = adam_context::ContextContainer::new();
+            input.set(
+                &adam_context::keys::SESSION_ID_KEY,
+                format!("session-{}", node.node_id),
+            );
+            let input = adam_context::dynamic_resolve_context::build_resolve_context(
+                &input,
+                Vec::new(),
+                None,
+            )
+            .unwrap();
+            let DynamicToolResult::Single(tool) = (cold_definition.evaluate)(input).await.unwrap()
+            else {
+                panic!("dynamic tool");
             };
             let ToolExecution::Inline(execute) = &tool.execution else {
                 panic!("inline")

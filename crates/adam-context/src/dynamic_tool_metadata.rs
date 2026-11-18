@@ -43,6 +43,13 @@ pub struct DynamicToolMetadataBase {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentDynamicToolMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_scope: Option<crate::durable_callbacks::DynamicToolCallbackScope>,
+    #[serde(default)]
+    pub requires_callback_restore: bool,
+    /// Exact private evaluation needed to rebuild this selection after a process exits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<crate::dynamic_evaluation::DynamicEvaluationCapture>,
     #[serde(flatten)]
     pub base: DynamicToolMetadataBase,
     pub callbacks: DurableDynamicToolCallbacks,
@@ -51,6 +58,8 @@ pub struct CurrentDynamicToolMetadata {
 impl CurrentDynamicToolMetadata {
     pub fn callbacks_ref(&self) -> DurableDynamicToolCallbacksRef<'_> {
         DurableDynamicToolCallbacksRef {
+            callback_scope: self.callback_scope,
+            evaluation: self.evaluation.as_ref(),
             callbacks: &self.callbacks,
             name: &self.base.name,
             resolver_slug: &self.base.resolver_slug,
@@ -151,6 +160,9 @@ fn convert_source_offset_metadata(
     metadata: &OldSourceOffsetDynamicToolMetadata,
 ) -> CurrentDynamicToolMetadata {
     CurrentDynamicToolMetadata {
+        callback_scope: None,
+        requires_callback_restore: false,
+        evaluation: None,
         base: metadata.base.clone(),
         callbacks: DurableDynamicToolCallbacks {
             execute: without_source_offset(&metadata.callbacks.execute),

@@ -135,6 +135,7 @@ async fn direct_task_answer_returns_verified_public_responder_after_cold_replay(
     answer.auth = Some(serde_json::to_value(accepted).unwrap());
     deliver_task_input_responses_step(
         &ask.engine,
+        "parent",
         None,
         &answer,
         Some("body"),
@@ -238,6 +239,7 @@ impl ProxiedDeliverTransport for OwnerCheckedTransport {
     }
     fn post_remote_answers_with_responder<'a>(
         &'a self,
+        parent_session_id: &'a str,
         url: &'a str,
         responses: Vec<InputResponse>,
         responder: Option<ResponderIdentity>,
@@ -250,8 +252,14 @@ impl ProxiedDeliverTransport for OwnerCheckedTransport {
                 .and_then(|target| target.owner_node_id.as_deref()),
             Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID)
         );
-        self.0
-            .post_remote_answers_with_responder(url, responses, responder, child_token, target)
+        self.0.post_remote_answers_with_responder(
+            parent_session_id,
+            url,
+            responses,
+            responder,
+            child_token,
+            target,
+        )
     }
 }
 
@@ -422,6 +430,9 @@ async fn static_remote_controller_authenticates_forwarder_and_replays_public_ans
     let mut answer = task_answer(OPERATION);
     answer.child_response_url = Some(answer_url("https://remote.test"));
     answer.remote_target = Some(RemoteWorkflowAnswerTarget {
+        parent_session_id: None,
+        child_session_id: None,
+        call_id: None,
         owner_node_id: Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.into()),
         name: "child".into(),
         url: "https://remote.test".into(),
@@ -432,6 +443,7 @@ async fn static_remote_controller_authenticates_forwarder_and_replays_public_ans
         None,
         deliver_task_input_responses_step(
             &ask.engine,
+            "parent",
             Some(remote.as_ref()),
             &answer,
             None,
@@ -479,6 +491,9 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
         .with_http(bridge.clone()),
     );
     let target = RemoteWorkflowAnswerTarget {
+        parent_session_id: None,
+        child_session_id: None,
+        call_id: None,
         owner_node_id: Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.into()),
         name: "child".into(),
         url: "https://remote.test".into(),
@@ -496,6 +511,7 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
                 assert!(
                     runtime
                         .post_remote_answers_with_responder(
+                            "parent",
                             &url,
                             vec![response()],
                             Some(ResponderIdentity::from(&actor("answerer"))),
@@ -531,6 +547,7 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
                 assert!(
                     runtime
                         .post_remote_answers_with_responder(
+                            "parent",
                             &answer_url(&mismatch.url),
                             vec![response()],
                             Some(ResponderIdentity::from(&actor("answerer"))),
@@ -564,6 +581,9 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
         .with_http(Arc::new(ReqwestRemoteHttp::default())),
     );
     let target = RemoteWorkflowAnswerTarget {
+        parent_session_id: None,
+        child_session_id: None,
+        call_id: None,
         owner_node_id: Some(adam_runtime::graph::ROOT_RUNTIME_AGENT_NODE_ID.into()),
         name: "child".into(),
         url: origin.uri(),
@@ -574,6 +594,7 @@ async fn static_forwarding_refuses_destination_drift_before_credentials_and_redi
         bundle::bundle(&origin.uri(), resolutions.clone()),
         None,
         runtime.post_remote_answers_with_responder(
+            "parent",
             &url,
             vec![response()],
             Some(ResponderIdentity::from(&actor("answerer"))),

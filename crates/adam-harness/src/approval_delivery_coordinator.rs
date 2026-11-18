@@ -1447,6 +1447,7 @@ mod replay_preparation_tests {
                 Arc::new(callback),
                 DurableDynamicCallbackPhase::ApprovalResponse,
                 &DynamicToolCallbackOwner {
+                    evaluation_id: None,
                     session_id: session_id.into(),
                     scope: DynamicToolCallbackScope::Step,
                     resolver_slug: "removed-origin".into(),

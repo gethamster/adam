@@ -1,29 +1,51 @@
 ---
 title: "Dynamic Capabilities"
-description: "Resolve a model, subagent, connection, tool, skill, or instructions set per session or turn with adam::dynamic!."
+description: "Resolve a model, subagent, connection, tool, skill, or instructions set before each model call with adam::dynamic!."
 ---
 
 Everything static — `adam::agent! { model: "..." }`, a `#[adam::tool]` function, a
 `define_mcp_client_connection`, a skill's markdown — has a dynamic counterpart:
-`adam::dynamic!(<kind> { "event": handler, .. })`. One macro backs every dynamic slot; the `kind`
-identifier (`tools`, `skills`, `instructions`, `connections`, `subagent`, `model`) selects the
-resolver's return type and which events are legal for it
-(`crates/adam-macros/src/simple.rs::expand_dynamic`). Every kind supports `"session.started"` and
-`"turn.started"`; `"step.started"` is additionally supported for tools, skills, instructions, and
-connections (not for `subagent` or `model`).
+`adam::dynamic!(<kind> |ctx| async move { ... })`. One macro backs every dynamic slot; the
+`kind` identifier (`tools`, `skills`, `instructions`, `connections`, `subagent`, `model`) selects
+the resolver’s return type. The runtime evaluates the function before each model call against
+an immutable frame. There is no event map or handler precedence.
+
+The context exposes `session` (including auth and parent), `channel`, `conversation`, `model`,
+optional opening `turn`, `now`, and `position`. `ctx.messages().await` reads current model history;
+`ctx.get_sandbox().await` obtains the sandbox. Both methods return errors during cold restoration,
+where a resolver must use its retained frame and memo observations instead.
+
+## Reuse work with a scoped memo
+
+A resolver is evaluated again as the session advances. Use `ctx.memo.get_or_init(key, producer)`
+for JSON observations that should be reused. The key is JSON; include the frame values that
+identify the intended scope. For example, adding the opening turn id makes an observation
+specific to that turn. The producer receives a stable `idempotency_key` and an `abort` token for
+its external operation. Only keys used by the latest successful evaluation remain retained.
+
+```rust
+let key = adam::serde_json::json!({
+    "lookup": "account-region",
+    "principal": ctx.session.auth.current.as_ref().map(|auth| &auth.principal_id),
+});
+let region = ctx.memo.get_or_init(key, |occurrence| async move {
+    // Forward occurrence.idempotency_key and occurrence.abort to the external lookup.
+    Ok(adam::serde_json::json!("us"))
+}).await?;
+```
+
+(Compiled version: `docs/snippets/src/guides/dynamic_capabilities.rs`, module
+`memoized_region_subagent`.)
 
 ## Dynamic models
 
-Resolve the model per session — for example, routing image-containing turns to a vision-capable
-model while everything else uses a cheaper text model:
+Resolve the model from the current frame before each model call:
 
 ```rust title="agent/agent.rs"
 adam::agent! {
-    model: adam::dynamic!(model {
-        "session.started": |_event, _ctx| async move {
+    model: adam::dynamic!(model |_ctx| async move {
             Ok::<_, anyhow::Error>("anthropic/claude-sonnet-5".to_string())
-        },
-    }),
+        }),
 }
 ```
 
@@ -50,8 +72,7 @@ fn caller_is_enterprise(ctx: &DynamicResolveContext) -> bool {
         == Some(&adam_protocol::AuthAttributeValue::One("enterprise".to_string()))
 }
 
-adam::dynamic!(subagent {
-    "session.started": |_event, ctx: DynamicResolveContext| async move {
+adam::dynamic!(subagent |ctx: DynamicResolveContext| async move {
         if !caller_is_enterprise(&ctx) {
             return Ok::<_, anyhow::Error>(DynamicSubagentResult::None);
         }
@@ -60,14 +81,13 @@ adam::dynamic!(subagent {
         let mut agent = AgentDefinition::new(model.as_str());
         agent.description = Some("Analyze financial and accounting data.".to_string());
         Ok(DynamicSubagentResult::Local(agent))
-    },
-});
+    });
 ```
 
 (Compiled version: `docs/snippets/src/guides/dynamic_capabilities.rs`, module
 `dynamic_finance_subagent`.)
 
-`step.started` is not supported for subagents. A nullish result removes the subagent's description
+A `DynamicSubagentResult::None` result removes the subagent's description
 and tool definition from the model-visible surface; the subagent's filesystem manifest is always
 compiled. See [Subagents](../subagents/index#conditional-availability).
 
@@ -105,14 +125,12 @@ fn query_tool(table: &str, columns: &[&str]) -> Arc<ToolDefinition> {
     ))
 }
 
-adam::dynamic!(tools {
-    "session.started": |_event, _ctx: DynamicResolveContext| async move {
+adam::dynamic!(tools |_ctx: DynamicResolveContext| async move {
         let mut out = BTreeMap::new();
         out.insert("orders".to_string(), query_tool("orders", &["id", "customer_id", "total"]));
         out.insert("users".to_string(), query_tool("users", &["id", "email"]));
         Ok::<_, anyhow::Error>(DynamicToolResult::Map(out))
-    },
-});
+    });
 ```
 
 (Compiled version: `docs/snippets/src/guides/dynamic_capabilities.rs`, module
@@ -126,28 +144,10 @@ references `tools/durable-callbacks.ts`); this page does not reproduce that mech
 confirm the exact API there before authoring dynamic tools meant to survive a redeploy with
 in-flight sessions.
 
-When a process resumes an active parked turn, adam tries to rebuild its authored
-`turn.started` tool callbacks without requiring `with_callback_rebind()`.
-The persisted tool names and durable callback closure data remain authoritative;
-fresh resolver output does not replace the pending call's captured data. If an
-ordinary authored resolver fails or no longer returns a tool, that tool's missing
-callback fails its call while other work can continue. Framework-derived
-resolvers that use `with_callback_rebind()` still require successful restoration,
-and selected Inline completion tools still fail their binding boundary when an
-exact executor cannot be restored.
-
-An approval keeps the requested turn tool's exact descriptor privately with its
-pending call. If answering it starts a new conversation turn, only that approved
-call uses its original name and closure; the next model sees the new turn's tool
-definitions. The retained descriptor is removed when the call settles.
-
-Between turns, an ordinary new-message transition skips the previous turn's
-resolver and evaluates the next `turn.started` event in its new context. An
-accepted earlier approval restores only the requested call at its recorded
-origin. Rust closure captures are not serialized
-automatically: use `ToolDefinition::new_durable` with an explicit JSON closure
-snapshot for values that must survive a restart. This does not make secrets in
-an arbitrary live closure durable.
+An in-flight call keeps its captured durable descriptor. A later model call can see freshly
+resolved tools without changing the original call’s name or closure. Use
+`ToolDefinition::new_durable` with an explicit JSON closure snapshot for values that must
+survive a restart. Ordinary Rust closure captures are not serialized automatically.
 
 ## Dynamic skills
 
@@ -163,8 +163,7 @@ fn playbook_for(team: &str) -> Option<&'static str> {
     }
 }
 
-adam::dynamic!(skills {
-    "session.started": |_event, ctx: DynamicResolveContext| async move {
+adam::dynamic!(skills |ctx: DynamicResolveContext| async move {
         let team = ctx.session.auth.current.as_ref()
             .and_then(|auth| auth.attributes.get("team"))
             .and_then(|value| match value {
@@ -181,8 +180,7 @@ adam::dynamic!(skills {
             }),
             None => DynamicSkillResult::None,
         })
-    },
-});
+    });
 ```
 
 (Compiled version: `docs/snippets/src/guides/dynamic_capabilities.rs`, module
@@ -198,8 +196,7 @@ conversation, which adam's `InstructionsDefinition` also supports (see
 ```rust title="agent/instructions/persona.rs"
 use adam::{DynamicResolveContext, DynamicInstructionsResult, InstructionsDefinition};
 
-adam::dynamic!(instructions {
-    "session.started": |_event, ctx: DynamicResolveContext| async move {
+adam::dynamic!(instructions |ctx: DynamicResolveContext| async move {
         let plan = ctx.session.auth.current.as_ref()
             .and_then(|auth| auth.attributes.get("plan"))
             .map(|value| match value {
@@ -212,8 +209,7 @@ adam::dynamic!(instructions {
                 "The caller is on the {plan} plan. Match the depth of your answers to it."
             )),
         ))
-    },
-});
+    });
 ```
 
 (Compiled version: `docs/snippets/src/guides/dynamic_capabilities.rs`, module
@@ -227,8 +223,7 @@ One connection per account enabled for the current caller:
 use std::collections::BTreeMap;
 use adam::{ConnectionDefinition, DynamicConnectionResult, DynamicResolveContext, McpClientConnectionDefinition};
 
-adam::dynamic!(connections {
-    "session.started": |_event, ctx: DynamicResolveContext| async move {
+adam::dynamic!(connections |ctx: DynamicResolveContext| async move {
         if ctx.session.auth.current.is_none() {
             return Ok::<_, anyhow::Error>(DynamicConnectionResult::None);
         }
@@ -241,8 +236,7 @@ adam::dynamic!(connections {
             headers: None, tool_call: None, tools: None,
         }));
         Ok(DynamicConnectionResult::Map(out))
-    },
-});
+    });
 ```
 
 (Compiled version: `docs/snippets/src/guides/dynamic_capabilities.rs`, module
@@ -256,18 +250,17 @@ map key becomes a connection name. Every entry must build a `ConnectionDefinitio
 authorization state — set it on every authenticated dynamic connection and change it whenever the
 account or endpoint changes, so durable authorization resumes cannot cross resolved instances.
 
-### Events and recovery
+### Frame and restoration
 
-Dynamic connection resolvers run at `session.started` or `turn.started`. Their resolver context
-exposes authenticated session identity and channel kind, but not conversation history, delivery
-payloads, tool inputs, or free-form channel metadata.
+Connection resolvers use the same immutable frame and scoped memo as other dynamic definitions.
+Use a stable, non-secret `instance_key` for the account or endpoint identity. History and sandbox
+access are live capabilities; they are unavailable when rebuilding from a retained binding.
 
 ## Execution order
 
-Dynamic resolvers run after hooks, on the same event (see
-[Sessions, runs & streaming](../concepts/sessions-runs-and-streaming#dispatch-order)): channel
-handler → metadata projection → hooks → dynamic resolvers. By the time a resolver runs, channel
-metadata for that step is already current.
+The runtime prepares the current frame and evaluates dynamic definitions before each model call.
+Use the scoped memo to reuse external observations across preparations and to rebuild a retained
+definition after a process restart.
 
 ## What to read next
 

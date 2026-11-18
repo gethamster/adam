@@ -1,6 +1,6 @@
 //! Skill smoke eval:
-//! `adam::dynamic!(instructions { .. })` (`agent/instructions/dynamic-context.rs`) resolves at
-//! session start and appends a durable user message; the reply honors its exact-token directive,
+//! `adam::dynamic!(instructions |ctx| async move { .. })` (`agent/instructions/dynamic-context.rs`) resolves before
+//! each model call and appends a durable user message; the reply honors its exact-token directive,
 //! proving delivery.
 
 use adam_evals::EvalAssertions;

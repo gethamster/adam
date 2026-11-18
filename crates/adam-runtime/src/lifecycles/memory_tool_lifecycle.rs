@@ -22,7 +22,7 @@ use adam_context::keys::TURN_MEMORY_LOCKS_KEY;
 use adam_definitions::durable_callbacks::{
     LiveDurableDynamicToolCallbacks, StampedDurableDynamicCallback,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolveContext};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolveContext};
 use adam_definitions::memory::{MemoryToolDefinition, MemoryToolsContext};
 use adam_definitions::source_ref::ModuleSourceRef;
 use adam_definitions::tool::{DynamicToolResult, ToolDefinition};
@@ -32,6 +32,7 @@ use adam_harness::dynamic_tools::{
     DurableApprovalRequestCallback, DurableApprovalResponseCallback, DurableExecuteCallback,
     DurableToModelOutputCallback,
 };
+#[cfg(test)]
 use adam_protocol::JsonValue;
 
 use crate::types::{ResolvedDynamicToolResolver, ResolvedMemoryDefinition};
@@ -48,19 +49,15 @@ pub fn create_memory_tool_dynamic_resolver(
     let handler_definition = definition.clone();
 
     let handler: adam_definitions::dynamic::DynamicResolver<DynamicToolResult> =
-        Arc::new(move |_event: JsonValue, resolve: DynamicResolveContext| {
+        Arc::new(move |resolve: DynamicResolveContext| {
             let slot = handler_slot.clone();
             let definition = handler_definition.clone();
             Box::pin(async move { resolve_memory_tools(&slot, &definition, resolve).await })
         });
 
-    let mut events = BTreeMap::new();
-    events.insert(DynamicEvent::TurnStarted, handler);
-
     ResolvedDynamicToolResolver {
         slug: format!("memory-tools:{slot}"),
-        event_names: vec![DynamicEvent::TurnStarted.as_str().to_string()],
-        definition: Arc::new(DynamicDefinition::new(events).with_callback_rebind()),
+        definition: Arc::new(DynamicDefinition::new(handler).with_callback_rebind()),
         rebind_missing_callbacks: true,
         extension_namespace: Some(slot.clone()),
         source: ModuleSourceRef::new(
@@ -81,14 +78,27 @@ async fn resolve_memory_tools(
     definition: &adam_definitions::memory::MemoryDefinition,
     resolve: DynamicResolveContext,
 ) -> Result<DynamicToolResult, BoxError> {
-    let Some(ctx) = current_context() else {
+    if current_context().is_none() {
         return Ok(DynamicToolResult::None);
-    };
-    let locked = {
-        let guard = ctx.lock();
-        adam_context::ContextReaderExt::get(&*guard, &TURN_MEMORY_LOCKS_KEY)
-            .and_then(|locks| locks.get(slot).cloned())
-    };
+    }
+    let memo_slot = slot.to_string();
+    let key = serde_json::json!([
+        "memory-tools",
+        slot,
+        resolve.turn.as_ref().map(|t| t.id.as_str())
+    ]);
+    let kept = resolve
+        .memo
+        .get_or_init(key, move |_| async move {
+            let ctx =
+                current_context().ok_or("Memory observation needs its owning runtime context.")?;
+            let locked = adam_context::ContextReaderExt::get(&*ctx.lock(), &TURN_MEMORY_LOCKS_KEY)
+                .and_then(|locks| locks.get(&memo_slot))
+                .cloned();
+            Ok(serde_json::to_value(locked)?)
+        })
+        .await?;
+    let locked: Option<adam_context::keys::LockedMemorySlot> = serde_json::from_value(kept)?;
     let Some(locked) = locked else {
         return Ok(DynamicToolResult::None);
     };
@@ -256,23 +266,10 @@ mod tests {
     }
 
     #[test]
-    fn builds_a_turn_started_only_resolver_namespaced_by_slot() {
+    fn builds_an_ordinary_resolver_namespaced_by_slot() {
         let resolver = create_memory_tool_dynamic_resolver(&resolved_memory());
         assert_eq!(resolver.extension_namespace.as_deref(), Some("profile"));
-        assert_eq!(resolver.event_names, vec!["turn.started".to_string()]);
         assert!(resolver.rebind_missing_callbacks);
-        assert!(
-            resolver
-                .definition
-                .handler(DynamicEvent::TurnStarted)
-                .is_some()
-        );
-        assert!(
-            resolver
-                .definition
-                .handler(DynamicEvent::SessionStarted)
-                .is_none()
-        );
     }
 
     #[tokio::test]
@@ -318,11 +315,19 @@ mod tests {
             );
             guard.set(&TURN_MEMORY_LOCKS_KEY, locks);
         }
-        let resolve = adam_context::scoped(ctx.clone(), async {
+        let mut resolve = adam_context::scoped(ctx.clone(), async {
             crate::lifecycles::resolve_context::build_lifecycle_resolve_context(&ctx, vec![], None)
                 .unwrap()
         })
         .await;
+        let run = adam_context::dynamic_memo::MemoRun::open(
+            "memory-test".into(),
+            "memory".into(),
+            Default::default(),
+            adam_context::dynamic_memo::MemoMode::Evaluate,
+            Default::default(),
+        );
+        resolve.memo = run.memo();
         let result = adam_context::scoped(
             ctx.clone(),
             resolve_memory_tools(&memory.slot, &memory.definition, resolve),
@@ -413,11 +418,11 @@ mod tests {
 
         adam_context::scoped(
             ctx.clone(),
-            crate::lifecycles::dispatch_dynamic_tool_event(
-                crate::lifecycles::DispatchDynamicToolEventInput {
+            crate::lifecycles::evaluate_dynamic_tools(
+                crate::lifecycles::EvaluateDynamicToolsInput {
                     ctx: &ctx,
                     resolvers: &[resolver],
-                    event: &crate::lifecycles::test_support::turn_started(0),
+                    step: &crate::lifecycles::test_support::step_started_data("turn_0", 0),
                     messages: &[],
                     channel_kind: None,
                 },
@@ -543,11 +548,11 @@ mod tests {
 
         adam_context::scoped(
             ctx.clone(),
-            crate::lifecycles::dispatch_dynamic_tool_event(
-                crate::lifecycles::DispatchDynamicToolEventInput {
+            crate::lifecycles::evaluate_dynamic_tools(
+                crate::lifecycles::EvaluateDynamicToolsInput {
                     ctx: &ctx,
                     resolvers: std::slice::from_ref(&resolver),
-                    event: &crate::lifecycles::test_support::turn_started(0),
+                    step: &crate::lifecycles::test_support::step_started_data("turn_0", 0),
                     messages: &[],
                     channel_kind: None,
                 },
@@ -577,15 +582,10 @@ mod tests {
             guard.set(&TURN_MEMORY_LOCKS_KEY, locks);
         }
 
-        crate::lifecycles::rebind_missing_compiled_dynamic_tool_callbacks(
-            crate::lifecycles::DispatchDynamicToolEventInput {
-                ctx: &ctx,
-                resolvers: std::slice::from_ref(&resolver),
-                event: &crate::lifecycles::test_support::turn_started(1),
-                messages: &[],
-                channel_kind: None,
-            },
-        )
+        crate::lifecycles::restore_dynamic_tools(crate::lifecycles::RestoreDynamicToolsInput {
+            ctx: &ctx,
+            resolvers: std::slice::from_ref(&resolver),
+        })
         .await
         .unwrap();
 
@@ -628,11 +628,11 @@ mod tests {
         .unwrap();
         // The registered `execute` callback was rebuilt during rebind (adam has no durable
         // closure-JSON replay), so it reflects both the latest code (version 2) and the *live*
-        // scope observed at rebind time — not the scope captured at the first dispatch.
+        // opening scope retained by its memo, even when the live parent lock changed.
         let ToolOutcome::Value(output) = output else {
             panic!("expected a plain value outcome");
         };
-        assert_eq!(output, JsonValue::String("2:user_2".to_string()));
+        assert_eq!(output, JsonValue::String("2:user_1".to_string()));
 
         // The persisted metadata (and so `input_schema`) is untouched by rebind
         // (`to_current_dynamic_tool_metadata` returns already-current metadata as-is), so it stays

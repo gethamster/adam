@@ -5,11 +5,10 @@ use std::sync::Arc;
 use adam_channel::runtime::Runtime;
 use adam_context::ContextReaderExt;
 use adam_context::SharedContext;
-use adam_context::keys::{AUTH_KEY, DurableDynamicSubagentSelectionValue};
+use adam_context::keys::AUTH_KEY;
 use adam_harness::handles::store::AgentHandle;
 use adam_harness::types::HarnessSession;
 use adam_protocol::JsonObject;
-use adam_runtime::lifecycles::dynamic_subagent_lifecycle::get_dynamic_subagent_selection;
 use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 
 use crate::handle_dispatch::{
@@ -17,9 +16,8 @@ use crate::handle_dispatch::{
     dispatch_to_claimed_agent_address,
 };
 use crate::http::RemoteHttp;
-use crate::remote_dispatch::DynamicRemoteAgentCredentials;
 use crate::tools::invoke_preparation::{
-    resolve_agent_invocation_action, steering_invocation_input,
+    resolve_retained_agent_invocation_action, steering_invocation_input,
 };
 
 /// Steers a claimed background agent: the callee keeps the original turn's reply target.
@@ -32,31 +30,24 @@ pub async fn steer_background_agent(
     session: &HarnessSession,
     local_runtime: Arc<dyn Runtime>,
     http: &dyn RemoteHttp,
-    dynamic_credentials: Option<&DynamicRemoteAgentCredentials>,
+    child_bindings: Option<&crate::ChildBindingLog>,
 ) -> Result<(), String> {
     let identity = handle.identity();
     // Everything the dispatch needs is read out of the context synchronously: the guard must not
     // be held across the dispatch await.
-    let (action, dynamic_remote_agent, auth, bundle) = {
+    let (action, auth, bundle) = {
         let guard = ctx.lock();
-        let action = resolve_agent_invocation_action(
-            &guard,
+        let action = resolve_retained_agent_invocation_action(
+            handle,
             &steering_invocation_input(&identity.id, &identity.name, input),
             call_id,
         )?;
-        let dynamic = get_dynamic_subagent_selection(&*guard, &identity.node_id);
-        let dynamic_remote_agent = match &dynamic {
-            Some(DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. }) => {
-                Some(remote_agent.clone())
-            }
-            _ => None,
-        };
         let bundle = guard
             .get(&BUNDLE_KEY)
             .ok_or_else(|| "The compiled bundle is missing from the run context.".to_string())?
             .clone();
         let auth = guard.get(&AUTH_KEY).cloned().flatten();
-        (action, dynamic_remote_agent, auth, bundle)
+        (action, auth, bundle)
     };
 
     let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
@@ -64,8 +55,8 @@ pub async fn steer_background_agent(
         action: &action,
         auth,
         registry: bundle.subagent_registry(),
-        dynamic_remote_agent: dynamic_remote_agent.as_ref(),
-        dynamic_credentials,
+        child_bindings,
+        bundle: Some(bundle.as_ref()),
         current_session: session.clone(),
         handle,
         reply: AgentReplyTarget::Steer,

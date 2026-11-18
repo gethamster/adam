@@ -1,5 +1,5 @@
 //! Skill smoke eval:
-//! a `adam::dynamic!(skills { .. })` multi-skill resolver (`agent/skills/dynamic-multi.rs`)
+//! a `adam::dynamic!(skills |ctx| async move { .. })` multi-skill resolver (`agent/skills/dynamic-multi.rs`)
 //! exposes map entries under derived ids (`alpha`); the alpha body must land in the `load_skill`
 //! result and the reply.
 //!

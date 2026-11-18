@@ -106,8 +106,8 @@ use crate::messages::{
     resolve_assistant_step_text, validate_harness_model_messages,
 };
 use crate::model_call::{
-    ModelCallSettings, ModelToolSet, layout_system_instructions, merge_system_instructions,
-    run_model_step,
+    ModelCallSettings, ModelToolSet, find_approval_resumes, layout_system_instructions,
+    merge_system_instructions, run_accepted_work, run_model_step,
 };
 use crate::model_call_error::{
     ModelCallErrorClass, UpstreamRejectionSummary, classify_model_call_error,
@@ -203,6 +203,9 @@ impl ToolLoopHarness {
             attempt_index: 0,
         };
         let mut result = step.execute(session, input).await?;
+        if step.attempt_index == 0 {
+            result = result.without_model_call();
+        }
         result.session = crate::approval_tool_bindings::prune(&result.session)?;
         Ok(result)
     }
@@ -814,6 +817,7 @@ fn create_next_compaction_config(
 
 #[derive(Clone, Default)]
 struct ModelCallOptions {
+    accepted_work_only: bool,
     disabled_provider_tools: Option<HashSet<String>>,
     extra_system_note: Option<String>,
     retry_reason: Option<&'static str>,
@@ -1768,10 +1772,17 @@ impl<'a> StepExecution<'a> {
             session.state.as_ref(),
         ))?;
 
+        // Accepted callbacks retain their opening capture. Finish that work before invoking
+        // any current resolver; the next Continue prepares the actual provider call.
+        let accepted_work_only = config.prepare_dynamic_definitions.is_some()
+            && !find_approval_resumes(&messages).is_empty();
+
         // --- Model + tools --------------------------------------------------------------
         let resolved_model: ResolvedRuntimeModel = {
             let outcome: HarnessResult<ResolvedRuntimeModel> = async {
-                if let (Some(ctx), Some(dispatch)) = (&store, &config.dispatch_dynamic_model_event)
+                if !accepted_work_only
+                    && let (Some(ctx), Some(dispatch)) =
+                        (&store, &config.dispatch_dynamic_model_event)
                 {
                     dispatch(crate::types::DispatchDynamicModelEventInput {
                         ctx: ctx.clone(),
@@ -1822,7 +1833,8 @@ impl<'a> StepExecution<'a> {
                 session.state.as_ref(),
             )))?;
 
-        if let Some(emit) = &emit
+        if !accepted_work_only
+            && let Some(emit) = &emit
             && let Err(error) = emit_step_started(
                 emit,
                 &emission_state,
@@ -1840,6 +1852,21 @@ impl<'a> StepExecution<'a> {
                     has_delegated_caller,
                 )
                 .await;
+        }
+        if !accepted_work_only
+            && let (Some(ctx), Some(prepare)) = (&store, &config.prepare_dynamic_definitions)
+        {
+            prepare(crate::types::PrepareDynamicDefinitionsInput {
+                ctx: ctx.clone(),
+                step: StepStartedData {
+                    model_id: require_session_model_reference(&session)?.id().to_string(),
+                    sequence: emission_state.sequence,
+                    step_index: emission_state.step_index,
+                    turn_id: active_turn_id(&emission_state),
+                },
+                messages: projected_messages.clone(),
+            })
+            .await?;
         }
         let response_tools_for_approval = match &store {
             Some(ctx) => build_response_authorization_tools_with_agent(
@@ -1938,6 +1965,51 @@ impl<'a> StepExecution<'a> {
             } else {
                 StepResult::new(StepNext::Continue, session)
             });
+        }
+
+        if accepted_work_only {
+            let outcome = call
+                .run_single_model_call(
+                    &ModelCallOptions {
+                        accepted_work_only: true,
+                        suppress_step_started_emission: true,
+                        ..Default::default()
+                    },
+                    0,
+                )
+                .await;
+            let result = match outcome {
+                Ok(result) => result,
+                Err(error) => {
+                    throw_if_turn_aborted(config.abort.as_ref())?;
+                    if self.generation.interrupted() {
+                        return call.finish_steered_step();
+                    }
+                    if error.is_boundary_hook() {
+                        return call
+                            .fail_model_call(
+                                error,
+                                delivery_policy.allows_empty_delivery,
+                                has_delegated_caller,
+                            )
+                            .await;
+                    }
+                    return Err(error);
+                }
+            };
+            return handle_step_result(HandleStepResultInput {
+                config,
+                emit: emit.as_ref(),
+                emission_state: call.emission_state.clone(),
+                request_envelope_tokens: None,
+                durable_model_prompt_message_count: None,
+                prompt_messages: call.current_history.clone(),
+                result: &result,
+                session: call.session.clone(),
+                coordination_tools: call.model_call_coordination_tools.clone(),
+            })
+            .await
+            .map(StepResult::without_model_call);
         }
 
         // An owner-funded local child at its ceiling hands the step back to its session, which
@@ -2702,7 +2774,13 @@ impl<'a> ModelCallState<'a> {
             .turn_client_context
             .as_ref()
             .map(|context| self.messages.len().saturating_sub(context.insertion_index));
-        let compaction = {
+        let compaction = if opts.accepted_work_only {
+            CompactionOutcome {
+                compacted: false,
+                messages: self.messages.clone(),
+                session: self.session.clone(),
+            }
+        } else {
             let input = MaybeCompactInput {
                 emit: self.emit.as_ref(),
                 emission_state: &self.emission_state,
@@ -2788,7 +2866,10 @@ impl<'a> ModelCallState<'a> {
             provider_options
         };
 
-        let mut runtime_context = match &config.instrumentation {
+        let instrumentation = (!opts.accepted_work_only)
+            .then_some(config.instrumentation.as_ref())
+            .flatten();
+        let mut runtime_context = match instrumentation {
             Some(instrumentation) => instrumentation
                 .resolve_runtime_context(&crate::types::RuntimeContextInput {
                     emission_state: self.emission_state.clone(),
@@ -2814,7 +2895,7 @@ impl<'a> ModelCallState<'a> {
         if let Some(reason) = opts.retry_reason {
             runtime_context.insert("eve.retry.reason".into(), JsonValue::String(reason.into()));
         }
-        let attempt = config.instrumentation.as_ref().and_then(|instrumentation| {
+        let attempt = instrumentation.and_then(|instrumentation| {
             instrumentation.prepare_attempt(crate::types::PrepareAttemptInput {
                 attempt_index,
                 runtime_context,
@@ -2841,6 +2922,11 @@ impl<'a> ModelCallState<'a> {
         let advertised_harness_tools = prepared.advertised_harness_tools.clone();
         let emit_step_started_flag = !opts.suppress_step_started_emission;
 
+        let run = if opts.accepted_work_only {
+            run_accepted_work
+        } else {
+            run_model_step
+        };
         let outcome: HarnessResult<HarnessStepResult> = async {
             if let Some(emit) = self.emit.clone() {
                 if emit_step_started_flag {
@@ -2866,8 +2952,7 @@ impl<'a> ModelCallState<'a> {
                     FINAL_OUTPUT_TOOL_NAME.to_string(),
                 ]);
                 excluded.extend(hidden_runtime_action_tool_names);
-                let (stream, outcome) =
-                    run_model_step(settings, call_messages.clone()).into_parts();
+                let (stream, outcome) = run(settings, call_messages.clone()).into_parts();
                 let emitted = emit_stream_content(
                     &emit,
                     &self.emission_state,
@@ -2881,7 +2966,9 @@ impl<'a> ModelCallState<'a> {
                 throw_if_turn_aborted(config.abort.as_ref())?;
                 self.generation.check()?;
                 let step_result = outcome.wait().await?;
-                self.observe_call_end(&step_result, &background_batch)?;
+                if !opts.accepted_work_only {
+                    self.observe_call_end(&step_result, &background_batch)?;
+                }
                 if step_result.finish_reason == adam_model::FinishReason::ContentFilter {
                     return Err(HarnessError::ContentFiltered {
                         generation_id: read_gateway_generation_id(
@@ -2896,17 +2983,19 @@ impl<'a> ModelCallState<'a> {
                 {
                     return Err(HarnessError::EmptyModelResponse { cause: None });
                 }
-                emit_step_actions(
-                    &emit,
-                    &self.emission_state,
-                    &step_result,
-                    &emitted.emitted_action_call_ids,
-                    &emitted.invalid_input_tool_call_ids,
-                    &excluded,
-                    &emitted.handled_inline_tool_result_call_ids,
-                    &advertised_harness_tools,
-                )
-                .await?;
+                if !opts.accepted_work_only {
+                    emit_step_actions(
+                        &emit,
+                        &self.emission_state,
+                        &step_result,
+                        &emitted.emitted_action_call_ids,
+                        &emitted.invalid_input_tool_call_ids,
+                        &excluded,
+                        &emitted.handled_inline_tool_result_call_ids,
+                        &advertised_harness_tools,
+                    )
+                    .await?;
+                }
                 let mut result = step_result;
                 for authorization in emitted.inline_authorization_results {
                     result
@@ -2923,8 +3012,7 @@ impl<'a> ModelCallState<'a> {
                     .extend(emitted.invalid_input_tool_call_ids);
                 return Ok(result);
             }
-            let (mut stream, outcome) =
-                run_model_step(settings, call_messages.clone()).into_parts();
+            let (mut stream, outcome) = run(settings, call_messages.clone()).into_parts();
             use futures::StreamExt;
             let mut stream_error: Option<HarnessError> = None;
             while let Some(part) = stream.next().await {
@@ -2938,7 +3026,9 @@ impl<'a> ModelCallState<'a> {
             throw_if_turn_aborted(config.abort.as_ref())?;
             self.generation.check()?;
             let step_result = outcome.wait().await?;
-            self.observe_call_end(&step_result, &background_batch)?;
+            if !opts.accepted_work_only {
+                self.observe_call_end(&step_result, &background_batch)?;
+            }
             if step_result.finish_reason == adam_model::FinishReason::ContentFilter {
                 return Err(HarnessError::ContentFiltered {
                     generation_id: read_gateway_generation_id(

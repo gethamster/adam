@@ -10,9 +10,7 @@ use adam_compiler::namespace::ModuleNamespace;
 use adam_compiler::source_graph::{AgentSourceRegistry, ProgrammaticNamespaceLoader};
 use adam_context::context_key;
 use adam_definitions::agent::{AgentDefinition, DEFAULT_AGENT_MODEL_ID};
-use adam_definitions::dynamic::{
-    DynamicDefinition, DynamicEvent, DynamicResolveContext, DynamicResolver,
-};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolveContext, DynamicResolver};
 use adam_definitions::sandbox::{OwnSandboxDefinition, SandboxDefinition};
 use adam_definitions::tool::{DynamicToolResult, ToolError, ToolExecuteFn, WebSearchProvider};
 use adam_definitions::{BoxError, BoxFuture, Export};
@@ -95,7 +93,6 @@ pub trait MemoryToolsResolver: Send + Sync {
     fn resolve(
         &self,
         slot: &str,
-        event: JsonValue,
         ctx: DynamicResolveContext,
     ) -> BoxFuture<'static, Result<DynamicToolResult, BoxError>>;
 }
@@ -106,8 +103,8 @@ context_key!(
     pub static MEMORY_TOOLS_RESOLVER_KEY: Arc<dyn MemoryToolsResolver> = "eve.internal.memoryToolsResolver"
 );
 
-/// The memory wrapper template loader (`eve:memory-wrapper`): a `turn.started` dynamic tool
-/// resolver with callback rebinding, anchored on the selected memory export.
+/// The memory wrapper template loader (`eve:memory-wrapper`): an ordinary dynamic tool
+/// function with callback rebinding, anchored on the selected memory export.
 pub fn memory_wrapper_template_loader() -> ProgrammaticNamespaceLoader {
     Arc::new(|context| {
         let slot = context
@@ -140,20 +137,18 @@ pub fn memory_wrapper_template_loader() -> ProgrammaticNamespaceLoader {
                 "Expected the memory export \"{export_name}\" from \"{logical_path}\" to be created with defineMemory()."
             ));
         }
-        let resolver: DynamicResolver<DynamicToolResult> = Arc::new(move |event, ctx| {
+        let resolver: DynamicResolver<DynamicToolResult> = Arc::new(move |ctx| {
             let slot = slot.clone();
             Box::pin(async move {
                 let Some(memory_tools) = adam_context::get_context(&MEMORY_TOOLS_RESOLVER_KEY)?
                 else {
                     return Ok(DynamicToolResult::None);
                 };
-                memory_tools.resolve(&slot, event, ctx).await
+                memory_tools.resolve(&slot, ctx).await
             })
         });
-        let mut events = std::collections::BTreeMap::new();
-        events.insert(DynamicEvent::TurnStarted, resolver);
         Ok(ModuleNamespace::default_export(Export::DynamicTools(
-            Arc::new(DynamicDefinition::new(events).with_callback_rebind()),
+            Arc::new(DynamicDefinition::new(resolver).with_callback_rebind()),
         )))
     })
 }

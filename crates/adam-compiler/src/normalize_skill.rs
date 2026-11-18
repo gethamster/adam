@@ -11,8 +11,8 @@ use crate::manifest::{
     CompiledDynamicSkillDefinition, CompiledSkillDefinition, CompiledSkillSourceKind,
 };
 use crate::normalize_helpers::{
-    LoadModuleBackedDefinitionInput, SourceDefinitionCompileOptions, event_names,
-    load_module_backed_definition, require_module_backed_definition_load_options, shape_message,
+    LoadModuleBackedDefinitionInput, SourceDefinitionCompileOptions, load_module_backed_definition,
+    require_module_backed_definition_load_options, shape_message,
 };
 
 pub enum CompiledSkillEntry {
@@ -84,9 +84,8 @@ pub fn compile_module_skill(
         source,
     })?;
     match loaded {
-        Some(Export::DynamicSkills(definition)) => Ok(CompiledSkillEntry::Dynamic(
+        Some(Export::DynamicSkills(_)) => Ok(CompiledSkillEntry::Dynamic(
             CompiledDynamicSkillDefinition {
-                event_names: event_names(&definition),
                 export_name: source.export_name.clone(),
                 logical_path: source.logical_path.clone(),
                 slug: skill_name(&source.logical_path),

@@ -196,6 +196,31 @@ fn background(task_id: &str, turn_id: &str) -> BackgroundWorkflowToolRun {
 }
 
 #[test]
+fn creator_dynamic_observations_survive_replay_without_entering_public_task_context() {
+    let mut opening = background("task_private", "turn-1");
+    let observations = json!({"privateObservation":"opening-tenant-observation"});
+    opening.task.dispatch_context.dynamic_evaluation_state = Some(observations.clone());
+    let stored = register_workflow_tool_run(None, opening.into()).unwrap();
+    let mut replay = background("task_private", "turn-1");
+    replay.task.dispatch_context.dynamic_evaluation_state =
+        Some(json!({"privateObservation":"new-parent-scope"}));
+    let stored = register_workflow_tool_run(stored.as_ref(), replay.into()).unwrap();
+    let records = get_background_workflow_tool_runs(stored.as_ref()).unwrap();
+    assert_eq!(
+        records[0].task.dispatch_context.dynamic_evaluation_state,
+        Some(observations)
+    );
+    let public =
+        adam_tasks::delivery_context::resolve_initiating_task_context(stored.as_ref(), "turn-1")
+            .unwrap()
+            .unwrap()
+            .context;
+    assert!(!public.contains("privateObservation"));
+    assert!(!public.contains("opening-tenant-observation"));
+    assert!(!public.contains("dynamicEvaluationState"));
+}
+
+#[test]
 fn joins_a_new_task_to_the_pending_cohort_and_retains_facts_across_replay() {
     let first = register_workflow_tool_run(None, background("task_1", "turn-1").into()).unwrap();
     let second =

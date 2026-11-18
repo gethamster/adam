@@ -2,13 +2,12 @@
 
 use adam_definitions::Export;
 use adam_definitions::agent::{AgentDefinition, BuildConfig};
-use adam_definitions::dynamic::ALLOWED_DYNAMIC_SUBAGENT_EVENTS;
 use adam_definitions::subagent::SubagentExport;
 use adam_discover::manifest::LocalSubagentSourceRef;
 use adam_protocol::JsonObject;
 
 use crate::error::CompileResult;
-use crate::normalize_helpers::{event_names, serialize_schema};
+use crate::normalize_helpers::serialize_schema;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NormalizedRemoteSubagent {
@@ -22,13 +21,8 @@ pub struct NormalizedRemoteSubagent {
 
 #[derive(Clone, Debug)]
 pub enum NormalizedSubagentConfig {
-    Local {
-        definition: AgentDefinition,
-    },
-    Dynamic {
-        build: Option<BuildConfig>,
-        event_names: Vec<String>,
-    },
+    Local { definition: AgentDefinition },
+    Dynamic { build: Option<BuildConfig> },
     Remote(NormalizedRemoteSubagent),
 }
 
@@ -37,19 +31,9 @@ pub fn normalize_subagent_config(
     message: &str,
 ) -> CompileResult<NormalizedSubagentConfig> {
     match value {
-        Some(Export::Subagent(SubagentExport::Dynamic { definition, build })) => {
-            if definition
-                .events
-                .keys()
-                .any(|event| !ALLOWED_DYNAMIC_SUBAGENT_EVENTS.contains(event))
-            {
-                return Err(compile_err!(
-                    "{message} Dynamic subagents support only \"session.started\" and \"turn.started\" handlers."
-                ));
-            }
+        Some(Export::Subagent(SubagentExport::Dynamic { build, .. })) => {
             Ok(NormalizedSubagentConfig::Dynamic {
                 build: build.clone(),
-                event_names: event_names(definition),
             })
         }
         Some(Export::Subagent(SubagentExport::Remote(remote))) => {

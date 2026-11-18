@@ -5,9 +5,9 @@
 // `adam::model::resolve` instead of the position-only `mock.json` catalog.
 use std::sync::Once;
 
+use adam::DynamicResolveContext;
 use adam::model::mock::{MockModelRequest, MockModelResponse, MockModelToolCall};
 use adam::model::resolve::register_mock_model;
-use adam::DynamicResolveContext;
 use regex::Regex;
 
 const MODEL_NAME: &str = "agent-tools-hitl-openai";
@@ -25,12 +25,10 @@ fn ensure_mock_registered() {
 
 adam::agent! {
     description: "HITL fixture whose OpenAI matrix leg covers the Responses provider path (eve issue #236).",
-    model: adam::dynamic!(model {
-        "session.started": |_event, _ctx: DynamicResolveContext| async move {
+    model: adam::dynamic!(model |_ctx: DynamicResolveContext| async move {
             ensure_mock_registered();
             Ok::<_, anyhow::Error>(e2e_config::e2e_model_selection(MODEL_NAME))
-        },
-    }),
+        }),
     // `e2e_model_selection` returns the mock's context window from the resolver selection (a
     // dynamic model rejects a sibling `model_context_window_tokens`, as eve's normalizer does).
     limits: { session_timeout_ms: 3_600_000 },

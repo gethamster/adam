@@ -18,7 +18,7 @@ use adam_definitions::connection::{
     DynamicConnectionResult, InteractiveAuthorizationDefinition, McpClientConnectionDefinition,
     StartedAuthorization, TokenResult, ToolAuthOptions, define_interactive_authorization,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
 use adam_model::mock::{MockModel, MockModelRequest, MockModelResponse, MockModelToolCall};
 use adam_protocol::ConnectionAuthorizationChallenge;
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
@@ -207,16 +207,16 @@ pub(super) async fn install_bundle(scenario: Scenario, phase: Phase, endpoint: &
         let endpoint = endpoint.clone();
         let phase = phase.clone();
         let log = log.clone();
-        let handler: DynamicResolver<DynamicConnectionResult> = Arc::new(move |event, context| {
+        let handler: DynamicResolver<DynamicConnectionResult> = Arc::new(move |context| {
             let phase = phase.clone();
             let endpoint = endpoint.clone();
             let log = log.clone();
             Box::pin(async move {
                 let current = phase.lock().unwrap().clone();
-                let origin = json!({"eventType":event["type"],"turnId":event["data"]["turnId"],
-                    "sequence":event["data"]["sequence"]});
+                let origin = json!({"eventType":"evaluation","turnId":context.turn.as_ref().map(|turn|turn.id.clone()),
+                    "sequence":context.turn.as_ref().map(|turn|turn.sequence)});
                 let connection = if matches!(scenario, Scenario::MissingOlder)
-                    && event["data"]["sequence"].as_u64().is_some_and(|sequence| sequence > 0)
+                    && context.turn.as_ref().is_some_and(|turn|turn.sequence > 0)
                     { "second-notes" } else { "notes" };
                 log.lock().unwrap().push(json!({"kind":"resource","phase":current,
                     "connection":connection,"origin":origin,
@@ -273,10 +273,7 @@ pub(super) async fn install_bundle(scenario: Scenario, phase: Phase, endpoint: &
                 } else { DynamicConnectionResult::Single(definition) })
             })
         });
-        Ok(Export::DynamicConnections(Arc::new(DynamicDefinition::new(BTreeMap::from([
-            (if matches!(scenario, Scenario::SessionScoped) { DynamicEvent::SessionStarted }
-             else { DynamicEvent::TurnStarted },handler)
-        ])))))
+        Ok(Export::DynamicConnections(Arc::new(DynamicDefinition::new(handler))))
     }));
     let compiled = compile_from_memory(&framework, &BuiltInModelCatalog::new(), input)
         .expect("native framework legacy/current surface composition");

@@ -63,7 +63,6 @@ use adam_definitions::connection::{
     CredentialOwner, HeaderValue, HeadersDefinition, McpClientConnectionDefinition,
     ProvidedArgumentValue, StaticAuthorization, TokenResult, ToolFilter,
 };
-use adam_definitions::dynamic::DynamicEvent;
 use adam_definitions::tool::{
     CompiledToolBehavior, CompiledToolHandling, DynamicToolResult, ToolDefinition, ToolExecution,
     ToolLabel, ToolModelOutput, WebSearchProvider,
@@ -390,28 +389,16 @@ fn accepts_generic_approval_helpers_on_schema_typed_tools() {
     assert_eq!(compiled_tool(&manifest, "probe")["requiresApproval"], true);
 }
 
-/// eve: "returns a dynamic-tool entry for a defineDynamic({ events }) export with a map" /
-/// "returns a dynamic-tool entry for a defineDynamic({ events }) export with a single entry" / "handles defineDynamic with multiple events".
+/// A function-backed dynamic export retains its source identity in the compiled manifest.
 #[test]
-fn returns_a_dynamic_tool_entry_for_a_define_dynamic_events_export() {
+fn returns_a_dynamic_tool_entry_for_a_dynamic_function_export() {
     let manifest = compile_tool(Export::DynamicTools(Arc::new(stub_dynamic::<
         DynamicToolResult,
-    >(&[
-        DynamicEvent::SessionStarted,
-        DynamicEvent::StepStarted,
-    ]))))
+    >())))
     .unwrap();
     let entry = dynamic_tool(&manifest);
-    assert!(entry.event_names.contains(&"session.started".to_string()));
-    assert!(entry.event_names.contains(&"step.started".to_string()));
-
-    let single = compile_tool(Export::DynamicTools(Arc::new(stub_dynamic::<
-        DynamicToolResult,
-    >(&[
-        DynamicEvent::SessionStarted,
-    ]))))
-    .unwrap();
-    assert_eq!(dynamic_tool(&single).event_names, ["session.started"]);
+    assert_eq!(entry.slug, "probe");
+    assert_eq!(entry.logical_path, "tools/probe.ts");
 }
 
 // =================================================================================================
@@ -807,11 +794,9 @@ fn stamps_dynamic_callbacks_while_building_the_generation_module_map() {
     );
     let manifest = compile_tool(Export::DynamicTools(Arc::new(stub_dynamic::<
         DynamicToolResult,
-    >(&[
-        DynamicEvent::SessionStarted,
-    ]))))
+    >())))
     .unwrap();
-    assert_eq!(dynamic_tool(&manifest).event_names, ["session.started"]);
+    assert_eq!(dynamic_tool(&manifest).slug, "probe");
 }
 
 /// eve: "preserves an authored module initialization failure as the evaluation cause".

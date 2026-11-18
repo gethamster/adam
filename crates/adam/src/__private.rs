@@ -17,24 +17,6 @@ use indexmap::IndexMap;
 use schemars::JsonSchema;
 pub use serde_json::json;
 
-pub use adam_definitions::subagent::dynamic_remote_agent_credentials_step_id;
-pub use adam_runtime::dynamic_remote_credentials::{
-    DynamicRemoteAgentCredentials, DynamicRemoteCredentialsRegistration,
-};
-pub use inventory;
-
-/// Stamps a hoisted credentials step id on a definition built inside `adam::dynamic!` (eve: the
-/// transform's `Object.defineProperty(call, "__eveResolveRemoteAgentCredentials", ..)`).
-pub fn with_dynamic_remote_credentials_step_id(
-    mut definition: adam_definitions::subagent::RemoteAgentDefinition,
-    step_id: String,
-) -> adam_definitions::subagent::RemoteAgentDefinition {
-    if definition.auth.is_some() || definition.headers.is_some() {
-        definition.credentials_step_id = Some(step_id);
-    }
-    definition
-}
-
 /// Deserializes validated tool input.
 pub fn parse_tool_input<T: serde::de::DeserializeOwned>(input: JsonValue) -> Result<T, ToolError> {
     serde_json::from_value(input).map_err(|error| ToolError::InvalidInput(error.to_string()))
@@ -253,12 +235,12 @@ where
 pub fn dynamic_resolver<R, F, Fut, E>(handler: F) -> DynamicResolver<R>
 where
     R: Send + 'static,
-    F: Fn(JsonValue, DynamicResolveContext) -> Fut + Send + Sync + 'static,
+    F: Fn(DynamicResolveContext) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = Result<R, E>> + Send + 'static,
     E: Into<BoxError>,
 {
-    Arc::new(move |event, ctx| {
-        let future = handler(event, ctx);
+    Arc::new(move |ctx| {
+        let future = handler(ctx);
         Box::pin(async move { future.await.map_err(Into::into) })
             as BoxFuture<'static, Result<R, BoxError>>
     })

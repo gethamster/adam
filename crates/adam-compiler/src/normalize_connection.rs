@@ -4,7 +4,6 @@ use adam_definitions::Export;
 use adam_definitions::connection::{
     ConnectionAuthDefinition, ConnectionDefinition, OpenApiSpecSource,
 };
-use adam_definitions::dynamic::ALLOWED_DYNAMIC_CONNECTION_EVENTS;
 use adam_discover::manifest::ConnectionSourceRef;
 
 use crate::error::CompileResult;
@@ -12,7 +11,7 @@ use crate::manifest::{
     CompiledConnectionDefinition, CompiledDynamicConnectionDefinition, CompiledVercelConnectMarker,
 };
 use crate::normalize_helpers::{
-    LoadModuleBackedDefinitionInput, ModuleBackedDefinitionLoadOptions, event_names,
+    LoadModuleBackedDefinitionInput, ModuleBackedDefinitionLoadOptions,
     load_module_backed_definition, shape_message,
 };
 
@@ -37,29 +36,16 @@ pub fn compile_connection_definition(
     let message = shape_message("connection", module);
 
     match loaded {
-        Some(Export::DynamicConnections(definition)) => {
-            if let Some(unsupported) = definition
-                .events
-                .keys()
-                .find(|event| !ALLOWED_DYNAMIC_CONNECTION_EVENTS.contains(event))
-            {
-                return Err(compile_err!(
-                    "{message} Dynamic connections support only \"session.started\" and \"turn.started\" handlers. Unsupported event: \"{}\".",
-                    unsupported.as_str()
-                ));
-            }
-            Ok(CompiledConnectionEntry::Dynamic(
-                CompiledDynamicConnectionDefinition {
-                    event_names: event_names(&definition),
-                    export_name: module.export_name.clone(),
-                    logical_path: module.logical_path.clone(),
-                    slug: source.connection_name.clone(),
-                    source_id: module.source_id.clone(),
-                    source_kind: Default::default(),
-                    extension_namespace: None,
-                },
-            ))
-        }
+        Some(Export::DynamicConnections(_)) => Ok(CompiledConnectionEntry::Dynamic(
+            CompiledDynamicConnectionDefinition {
+                export_name: module.export_name.clone(),
+                logical_path: module.logical_path.clone(),
+                slug: source.connection_name.clone(),
+                source_id: module.source_id.clone(),
+                source_kind: Default::default(),
+                extension_namespace: None,
+            },
+        )),
         Some(Export::Connection(definition)) => {
             validate_connection_definition(&definition, &message)?;
             let (protocol, url) = match &*definition {

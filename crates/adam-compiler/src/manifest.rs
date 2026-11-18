@@ -117,7 +117,6 @@ pub struct CompiledModelSourceRef {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledDynamicModelDefinition {
-    pub event_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub source_kind: ModuleSourceKind,
@@ -483,7 +482,6 @@ pub struct CompiledConnectionDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledDynamicConnectionDefinition {
-    pub event_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub logical_path: String,
@@ -614,7 +612,6 @@ impl<'de> Deserialize<'de> for CompiledToolDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledDynamicToolDefinition {
-    pub event_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub logical_path: String,
@@ -644,7 +641,6 @@ pub struct CompiledMemoryDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledDynamicSkillDefinition {
-    pub event_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub logical_path: String,
@@ -658,7 +654,6 @@ pub struct CompiledDynamicSkillDefinition {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledDynamicInstructionsDefinition {
-    pub event_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub logical_path: String,
@@ -733,7 +728,6 @@ pub struct CompiledRemoteAgentNode {
 pub struct CompiledDynamicSubagentDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<CompiledAgentBuildDefinition>,
-    pub event_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub logical_path: String,

@@ -457,9 +457,6 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
   "dynamicSkills": [],
   "dynamicTools": [
     {
-      "eventNames": [
-        "step.started"
-      ],
       "logicalPath": "tools/connection_tools.ts",
       "slug": "connection_tools",
       "sourceId": "eve:defaults:tools/connection_tools.ts",

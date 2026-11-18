@@ -10,7 +10,7 @@ use adam_definitions::channel::{
     ChannelCors, ChannelDescriptor, ChannelExport, ChannelRouteMethod,
     NormalizedChannelCorsOptions, RouteDescriptor, normalize_channel_cors,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent};
+use adam_definitions::dynamic::DynamicDefinition;
 use adam_definitions::sandbox::{OwnSandboxDefinition, SandboxDefinition};
 use adam_definitions::tool::{
     CompiledToolBehavior, CompiledToolHandling, DispatchAction, DynamicToolResult,
@@ -62,18 +62,12 @@ pub fn stub_native_tool(
     Arc::new(definition)
 }
 
-/// A dynamic definition with no-op resolvers for the given events.
-pub fn stub_dynamic<R>(events: &[DynamicEvent]) -> DynamicDefinition<R>
+/// A dynamic function with a no-op evaluation.
+pub fn stub_dynamic<R>() -> DynamicDefinition<R>
 where
     R: DefaultResolverResult + Send + 'static,
 {
-    let mut map = std::collections::BTreeMap::new();
-    for event in events {
-        let resolver: adam_definitions::dynamic::DynamicResolver<R> =
-            Arc::new(|_event, _ctx| Box::pin(async { Ok(R::empty()) }));
-        map.insert(*event, resolver);
-    }
-    DynamicDefinition::new(map)
+    DynamicDefinition::new(Arc::new(|_ctx| Box::pin(async { Ok(R::empty()) })))
 }
 
 /// Values a stub resolver can produce.
@@ -211,14 +205,10 @@ pub fn framework_slot_export(slot: &str) -> Option<Export> {
             },
         )),
         "tools/connection_search" => {
-            Export::DynamicTools(Arc::new(stub_dynamic::<DynamicToolResult>(&[
-                DynamicEvent::SessionStarted,
-            ])))
+            Export::DynamicTools(Arc::new(stub_dynamic::<DynamicToolResult>()))
         }
         "tools/connection_tools" => {
-            Export::DynamicTools(Arc::new(stub_dynamic::<DynamicToolResult>(&[
-                DynamicEvent::StepStarted,
-            ])))
+            Export::DynamicTools(Arc::new(stub_dynamic::<DynamicToolResult>()))
         }
         "tools/ask_question" => Export::Tool(stub_native_tool(
             "Ask the user a question.",
@@ -300,10 +290,7 @@ pub fn memory_wrapper_template_loader() -> ProgrammaticNamespaceLoader {
             }
         }
         Ok(ModuleNamespace::default_export(Export::DynamicTools(
-            Arc::new(
-                stub_dynamic::<DynamicToolResult>(&[DynamicEvent::TurnStarted])
-                    .with_callback_rebind(),
-            ),
+            Arc::new(stub_dynamic::<DynamicToolResult>().with_callback_rebind()),
         )))
     })
 }

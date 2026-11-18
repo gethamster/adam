@@ -12,10 +12,7 @@ fn empty_object_schema() -> JsonObject {
 /// Smoke-test fixture: resolves a tool only when the session was started via the
 /// `metadata-provider` channel. Verifies that `DynamicResolveContext.channel.metadata`
 /// surfaces the channel's `metadata(state)` projection.
-async fn resolve_turn(
-    _event: JsonValue,
-    ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve_turn(ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     // `ctx.channel.kind` is always the `channel:<name>` registry key
     // (`resolve_channel_definition` in `crates/adam-channel/src/resolved.rs`), never the bare
     // `.kind_hint(..)` string authored in `agent/channels/metadata-provider.rs`.
@@ -25,7 +22,10 @@ async fn resolve_turn(
     let Some(metadata) = ctx.channel.metadata.clone() else {
         return Ok(DynamicToolResult::None);
     };
-    let topic = metadata.get("topic").and_then(JsonValue::as_str).map(str::to_string);
+    let topic = metadata
+        .get("topic")
+        .and_then(JsonValue::as_str)
+        .map(str::to_string);
     let Some(topic) = topic else {
         return Ok(DynamicToolResult::None);
     };
@@ -55,6 +55,4 @@ async fn resolve_turn(
     Ok(DynamicToolResult::Single(Arc::new(tool)))
 }
 
-adam::dynamic!(tools {
-    "turn.started": resolve_turn,
-});
+adam::dynamic!(tools resolve_turn);

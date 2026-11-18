@@ -133,12 +133,3 @@ pub fn serialize_schema(schema: &adam_protocol::JsonObject) -> adam_protocol::Js
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
 }
-
-/// Event names in a resolver's declaration order.
-pub fn event_names<R>(definition: &adam_definitions::dynamic::DynamicDefinition<R>) -> Vec<String> {
-    definition
-        .event_names()
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}

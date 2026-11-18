@@ -93,7 +93,7 @@ adam::agent! {
 `model` accepts a bare string (resolved through the model catalog/gateway), or an expression —
 `adam::models::anthropic(..)`, `adam::models::openai(..)`, `adam::models::chatgpt(..)`,
 `adam::models::gateway(..)`, `adam::models::ollama(..)`, `adam::models::mock(..)`, `adam::models::mock_fn(..)`, or
-`adam::dynamic!(model { .. })`. `reasoning` is `"provider-default" | "none" | "minimal" | "low" |
+`adam::dynamic!(model |ctx| async move { .. })`. `reasoning` is `"provider-default" | "none" | "minimal" | "low" |
 "medium" | "high" | "xhigh"`.
 
 ### `#[adam::tool]` / `#[adam::workflow_tool]` options
@@ -151,8 +151,8 @@ model), so eve's exact three-way split doesn't map over verbatim. What matters i
   static instructions and skills content, schedule markdown, tool JSON schemas (via `schemars`),
   the channel route plan. These come from calling each slot's `__adam_default()` once during
   compilation and serializing the result.
-- **Re-resolved every time the runtime process starts** (and, for `dynamic!` resolvers, on every
-  matching event): dynamic instructions/skills/tools/models/connections/subagents, hooks, memory
+- **Re-resolved every time the runtime process starts** (and, for `dynamic!` resolvers, before every
+  model call): dynamic instructions/skills/tools/models/connections/subagents, hooks, memory
   and sandbox live objects, remote subagent dispatch.
 - **Runtime only, no compile-time role**: instrumentation providers, extension mount
   initialization.

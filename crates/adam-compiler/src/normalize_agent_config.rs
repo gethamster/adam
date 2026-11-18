@@ -18,7 +18,7 @@ use crate::manifest::{
 };
 use crate::model_catalog::ModelCatalog;
 use crate::normalize_helpers::{
-    CompileEnvironment, LoadModuleBackedDefinitionInput, NamespaceLoader, event_names,
+    CompileEnvironment, LoadModuleBackedDefinitionInput, NamespaceLoader,
     load_module_backed_definition, serialize_schema,
 };
 use crate::source_graph::{AgentModuleBinding, AgentSourceBacking};
@@ -105,9 +105,8 @@ pub fn compile_agent_config(
         dynamic_model: None,
     };
 
-    if let AgentModel::Dynamic(dynamic) = &definition.model {
+    if let AgentModel::Dynamic(_) = &definition.model {
         compiled.dynamic_model = Some(CompiledDynamicModelDefinition {
-            event_names: event_names(dynamic),
             export_name: config_module.export_name.clone(),
             source_kind: Default::default(),
             logical_path: config_module.logical_path.clone(),

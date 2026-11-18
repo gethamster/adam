@@ -14,10 +14,7 @@ fn empty_object_schema() -> JsonObject {
 // The bare map key `override-target` collides with the authored tool of the same name
 // (`override-target.rs`). A dynamic tool wins on conflict, so calls to `override-target` must
 // execute this version (see evals/dynamic-tools/authored-override.eval.rs).
-async fn resolve_session(
-    _event: JsonValue,
-    _ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
+async fn resolve_session(_ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
     let tool = ToolDefinition::new(
         "Smoke-test fixture: dynamic override of `override-target`. Only call when the user \
          asks to use `override-target`.",
@@ -36,6 +33,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve_session);

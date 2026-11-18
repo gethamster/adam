@@ -11,16 +11,14 @@ use std::sync::Arc;
 
 use adam_context::keys::{
     DurableDynamicSubagentSelection, DurableDynamicSubagentSelectionValue,
-    SESSION_DYNAMIC_SUBAGENT_RUNTIME_REVISION_KEY, SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY,
     TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY,
 };
 use adam_context::{ContextContainer, ContextReader, ContextReaderExt, SharedContext};
-use adam_definitions::dynamic::{ALLOWED_DYNAMIC_SUBAGENT_EVENTS, DynamicEvent};
 use adam_definitions::subagent::DynamicSubagentResult;
 use adam_harness::error::{HarnessError, HarnessResult};
 use adam_harness::execute_tool::HarnessToolDefinition;
 use adam_model::catalog::RuntimeModelCatalog;
-use adam_protocol::{JsonObject, ModelMessage, SessionStartedData, StreamEventBody};
+use adam_protocol::{JsonObject, ModelMessage};
 use futures::future::join_all;
 use indexmap::IndexMap;
 
@@ -28,7 +26,7 @@ use crate::BoxError;
 use crate::lifecycles::dynamic_subagent_config::{
     normalize_dynamic_remote_agent_config, normalize_dynamic_subagent_agent_config,
 };
-use crate::lifecycles::resolve_context::build_lifecycle_resolve_context;
+use crate::lifecycles::resolve_context::{check_dynamic_evaluation_abort, evaluate_dynamic};
 use crate::subagent_registry::ResolvedDynamicSubagentResolver;
 use crate::turn::{
     PreparedDispatchTarget, PreparedRuntimeTool, PreparedRuntimeToolKind,
@@ -98,222 +96,108 @@ fn create_prepared_dynamic_subagent_tool(
     }
 }
 
-struct ResolveSelectionsInput<'a> {
-    ctx: &'a SharedContext,
-    catalog: &'a dyn RuntimeModelCatalog,
-    event: &'a StreamEventBody,
-    event_name: DynamicEvent,
-    messages: &'a [ModelMessage],
-    resolvers: &'a [ResolvedDynamicSubagentResolver],
-    channel_kind: Option<String>,
+/// Inputs to the ordinary subagent evaluation before a model call.
+pub struct EvaluateDynamicSubagentsInput<'a> {
+    pub ctx: &'a SharedContext,
+    pub catalog: &'a dyn RuntimeModelCatalog,
+    pub messages: &'a [ModelMessage],
+    pub resolvers: &'a [ResolvedDynamicSubagentResolver],
+    pub channel_kind: Option<String>,
 }
 
-async fn resolve_selections(
-    input: ResolveSelectionsInput<'_>,
-) -> Result<DynamicSubagentSelections, BoxError> {
-    let resolve_ctx =
-        build_lifecycle_resolve_context(input.ctx, input.messages.to_vec(), input.channel_kind)?;
-    let event_value = serde_json::to_value(input.event)?;
-
-    let outcomes = join_all(input.resolvers.iter().map(|resolver| {
-        let resolve_ctx = resolve_ctx.clone();
-        let event_value = event_value.clone();
-        async move {
-            let Some(handler) = resolver.dynamic.definition.handler(input.event_name) else {
-                return Ok((resolver.node_id.clone(), None));
-            };
-            let result = handler(event_value, resolve_ctx).await?;
-            match result {
-                DynamicSubagentResult::None => Ok((resolver.node_id.clone(), None)),
-                DynamicSubagentResult::Remote(remote) => {
-                    let remote_agent =
-                        normalize_dynamic_remote_agent_config(&resolver.name, &remote).await?;
-                    let mut effective = remote_agent;
-                    if resolver.tool == Some(false) {
-                        effective.tool = Some(false);
-                    }
-                    let prepared = create_prepared_dynamic_subagent_tool(
-                        resolver,
-                        &effective.description,
-                        true,
-                        None,
-                        effective.output_schema.clone(),
-                    );
-                    Ok::<_, BoxError>((
-                        resolver.node_id.clone(),
-                        Some(DurableDynamicSubagentSelectionValue::Remote {
-                            prepared: serde_json::to_value(&prepared)?,
-                            remote_agent: effective,
-                        }),
-                    ))
+/// Evaluates every resolver and replaces the current delegation set.
+pub async fn evaluate_dynamic_subagents(
+    input: EvaluateDynamicSubagentsInput<'_>,
+) -> Result<(), BoxError> {
+    let outcomes = join_all(input.resolvers.iter().map(|resolver| async {
+        let scope = format!("subagent:{}", resolver.node_id);
+        let evaluation = evaluate_dynamic(
+            input.ctx,
+            &resolver.dynamic.source,
+            &scope,
+            &resolver.dynamic.definition,
+            input.messages.to_vec(),
+            input.channel_kind.clone(),
+        )
+        .await?;
+        let (result, commit) = evaluation.into_parts();
+        let selection = match result {
+            DynamicSubagentResult::None => None,
+            DynamicSubagentResult::Remote(remote) => {
+                let mut effective =
+                    normalize_dynamic_remote_agent_config(&resolver.name, &remote).await?;
+                if resolver.tool == Some(false) {
+                    effective.tool = Some(false);
                 }
-                DynamicSubagentResult::Local(agent) => {
-                    let agent_config = normalize_dynamic_subagent_agent_config(
-                        input.catalog,
-                        &resolver.name,
-                        input.ctx,
-                        &agent,
-                    )
-                    .await?;
-                    let mut effective = agent_config;
-                    if resolver.tool == Some(false) {
-                        effective.tool = Some(false);
-                    }
-                    let prepared = create_prepared_dynamic_subagent_tool(
-                        resolver,
-                        &effective.description,
-                        false,
-                        None,
-                        effective.output_schema.clone(),
-                    );
-                    Ok((
-                        resolver.node_id.clone(),
-                        Some(DurableDynamicSubagentSelectionValue::Subagent {
-                            agent_config: effective,
-                            prepared: serde_json::to_value(&prepared)?,
-                        }),
-                    ))
-                }
+                let prepared = create_prepared_dynamic_subagent_tool(
+                    resolver,
+                    &effective.description,
+                    true,
+                    None,
+                    effective.output_schema.clone(),
+                );
+                let prepared = serde_json::to_value(&prepared)?;
+                check_dynamic_evaluation_abort(input.ctx)?;
+                Some(DurableDynamicSubagentSelectionValue::Remote {
+                    prepared,
+                    remote_agent: effective,
+                })
             }
-        }
+            DynamicSubagentResult::Local(agent) => {
+                let mut effective = normalize_dynamic_subagent_agent_config(
+                    input.catalog,
+                    &resolver.name,
+                    input.ctx,
+                    &agent,
+                )
+                .await?;
+                if resolver.tool == Some(false) {
+                    effective.tool = Some(false);
+                }
+                let prepared = create_prepared_dynamic_subagent_tool(
+                    resolver,
+                    &effective.description,
+                    false,
+                    None,
+                    effective.output_schema.clone(),
+                );
+                Some(DurableDynamicSubagentSelectionValue::Subagent {
+                    prepared: serde_json::to_value(&prepared)?,
+                    agent_config: effective,
+                })
+            }
+        };
+        check_dynamic_evaluation_abort(input.ctx)?;
+        commit.commit()?;
+        Ok::<_, BoxError>((resolver.node_id.clone(), selection))
     }))
     .await;
-
+    check_dynamic_evaluation_abort(input.ctx)?;
     let mut selections = DynamicSubagentSelections::new();
-    for (index, outcome) in outcomes.into_iter().enumerate() {
-        let resolver = &input.resolvers[index];
+    for (resolver, outcome) in input.resolvers.iter().zip(outcomes) {
         match outcome {
-            Err(error) => {
-                tracing::error!(
-                    event = input.event_name.as_str(),
-                    subagent_name = %resolver.name,
-                    %error,
-                    "Dynamic subagent resolver threw — omitting subagent."
-                );
-                selections.insert(resolver.node_id.clone(), None);
-            }
             Ok((node_id, selection)) => {
                 selections.insert(node_id, selection);
             }
+            Err(error) => {
+                tracing::error!(subagent_name = %resolver.name, %error, "Dynamic subagent evaluation failed.");
+                selections.insert(resolver.node_id.clone(), None);
+            }
         }
     }
-    Ok(selections)
-}
-
-fn matching_resolvers(
-    resolvers: &[ResolvedDynamicSubagentResolver],
-    event: DynamicEvent,
-) -> Vec<ResolvedDynamicSubagentResolver> {
-    resolvers
-        .iter()
-        .filter(|resolver| {
-            resolver
-                .dynamic
-                .event_names
-                .iter()
-                .any(|name| name == event.as_str())
-        })
-        .cloned()
-        .collect()
-}
-
-/// Inputs to [`dispatch_dynamic_subagent_event`].
-pub struct DispatchDynamicSubagentEventInput<'a> {
-    pub ctx: &'a SharedContext,
-    pub catalog: &'a dyn RuntimeModelCatalog,
-    pub event: &'a StreamEventBody,
-    pub messages: &'a [ModelMessage],
-    pub resolvers: &'a [ResolvedDynamicSubagentResolver],
-    pub channel_kind: Option<String>,
-}
-
-/// `dispatchDynamicSubagentEvent`.
-pub async fn dispatch_dynamic_subagent_event(
-    input: DispatchDynamicSubagentEventInput<'_>,
-) -> Result<(), BoxError> {
-    let Some(event_name) = DynamicEvent::parse(input.event.event_type())
-        .filter(|event| ALLOWED_DYNAMIC_SUBAGENT_EVENTS.contains(event))
-    else {
-        return Ok(());
-    };
-    let matching = matching_resolvers(input.resolvers, event_name);
-    let selections = resolve_selections(ResolveSelectionsInput {
-        ctx: input.ctx,
-        catalog: input.catalog,
-        event: input.event,
-        event_name,
-        messages: input.messages,
-        resolvers: &matching,
-        channel_kind: input.channel_kind,
-    })
-    .await?;
-
-    let key = if event_name == DynamicEvent::SessionStarted {
-        &SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY
-    } else {
-        &TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY
-    };
-    input.ctx.lock().set(key, selections);
-    Ok(())
-}
-
-/// Inputs to [`refresh_dynamic_session_subagents_for_runtime_revision`].
-pub struct RefreshDynamicSessionSubagentsInput<'a> {
-    pub ctx: &'a SharedContext,
-    pub catalog: &'a dyn RuntimeModelCatalog,
-    pub event: &'a SessionStartedData,
-    pub messages: &'a [ModelMessage],
-    pub resolvers: &'a [ResolvedDynamicSubagentResolver],
-    pub runtime_revision: &'a str,
-    pub channel_kind: Option<String>,
-}
-
-/// `refreshDynamicSessionSubagentsForRuntimeRevision`.
-pub async fn refresh_dynamic_session_subagents_for_runtime_revision(
-    input: RefreshDynamicSessionSubagentsInput<'_>,
-) -> Result<(), BoxError> {
-    let unchanged = input
+    check_dynamic_evaluation_abort(input.ctx)?;
+    input
         .ctx
         .lock()
-        .get(&SESSION_DYNAMIC_SUBAGENT_RUNTIME_REVISION_KEY)
-        .map(String::as_str)
-        == Some(input.runtime_revision);
-    if unchanged {
-        return Ok(());
-    }
-    let matching = matching_resolvers(input.resolvers, DynamicEvent::SessionStarted);
-    let event = StreamEventBody::SessionStarted(input.event.clone());
-    let selections = resolve_selections(ResolveSelectionsInput {
-        ctx: input.ctx,
-        catalog: input.catalog,
-        event: &event,
-        event_name: DynamicEvent::SessionStarted,
-        messages: input.messages,
-        resolvers: &matching,
-        channel_kind: input.channel_kind,
-    })
-    .await?;
-    let mut guard = input.ctx.lock();
-    guard.set(&SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY, selections);
-    guard.set(
-        &SESSION_DYNAMIC_SUBAGENT_RUNTIME_REVISION_KEY,
-        input.runtime_revision.to_string(),
-    );
+        .set(&TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY, selections);
     Ok(())
 }
 
-/// The effective selection map: session-scoped entries overridden by turn-scoped ones.
+/// The most recently committed per-call selections.
 fn effective_selections(ctx: &dyn ContextReader) -> DynamicSubagentSelections {
-    let mut effective = ctx
-        .get(&SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY)
+    ctx.get(&TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY)
         .cloned()
-        .unwrap_or_default();
-    if let Some(turn) = ctx.get(&TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY) {
-        for (node_id, selection) in turn {
-            effective.insert(node_id.clone(), selection.clone());
-        }
-    }
-    effective
+        .unwrap_or_default()
 }
 
 /// `buildDynamicSubagentTools`: the model-visible delegation tools for the active selections.
@@ -349,18 +233,12 @@ pub fn build_dynamic_subagent_tools(
     Ok(tools)
 }
 
-/// `getDynamicSubagentSelection`: the turn-scoped selection for `node_id`, else the
-/// session-scoped one. An explicit `null` at either scope means "no agent".
+/// Returns the selected delegation for the current call, including explicit absence.
 pub fn get_dynamic_subagent_selection(
     ctx: &dyn ContextReader,
     node_id: &str,
 ) -> Option<DurableDynamicSubagentSelectionValue> {
-    if let Some(turn) = ctx.get(&TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY)
-        && let Some(selection) = turn.get(node_id)
-    {
-        return selection.clone();
-    }
-    ctx.get(&SESSION_DYNAMIC_SUBAGENT_SELECTIONS_KEY)?
+    ctx.get(&TURN_DYNAMIC_SUBAGENT_SELECTIONS_KEY)?
         .get(node_id)
         .cloned()
         .flatten()
@@ -380,13 +258,11 @@ mod tests {
     use adam_definitions::agent::{AgentDefinition, AgentModel};
     use adam_definitions::subagent::{RemoteAgentDefinition, RemoteAgentUrl};
     use adam_harness::execute_tool::HarnessToolDefinition;
-    use adam_protocol::JsonValue;
+    use adam_protocol::{JsonValue, StreamEventBody};
 
     fn subagent_resolver(
         name: &str,
-        events: &[DynamicEvent],
         handler: impl Fn(
-            JsonValue,
             adam_definitions::dynamic::DynamicResolveContext,
         ) -> Result<DynamicSubagentResult, BoxError>
         + Clone
@@ -397,8 +273,7 @@ mod tests {
         let logical_path = format!("subagents/{name}.rs");
         ResolvedDynamicSubagentResolver {
             dynamic: crate::types::ResolvedDynamicSubagentDefinition {
-                event_names: events.iter().map(|e| e.as_str().to_string()).collect(),
-                definition: dynamic_definition(events, handler),
+                definition: dynamic_definition(handler),
                 source: source(&logical_path),
             },
             name: name.to_string(),
@@ -426,7 +301,6 @@ mod tests {
             tool: None,
             url: RemoteAgentUrl::Static("https://remote.example".into()),
             workspace_name: None,
-            credentials_step_id: None,
         })
     }
 
@@ -444,12 +318,10 @@ mod tests {
     async fn dispatch(
         ctx: &SharedContext,
         resolvers: &[ResolvedDynamicSubagentResolver],
-        event: &StreamEventBody,
     ) -> Result<(), BoxError> {
-        dispatch_dynamic_subagent_event(DispatchDynamicSubagentEventInput {
+        evaluate_dynamic_subagents(EvaluateDynamicSubagentsInput {
             ctx,
             catalog: &TestCatalog,
-            event,
             messages: &[],
             resolvers,
             channel_kind: None,
@@ -468,12 +340,8 @@ mod tests {
     #[tokio::test]
     async fn omits_a_subagent_when_its_resolver_returns_null() {
         let ctx = test_context();
-        let resolver = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(DynamicSubagentResult::None)
-        });
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        let resolver = subagent_resolver("helper", |_| Ok(DynamicSubagentResult::None));
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert!(tool_names(&ctx).is_empty());
     }
 
@@ -483,17 +351,13 @@ mod tests {
         let ctx = test_context();
         let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let recorded = Arc::clone(&seen);
-        let resolver = subagent_resolver(
-            "helper",
-            &[DynamicEvent::SessionStarted],
-            move |_, resolve| {
-                recorded.lock().push(resolve.model.map(|model| model.id));
-                Ok(local_agent("Helps with things"))
-            },
-        );
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        let resolver = subagent_resolver("helper", move |resolve| {
+            recorded
+                .lock()
+                .push(resolve.model.as_ref().map(|model| model.id.clone()));
+            Ok(local_agent("Helps with things"))
+        });
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert_eq!(*seen.lock(), vec![Some("test/model".to_string())]);
     }
 
@@ -512,18 +376,14 @@ mod tests {
     async fn runs_every_dynamic_local_and_remote_selection_in_the_background() {
         let ctx = test_context();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let resolver = subagent_resolver(
-            "research",
-            &[DynamicEvent::SessionStarted, DynamicEvent::TurnStarted],
-            move |_, _| {
-                if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                    Ok(local_agent("Research in the background."))
-                } else {
-                    Ok(remote_agent("Review remotely."))
-                }
-            },
-        );
-        dispatch(&ctx, std::slice::from_ref(&resolver), &session_started())
+        let resolver = subagent_resolver("research", move |_| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                Ok(local_agent("Research in the background."))
+            } else {
+                Ok(remote_agent("Review remotely."))
+            }
+        });
+        dispatch(&ctx, std::slice::from_ref(&resolver))
             .await
             .unwrap();
         let background = (
@@ -531,7 +391,7 @@ mod tests {
             serde_json::json!("node:research"),
         );
         assert_eq!(prepared_execution(&ctx, "node:research"), background);
-        dispatch(&ctx, &[resolver], &turn_started(0)).await.unwrap();
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert!(matches!(
             get_dynamic_subagent_selection(&*ctx.lock(), "node:research"),
             Some(DurableDynamicSubagentSelectionValue::Remote { .. })
@@ -548,16 +408,14 @@ mod tests {
     {
         for (name, remote) in [("local", false), ("remote", true)] {
             let ctx = test_context();
-            let resolver = subagent_resolver(name, &[DynamicEvent::SessionStarted], move |_, _| {
+            let resolver = subagent_resolver(name, move |_| {
                 Ok(if remote {
                     remote_agent("Review remotely.")
                 } else {
                     local_agent("Research in the background.")
                 })
             });
-            dispatch(&ctx, &[resolver], &session_started())
-                .await
-                .unwrap();
+            dispatch(&ctx, &[resolver]).await.unwrap();
             assert_eq!(tool_names(&ctx), [name]);
             let (execution, _) = prepared_execution(&ctx, &format!("node:{name}"));
             assert_eq!(execution, serde_json::json!("background"), "{name}");
@@ -574,12 +432,8 @@ mod tests {
     #[tokio::test]
     async fn exposes_a_subagent_with_the_returned_agent_config() {
         let ctx = test_context();
-        let resolver = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("Helps with things"))
-        });
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        let resolver = subagent_resolver("helper", |_| Ok(local_agent("Helps with things")));
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert_eq!(tool_names(&ctx), ["helper"]);
         let selection = get_dynamic_subagent_selection(&*ctx.lock(), "node:helper").unwrap();
         let DurableDynamicSubagentSelectionValue::Subagent { agent_config, .. } = selection else {
@@ -592,12 +446,8 @@ mod tests {
     #[tokio::test]
     async fn exposes_a_remote_subagent_with_the_returned_remote_config() {
         let ctx = test_context();
-        let resolver = subagent_resolver("remote", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(remote_agent("A remote agent"))
-        });
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        let resolver = subagent_resolver("remote", |_| Ok(remote_agent("A remote agent")));
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert_eq!(tool_names(&ctx), ["remote"]);
         let selection = get_dynamic_subagent_selection(&*ctx.lock(), "node:remote").unwrap();
         let DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. } = selection else {
@@ -607,9 +457,8 @@ mod tests {
         assert_eq!(remote_agent.path, "/eve/v1/session");
     }
 
-    /// "exposes a remote subagent with the returned remote config": the durable selection
-    /// carries the credentials step id, never the credential functions or their values, and the
-    /// functions are not called while selecting.
+    /// The public selection carries no credential functions or values. Selecting a remote
+    /// definition retains those callbacks privately without invoking them.
     #[tokio::test]
     async fn exposes_a_remote_subagent_with_credentials_kept_out_of_durable_state() {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -618,63 +467,52 @@ mod tests {
         let auth_calls = Arc::new(AtomicUsize::new(0));
         let header_calls = Arc::new(AtomicUsize::new(0));
         let (auth_seen, headers_seen) = (auth_calls.clone(), header_calls.clone());
-        let resolver = subagent_resolver(
-            "researcher",
-            &[DynamicEvent::SessionStarted],
-            move |_, _| {
-                let (auth_seen, headers_seen) = (auth_seen.clone(), headers_seen.clone());
-                Ok(DynamicSubagentResult::Remote(
-                    adam_definitions::subagent::define_remote_agent(
-                        adam_definitions::subagent::RemoteAgentInput {
-                            auth: Some(Arc::new(move || {
-                                auth_seen.fetch_add(1, Ordering::SeqCst);
-                                Box::pin(async {
-                                    Ok(adam_definitions::subagent::OutboundAuth {
-                                        headers: std::collections::BTreeMap::from([(
-                                            "authorization".to_string(),
-                                            "Bearer selected".to_string(),
-                                        )]),
-                                    })
+        let resolver = subagent_resolver("researcher", move |_| {
+            let (auth_seen, headers_seen) = (auth_seen.clone(), headers_seen.clone());
+            Ok(DynamicSubagentResult::Remote(
+                adam_definitions::subagent::define_remote_agent(
+                    adam_definitions::subagent::RemoteAgentInput {
+                        auth: Some(Arc::new(move || {
+                            auth_seen.fetch_add(1, Ordering::SeqCst);
+                            Box::pin(async {
+                                Ok(adam_definitions::subagent::OutboundAuth {
+                                    headers: std::collections::BTreeMap::from([(
+                                        "authorization".to_string(),
+                                        "Bearer selected".to_string(),
+                                    )]),
                                 })
-                            })),
-                            description: "Research on the remote deployment.".into(),
-                            forward_principal: Some(true),
-                            headers: Some(adam_definitions::subagent::HeadersValue::Resolver(
-                                Arc::new(move || {
-                                    headers_seen.fetch_add(1, Ordering::SeqCst);
-                                    Box::pin(async {
-                                        Ok(std::collections::BTreeMap::from([(
-                                            "x-tenant".to_string(),
-                                            "acme".to_string(),
-                                        )]))
-                                    })
-                                }),
-                            )),
-                            output_schema: None,
-                            path: None,
-                            tool: None,
-                            url: Some(RemoteAgentUrl::Resolver(Arc::new(|| {
-                                Box::pin(async { Ok("https://research.example.com".to_string()) })
-                            }))),
-                        },
-                    ),
-                ))
-            },
-        );
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+                            })
+                        })),
+                        description: "Research on the remote deployment.".into(),
+                        forward_principal: Some(true),
+                        headers: Some(adam_definitions::subagent::HeadersValue::Resolver(
+                            Arc::new(move || {
+                                headers_seen.fetch_add(1, Ordering::SeqCst);
+                                Box::pin(async {
+                                    Ok(std::collections::BTreeMap::from([(
+                                        "x-tenant".to_string(),
+                                        "acme".to_string(),
+                                    )]))
+                                })
+                            }),
+                        )),
+                        output_schema: None,
+                        path: None,
+                        tool: None,
+                        url: Some(RemoteAgentUrl::Resolver(Arc::new(|| {
+                            Box::pin(async { Ok("https://research.example.com".to_string()) })
+                        }))),
+                    },
+                ),
+            ))
+        });
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert_eq!(tool_names(&ctx), ["researcher"]);
         let selection = get_dynamic_subagent_selection(&*ctx.lock(), "node:researcher").unwrap();
         let serialized = serde_json::to_string(&selection).unwrap();
         let DurableDynamicSubagentSelectionValue::Remote { remote_agent, .. } = selection else {
             panic!("expected a remote selection");
         };
-        let step_id = remote_agent
-            .credentials_step_id
-            .clone()
-            .expect("credentials step id");
-        assert!(step_id.starts_with("eve:dynamic-remote-agent//__eve_dynamic_remote_credentials_"));
         assert_eq!(remote_agent.forward_principal, Some(true));
         assert_eq!(remote_agent.path, "/eve/v1/session");
         assert_eq!(remote_agent.url, "https://research.example.com");
@@ -682,61 +520,24 @@ mod tests {
         assert_eq!(header_calls.load(Ordering::SeqCst), 0);
         assert!(!serialized.contains("Bearer selected"));
 
-        let credentials =
-            crate::dynamic_remote_credentials::resolve_dynamic_remote_agent_credentials(Some(
-                &step_id,
-            ))
-            .unwrap();
-        assert_eq!(
-            (credentials.auth.expect("auth"))().await.unwrap().headers["authorization"],
-            "Bearer selected"
-        );
-        assert_eq!(
-            credentials
-                .headers
-                .expect("headers")
-                .resolve()
-                .await
-                .unwrap()["x-tenant"],
-            "acme"
-        );
-    }
-
-    /// A remote definition assembled without `define_remote_agent` has no step id to carry its
-    /// credentials, so the resolver is rejected (eve: "Dynamic remote auth and headers must be
-    /// compiled by eve ...") and the subagent is omitted.
-    #[tokio::test]
-    async fn omits_a_remote_subagent_whose_credentials_have_no_step_id() {
-        let ctx = test_context();
-        let resolver = subagent_resolver("remote", &[DynamicEvent::SessionStarted], |_, _| {
-            let DynamicSubagentResult::Remote(mut definition) = remote_agent("Remote") else {
-                unreachable!()
-            };
-            definition.headers = Some(adam_definitions::subagent::HeadersValue::Static(
-                std::collections::BTreeMap::from([("x-tenant".to_string(), "acme".to_string())]),
-            ));
-            Ok(DynamicSubagentResult::Remote(definition))
-        });
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
-        assert!(tool_names(&ctx).is_empty());
-        assert!(get_dynamic_subagent_selection(&*ctx.lock(), "node:remote").is_none());
+        assert!(!serialized.contains("credentialsStepId"));
+        let durable =
+            serde_json::to_string(&adam_context::serialize_context(&ctx.lock()).unwrap()).unwrap();
+        assert!(!durable.contains("Bearer selected"));
+        assert!(!durable.contains("acme"));
     }
 
     #[tokio::test]
     async fn keeps_a_tool_disabled_dynamic_subagent_available_without_advertising_it() {
         let ctx = test_context();
-        let resolver = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
+        let resolver = subagent_resolver("helper", |_| {
             let DynamicSubagentResult::Local(mut definition) = local_agent("Hidden") else {
                 unreachable!()
             };
             definition.tool = Some(false);
             Ok(DynamicSubagentResult::Local(definition))
         });
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert!(tool_names(&ctx).is_empty());
         assert!(get_dynamic_subagent_selection(&*ctx.lock(), "node:helper").is_some());
     }
@@ -744,49 +545,35 @@ mod tests {
     #[tokio::test]
     async fn applies_a_same_named_disabled_tool_to_a_dynamic_subagent() {
         let ctx = test_context();
-        let mut resolver = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("Helps"))
-        });
+        let mut resolver = subagent_resolver("helper", |_| Ok(local_agent("Helps")));
         resolver.tool = Some(false);
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert!(tool_names(&ctx).is_empty());
     }
 
     #[tokio::test]
-    async fn lets_a_turn_scoped_null_hide_a_session_scoped_selection() {
+    async fn a_later_call_can_withdraw_the_previous_selection() {
         let ctx = test_context();
-        let session = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("Helps"))
-        });
-        dispatch(&ctx, &[session], &session_started())
-            .await
-            .unwrap();
+        let session = subagent_resolver("helper", |_| Ok(local_agent("Helps")));
+        dispatch(&ctx, &[session]).await.unwrap();
         assert_eq!(tool_names(&ctx), ["helper"]);
-        let turn = subagent_resolver("helper", &[DynamicEvent::TurnStarted], |_, _| {
-            Ok(DynamicSubagentResult::None)
-        });
-        dispatch(&ctx, &[turn], &turn_started(1)).await.unwrap();
+        let turn = subagent_resolver("helper", |_| Ok(DynamicSubagentResult::None));
+        dispatch(&ctx, &[turn]).await.unwrap();
         assert!(tool_names(&ctx).is_empty());
         assert!(get_dynamic_subagent_selection(&*ctx.lock(), "node:helper").is_none());
     }
 
     #[tokio::test]
-    async fn lets_a_turn_scoped_agent_config_switch_the_subagent_model() {
+    async fn a_later_call_can_switch_the_subagent_model() {
         let ctx = test_context();
-        let session = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("Helps"))
-        });
-        dispatch(&ctx, &[session], &session_started())
-            .await
-            .unwrap();
-        let turn = subagent_resolver("helper", &[DynamicEvent::TurnStarted], |_, _| {
+        let session = subagent_resolver("helper", |_| Ok(local_agent("Helps")));
+        dispatch(&ctx, &[session]).await.unwrap();
+        let turn = subagent_resolver("helper", |_| {
             let mut definition = AgentDefinition::new(AgentModel::from("anthropic/claude"));
             definition.description = Some("Helps".into());
             Ok(DynamicSubagentResult::Local(definition))
         });
-        dispatch(&ctx, &[turn], &turn_started(1)).await.unwrap();
+        dispatch(&ctx, &[turn]).await.unwrap();
         let selection = get_dynamic_subagent_selection(&*ctx.lock(), "node:helper").unwrap();
         let DurableDynamicSubagentSelectionValue::Subagent { agent_config, .. } = selection else {
             panic!("expected a local subagent selection");
@@ -798,84 +585,28 @@ mod tests {
     async fn omits_an_invalid_non_null_result() {
         let ctx = test_context();
         // A local agent without a description cannot be lowered onto a delegation tool.
-        let resolver = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
+        let resolver = subagent_resolver("helper", |_| {
             Ok(DynamicSubagentResult::Local(AgentDefinition::new(
                 AgentModel::from("openai/gpt-5"),
             )))
         });
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        dispatch(&ctx, &[resolver]).await.unwrap();
         assert!(tool_names(&ctx).is_empty());
         assert!(get_dynamic_subagent_selection(&*ctx.lock(), "node:helper").is_none());
     }
 
     #[tokio::test]
-    async fn refreshes_session_availability_once_per_runtime_revision() {
-        let ctx = test_context();
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = calls.clone();
-        let resolver = subagent_resolver("helper", &[DynamicEvent::SessionStarted], move |_, _| {
-            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(local_agent("Helps"))
-        });
-        let event = adam_protocol::SessionStartedData {
-            invocation: None,
-            runtime: None,
-            trace: None,
-        };
-        for _ in 0..2 {
-            refresh_dynamic_session_subagents_for_runtime_revision(
-                RefreshDynamicSessionSubagentsInput {
-                    ctx: &ctx,
-                    catalog: &TestCatalog,
-                    event: &event,
-                    messages: &[],
-                    resolvers: std::slice::from_ref(&resolver),
-                    runtime_revision: "rev-1",
-                    channel_kind: None,
-                },
-            )
-            .await
-            .unwrap();
-        }
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(tool_names(&ctx), ["helper"]);
-    }
-
-    #[tokio::test]
     async fn rejects_multiple_active_dynamic_subagents_with_the_same_name() {
         let ctx = test_context();
-        let first = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("A"))
-        });
-        let mut second = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("B"))
-        });
+        let first = subagent_resolver("helper", |_| Ok(local_agent("A")));
+        let mut second = subagent_resolver("helper", |_| Ok(local_agent("B")));
         second.node_id = "node:helper-2".into();
-        dispatch(&ctx, &[first, second], &session_started())
-            .await
-            .unwrap();
+        dispatch(&ctx, &[first, second]).await.unwrap();
         let error = build_dynamic_subagent_tools(&ctx.lock(), &lowering())
             .expect_err("duplicate runtime subagent names are fatal");
         assert!(error.to_string().contains("Subagent names must be unique"));
     }
 
-    #[tokio::test]
-    async fn ignores_events_outside_the_allowed_set() {
-        let ctx = test_context();
-        let resolver = subagent_resolver("helper", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("Helps"))
-        });
-        dispatch(&ctx, &[resolver], &step_started("turn_1", 0))
-            .await
-            .unwrap();
-        assert!(tool_names(&ctx).is_empty());
-    }
-
-    /// The execution tier's lowering (`adam_subagents::dynamic_tools::
-    /// create_prepared_workflow_tool_harness_definition`, which this crate sits below): a
-    /// workflow-backed tool that runs in the background through the task runtime's executor.
     fn workflow_lowering() -> PreparedToolLoweringFn {
         Arc::new(|prepared: &PreparedRuntimeTool| {
             let mut definition = HarnessToolDefinition::new(
@@ -912,12 +643,9 @@ mod tests {
         use adam_protocol::{RunMode, StepInput, UserContent};
 
         let ctx = test_context();
-        let resolver = subagent_resolver("researcher", &[DynamicEvent::SessionStarted], |_, _| {
-            Ok(local_agent("Research the request."))
-        });
-        dispatch(&ctx, &[resolver], &session_started())
-            .await
-            .unwrap();
+        let resolver =
+            subagent_resolver("researcher", |_| Ok(local_agent("Research the request.")));
+        dispatch(&ctx, &[resolver]).await.unwrap();
 
         let model = MockModel::respond(|request| {
             if request.tool_results.is_empty() {

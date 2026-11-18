@@ -343,6 +343,6 @@ Remove the file to remove the tool. `adam::disable_tool!()` is unnecessary becau
 ## What to read next
 
 - [Tools](../tools): define your own tools with `#[adam::tool]`, gate them on approval, and shape their output with `to_model_output`
-- [Dynamic capabilities](../guides/dynamic-capabilities): generate the tool set per session with `adam::dynamic!(tools { .. })`
+- [Dynamic capabilities](../guides/dynamic-capabilities): generate the tool set per session with `adam::dynamic!(tools |ctx| async move { .. })`
 - [Sandbox](../sandbox): configure the sandbox used by shell and file tools
 - [Subagents](../subagents): declare specialists that the model can call as background tasks

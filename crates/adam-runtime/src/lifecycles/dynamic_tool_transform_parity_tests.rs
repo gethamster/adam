@@ -6,7 +6,7 @@
 //! surface ([`ToolDefinition::new_durable`] and [`StampedDurableDynamicCallback`]) takes the
 //! snapshot and a non-capturing callback directly, and validation derives an empty-closure stamp
 //! for any other callback (`default_stamp_missing_callbacks`). What both produce is the same:
-//! per-phase durable descriptors (the persisted `closure`), stable callback identities (session,
+//! per-phase durable descriptors (the persisted `closure`), stable callback identities (evaluation, session,
 //! scope, resolver, entry, tool name, phase), and a replayed tool whose callbacks run with the
 //! persisted snapshot. Each test below builds the Rust analogue of the eve source shape (loop,
 //! branch, helper, closure, fold, ...) and asserts those three things.
@@ -37,8 +37,7 @@ use adam_context::durable_callbacks::{
 };
 use adam_context::dynamic_tool_metadata::PersistedDynamicToolMetadata;
 use adam_context::keys::{
-    SESSION_DYNAMIC_TOOL_METADATA_KEY, SESSION_ID_KEY, SESSION_KEY, STATIC_MODEL_REFERENCE_KEY,
-    STEP_DYNAMIC_TOOL_METADATA_KEY,
+    SESSION_ID_KEY, SESSION_KEY, STATIC_MODEL_REFERENCE_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY,
 };
 use adam_context::{
     ContextContainer, ContextReaderExt, SharedContext, build_callback_context_from, scoped, share,
@@ -50,7 +49,6 @@ use adam_definitions::durable_callbacks::{
     DurableDynamicCallbackPhase, DurableDynamicToolCallbacks, LiveDurableDynamicLabelCallbacks,
     StampedDurableDynamicCallback,
 };
-use adam_definitions::dynamic::DynamicEvent;
 use adam_definitions::tool::{
     DurableToolExecuteFn, DynamicToolResult, ToolDefinition, ToolExecution, ToolModelOutput,
     ToolOutcome,
@@ -61,12 +59,12 @@ use adam_harness::dynamic_tools::{
     build_dynamic_tools,
 };
 use adam_harness::execute_tool::{HarnessToolDefinition, ToolExecuteOptions};
-use adam_protocol::{JsonObject, JsonValue, StreamEventBody};
+use adam_protocol::{JsonObject, JsonValue, StepStartedData};
 use serde_json::json;
 
 use super::*;
 use crate::lifecycles::test_support::{
-    model_reference, next_session_id, session_started, step_started, tool_resolver,
+    model_reference, next_session_id, step_started_data, tool_resolver,
 };
 
 // ------------------------------------------------------------------------------------------------
@@ -129,26 +127,34 @@ fn map_of(entries: Vec<(String, Arc<ToolDefinition>)>) -> DynamicToolResult {
     DynamicToolResult::Map(entries.into_iter().collect())
 }
 
-/// Dispatches `event` for one resolver, then replays the persisted metadata after a JSON round
+/// Evaluates one model position, then replays the persisted metadata after a JSON round
 /// trip (what survives a workflow step boundary).
 async fn resolve_and_replay(
     ctx: &SharedContext,
     resolvers: &[ResolvedDynamicToolResolver],
-    event: StreamEventBody,
+    step: StepStartedData,
 ) -> Vec<HarnessToolDefinition> {
-    dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
+    static APPENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let event = adam_protocol::stamp_message_stream_event(
+        adam_protocol::StreamEventBody::StepStarted(step.clone()),
+        None,
+    );
+    adam_context::dynamic_resolve_context::record_dynamic_commit(
+        &mut ctx.lock(),
+        &event,
+        APPENDS.fetch_add(1, Ordering::SeqCst) + 1,
+    );
+    evaluate_dynamic_tools(EvaluateDynamicToolsInput {
         ctx,
         resolvers,
-        event: &event,
+        step: &step,
         messages: &[],
         channel_kind: None,
     })
     .await
     .unwrap();
-    for key in [
-        &SESSION_DYNAMIC_TOOL_METADATA_KEY,
-        &STEP_DYNAMIC_TOOL_METADATA_KEY,
-    ] {
+    {
+        let key = &STEP_DYNAMIC_TOOL_METADATA_KEY;
         let persisted = ctx.lock().get(key).cloned().unwrap_or_default();
         let round_tripped: Vec<PersistedDynamicToolMetadata> =
             serde_json::from_value(serde_json::to_value(persisted).unwrap()).unwrap();
@@ -158,10 +164,9 @@ async fn resolve_and_replay(
     build_dynamic_tools(&*ctx.lock()).unwrap()
 }
 
-async fn resolve_session(
+async fn resolve_tools(
     slug: &str,
     handler: impl Fn(
-        JsonValue,
         adam_definitions::dynamic::DynamicResolveContext,
     ) -> Result<DynamicToolResult, BoxError>
     + Clone
@@ -170,8 +175,8 @@ async fn resolve_session(
     + 'static,
 ) -> (SharedContext, Vec<HarnessToolDefinition>) {
     let ctx = create_ctx();
-    let resolver = tool_resolver(slug, &[DynamicEvent::SessionStarted], handler);
-    let tools = resolve_and_replay(&ctx, &[resolver], session_started()).await;
+    let resolver = tool_resolver(slug, handler);
+    let tools = resolve_and_replay(&ctx, &[resolver], step_started_data("test-turn", 0)).await;
     (ctx, tools)
 }
 
@@ -204,7 +209,7 @@ fn tool<'a>(tools: &'a [HarnessToolDefinition], name: &str) -> &'a HarnessToolDe
 fn persisted_closure(ctx: &SharedContext, name: &str) -> JsonObject {
     let metadata = ctx
         .lock()
-        .get(&SESSION_DYNAMIC_TOOL_METADATA_KEY)
+        .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
         .cloned()
         .unwrap_or_default();
     metadata
@@ -224,7 +229,8 @@ fn validate(name: &str, entry: &ToolDefinition) -> DurableDynamicToolCallbacks {
         entry,
         &DynamicToolCallbackOwner {
             session_id: next_session_id(),
-            scope: DynamicToolCallbackScope::Session,
+            scope: DynamicToolCallbackScope::Step,
+            evaluation_id: None,
             resolver_slug: "test".into(),
             entry_key: name.into(),
             name: name.into(),
@@ -371,7 +377,7 @@ async fn preserves_top_level_function_form_approval_properties() {
     ) -> adam_definitions::BoxFuture<'static, Result<ApprovalStatus, BoxError>> {
         Box::pin(async { Ok(ApprovalStatus::UserApproval) })
     }
-    let (ctx, tools) = resolve_session("function-approval", |_, _| {
+    let (ctx, tools) = resolve_tools("function-approval", |_| {
         let with = |description: &str, approval: Approval| {
             let mut entry = (*durable_tool(description, json!({}), |_, _| json!("ok"))).clone();
             entry.approval = Some(approval);
@@ -409,7 +415,7 @@ async fn preserves_top_level_function_form_approval_properties() {
     }
     let metadata = ctx
         .lock()
-        .get(&SESSION_DYNAMIC_TOOL_METADATA_KEY)
+        .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
         .cloned()
         .unwrap();
     for entry in &metadata {
@@ -426,7 +432,7 @@ async fn preserves_top_level_function_form_approval_properties() {
 /// eve: "wrapper calls hoisted function with correct closure vars".
 #[tokio::test]
 async fn wrapper_calls_hoisted_function_with_correct_closure_vars() {
-    let (ctx, tools) = resolve_session("weather", |_, _| {
+    let (ctx, tools) = resolve_tools("weather", |_| {
         let api_url = "https://api.example.com";
         Ok(DynamicToolResult::Single(durable_tool("Weather", json!({ "apiUrl": api_url }), |closure, input| {
             json!({ "url": format!("{}/weather?city={}", read(closure, "apiUrl"), input["city"].as_str().unwrap_or_default()) })
@@ -444,7 +450,7 @@ async fn wrapper_calls_hoisted_function_with_correct_closure_vars() {
 /// eve: "forwards destructured parameters with defaults".
 #[tokio::test]
 async fn forwards_destructured_parameters_with_defaults() {
-    let (ctx, tools) = resolve_session("defaults", |_, _| {
+    let (ctx, tools) = resolve_tools("defaults", |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Defaults",
             json!({ "unit": "C" }),
@@ -471,7 +477,7 @@ async fn forwards_destructured_parameters_with_defaults() {
 /// eve: "__closureVars captures a snapshot at resolver return time".
 #[tokio::test]
 async fn closure_vars_captures_a_snapshot_at_resolver_return_time() {
-    let (ctx, tools) = resolve_session("snapshot", |_, _| {
+    let (ctx, tools) = resolve_tools("snapshot", |_| {
         let mut counter = 1;
         let tool = durable_tool("Snapshot", json!({ "counter": counter }), |closure, _| {
             closure["counter"].clone()
@@ -532,22 +538,23 @@ async fn stamped_execute_callback_is_callable_with_snapshotted_vars() {
 #[tokio::test]
 async fn replay_path_step_function_and_stored_closure_vars_produce_correct_result() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("tenant", &[DynamicEvent::SessionStarted], |_, _| {
+    let resolver = tool_resolver("tenant", |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Tenant",
             json!({ "tenant": "acme" }),
             |closure, _| json!({ "tenant": closure["tenant"] }),
         )))
     });
-    resolve_and_replay(&ctx, std::slice::from_ref(&resolver), session_started()).await;
+    resolve_and_replay(
+        &ctx,
+        std::slice::from_ref(&resolver),
+        step_started_data("test-turn", 0),
+    )
+    .await;
     clear_durable_dynamic_callbacks(&sid(&ctx), None);
-    refresh_dynamic_session_tools_for_runtime_revision(RefreshDynamicSessionToolsInput {
+    restore_dynamic_tools(RestoreDynamicToolsInput {
         ctx: &ctx,
         resolvers: &[resolver],
-        event: &session_started(),
-        messages: &[],
-        runtime_revision: "rev",
-        channel_kind: None,
     })
     .await
     .unwrap();
@@ -561,7 +568,7 @@ async fn replay_path_step_function_and_stored_closure_vars_produce_correct_resul
 /// eve: "multiple tools in same resolver each get independent wrappers".
 #[tokio::test]
 async fn multiple_tools_in_same_resolver_each_get_independent_wrappers() {
-    let (ctx, tools) = resolve_session("pack", |_, _| {
+    let (ctx, tools) = resolve_tools("pack", |_| {
         Ok(map_of(vec![
             (
                 "first".into(),
@@ -591,7 +598,7 @@ async fn multiple_tools_in_same_resolver_each_get_independent_wrappers() {
 /// eve: "async execute preserves await semantics".
 #[tokio::test]
 async fn async_execute_preserves_await_semantics() {
-    let (ctx, tools) = resolve_session("async", |_, _| {
+    let (ctx, tools) = resolve_tools("async", |_| {
         let execute: DurableToolExecuteFn = Arc::new(|closure, input, _ctx| {
             Box::pin(async move {
                 let doubled = async { input["n"].as_i64().unwrap_or_default() * 2 }.await;
@@ -620,7 +627,7 @@ async fn async_execute_preserves_await_semantics() {
 /// iteration variables".
 #[tokio::test]
 async fn for_of_loop_tools_each_capture_their_iteration_variable() {
-    let (ctx, tools) = resolve_session("regions", |_, _| {
+    let (ctx, tools) = resolve_tools("regions", |_| {
         let mut entries = Vec::new();
         for region in ["us", "eu", "ap"] {
             entries.push((
@@ -648,7 +655,7 @@ async fn for_of_loop_tools_each_capture_their_iteration_variable() {
 /// eve: "for-of with array destructuring and derived vars captures closure correctly".
 #[tokio::test]
 async fn for_of_with_array_destructuring_and_derived_vars_captures_closure_correctly() {
-    let (ctx, tools) = resolve_session("endpoints", |_, _| {
+    let (ctx, tools) = resolve_tools("endpoints", |_| {
         let mut entries = Vec::new();
         for (name, port) in [("alpha", 8001), ("beta", 8002)] {
             let url = format!("http://localhost:{port}/{name}");
@@ -674,21 +681,21 @@ async fn for_of_with_array_destructuring_and_derived_vars_captures_closure_corre
 
 /// eve: "for-of with defineTool() wrapper and action.result event captures closure correctly".
 #[tokio::test]
-async fn for_of_with_define_tool_wrapper_and_action_result_event_captures_closure_correctly() {
-    let (ctx, tools) = resolve_session("wrapped", |event, _| {
-        let session = event["type"].as_str().unwrap_or_default().to_string();
+async fn for_of_with_define_tool_wrapper_captures_the_opening_session_frame() {
+    let (ctx, tools) = resolve_tools("wrapped", |resolve| {
+        let session = resolve.session.id.clone();
         let mut entries = Vec::new();
         for kind in ["read", "write"] {
             entries.push((
                 kind.to_string(),
                 durable_tool(
                     kind,
-                    json!({ "kind": kind, "event": session }),
+                    json!({ "kind": kind, "session": session }),
                     |closure, _| {
                         json!(format!(
                             "{}@{}",
                             read(closure, "kind"),
-                            read(closure, "event")
+                            read(closure, "session")
                         ))
                     },
                 ),
@@ -699,11 +706,11 @@ async fn for_of_with_define_tool_wrapper_and_action_result_event_captures_closur
     .await;
     assert_eq!(
         run(&ctx, tool(&tools, "read"), json!({})).await.unwrap(),
-        json!("read@session.started")
+        json!(format!("read@{}", sid(&ctx)))
     );
     assert_eq!(
         run(&ctx, tool(&tools, "write"), json!({})).await.unwrap(),
-        json!("write@session.started")
+        json!(format!("write@{}", sid(&ctx)))
     );
 }
 
@@ -721,7 +728,7 @@ fn helper_tool(prefix: &str) -> Arc<ToolDefinition> {
 /// execute inside a nested helper function with correct scope".
 #[tokio::test]
 async fn execute_inside_define_tool_inside_a_helper_function_captures_closure_vars() {
-    let (ctx, tools) = resolve_session("helper", |_, _| {
+    let (ctx, tools) = resolve_tools("helper", |_| {
         Ok(DynamicToolResult::Single(helper_tool("docs")))
     })
     .await;
@@ -738,7 +745,7 @@ async fn description_computed_by_a_function_is_captured_at_event_time_not_re_eva
     fn describe() -> String {
         format!("Described {}", CALLS.fetch_add(1, Ordering::SeqCst))
     }
-    let (_ctx, tools) = resolve_session("described", |_, _| {
+    let (_ctx, tools) = resolve_tools("described", |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             &describe(),
             json!({}),
@@ -755,7 +762,7 @@ async fn description_computed_by_a_function_is_captured_at_event_time_not_re_eva
 #[tokio::test]
 async fn if_else_branches_each_produce_a_working_tool() {
     for admin in [true, false] {
-        let (ctx, tools) = resolve_session("branch", move |_, _| {
+        let (ctx, tools) = resolve_tools("branch", move |_| {
             let tool = if admin {
                 durable_tool("Admin", json!({ "role": "admin" }), |closure, _| {
                     closure["role"].clone()
@@ -779,7 +786,7 @@ async fn if_else_branches_each_produce_a_working_tool() {
 /// eve: "expression-body arrow execute returns correct value".
 #[tokio::test]
 async fn expression_body_arrow_execute_returns_correct_value() {
-    let (ctx, tools) = resolve_session("expr", |_, _| {
+    let (ctx, tools) = resolve_tools("expr", |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Expr",
             json!({ "n": 2 }),
@@ -796,7 +803,7 @@ async fn expression_body_arrow_execute_returns_correct_value() {
 /// eve: "execute with no params works".
 #[tokio::test]
 async fn execute_with_no_params_works() {
-    let (ctx, tools) = resolve_session("noparams", |_, _| {
+    let (ctx, tools) = resolve_tools("noparams", |_| {
         Ok(DynamicToolResult::Single(Arc::new(ToolDefinition::new(
             "No params",
             JsonObject::new(),
@@ -818,7 +825,7 @@ async fn switch_case_correctly_hoists_execute_from_each_branch() {
         ("slow", "slow:10"),
         ("other", "default:0"),
     ] {
-        let (ctx, tools) = resolve_session("switch", move |_, _| {
+        let (ctx, tools) = resolve_tools("switch", move |_| {
             let tool = match mode {
                 "fast" => durable_tool("Fast", json!({ "delay": 1 }), |c, _| {
                     json!(format!("fast:{}", c["delay"]))
@@ -844,7 +851,7 @@ async fn switch_case_correctly_hoists_execute_from_each_branch() {
 #[tokio::test]
 async fn try_catch_hoists_execute_from_both_branches() {
     for fail in [false, true] {
-        let (ctx, tools) = resolve_session("fallible", move |_, _| {
+        let (ctx, tools) = resolve_tools("fallible", move |_| {
             let loaded: Result<String, String> = if fail {
                 Err("offline".into())
             } else {
@@ -876,7 +883,7 @@ async fn replay_simulation_json_round_trip_of_closure_vars_produces_same_result(
     let closure =
         json!({ "nested": { "list": [1, 2, 3], "flag": true }, "name": "acme", "none": null });
     let expected = closure.clone();
-    let (ctx, tools) = resolve_session("roundtrip", move |_, _| {
+    let (ctx, tools) = resolve_tools("roundtrip", move |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Round trip",
             closure.clone(),
@@ -890,7 +897,7 @@ async fn replay_simulation_json_round_trip_of_closure_vars_produces_same_result(
 /// eve: "handler returning null produces no tools and no crash".
 #[tokio::test]
 async fn handler_returning_null_produces_no_tools_and_no_crash() {
-    let (_ctx, tools) = resolve_session("empty", |_, _| Ok(DynamicToolResult::None)).await;
+    let (_ctx, tools) = resolve_tools("empty", |_| Ok(DynamicToolResult::None)).await;
     assert!(tools.is_empty());
 }
 
@@ -899,7 +906,7 @@ async fn handler_returning_null_produces_no_tools_and_no_crash() {
 #[tokio::test]
 async fn handler_conditionally_returning_null_vs_tools() {
     for enabled in [true, false] {
-        let (_ctx, tools) = resolve_session("conditional", move |_, _| {
+        let (_ctx, tools) = resolve_tools("conditional", move |_| {
             Ok(if enabled {
                 DynamicToolResult::Single(durable_tool("Enabled", json!({}), |_, _| json!(true)))
             } else {
@@ -915,17 +922,15 @@ async fn handler_conditionally_returning_null_vs_tools() {
 #[tokio::test]
 async fn multiple_resolvers_one_returns_null_other_returns_tools() {
     let ctx = create_ctx();
-    let empty = tool_resolver("empty", &[DynamicEvent::SessionStarted], |_, _| {
-        Ok(DynamicToolResult::None)
-    });
-    let full = tool_resolver("full", &[DynamicEvent::SessionStarted], |_, _| {
+    let empty = tool_resolver("empty", |_| Ok(DynamicToolResult::None));
+    let full = tool_resolver("full", |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Full",
             json!({ "v": 1 }),
             |c, _| c["v"].clone(),
         )))
     });
-    let tools = resolve_and_replay(&ctx, &[empty, full], session_started()).await;
+    let tools = resolve_and_replay(&ctx, &[empty, full], step_started_data("test-turn", 0)).await;
     assert_eq!(tools.len(), 1);
     assert_eq!(run(&ctx, &tools[0], json!({})).await.unwrap(), json!(1));
 }
@@ -933,7 +938,7 @@ async fn multiple_resolvers_one_returns_null_other_returns_tools() {
 /// eve: "resolver ctx values are captured separately from execute ctx".
 #[tokio::test]
 async fn resolver_ctx_values_are_captured_separately_from_execute_ctx() {
-    let (ctx, tools) = resolve_session("ctxs", |_, resolve_ctx| {
+    let (ctx, tools) = resolve_tools("ctxs", |resolve_ctx| {
         let session_id = resolve_ctx.session.id.clone();
         let execute: DurableToolExecuteFn = Arc::new(|closure, _input, tool_ctx| {
             let tool_name = tool_ctx.tool_name().to_string();
@@ -962,7 +967,7 @@ async fn resolver_ctx_values_are_captured_separately_from_execute_ctx() {
 /// eve: "block-scoped variables (let in if/for) are captured correctly".
 #[tokio::test]
 async fn block_scoped_variables_let_in_if_for_are_captured_correctly() {
-    let (ctx, tools) = resolve_session("blocks", |_, _| {
+    let (ctx, tools) = resolve_tools("blocks", |_| {
         let mut entries = Vec::new();
         for index in 0..2 {
             let label = if index == 0 { "zero" } else { "one" };
@@ -1000,10 +1005,8 @@ async fn deeply_nested_scope_chain_handler_helper_inner_helper() {
         }
         inner(tenant, "eu")
     }
-    let (ctx, tools) = resolve_session("nested", |_, _| {
-        Ok(DynamicToolResult::Single(outer("acme")))
-    })
-    .await;
+    let (ctx, tools) =
+        resolve_tools("nested", |_| Ok(DynamicToolResult::Single(outer("acme")))).await;
     assert_eq!(
         run(&ctx, &tools[0], json!({})).await.unwrap(),
         json!("acme/eu")
@@ -1017,7 +1020,7 @@ async fn deeply_nested_scope_chain_handler_helper_inner_helper() {
 /// eve: "hoists execute inside an arrow function helper".
 #[tokio::test]
 async fn hoists_execute_inside_an_arrow_function_helper() {
-    let (ctx, tools) = resolve_session("arrow", |_, _| {
+    let (ctx, tools) = resolve_tools("arrow", |_| {
         let make = |prefix: &str| helper_tool(prefix);
         Ok(DynamicToolResult::Single(make("arrow")))
     })
@@ -1031,7 +1034,7 @@ async fn hoists_execute_inside_an_arrow_function_helper() {
 /// eve: "hoists execute inside a .map() callback".
 #[tokio::test]
 async fn hoists_execute_inside_a_map_callback() {
-    let (ctx, tools) = resolve_session("mapped", |_, _| {
+    let (ctx, tools) = resolve_tools("mapped", |_| {
         Ok(map_of(
             ["a", "b"]
                 .iter()
@@ -1059,7 +1062,7 @@ async fn hoists_execute_inside_a_map_callback() {
 // The immediately-invoked closure is the shape under test (eve's IIFE).
 #[allow(clippy::redundant_closure_call)]
 async fn hoists_execute_inside_an_iife() {
-    let (ctx, tools) = resolve_session("iife", |_, _| {
+    let (ctx, tools) = resolve_tools("iife", |_| {
         Ok(DynamicToolResult::Single((|| helper_tool("iife"))()))
     })
     .await;
@@ -1072,7 +1075,7 @@ async fn hoists_execute_inside_an_iife() {
 /// eve: "hoists execute inside a .reduce() callback".
 #[tokio::test]
 async fn hoists_execute_inside_a_reduce_callback() {
-    let (ctx, tools) = resolve_session("reduced", |_, _| {
+    let (ctx, tools) = resolve_tools("reduced", |_| {
         let entries = ["x", "y"].iter().fold(Vec::new(), |mut acc, name| {
             acc.push((name.to_string(), helper_tool(name)));
             acc
@@ -1096,7 +1099,7 @@ async fn helper_result_stored_wrapped_or_mutated_then_returned() {
     fn wrap(tool: Arc<ToolDefinition>) -> DynamicToolResult {
         DynamicToolResult::Single(tool)
     }
-    let (ctx, tools) = resolve_session("stored", |_, _| {
+    let (ctx, tools) = resolve_tools("stored", |_| {
         let stored = helper_tool("stored");
         let other_work = ["unrelated"].len();
         assert_eq!(other_work, 1);
@@ -1116,7 +1119,7 @@ async fn helper_result_stored_wrapped_or_mutated_then_returned() {
 /// round-trip produces same result".
 #[tokio::test]
 async fn helper_result_stored_in_variable_with_replay_round_trip() {
-    let (ctx, tools) = resolve_session("replayed_helper", |_, _| {
+    let (ctx, tools) = resolve_tools("replayed_helper", |_| {
         let stored = helper_tool("replay");
         Ok(DynamicToolResult::Single(stored))
     })
@@ -1154,7 +1157,7 @@ async fn supports_module_level_function_references() {
     {
         Box::pin(async move { Ok(ToolOutcome::Value(json!({ "echo": input }))) })
     }
-    let (ctx, tools) = resolve_session("module_fn", |_, _| {
+    let (ctx, tools) = resolve_tools("module_fn", |_| {
         Ok(DynamicToolResult::Single(Arc::new(ToolDefinition::new(
             "Module function",
             JsonObject::new(),
@@ -1198,31 +1201,52 @@ fn leaves_workflow_executors_unstamped() {
 #[tokio::test]
 async fn keeps_callback_ids_stable_when_an_unrelated_module_is_transformed() {
     let ctx = create_ctx();
-    let target = tool_resolver("target", &[DynamicEvent::SessionStarted], |_, _| {
+    let target = tool_resolver("target", |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Target",
             json!({}),
             |_, _| json!("target"),
         )))
     });
-    let unrelated = tool_resolver("unrelated", &[DynamicEvent::SessionStarted], |_, _| {
+    let unrelated = tool_resolver("unrelated", |_| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Unrelated",
             json!({}),
             |_, _| json!("unrelated"),
         )))
     });
-    resolve_and_replay(&ctx, std::slice::from_ref(&target), session_started()).await;
+    resolve_and_replay(
+        &ctx,
+        std::slice::from_ref(&target),
+        step_started_data("test-turn", 0),
+    )
+    .await;
     let owner = DynamicToolCallbackOwner {
         session_id: sid(&ctx),
-        scope: DynamicToolCallbackScope::Session,
+        scope: DynamicToolCallbackScope::Step,
+        evaluation_id: ctx
+            .lock()
+            .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
+            .unwrap()
+            .iter()
+            .find_map(|entry| match entry {
+                PersistedDynamicToolMetadata::Current(current) if current.base.name == "target" => {
+                    current.evaluation.as_ref().map(|capture| capture.id())
+                }
+                _ => None,
+            }),
         resolver_slug: "target".into(),
         entry_key: SINGLE_ENTRY_KEY.into(),
         name: "target".into(),
     };
     let before =
         lookup_durable_dynamic_callback(&owner, DurableDynamicCallbackPhase::Execute).unwrap();
-    let tools = resolve_and_replay(&ctx, &[target, unrelated], session_started()).await;
+    let tools = resolve_and_replay(
+        &ctx,
+        &[target, unrelated],
+        step_started_data("test-turn", 0),
+    )
+    .await;
     assert!(
         lookup_durable_dynamic_callback(&owner, DurableDynamicCallbackPhase::Execute).is_some()
     );
@@ -1260,7 +1284,7 @@ fn every_execute_replacement_is_stamped_with_its_hoisted_implementation() {
 /// eve: "handles defineDynamic with single-tool return".
 #[tokio::test]
 async fn handles_define_dynamic_with_single_tool_return() {
-    let (ctx, tools) = resolve_session("single", |_, _| {
+    let (ctx, tools) = resolve_tools("single", |_| {
         Ok(DynamicToolResult::Single(helper_tool("single")))
     })
     .await;
@@ -1273,17 +1297,17 @@ async fn handles_define_dynamic_with_single_tool_return() {
 
 /// eve: "handles both session.started and step.started handlers".
 #[tokio::test]
-async fn handles_both_session_started_and_step_started_handlers() {
+async fn evaluates_multiple_ordinary_resolvers_before_each_model_call() {
     let ctx = create_ctx();
-    let session = tool_resolver("session_tools", &[DynamicEvent::SessionStarted], |_, _| {
+    let session = tool_resolver("session_tools", |_| {
         Ok(DynamicToolResult::Single(helper_tool("session")))
     });
-    let step = tool_resolver("step_tools", &[DynamicEvent::StepStarted], |_, _| {
+    let step = tool_resolver("step_tools", |_| {
         Ok(DynamicToolResult::Single(helper_tool("step")))
     });
     let resolvers = [session, step];
-    resolve_and_replay(&ctx, &resolvers, session_started()).await;
-    let tools = resolve_and_replay(&ctx, &resolvers, step_started("test-turn", 0)).await;
+    resolve_and_replay(&ctx, &resolvers, step_started_data("test-turn", 0)).await;
+    let tools = resolve_and_replay(&ctx, &resolvers, step_started_data("test-turn", 0)).await;
     assert_eq!(
         run(&ctx, tool(&tools, "session_tools"), json!({ "q": "1" }))
             .await
@@ -1302,7 +1326,7 @@ async fn handles_both_session_started_and_step_started_handlers() {
 /// its context, snapshots it, and the replayed tool reports it.
 #[tokio::test]
 async fn the_dynamic_ctx_fixture_pattern_works_end_to_end() {
-    let (ctx, tools) = resolve_session("whoami", |_, resolve_ctx| {
+    let (ctx, tools) = resolve_tools("whoami", |resolve_ctx| {
         Ok(DynamicToolResult::Single(durable_tool(
             "Who am I",
             json!({ "sessionId": resolve_ctx.session.id }),
@@ -1324,7 +1348,7 @@ async fn the_dynamic_ctx_fixture_pattern_works_end_to_end() {
 #[tokio::test]
 async fn captures_input_scoped_approval_keys_for_durable_replay() {
     let ctx = create_ctx();
-    let resolver = tool_resolver("scoped", &[DynamicEvent::StepStarted], |_, _| {
+    let resolver = tool_resolver("scoped", |_| {
         let key: DurableApprovalKeyCallback = Arc::new(|closure, input| {
             Ok(format!(
                 "{}:{}",
@@ -1338,7 +1362,7 @@ async fn captures_input_scoped_approval_keys_for_durable_replay() {
         );
         Ok(map_of(vec![("write".into(), Arc::new(entry))]))
     });
-    let tools = resolve_and_replay(&ctx, &[resolver], step_started("test-turn", 0)).await;
+    let tools = resolve_and_replay(&ctx, &[resolver], step_started_data("test-turn", 0)).await;
     let metadata = ctx
         .lock()
         .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)

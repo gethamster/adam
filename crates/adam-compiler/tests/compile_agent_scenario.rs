@@ -82,7 +82,7 @@ use adam_definitions::agent::{
     AgentDefinition, DEFAULT_AGENT_MODEL_ID, ModelInstance, ModelSelection, StaticModel,
 };
 use adam_definitions::channel::ChannelRouteMethod;
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
 use adam_definitions::sandbox::{OwnSandboxDefinition, SandboxDefinition};
 use adam_definitions::schedule::ScheduleDefinition;
 use adam_definitions::subagent::{DynamicSubagentResult, SubagentExport};
@@ -725,7 +725,6 @@ fn remote(description: &str, url: adam_definitions::subagent::RemoteAgentUrl) ->
     Export::Subagent(adam_definitions::subagent::SubagentExport::Remote(
         Arc::new(adam_definitions::subagent::RemoteAgentDefinition {
             auth: None,
-            credentials_step_id: None,
             description: description.into(),
             forward_principal: None,
             headers: None,
@@ -1038,7 +1037,7 @@ fn binds_a_directory_mounted_extension_and_lets_a_co_located_override_shadow_or_
     )
     .app_export(
         "node_modules/@acme/crm/extension/tools/crm_pulse.ts",
-        Export::DynamicTools(Arc::new(stub_dynamic(&[DynamicEvent::SessionStarted]))),
+        Export::DynamicTools(Arc::new(stub_dynamic())),
     );
     let result = app.compiled();
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
@@ -1278,16 +1277,11 @@ fn compiles_managed_child_resources_for_runtime_rejection() {
 /// `dynamic-model` fixture: a whole subagent that is not dynamic, only its model is).
 fn dynamic_model_agent(description: &str, model: &str) -> Export {
     let model = model.to_string();
-    let mut events: std::collections::BTreeMap<DynamicEvent, DynamicResolver<ModelSelection>> =
-        std::collections::BTreeMap::new();
-    events.insert(
-        DynamicEvent::SessionStarted,
-        Arc::new(move |_event, _ctx| {
-            let model = model.clone();
-            Box::pin(async move { Ok(ModelSelection::from(StaticModel::from(model))) })
-        }),
-    );
-    let mut definition = AgentDefinition::new(DynamicDefinition::new(events));
+    let evaluate: DynamicResolver<ModelSelection> = Arc::new(move |_ctx| {
+        let model = model.clone();
+        Box::pin(async move { Ok(ModelSelection::from(StaticModel::from(model))) })
+    });
+    let mut definition = AgentDefinition::new(DynamicDefinition::new(evaluate));
     definition.description = Some(description.into());
     Export::Agent(Arc::new(definition))
 }
@@ -1314,19 +1308,12 @@ fn direct_model_agent(description: &str, provider: &str, model_id: &str) -> Expo
 fn dynamic_subagent(description: &str, model: &str) -> Export {
     let description = description.to_string();
     let model = model.to_string();
-    let mut events: std::collections::BTreeMap<
-        DynamicEvent,
-        DynamicResolver<DynamicSubagentResult>,
-    > = std::collections::BTreeMap::new();
-    events.insert(
-        DynamicEvent::SessionStarted,
-        Arc::new(move |_event, _ctx| {
-            let mut definition = AgentDefinition::new(model.clone());
-            definition.description = Some(description.clone());
-            Box::pin(async move { Ok(DynamicSubagentResult::Local(definition)) })
-        }),
-    );
-    let definition = DynamicDefinition::new(events);
+    let evaluate: DynamicResolver<DynamicSubagentResult> = Arc::new(move |_ctx| {
+        let mut definition = AgentDefinition::new(model.clone());
+        definition.description = Some(description.clone());
+        Box::pin(async move { Ok(DynamicSubagentResult::Local(definition)) })
+    });
+    let definition = DynamicDefinition::new(evaluate);
     Export::Subagent(SubagentExport::Dynamic {
         definition: Arc::new(definition),
         build: None,

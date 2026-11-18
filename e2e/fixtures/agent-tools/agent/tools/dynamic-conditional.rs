@@ -4,8 +4,7 @@ use adam::DynamicResolveContext;
 use adam::{DynamicToolResult, JsonObject, JsonValue, ToolDefinition, ToolError, ToolOutcome};
 
 adam::context::context_key!(
-    /// Durable per-session counter proving `session.started` resolvers run exactly once per
-    /// session, not once per turn.
+    /// Durable counter proving the session-keyed memo producer runs once.
     static INVOCATIONS_KEY: u64 = "agent-tools.dynamic-conditional.invocations"
 );
 
@@ -15,16 +14,24 @@ fn empty_object_schema() -> JsonObject {
     schema
 }
 
-// Increments on every invocation. If the resolver truly runs once per session, this stays at 1
-// and the "first" tool is returned. If it re-runs, the count increases and a different tool
-// appears (see evals/dynamic-tools/conditional.eval.rs).
-async fn resolve_session(
-    _event: JsonValue,
-    _ctx: DynamicResolveContext,
-) -> Result<DynamicToolResult, anyhow::Error> {
-    let count = adam::context::update_context(&INVOCATIONS_KEY, |current| {
-        current.copied().unwrap_or(0) + 1
-    })?;
+// Rebuilding the current definition reuses the session’s observed branch count.
+async fn resolve(ctx: DynamicResolveContext) -> Result<DynamicToolResult, anyhow::Error> {
+    let observed = ctx
+        .memo
+        .get_or_init(
+            serde_json::json!({"lookup":"branch-count","sessionId":ctx.session.id}),
+            |_occurrence| async move {
+                let count = adam::context::update_context(&INVOCATIONS_KEY, |current| {
+                    current.copied().unwrap_or(0) + 1
+                })?;
+                Ok::<_, adam::BoxError>(serde_json::json!(count))
+            },
+        )
+        .await
+        .map_err(anyhow::Error::from_boxed)?;
+    let count = observed
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("memoized branch count is not a number"))?;
 
     let branch = if count == 1 { "first" } else { "reran" };
     let description = if count == 1 {
@@ -32,7 +39,7 @@ async fn resolve_session(
          asked about stability or branch values."
             .to_string()
     } else {
-        "Resolver re-ran, this is the wrong branch.".to_string()
+        "Memo producer re-ran, this is the wrong branch.".to_string()
     };
     let tool = ToolDefinition::new(
         description,
@@ -55,6 +62,4 @@ async fn resolve_session(
     Ok(DynamicToolResult::Map(map))
 }
 
-adam::dynamic!(tools {
-    "session.started": resolve_session,
-});
+adam::dynamic!(tools resolve);

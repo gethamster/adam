@@ -257,6 +257,9 @@ async fn proxies_an_exact_remote_binding_incrementally_with_authored_credentials
     assert_eq!(
         resolve_calls.lock().clone(),
         vec![RemoteAgentStreamHeadersInput {
+            parent_session_id: PARENT_SESSION_ID.into(),
+            call_id: CALL_ID.into(),
+            child_session_id: CHILD_SESSION_ID.into(),
             name: "research".to_string(),
             resolver_id: Some("subagents/research".to_string()),
             url: server.uri(),

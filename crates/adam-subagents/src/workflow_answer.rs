@@ -83,45 +83,115 @@ pub(crate) async fn static_headers(
     .map_err(|error| error.to_string())
 }
 
-pub(crate) async fn post_answers(
-    http: &dyn RemoteHttp,
-    source: &RuntimeCompiledArtifactsSource,
-    url: &str,
-    responses: &[InputResponse],
-    responder: Option<&ResponderIdentity>,
-    child_token: &str,
-    target: Option<&RemoteWorkflowAnswerTarget>,
-) -> Result<bool, String> {
+pub(crate) struct PostRemoteAnswers<'a> {
+    pub http: &'a dyn RemoteHttp,
+    pub source: &'a RuntimeCompiledArtifactsSource,
+    pub engine: &'a adam_workflow::Engine,
+    pub parent_session_id: &'a str,
+    pub url: &'a str,
+    pub responses: &'a [InputResponse],
+    pub responder: Option<&'a ResponderIdentity>,
+    pub child_token: &'a str,
+    pub target: Option<&'a RemoteWorkflowAnswerTarget>,
+}
+
+pub(crate) async fn post_answers(input: PostRemoteAnswers<'_>) -> Result<bool, String> {
+    let PostRemoteAnswers {
+        http,
+        source,
+        engine,
+        parent_session_id,
+        url,
+        responses,
+        responder,
+        child_token,
+        target,
+    } = input;
     let mut body = serde_json::json!({"inputResponses":responses});
-    let headers = match (responder, target) {
-        (Some(responder), Some(target)) => {
-            // Check before loading/evaluating any credential callback, and again at resolution.
-            validate_destination(url, target, child_token)?;
-            let owner = target.owner_node_id.as_deref().ok_or_else(|| {
-                "Remote answer credentials require their retained parent runtime owner.".to_string()
-            })?;
-            let bundle = get_compiled_runtime_agent_bundle(source, None)
-                .await
-                .map_err(|error| error.to_string())?;
-            // Runtime node IDs are unique in the graph; remote resolver IDs are owner-scoped.
-            // Resolve only the retained parent, without searching any other node's credentials.
-            let node = bundle.graph.nodes_by_node_id.get(owner).ok_or_else(|| {
-                "Remote answer parent runtime owner is not in the retained graph.".to_string()
-            })?;
-            let headers = static_headers(
-                &[(node.node_id.as_str(), &node.subagent_registry)],
-                target,
-                url,
-                child_token,
-            )
-            .await?;
-            body["responder"] =
-                serde_json::to_value(responder).map_err(|error| error.to_string())?;
-            headers
+    let headers = if let Some(target) =
+        target.filter(|target| crate::child_binding::is_dynamic_resolver(Some(&target.resolver_id)))
+    {
+        // Independent native task/session provenance must agree before private storage or code.
+        if parent_session_id.is_empty()
+            || target.parent_session_id.as_deref() != Some(parent_session_id)
+        {
+            return Err("Remote answer does not belong to this native parent session.".into());
         }
-        // Older retained routes have no resolver metadata and keep answer-only capability behavior.
-        _ => BTreeMap::new(),
+        validate_destination(url, target, child_token)?;
+        let child = target
+            .child_session_id
+            .as_deref()
+            .ok_or("Remote answer has no retained child identity.")?;
+        let call = target
+            .call_id
+            .as_deref()
+            .ok_or("Remote answer has no retained call identity.")?;
+        let owner = target
+            .owner_node_id
+            .as_deref()
+            .ok_or("Remote answer has no retained runtime owner.")?;
+        let bindings = crate::child_binding::ChildBindingLog::for_parent(engine, parent_session_id)
+            .map_err(|_| "Remote answer binding storage is unavailable.".to_string())?;
+        let bundle = get_compiled_runtime_agent_bundle(source, None)
+            .await
+            .map_err(|_| "Remote answer source is unavailable.".to_string())?;
+        let remote = crate::child_credentials::resolve_child_remote(
+            &bundle,
+            &bindings,
+            crate::child_credentials::ChildRemote {
+                parent_session_id,
+                child_session_id: child,
+                call_id: Some(call),
+                name: &target.name,
+                url: &target.url,
+                resolver_id: Some(&target.resolver_id),
+                owner_node_id: Some(owner),
+            },
+        )
+        .await
+        .map_err(|_| "Remote answer opening could not be verified.".to_string())?;
+        crate::remote_dispatch::resolve_remote_agent_request_headers(
+            remote.headers.as_ref(),
+            remote.auth.as_ref(),
+        )
+        .await
+        .map_err(|_| "Remote answer credentials could not be resolved.".to_string())?
+    } else {
+        match (responder, target) {
+            (Some(responder), Some(target)) => {
+                // Check before loading/evaluating any credential callback, and again at resolution.
+                validate_destination(url, target, child_token)?;
+                let owner = target.owner_node_id.as_deref().ok_or_else(|| {
+                    "Remote answer credentials require their retained parent runtime owner."
+                        .to_string()
+                })?;
+                let bundle = get_compiled_runtime_agent_bundle(source, None)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                // Runtime node IDs are unique in the graph; remote resolver IDs are owner-scoped.
+                // Resolve only the retained parent, without searching any other node's credentials.
+                let node = bundle.graph.nodes_by_node_id.get(owner).ok_or_else(|| {
+                    "Remote answer parent runtime owner is not in the retained graph.".to_string()
+                })?;
+                let headers = static_headers(
+                    &[(node.node_id.as_str(), &node.subagent_registry)],
+                    target,
+                    url,
+                    child_token,
+                )
+                .await?;
+                body["responder"] =
+                    serde_json::to_value(responder).map_err(|error| error.to_string())?;
+                headers
+            }
+            // Older retained routes have no resolver metadata and keep answer-only capability behavior.
+            _ => BTreeMap::new(),
+        }
     };
+    if let Some(responder) = responder {
+        body["responder"] = serde_json::to_value(responder)
+            .map_err(|_| "Remote responder could not be encoded.".to_string())?;
+    }
     let request = HttpRequest::post(url)
         .refusing_redirects()
         .with_headers(headers)
@@ -200,6 +270,9 @@ mod owner_tests {
         )
         .unwrap();
         let mut target = RemoteWorkflowAnswerTarget {
+            parent_session_id: None,
+            child_session_id: None,
+            call_id: None,
             owner_node_id: None,
             name: "shared".into(),
             url: "https://remote.test".into(),

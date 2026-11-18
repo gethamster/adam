@@ -30,8 +30,8 @@ fn is_workspace_lookup(text: &str) -> bool {
     text == WORKSPACE_LOOKUP_MESSAGE || text.ends_with(&format!("\n{WORKSPACE_LOOKUP_MESSAGE}"))
 }
 
-fn user_texts(ctx: &adam::DynamicResolveContext) -> Vec<String> {
-    ctx.messages
+fn user_texts(messages: &[adam::ModelMessage]) -> Vec<String> {
+    messages
         .iter()
         .filter_map(|message| match message {
             adam::ModelMessage::User { content, .. } => Some(match content {
@@ -71,12 +71,9 @@ fn workspace_reader(request: &MockModelRequest) -> MockModelResponse {
 /// eve's `workspaceDispatcher`: creates the remote child on the first forwarding request and
 /// continues the same child (by its receipt's `agentId`) on every later one.
 fn workspace_dispatcher(request: &MockModelRequest) -> Result<MockModelResponse, String> {
-    let request_index = request
-        .messages
-        .iter()
-        .rposition(|message| {
-            message.role == "user" && message.text.contains(WORKSPACE_FORWARDING_MARKER)
-        });
+    let request_index = request.messages.iter().rposition(|message| {
+        message.role == "user" && message.text.contains(WORKSPACE_FORWARDING_MARKER)
+    });
     let Some(request_index) = request_index else {
         return Ok("The workspace lookup was submitted.".into());
     };
@@ -157,7 +154,8 @@ fn remember_codeword_message() -> String {
 
 /// The caller message the dispatcher sends remote-loopback on its second exchange, asking it to
 /// recall the codeword.
-const RECALL_CODEWORD_MESSAGE: &str = "What codeword did I ask you to remember? Reply with the codeword.";
+const RECALL_CODEWORD_MESSAGE: &str =
+    "What codeword did I ask you to remember? Reply with the codeword.";
 
 /// Whether `text` is the remote-memory child's wrapped prompt for one of its two scripted
 /// exchanges. adam's remote create request wraps the caller message in the subagent prompt (see
@@ -215,9 +213,10 @@ fn remote_memory_child(request: &MockModelRequest) -> MockModelResponse {
 /// a marker in every request identifies this scenario, and whether a tool reply already followed
 /// the marker distinguishes "issue the call" from "acknowledge its receipt".
 fn remote_memory_dispatcher(request: &MockModelRequest) -> Result<MockModelResponse, String> {
-    let request_index = request.messages.iter().rposition(|message| {
-        message.role == "user" && message.text.contains(REMOTE_MEMORY_MARKER)
-    });
+    let request_index = request
+        .messages
+        .iter()
+        .rposition(|message| message.role == "user" && message.text.contains(REMOTE_MEMORY_MARKER));
     let Some(request_index) = request_index else {
         return Ok("The remote memory scenario was submitted.".into());
     };
@@ -277,7 +276,12 @@ fn completed_task_output(messages: &[String], name: &str) -> Option<String> {
     })?;
     let output = task.get("output")?;
     (output.get("type").and_then(|v| v.as_str()) == Some("result"))
-        .then(|| output.get("data").and_then(|v| v.as_str()).map(str::to_string))
+        .then(|| {
+            output
+                .get("data")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
         .flatten()
 }
 
@@ -288,8 +292,8 @@ fn mock_selection(model: adam::StaticModel) -> adam::ModelSelection {
     }
 }
 
-fn select_model(ctx: &adam::DynamicResolveContext) -> adam::ModelSelection {
-    let messages = user_texts(ctx);
+fn select_model(messages: &[adam::ModelMessage]) -> adam::ModelSelection {
+    let messages = user_texts(messages);
     // Both models must reach the real authorization boundary, including denied lookups.
     if messages.iter().any(|message| is_workspace_lookup(message)) {
         return mock_selection(adam::models::mock_fn(
@@ -337,10 +341,8 @@ fn select_model(ctx: &adam::DynamicResolveContext) -> adam::ModelSelection {
 }
 
 adam::agent! {
-    model: adam::dynamic!(model {
-        "step.started": |_event, ctx: adam::DynamicResolveContext| async move {
-            Ok::<_, ::std::convert::Infallible>(select_model(&ctx))
-        },
-    }),
+    model: adam::dynamic!(model |ctx: adam::DynamicResolveContext| async move {
+            Ok::<_, adam::BoxError>(select_model(&ctx.messages().await?))
+        }),
     reasoning: "high",
 }

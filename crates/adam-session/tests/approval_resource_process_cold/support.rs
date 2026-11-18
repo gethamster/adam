@@ -19,7 +19,7 @@ use adam_definitions::approval::{Approval, ApprovalResponseDecision};
 use adam_definitions::connection::{
     ConnectionDefinition, DynamicConnectionResult, McpClientConnectionDefinition,
 };
-use adam_definitions::dynamic::{DynamicDefinition, DynamicEvent, DynamicResolver};
+use adam_definitions::dynamic::{DynamicDefinition, DynamicResolver};
 use adam_model::mock::{MockModel, MockModelRequest, MockModelResponse, MockModelToolCall};
 use adam_model::resolve::ModelResolver;
 use adam_protocol::{
@@ -154,19 +154,19 @@ pub(super) async fn install_bundle(case: Case, phase: &str, endpoint: &str, log:
         let endpoint = endpoint.clone();
         let phase = phase.clone();
         let log = Arc::clone(&log);
-        let handler: DynamicResolver<DynamicConnectionResult> = Arc::new(move |event, context| {
+        let handler: DynamicResolver<DynamicConnectionResult> = Arc::new(move |context| {
             let endpoint = endpoint.clone();
             let phase = phase.clone();
             let log = Arc::clone(&log);
             Box::pin(async move {
-                let origin = json!({"turnId":event["data"]["turnId"],
-                    "sequence":event["data"]["sequence"]});
+                let origin = json!({"turnId":context.turn.as_ref().map(|turn|turn.id.clone()),
+                    "sequence":context.turn.as_ref().map(|turn|turn.sequence)});
                 let instance_key = if (phase != "produce" && matches!(case, Case::ChangedInstance))
                     || (matches!(case, Case::ChangedOnReplayTurn)
-                        && event["data"]["sequence"].as_u64().is_some_and(|sequence| sequence > 0))
+                        && context.turn.as_ref().is_some_and(|turn|turn.sequence > 0))
                 { "replacement" } else { "original" };
                 log.lock().unwrap().push(json!({"kind":"resource", "phase":phase, "instanceKey":instance_key,
-                    "turnId":event["data"]["turnId"], "frame":origin,
+                    "turnId":context.turn.as_ref().map(|turn|turn.id.clone()), "frame":origin,
                     "current":context.session.auth.current,
                     "initiator":context.session.auth.initiator}));
                 if phase != "produce" && matches!(case, Case::MissingConnection) {
@@ -209,9 +209,7 @@ pub(super) async fn install_bundle(case: Case, phase: &str, endpoint: &str, log:
                 )))
             })
         });
-        Ok(Export::DynamicConnections(Arc::new(DynamicDefinition::new(
-            BTreeMap::from([(DynamicEvent::TurnStarted, handler)]),
-        ))))
+        Ok(Export::DynamicConnections(Arc::new(DynamicDefinition::new(handler))))
     }));
     let compiled = compile_from_memory(&framework, &BuiltInModelCatalog::new(), input)
         .expect("compose actual framework/dynamic connection module");

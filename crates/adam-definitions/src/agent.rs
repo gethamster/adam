@@ -223,7 +223,7 @@ impl std::fmt::Debug for AgentModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AgentModel::Static(m) => f.debug_tuple("Static").field(m).finish(),
-            AgentModel::Dynamic(d) => f.debug_tuple("Dynamic").field(&d.event_names()).finish(),
+            AgentModel::Dynamic(d) => f.debug_tuple("Dynamic").field(&d.definition_key).finish(),
         }
     }
 }
@@ -609,24 +609,17 @@ pub fn parse_model_helper(selection: &str) -> Option<(ModelHelper, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dynamic::DynamicEvent;
 
     // --- `internal/authored-definition/core.test.ts` (`normalizeAgentDefinition`) ---
 
     fn dynamic_model() -> AgentModel {
-        let mut events: BTreeMap<DynamicEvent, crate::dynamic::DynamicResolver<ModelSelection>> =
-            BTreeMap::new();
-        events.insert(
-            DynamicEvent::SessionStarted,
-            Arc::new(|_event, _ctx| {
-                Box::pin(async {
-                    Ok(ModelSelection::from(StaticModel::from(
-                        "openai/gpt-5.5-mini",
-                    )))
-                })
-            }),
-        );
-        AgentModel::Dynamic(Arc::new(DynamicDefinition::new(events)))
+        AgentModel::Dynamic(Arc::new(DynamicDefinition::new(Arc::new(|_ctx| {
+            Box::pin(async {
+                Ok(ModelSelection::from(StaticModel::from(
+                    "openai/gpt-5.5-mini",
+                )))
+            })
+        }))))
     }
 
     /// eve: "accepts dynamic model definitions".
@@ -637,7 +630,7 @@ mod tests {
         let AgentModel::Dynamic(dynamic) = &definition.model else {
             panic!("expected a dynamic model");
         };
-        assert!(dynamic.handler(DynamicEvent::SessionStarted).is_some());
+        assert_eq!(dynamic.definition_key.0, "dynamic");
     }
 
     /// eve: "rejects definition-level model metadata for dynamic models".

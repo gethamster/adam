@@ -10,7 +10,7 @@ playbook for whoever is asking.
 
 A skill is an on-demand procedure. The model pulls it in with `load_skill` only when a turn needs
 it. Make it dynamic and the skill gets decided at runtime instead of baked in. A
-`dynamic!(skills { .. })` resolver reads the session and returns a skill (or nothing). Here you key
+`dynamic!(skills |ctx| async move { .. })` resolver reads the session and returns a skill (or nothing). Here you key
 that decision on the caller's identity in the session's auth.
 
 ## A playbook per principal
@@ -43,8 +43,7 @@ fn playbook_for(team: &str) -> Option<Playbook> {
     }
 }
 
-adam::dynamic!(skills {
-    "session.started": |_event, ctx: DynamicResolveContext| async move {
+adam::dynamic!(skills |ctx: DynamicResolveContext| async move {
         let team = ctx.session.auth.current.as_ref()
             .and_then(|auth| auth.attributes.get("team"))
             .and_then(|value| match value {
@@ -65,11 +64,10 @@ adam::dynamic!(skills {
             metadata: None,
             files: None,
         }))
-    },
-});
+    });
 ```
 
-(Same `dynamic!(skills { .. })` shape already compile-checked in
+(Same `dynamic!(skills |ctx| async move { .. })` shape already compile-checked in
 [Dynamic capabilities](../guides/dynamic-capabilities#dynamic-skills) — see
 `docs/snippets/src/guides/dynamic_capabilities.rs`, module `dynamic_team_playbook`, for the
 verified version of this exact pattern.)

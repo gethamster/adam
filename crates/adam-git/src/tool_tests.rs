@@ -6,7 +6,6 @@ use adam_definitions::{
         ToolAuthOptions, ToolAuthProvider,
     },
     context::{CancelToken, SessionContext, SessionInfo},
-    dynamic::{DynamicResolveContext, ResolveSessionInfo},
     extension::BoundExtensionConfig,
     extension_scope::ExtensionConfigScope,
     sandbox::RuntimeSandboxSession,
@@ -65,25 +64,11 @@ async fn resolve(scope: &ExtensionConfigScope) -> DynamicToolResult {
         panic!("native Git resolver")
     };
     assert!(definition.rebind_missing_callbacks);
-    assert_eq!(definition.event_names(), ["session.started"]);
-    let handler = definition.handler(DynamicEvent::SessionStarted).unwrap();
+    let mut context = adam_context::ContextContainer::new();
+    context.set(&adam_context::keys::SESSION_ID_KEY, "test-session".into());
+    let context = adam_context::build_resolve_context(&context, vec![], None).unwrap();
     scope
-        .call_future(|| {
-            handler(
-                JsonValue::Null,
-                DynamicResolveContext {
-                    abort: None,
-                    model: None,
-                    session: ResolveSessionInfo {
-                        id: "test-session".into(),
-                        auth: Default::default(),
-                    },
-                    channel: Default::default(),
-                    conversation: None,
-                    messages: vec![],
-                },
-            )
-        })
+        .call_future(|| (definition.evaluate)(context))
         .await
         .unwrap()
 }
