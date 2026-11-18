@@ -9,6 +9,8 @@ pub mod execution;
 #[path = "tool.rs"]
 mod native_tools;
 mod operation;
+mod pr_dispatch;
+mod pr_input;
 mod preflight;
 pub use attribution::GitHubCoAuthor;
 pub mod input;

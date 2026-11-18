@@ -13,6 +13,10 @@ pub struct Journey {
     pub allowed: Arc<AtomicBool>,
     pub repository_allowlist: Arc<AtomicBool>,
     pub signed_commit: Arc<AtomicBool>,
+    pub pull_requests: Arc<AtomicBool>,
+    pub pr_approval: Arc<AtomicBool>,
+    pub token_principals: Arc<parking_lot::Mutex<Vec<String>>>,
+    pub require_sign_in: Arc<AtomicBool>,
     pub hold: Arc<AtomicBool>,
     pub entered: Arc<tokio::sync::Notify>,
     pub requests: Arc<parking_lot::Mutex<Vec<(adam_git::GitHubAuthorizeRequest, usize, usize)>>>,
@@ -21,13 +25,26 @@ impl Journey {
     pub fn config(&self) -> Config {
         let tokens = self.tokens.clone();
         let evictions = self.evictions.clone();
+        let token_principals = self.token_principals.clone();
+        let require_sign_in = self.require_sign_in.clone();
         let provider = Arc::new(StaticAuthorization {
             credential_owner: CredentialOwner::User,
             display_name: Some("Synthetic native fixture".into()),
             connector: None,
-            get_token: Arc::new(move |_| {
+            get_token: Arc::new(move |request| {
+                if let adam_definitions::connection::ConnectionPrincipal::User { id, .. } =
+                    request.principal
+                {
+                    token_principals.lock().push(id);
+                }
                 tokens.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async {
+                let required = require_sign_in.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    if required {
+                        return Err(adam_definitions::connection::ConnectionAuthError::required(
+                            "Synthetic fixture sign-in",
+                        ));
+                    }
                     Ok(TokenResult {
                         token: TOKEN.into(),
                         expires_at: None,
@@ -99,7 +116,11 @@ impl Journey {
         let state = self.clone();
         let result =
             std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
-                if state.signed_commit.load(Ordering::SeqCst) {
+                if state.pr_approval.load(Ordering::SeqCst) {
+                    state.run_pr_approval(context, bundle).await;
+                } else if state.pull_requests.load(Ordering::SeqCst) {
+                    state.run_pull_requests(context, bundle).await;
+                } else if state.signed_commit.load(Ordering::SeqCst) {
                     state.run_signed(context, bundle).await;
                 } else if state.repository_allowlist.load(Ordering::SeqCst) {
                     state.run_repository_allowlist(context, bundle).await;
@@ -403,7 +424,7 @@ impl Journey {
 fn input() -> serde_json::Value {
     json!({"command":"gh api user","description":"Inspect the synthetic GitHub credential","repository":"owner/repo"})
 }
-fn options(
+pub(super) fn options(
     id: &str,
     completion_lease: Option<Arc<dyn adam_definitions::tool::ToolCompletionLease>>,
     abort: CancelToken,
@@ -430,7 +451,7 @@ async fn call(
     gh(input(), options(id, Some(lease), CancelToken::new())).await
 }
 
-async fn prepare_tools(context: &SharedContext, bundle: &CompiledBundle) {
+pub(super) async fn prepare_tools(context: &SharedContext, bundle: &CompiledBundle) {
     let step = StepStartedData {
         model_id: "openai/gpt-5.4".into(),
         sequence: 0,

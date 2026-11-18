@@ -271,7 +271,7 @@ impl SignedTransaction {
     }
 }
 
-const DISPATCH: &str = r#"import os,sys
+pub(crate) const DISPATCH: &str = r#"import os,sys
 path,action=sys.argv[1:]
 base=path
 for _ in range(3): base=os.path.dirname(base)

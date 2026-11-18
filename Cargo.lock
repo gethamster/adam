@@ -1044,6 +1044,7 @@ dependencies = [
  "adam-context",
  "adam-definitions",
  "adam-harness",
+ "adam-model",
  "adam-protocol",
  "adam-runtime",
  "adam-sandbox-docker",

@@ -169,14 +169,19 @@ fn truncate(text: String, budget: usize) -> (String, bool) {
     (format!("{PREFIX}{}", &text[start..]), true)
 }
 
-type ValidatedCommand = (
-    Vec<String>,
-    crate::GitHubTarget,
-    Option<crate::signed_commit::SignedCommitInput>,
-);
+pub(crate) struct ValidatedCommand {
+    argv: Vec<String>,
+    target: crate::GitHubTarget,
+    signed: Option<crate::signed_commit::SignedCommitInput>,
+    pull_request: bool,
+    creates_pull_request: bool,
+}
 
 pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedCommand, BoxError> {
     let (argv, mut target) = validate_input(input)?;
+    let mut actual_argv = argv.clone();
+    let mut pull_request = false;
+    let mut creates_pull_request = false;
     let signed_input = if argv
         .first()
         .is_some_and(|command| command == "gh-signed-commit")
@@ -204,11 +209,34 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
             );
         }
         Some(signed)
+    } else if argv.get(1).is_some_and(|value| value == "pr") {
+        let command = crate::pr_input::validate(&argv)?;
+        if target
+            .repository
+            .as_ref()
+            .is_some_and(|repository| repository != &command.repository)
+            || target.owner.is_some() && target.repository.is_none()
+        {
+            return Err(
+                "The declared repository must match pull-request --repo owner/name.".into(),
+            );
+        }
+        target = crate::declared_target(Some(&command.repository))?;
+        actual_argv = command.argv;
+        pull_request = true;
+        creates_pull_request = command.creates;
+        None
     } else {
         crate::api_input::validate_api_command(&argv)?;
         None
     };
-    Ok((argv, target, signed_input))
+    Ok(ValidatedCommand {
+        argv: actual_argv,
+        target,
+        signed: signed_input,
+        pull_request,
+        creates_pull_request,
+    })
 }
 
 // Native cleanup/eviction deadlines are outside durable workflow replay.
@@ -218,7 +246,13 @@ pub async fn execute(
     config: Arc<Config>,
     ctx: Arc<dyn ToolContext>,
 ) -> Result<ToolOutcome, ToolError> {
-    let (argv, target, signed_input) = validate_command(&input).map_err(ToolError::Other)?;
+    let ValidatedCommand {
+        argv,
+        target,
+        signed: signed_input,
+        pull_request,
+        creates_pull_request,
+    } = validate_command(&input).map_err(ToolError::Other)?;
     config.validate().map_err(ToolError::Other)?;
     let github = config
         .github
@@ -237,6 +271,7 @@ pub async fn execute(
         completion,
         &ctx.session().id,
         ctx.tool_name(),
+        pull_request,
     )
     .await
     .map_err(ToolError::Other)?;
@@ -248,6 +283,28 @@ pub async fn execute(
         operation.clone().close().await.map_err(ToolError::Other)?;
         return Err(ToolError::Other(error));
     }
+    let pr_dispatch = if creates_pull_request {
+        let dispatch = crate::pr_dispatch::PullRequestDispatch::new(
+            operation.handle.clone(),
+            &ctx.session().id,
+            ctx.tool_name(),
+            ctx.call_id(),
+        );
+        let dispatch = match dispatch {
+            Ok(dispatch) => dispatch,
+            Err(error) => {
+                operation.clone().close().await.map_err(ToolError::Other)?;
+                return Err(ToolError::Other(error));
+            }
+        };
+        if let Err(error) = dispatch.check().await {
+            operation.clone().close().await.map_err(ToolError::Other)?;
+            return Err(ToolError::Other(error));
+        }
+        Some(dispatch)
+    } else {
+        None
+    };
     let signed = if let Some(input) = signed_input {
         let prepared = async {
             let transaction = crate::signed_transaction::SignedTransaction::new(
@@ -362,6 +419,7 @@ pub async fn execute(
                     argv,
                     credential,
                     signed,
+                    pr_dispatch,
                 },
                 &session_id,
                 &abort,
@@ -497,6 +555,7 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 // Native command deadlines run outside durable workflow bodies.
 #[allow(clippy::disallowed_methods)]
 struct AuthorizedCommand {
+    pr_dispatch: Option<crate::pr_dispatch::PullRequestDispatch>,
     sandbox: Arc<dyn SandboxSession>,
     prepared: PreparedCommand,
     argv: Vec<String>,
@@ -521,6 +580,7 @@ async fn run_authorized(
         argv,
         credential,
         signed,
+        pr_dispatch,
     } = command;
     let _queue = tokio::select! {biased;_=abort.cancelled()=>return Err("GitHub command was cancelled before acquiring its credential lease.".into()),guard=tokio::time::timeout(Duration::from_secs(60),queue(session).lock_owned())=>guard.map_err(|_|"Another GitHub command is still using its credentials. Try again shortly.")?};
     let lease = Uuid::new_v4().to_string();
@@ -595,6 +655,7 @@ async fn run_authorized(
             crate::signed_commit::fetch_private_publication(sandbox.as_ref(),options,&sha).await?;
             return Ok(adam_definitions::sandbox::SandboxCommandResult {exit_code:0,stdout:format!("Published signed commit {sha}.\n"),stderr:String::new()});
         }
+        if let Some(dispatch) = &pr_dispatch { dispatch.request().await?; }
         let signal=CancelToken::any([abort.clone()]);
         let call=sandbox.run(SandboxRunOptions {cmd:prepared.gh_binary.clone(),args:argv[1..].to_vec(),cwd:Some(prepared.cwd.clone()),env:env.clone(),timeout_ms:Some(COMMAND_TIMEOUT.as_millis() as u64),abort:Some(signal.clone()),..Default::default()});
         let result=match tokio::time::timeout(COMMAND_TIMEOUT,call).await {Ok(result)=>result,Err(_)=>{signal.cancel();Err("GitHub command timed out and may already have applied effects. Check the remote state before retrying.".into())}};
@@ -614,6 +675,10 @@ async fn run_authorized(
         if signed.as_ref().is_some_and(|(_,transaction)|transaction.publication_requested())
             && !crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {
             return "The signed commit may already have been published. Local state was preserved or repaired; inspect the remote branch before making a new call.".into();
+        }
+        if pr_dispatch.as_ref().is_some_and(|dispatch| dispatch.requested())
+            && !crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {
+            return "PR creation may already have applied effects. Inspect the repository before making a new call; this call will not be dispatched again.".into();
         }
         redact_error(error, &credential.token, &basic, &placeholder)
     })?;
@@ -663,83 +728,5 @@ fn redact_error(error: BoxError, token: &str, basic: &str, placeholder: &str) ->
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mounted_signed_command_binds_its_explicit_repository_and_refuses_other_workflows() {
-        let mut input = GitHubShellInput {
-            command: "gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged work'"
-                .into(),
-            description: "Publish authorized staged work".into(),
-            repository: None,
-        };
-        let (_, target, signed) = validate_command(&input).unwrap();
-        assert_eq!(target.repository.as_deref(), Some("acme/widgets"));
-        assert_eq!(signed.unwrap().branch, "main");
-        input.repository = Some("other/private".into());
-        assert!(validate_command(&input).is_err());
-        input.repository = None;
-        input.command.push_str(" --base main");
-        assert!(validate_command(&input).is_err());
-        input.command = "git push origin main".into();
-        assert!(validate_command(&input).is_err());
-    }
-
-    #[test]
-    fn redaction_preserves_only_the_native_cleanup_control_signal() {
-        let critical = redact_error(
-            crate::credential_boundary::cleanup_error(),
-            "token",
-            "Basic encoded",
-            "placeholder",
-        );
-        assert!(crate::credential_boundary::is_cleanup_boundary(
-            critical.as_ref()
-        ));
-        let ordinary = redact_error("BoundaryHookError: token".into(), "token", "", "");
-        assert!(!crate::credential_boundary::is_cleanup_boundary(
-            ordinary.as_ref()
-        ));
-        assert!(!ordinary.to_string().contains("token"));
-    }
-
-    #[test]
-    fn output_redacts_all_credential_forms_before_bounding_utf8() {
-        let encoded_placeholder =
-            base64::engine::general_purpose::STANDARD.encode("x-access-token:placeholder");
-        let text = format!(
-            "{} raw-token Basic encoded-token encoded-token placeholder Basic {encoded_placeholder} {encoded_placeholder}",
-            "é".repeat(MAX_OUTPUT_BYTES)
-        );
-        let (clean, truncated) = sanitize(&text, "raw-token", "Basic encoded-token", "placeholder");
-        assert!(truncated);
-        assert!(clean.len() <= MAX_OUTPUT_BYTES);
-        assert!(!clean.contains("raw-token"));
-        assert!(!clean.contains("encoded-token"));
-        assert!(!clean.contains(&encoded_placeholder));
-        assert!(!clean.contains("placeholder"));
-        assert_eq!(
-            sanitize("unchanged", "", "", ""),
-            ("unchanged".into(), false)
-        );
-    }
-
-    #[test]
-    fn environment_contains_only_placeholder_credentials_and_disables_git_helpers() {
-        let env = git_environment("opaque-placeholder", "Basic opaque-placeholder");
-        assert_eq!(env["GH_TOKEN"], "opaque-placeholder");
-        let count = env["GIT_CONFIG_COUNT"].parse::<usize>().unwrap();
-        let values: BTreeMap<_, _> = (0..count)
-            .map(|index| {
-                (
-                    env[&format!("GIT_CONFIG_KEY_{index}")].clone(),
-                    env[&format!("GIT_CONFIG_VALUE_{index}")].clone(),
-                )
-            })
-            .collect();
-        assert_eq!(values["credential.helper"], "");
-        assert_eq!(values["core.hooksPath"], "/dev/null");
-        assert_eq!(values["core.fsmonitor"], "false");
-    }
-}
+#[path = "execution_tests.rs"]
+mod tests;

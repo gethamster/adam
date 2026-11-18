@@ -115,7 +115,7 @@ fn repository_parts(repository: &str) -> Result<(&str, &str), BoxError> {
     Ok((owner, name))
 }
 
-fn valid_ref(value: &str) -> bool {
+pub(crate) fn valid_ref(value: &str) -> bool {
     !value.is_empty()
         && !value.starts_with('-')
         && !value.ends_with('.')

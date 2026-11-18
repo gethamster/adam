@@ -92,6 +92,29 @@ fn auth() -> SessionAuth {
 #[path = "native_isolated_api/journey.rs"]
 mod journey;
 
+#[path = "native_isolated_api/pull_requests.rs"]
+mod pull_requests;
+
+#[path = "native_isolated_api/pr_approval.rs"]
+mod pr_approval;
+
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; real approval park/resume and synthetic fixed401"]
+async fn native_mounted_pr_approval_resume_retains_requester_against_ambient_caller() {
+    let state = journey::Journey::default();
+    state.pr_approval.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; fixed GitHub requests with synthetic token only"]
+async fn native_mounted_explicit_pr_commands_keep_approval_caller_repository_and_dispatch_boundaries()
+ {
+    let state = journey::Journey::default();
+    state.pull_requests.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
 #[tokio::test]
 #[ignore = "requires task-owned Docker daemon and immutable ADAM_GIT_SMOKE_IMAGE"]
 async fn native_compiled_api_cancellation_and_failed_close_retain_real_journal_admission() {
@@ -157,7 +180,9 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
             .await
             .unwrap(),
     );
-    let signed = state.signed_commit.load(Ordering::SeqCst);
+    let signed = state.signed_commit.load(Ordering::SeqCst)
+        || state.pull_requests.load(Ordering::SeqCst)
+        || state.pr_approval.load(Ordering::SeqCst);
     let before = if signed {
         use adam_definitions::sandbox::SandboxRunOptions;
         let source = handle.session();

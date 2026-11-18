@@ -24,7 +24,7 @@ pub(crate) struct PreparedSession {
 }
 
 const VERIFY: &str = r#"import json,os,stat,sys
-root,control,private,gh=sys.argv[1:]
+root,control,private,gh,verify_git=sys.argv[1:]
 root=os.path.realpath(root)
 control=os.path.realpath(control)
 def inside(path,base): return path==base or path.startswith(base+os.sep)
@@ -44,6 +44,7 @@ def binary(path):
         current=parent
     return path
 gh=binary(gh)
+if verify_git=='true': binary('/usr/bin/git')
 for tool in ['/bin/sh','/bin/bash','/bin/rm','/bin/cat','/usr/bin/python3','/usr/bin/mkdir','/usr/bin/rmdir','/usr/bin/date','/usr/bin/stat','/usr/bin/sleep']:
     binary(tool)
 if os.path.dirname(private)!=control: raise SystemExit(73)
@@ -60,6 +61,7 @@ pub(crate) async fn prepare(
     completion: Arc<dyn ToolCompletionLease>,
     session_id: &str,
     tool: &str,
+    verify_git: bool,
 ) -> Result<PreparedSession, BoxError> {
     let handle:Arc<dyn SandboxCredentialCommandSession> = Arc::from(parent.open_credential_command_session().await
         .map_err(|_| "Could not establish the isolated GitHub credential environment.")?
@@ -71,7 +73,7 @@ pub(crate) async fn prepare(
         tool,
         abort.clone(),
     )?;
-    let result = verify(handle.as_ref(), config, abort, &operation).await;
+    let result = verify(handle.as_ref(), config, abort, &operation, verify_git).await;
     match result {
         Ok(command) => Ok(PreparedSession {
             command,
@@ -90,6 +92,7 @@ async fn verify(
     config: &Config,
     abort: &CancelToken,
     operation: &crate::operation::Operation,
+    verify_git: bool,
 ) -> Result<PreparedCommand, BoxError> {
     let sandbox = handle.session();
     if !sandbox.supports_conditional_header_transforms()
@@ -129,6 +132,7 @@ async fn verify(
                 control.into(),
                 private.clone(),
                 gh.into(),
+                verify_git.to_string(),
             ],
             abort: Some(abort.clone()),
             ..Default::default()

@@ -1,0 +1,95 @@
+use super::*;
+
+#[test]
+fn mounted_pr_command_uses_actual_explicit_repository_and_final_argv() {
+    let mut input = GitHubShellInput {
+            command: "gh pr create --repo acme/widgets --head feature --base main --title '-title' --body 'literal body'".into(),
+            description: "Create an explicit PR".into(),
+            repository: None,
+        };
+    let command = validate_command(&input).unwrap();
+    assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
+    assert!(command.creates_pull_request);
+    assert!(command.argv.contains(&"--title=-title".into()));
+    input.repository = Some("acme/other".into());
+    assert!(validate_command(&input).is_err());
+    input.repository = Some("acme".into());
+    assert!(validate_command(&input).is_err());
+}
+
+#[test]
+fn mounted_signed_command_binds_its_explicit_repository_and_refuses_other_workflows() {
+    let mut input = GitHubShellInput {
+        command: "gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged work'"
+            .into(),
+        description: "Publish authorized staged work".into(),
+        repository: None,
+    };
+    let ValidatedCommand { target, signed, .. } = validate_command(&input).unwrap();
+    assert_eq!(target.repository.as_deref(), Some("acme/widgets"));
+    assert_eq!(signed.unwrap().branch, "main");
+    input.repository = Some("other/private".into());
+    assert!(validate_command(&input).is_err());
+    input.repository = None;
+    input.command.push_str(" --base main");
+    assert!(validate_command(&input).is_err());
+    input.command = "git push origin main".into();
+    assert!(validate_command(&input).is_err());
+}
+
+#[test]
+fn redaction_preserves_only_the_native_cleanup_control_signal() {
+    let critical = redact_error(
+        crate::credential_boundary::cleanup_error(),
+        "token",
+        "Basic encoded",
+        "placeholder",
+    );
+    assert!(crate::credential_boundary::is_cleanup_boundary(
+        critical.as_ref()
+    ));
+    let ordinary = redact_error("BoundaryHookError: token".into(), "token", "", "");
+    assert!(!crate::credential_boundary::is_cleanup_boundary(
+        ordinary.as_ref()
+    ));
+    assert!(!ordinary.to_string().contains("token"));
+}
+
+#[test]
+fn output_redacts_all_credential_forms_before_bounding_utf8() {
+    let encoded_placeholder =
+        base64::engine::general_purpose::STANDARD.encode("x-access-token:placeholder");
+    let text = format!(
+        "{} raw-token Basic encoded-token encoded-token placeholder Basic {encoded_placeholder} {encoded_placeholder}",
+        "é".repeat(MAX_OUTPUT_BYTES)
+    );
+    let (clean, truncated) = sanitize(&text, "raw-token", "Basic encoded-token", "placeholder");
+    assert!(truncated);
+    assert!(clean.len() <= MAX_OUTPUT_BYTES);
+    assert!(!clean.contains("raw-token"));
+    assert!(!clean.contains("encoded-token"));
+    assert!(!clean.contains(&encoded_placeholder));
+    assert!(!clean.contains("placeholder"));
+    assert_eq!(
+        sanitize("unchanged", "", "", ""),
+        ("unchanged".into(), false)
+    );
+}
+
+#[test]
+fn environment_contains_only_placeholder_credentials_and_disables_git_helpers() {
+    let env = git_environment("opaque-placeholder", "Basic opaque-placeholder");
+    assert_eq!(env["GH_TOKEN"], "opaque-placeholder");
+    let count = env["GIT_CONFIG_COUNT"].parse::<usize>().unwrap();
+    let values: BTreeMap<_, _> = (0..count)
+        .map(|index| {
+            (
+                env[&format!("GIT_CONFIG_KEY_{index}")].clone(),
+                env[&format!("GIT_CONFIG_VALUE_{index}")].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(values["credential.helper"], "");
+    assert_eq!(values["core.hooksPath"], "/dev/null");
+    assert_eq!(values["core.fsmonitor"], "false");
+}

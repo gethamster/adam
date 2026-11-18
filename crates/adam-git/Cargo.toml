@@ -34,6 +34,7 @@ url = "2"
 adam-build.workspace = true
 
 [dev-dependencies]
+adam-model.workspace = true
 adam-channel.workspace = true
 adam-session.workspace = true
 adam-workflow.workspace = true
