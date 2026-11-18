@@ -80,6 +80,7 @@ pub mod session_usage_limits;
 pub mod stale_input_responses;
 pub mod step_hooks;
 pub mod stream_actions;
+pub mod terminal_sign_in;
 pub mod token_estimate;
 pub mod tool_auth;
 pub mod tool_call_action;

@@ -300,6 +300,14 @@ Two error variants drive the consent flow, both on `ConnectionAuthError`
   failed tool result, and a `retryable` flag (defaults `true`; set `false` for terminal cases like
   user denial so the runtime stops re-prompting).
 
+A terminal interactive authorization failure (`retryable: false`) is remembered privately for
+the current native turn. Another request for the same grant and principal returns its machine
+reason without another sign-in prompt. Retryable failures, different principals or issuers,
+different grants, and a later turn remain eligible. This records no bearer or provider error
+message and does not change the requester. Approval-response candidate sign-in keeps its
+existing settlement rules and uses neither this normal failure memo nor a new candidate cache;
+explicit approver credential lookup remains noninteractive.
+
 ### Handling a revoked token mid-call
 
 `get_token` only runs *before* a tool call, so a grant revoked while a tool is mid-flight first

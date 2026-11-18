@@ -52,6 +52,17 @@ impl AuthorizationContext {
         }
     }
 
+    /// Framework approval-response construction; candidate sign-in never reads or writes the
+    /// ordinary turn's terminal failure memo.
+    pub(crate) fn for_approval_response(scope: &str, responder: SessionAuthContext) -> Self {
+        Self {
+            execution: Arc::new(AuthorizationExecution::for_approval_response()),
+            inline_auth_state: InlineAuthState::default(),
+            scope: scope.into(),
+            bound_responder: Some(responder),
+        }
+    }
+
     /// The execution boundary, for callers that drive `run`/`handle_error` directly.
     pub fn execution(&self) -> &AuthorizationExecution {
         &self.execution

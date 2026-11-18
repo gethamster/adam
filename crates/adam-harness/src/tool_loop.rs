@@ -185,6 +185,10 @@ impl ToolLoopHarness {
         session: HarnessSession,
         input: Option<StepInput>,
     ) -> HarnessResult<StepResult> {
+        if let Some(ctx) = current_context() {
+            let turn_id = active_turn_id(&get_harness_emission_state(session.state.as_ref()));
+            crate::terminal_sign_in::prepare_terminal_sign_in_turn(&mut ctx.lock(), &turn_id);
+        }
         let session = crate::approval_tool_bindings::prune(&session)?;
         let generation = GenerationSteering::new(
             self.config.abort.clone(),

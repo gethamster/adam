@@ -79,7 +79,10 @@ impl ToolAuthorizationFactory for ToolAuthorizationFactoryImpl {
         bound_responder: Option<SessionAuthContext>,
     ) -> Arc<dyn ToolAuthorization> {
         Arc::new(ConnectionsToolAuthorization {
-            context: AuthorizationContext::new(scope, bound_responder),
+            context: match bound_responder {
+                Some(responder) => AuthorizationContext::for_approval_response(scope, responder),
+                None => AuthorizationContext::new(scope, None),
+            },
         })
     }
 

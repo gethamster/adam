@@ -210,6 +210,12 @@ pub async fn invalidate_rejected_scoped_token(input: &ScopedAuthorization, rejec
         .await;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignInPurpose {
+    Normal,
+    ApprovalCandidate,
+}
+
 /// Completes an authorization whose callback arrived this turn, caching the freshly minted
 /// token under the scope.
 ///
@@ -219,6 +225,13 @@ pub async fn invalidate_rejected_scoped_token(input: &ScopedAuthorization, rejec
 /// forever.
 pub async fn complete_scoped_authorization(
     input: &ScopedAuthorization,
+) -> Result<bool, ConnectionAuthError> {
+    complete_scoped_authorization_for(input, SignInPurpose::Normal).await
+}
+
+async fn complete_scoped_authorization_for(
+    input: &ScopedAuthorization,
+    purpose: SignInPurpose,
 ) -> Result<bool, ConnectionAuthError> {
     let Some(interactive) = input.authorization.interactive() else {
         return Ok(false);
@@ -253,7 +266,8 @@ pub async fn complete_scoped_authorization(
             resume: result.resume.clone(),
             callback: result.callback.clone(),
         })
-        .await?;
+        .await
+        .inspect_err(|error| remember_sign_in_failure(input, &principal, error, purpose))?;
 
     if let Some(ctx) = current_context() {
         let mut guard = ctx.lock();
@@ -275,14 +289,23 @@ pub async fn complete_scoped_authorization(
 pub async fn start_scoped_authorization(
     input: &ScopedAuthorization,
 ) -> Result<Option<AuthorizationSignal>, ConnectionAuthError> {
+    start_scoped_authorization_for(input, SignInPurpose::Normal).await
+}
+
+async fn start_scoped_authorization_for(
+    input: &ScopedAuthorization,
+    purpose: SignInPurpose,
+) -> Result<Option<AuthorizationSignal>, ConnectionAuthError> {
     let Some(interactive) = input.authorization.interactive() else {
         return Ok(None);
     };
     let Some((attempt_id, hook_url)) = create_authorization_attempt(&input.scope) else {
         return Ok(None);
     };
-
     let (principal, principal_identity) = resolve_scoped_identity(input)?;
+    if let Some(error) = remembered_sign_in_failure(input, &principal, purpose) {
+        return Err(error);
+    }
     let callback_url = resolve_authorization_callback_url(input.authorization.as_ref(), &hook_url);
     let started = interactive
         .start_authorization(
@@ -292,7 +315,8 @@ pub async fn start_scoped_authorization(
             },
             callback_url.clone(),
         )
-        .await?;
+        .await
+        .inspect_err(|error| remember_sign_in_failure(input, &principal, error, purpose))?;
 
     Ok(Some(request_authorization(vec![AuthorizationChallenge {
         attempt_id: Some(attempt_id),
@@ -307,14 +331,74 @@ pub async fn start_scoped_authorization(
     }])))
 }
 
+fn sign_in_identity(input: &ScopedAuthorization, principal: &ConnectionPrincipal) -> String {
+    let grant = match input.authorization.connector() {
+        Some(connector) => ("connector", connector),
+        None => ("scope", input.cache_scope()),
+    };
+    serde_json::to_string(&(grant, principal_key(principal))).expect("string identity serializes")
+}
+
+fn remembered_sign_in_failure(
+    input: &ScopedAuthorization,
+    principal: &ConnectionPrincipal,
+    purpose: SignInPurpose,
+) -> Option<ConnectionAuthError> {
+    if purpose != SignInPurpose::Normal
+        || !supports_interactive_authorization(input.authorization.as_ref())
+    {
+        return None;
+    }
+    let reason = adam_harness::terminal_sign_in::terminal_sign_in_reason(&sign_in_identity(
+        input, principal,
+    ))?;
+    Some(connection_authorization_failed(
+        &input.scope,
+        ConnectionAuthorizationFailedErrorOptions {
+            message: Some(format!(
+                "Authorization for \"{}\" already failed in this turn and cannot be retried.",
+                input.scope
+            )),
+            reason,
+            retryable: Some(false),
+        },
+    ))
+}
+
+fn remember_sign_in_failure(
+    input: &ScopedAuthorization,
+    principal: &ConnectionPrincipal,
+    error: &ConnectionAuthError,
+    purpose: SignInPurpose,
+) {
+    if purpose == SignInPurpose::Normal
+        && supports_interactive_authorization(input.authorization.as_ref())
+        && let ConnectionAuthError::Failed(failed) = error
+        && !failed.retryable
+    {
+        adam_harness::terminal_sign_in::remember_terminal_sign_in_reason(
+            sign_in_identity(input, principal),
+            failed.reason.clone(),
+        );
+    }
+}
+
 /// Produces the shared challenge; the caller owns parking and resumption.
 pub async fn handle_authorization_error(
     error: ScopedAuthorizationRequiredError,
     evict_token: bool,
 ) -> Result<AuthorizationSignal, ConnectionAuthError> {
+    handle_authorization_error_for(error, evict_token, SignInPurpose::Normal).await
+}
+
+async fn handle_authorization_error_for(
+    error: ScopedAuthorizationRequiredError,
+    evict_token: bool,
+    purpose: SignInPurpose,
+) -> Result<AuthorizationSignal, ConnectionAuthError> {
     let scoped = error.scoped;
     if error.just_authorized {
-        return Err(connection_authorization_failed(
+        let failure = connection_authorization_failed(
             &scoped.scope,
             ConnectionAuthorizationFailedErrorOptions {
                 message: Some(format!(
@@ -324,18 +408,31 @@ pub async fn handle_authorization_error(
                 reason: Some("token_rejected_after_authorization".into()),
                 retryable: Some(false),
             },
-        ));
+        );
+        if let Ok(principal) = resolve_scoped_principal(&scoped) {
+            remember_sign_in_failure(&scoped, &principal, &failure, purpose);
+        }
+        return Err(failure);
+    }
+    if let Ok(principal) = resolve_scoped_principal(&scoped)
+        && let Some(error) = remembered_sign_in_failure(&scoped, &principal, purpose)
+    {
+        return Err(error);
     }
 
     if evict_token {
         evict_scoped_token(&scoped).await;
     }
-    if let Some(signal) = start_scoped_authorization(&scoped).await? {
+    if let Some(signal) = start_scoped_authorization_for(&scoped, purpose).await? {
         return Ok(signal);
     }
 
     if supports_interactive_authorization(scoped.authorization.as_ref()) {
-        return Err(authorization_callback_unavailable(&scoped.scope));
+        let failure = authorization_callback_unavailable(&scoped.scope);
+        if let Ok(principal) = resolve_scoped_principal(&scoped) {
+            remember_sign_in_failure(&scoped, &principal, &failure, purpose);
+        }
+        return Err(failure);
     }
     Err(error
         .cause
@@ -456,6 +553,7 @@ pub struct AuthorizationExecution {
     /// authored executor (Rust cannot attach the scope to the typed error itself).
     pending: Mutex<Vec<ScopedAuthorizationRequiredError>>,
     complete_authorization: Option<CompleteAuthorizationFn>,
+    purpose: SignInPurpose,
 }
 
 impl Default for AuthorizationExecution {
@@ -470,6 +568,14 @@ impl AuthorizationExecution {
             just_authorized: Mutex::new(HashSet::new()),
             pending: Mutex::new(Vec::new()),
             complete_authorization,
+            purpose: SignInPurpose::Normal,
+        }
+    }
+
+    pub(crate) fn for_approval_response() -> Self {
+        Self {
+            purpose: SignInPurpose::ApprovalCandidate,
+            ..Self::default()
         }
     }
 
@@ -481,7 +587,7 @@ impl AuthorizationExecution {
         }
         let completed = match &self.complete_authorization {
             Some(complete) => complete(scoped.clone()).await?,
-            None => complete_scoped_authorization(scoped).await?,
+            None => complete_scoped_authorization_for(scoped, self.purpose).await?,
         };
         if completed {
             self.just_authorized.lock().insert(key);
@@ -500,7 +606,12 @@ impl AuthorizationExecution {
             Err(error) if is_connection_authorization_required_error(&error) => {
                 Err(self.require_auth_with_cause(scoped, Some(error)))
             }
-            Err(error) => Err(error),
+            Err(error) => {
+                if let Ok(principal) = resolve_scoped_principal(&scoped) {
+                    remember_sign_in_failure(&scoped, &principal, &error, self.purpose);
+                }
+                Err(error)
+            }
         }
     }
 
@@ -547,7 +658,7 @@ impl AuthorizationExecution {
             && is_connection_authorization_required_error(&error)
         {
             let just_authorized = self.just_authorized.lock().contains(scoped.cache_scope());
-            return handle_authorization_error(
+            return handle_authorization_error_for(
                 ScopedAuthorizationRequiredError {
                     scoped: scoped.clone(),
                     just_authorized,
@@ -555,11 +666,12 @@ impl AuthorizationExecution {
                 },
                 // Connection transports evict refused bearers when classifying their errors.
                 false,
+                self.purpose,
             )
             .await;
         }
         match self.take_pending(&error) {
-            Some(pending) => handle_authorization_error(pending, true).await,
+            Some(pending) => handle_authorization_error_for(pending, true, self.purpose).await,
             None => Err(error),
         }
     }
@@ -576,7 +688,7 @@ impl AuthorizationExecution {
                 let Some(pending) = self.take_pending(&error) else {
                     return Err(ToolError::Authorization(error));
                 };
-                match handle_authorization_error(pending, true).await {
+                match handle_authorization_error_for(pending, true, self.purpose).await {
                     Ok(signal) => Ok(ToolOutcome::Authorization(signal)),
                     Err(error) => Err(ToolError::Authorization(error)),
                 }
@@ -589,3 +701,7 @@ impl AuthorizationExecution {
 #[cfg(test)]
 #[path = "scoped_authorization_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "terminal_sign_in_tests.rs"]
+mod terminal_sign_in_tests;
