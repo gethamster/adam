@@ -24,7 +24,70 @@
     "Child transport uses a recording adapter with real durable route storage; the healthy next message runs the native harness with a mock model. No child HTTP/provider evaluation is claimed."
   ],
   "cli_component_publication": {
-    "status": "pending_source_acceptance"
+    "source_commit": "becfd3455a77556581d99bf796e178e6c70ff8c9",
+    "source_tree": "be41088988ad476dc849e7b7957473e806cf6efe",
+    "build_id": "5efc55c0601bb42a38a65d78370fee7368e829f4398c5704f05c578982af3c14",
+    "build_state": "succeeded",
+    "queued_at": 1795014161,
+    "started_at": 1795014200,
+    "finished_at": 1795014384,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22609675,
+      "sha256": "850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/becfd3455a77556581d99bf796e178e6c70ff8c9/850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T15:07:13.396517+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "8842d9b191c1470b13144784dec308fb501cea4b1465bff29cb039fa82587d33",
+      "signature_verified": true,
+      "preview_generation": 5770,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "becfd3455a77556581d99bf796e178e6c70ff8c9",
+        "version": "becfd3455a77556581d99bf796e178e6c70ff8c9"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "361e23521b4099527b4de020550c1b6eb1861b212de5659daed55c3e52bc9071",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/becfd3455a77556581d99bf796e178e6c70ff8c9/850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "75a4b889445a69f783e2b969c155bbc118307545e766a0e49d94d99b7a65cbed"
+      ],
+      "generation": 5770,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "cancellation-ownership-redaction",
+    "commit_created_at": 1795014157,
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22609675,
+        "sha256": "850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/becfd3455a77556581d99bf796e178e6c70ff8c9/850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "becfd3455a77556581d99bf796e178e6c70ff8c9",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "retained_and_public_bytes_verified": true,
+    "actual_cli_packaging_reused_from": null,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T15:02:37+00:00",
+      "queued_at": "2026-11-18T15:02:41+00:00",
+      "started_at": "2026-11-18T15:03:20+00:00",
+      "finished_at": "2026-11-18T15:06:24+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 276.397,
+    "acceptance_observation_upper_bound": "2026-11-18T15:03:02.719437+00:00",
+    "accepted_canonical_source_reported_by_parent": true
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",

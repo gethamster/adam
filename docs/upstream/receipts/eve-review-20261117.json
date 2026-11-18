@@ -4414,16 +4414,17 @@
       "source_merge_commit": "ef1a6b9ef6fd6b94b094f8668f82414f93bacbc0",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native pending-input resolution reads the model-visible message string, with no separate typed-text carrier on Slack/channel/subagent paths. A Slack envelope is therefore matched rather than the person's raw option/freeform answer. The source runtime patch and changed assertions were read; current Eve retains readAnswerText in its HITL delivery. Confirmed remaining behavior: Carry separately authenticated typed text through channel delivery/coalescing and use it for pending-input matching.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-authenticated-typed-answers-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-authenticated-typed-answers-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/input_requests.rs:343",
           "crates/adam-channel/src/channel_operations.rs:105",
           "https://github.com/vercel/eve/commit/ef1a6b9ef6fd6b94b094f8668f82414f93bacbc0.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/delivery.ts#L68"
         ],
-        "adam_commit": null,
+        "adam_commit": "5825888f3560702a9cafe35c652faf6630f9bbbf",
         "release": null
       }
     },

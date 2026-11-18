@@ -88,7 +88,84 @@
     "runtime_sdk_deployed": false
   },
   "cli_component_publication": {
-    "status": "pending_source_acceptance"
+    "source_commit": "4bfbdd3caeedd899bedfcc222e1408eb1911e5c1",
+    "source_tree": "f49afbdc63986bb8a21148538e821f860222925e",
+    "build_id": "410df4d3e482642edd04f38e11b8cad035c7076c61756b9bf3320464d38b6cbd",
+    "build_state": "succeeded",
+    "queued_at": 1795013207,
+    "started_at": 1795013219,
+    "finished_at": 1795014366,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22609675,
+      "sha256": "850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/4bfbdd3caeedd899bedfcc222e1408eb1911e5c1/850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T15:07:52.981344+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "8842d9b191c1470b13144784dec308fb501cea4b1465bff29cb039fa82587d33",
+      "signature_verified": true,
+      "preview_generation": 5770,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "becfd3455a77556581d99bf796e178e6c70ff8c9",
+        "version": "becfd3455a77556581d99bf796e178e6c70ff8c9"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "361e23521b4099527b4de020550c1b6eb1861b212de5659daed55c3e52bc9071",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/becfd3455a77556581d99bf796e178e6c70ff8c9/850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "7e6663227823599a3227763ba5c10922a3863c9b8e48d1090ed554deedef22d3"
+      ],
+      "generation": 5768,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "own_signed_descriptor": {
+      "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/4bfbdd3caeedd899bedfcc222e1408eb1911e5c1/850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56.json",
+      "bytes": 767,
+      "sha256": "f3bc7b0af384c9501aa9637316ae0e1f1e3083f4b6e697cd4b65f04610ae55bd",
+      "signature_verified": true
+    },
+    "own_point_readback_observed": false,
+    "signed_descendant_ancestry_verified": true,
+    "point_qualification": "Own publication receipt and immutable signed descriptor verified; current signed feed was already newer descendant becfd345, own point not read back while current.",
+    "batch": "cold-replay-terminal",
+    "commit_created_at": 1795013200,
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22609675,
+        "sha256": "850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/4bfbdd3caeedd899bedfcc222e1408eb1911e5c1/850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "4bfbdd3caeedd899bedfcc222e1408eb1911e5c1",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "retained_and_public_bytes_verified": true,
+    "actual_cli_packaging_reused_from": {
+      "source_commit": "becfd3455a77556581d99bf796e178e6c70ff8c9",
+      "build_id": "5efc55c0601bb42a38a65d78370fee7368e829f4398c5704f05c578982af3c14",
+      "artifact_sha256": "850ac87c2e53e93aef7d2e47b222d081e51c783fa9f0286072462a54fb4e3a56",
+      "packaging_smoke_completed_at": "2026-11-18T15:07:13.396517+00:00"
+    },
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T14:46:40+00:00",
+      "queued_at": "2026-11-18T14:46:47+00:00",
+      "started_at": "2026-11-18T14:46:59+00:00",
+      "finished_at": "2026-11-18T15:06:06+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1272.981,
+    "acceptance_observation_upper_bound": "2026-11-18T14:47:11.555808+00:00",
+    "accepted_canonical_source_reported_by_parent": true
   },
   "combined_integration_checks": [
     {

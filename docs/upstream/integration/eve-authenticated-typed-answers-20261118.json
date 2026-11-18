@@ -1,0 +1,121 @@
+{
+  "source_commit": "5825888f3560702a9cafe35c652faf6630f9bbbf",
+  "gap_keys": [
+    "eve-4150-46"
+  ],
+  "behavior": [
+    "ChannelSendOptions.answer_text carries string answer data separately from model display; legitimate replacement inherits raw data unless explicitly replaced",
+    "Runtime overwrites adapter message_auth and source with accepted delivery provenance; structured or added-only messages cannot gain typed answer authority",
+    "Private original-delivery table preserves exact per-payload caller claims/source across coalescing, filtering, task/proxy routing, durable hook encoding; two-message coalescing drops raw shortcut",
+    "Existing attributed-input response coordinator authorizes raw matches, including custom author-required approvals; raw carrier itself is not authorization; execution auth.current/requester unchanged",
+    "Original message provenance/raw carrier retained across deferred/compacted input"
+  ],
+  "checks": [
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-check.log",
+      "label": "production check: session/subagents/Slack/Eve/chat",
+      "actualTests": null,
+      "sha256": "9fef34bcf941a2afbc85d4adca60ce547070341ceed4f4bf03d3cd5e3c8ac482"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-protocol.log",
+      "label": "public forged private table rejected/stripped; private cold encoding/reindex",
+      "actualTests": 2,
+      "sha256": "d3b122aeb05e9f1ee35e227e5e0a0e247c09a06288b5af1805a5c65d25ea9d9b"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-channel.log",
+      "label": "real replacement raw preservation, attribution overwrite, nonstring/empty restrictions",
+      "actualTests": 2,
+      "sha256": "b652e193886989c0c72e47331aead8348ce283ee54beed899ac15c61258d6945"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-public-send.log",
+      "label": "public ChannelSource raw/display separation",
+      "actualTests": 1,
+      "sha256": "3642153015e93b74c960c2d514d56fcb99971af5c1dddb22ba0bd05787612125"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-harness.log",
+      "label": "coalescing ambiguity and authenticated answer promotion",
+      "actualTests": 2,
+      "sha256": "a4120721babf04f89b800d7a8ab1733a99ba91756efbd8f066816ca190789e9c"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-native.log",
+      "label": "actual SQLite approval ingress extended sequentially: accepted+cold+forge+original claims; explicit coalesced ambiguity; nonstring; raw replacement",
+      "actualTests": 1,
+      "sha256": "65103c24c2ffc8c17fac06c56eda85e83f632ca3318e3f24e01060106a9c8310"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-slack.log",
+      "label": "authored Slack onInputResponse/approvalChannel controls stay required with raw text",
+      "actualTests": 1,
+      "sha256": "3f56f98777510abb07e8ab9a5b36102e7086b703bbcd0550af9580dec69c6422"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-existing-delivery.log",
+      "label": "existing payload coalescing compatibility",
+      "actualTests": 9,
+      "sha256": "5c51107b2f8c13eca53f5da0df074eddfdec601a4f29a1af364d500491bbc167"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-existing-callbacks.log",
+      "label": "existing authorization callback matching compatibility",
+      "actualTests": 6,
+      "sha256": "34026288e84bce3b58d30f23fc4409631c1e77e9955afb83960e327b2e518c4c"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-existing-workflow-routing.log",
+      "label": "current late-question/task-envelope routing compatibility",
+      "actualTests": 6,
+      "sha256": "309e33fcb55eb4b688242165b7e98a267b1fd6838f6b551433ba76298e8592ba"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-clippy.log",
+      "label": "strict production Clippy eight owning libraries",
+      "actualTests": null,
+      "sha256": "515254f5baf91e9d229fbb4111731078c9d05ffcf121651c9b7fa90ee8fdc77a"
+    },
+    {
+      "log": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/typed-answer-native-clippy.log",
+      "label": "strict actual native fixture Clippy",
+      "actualTests": null,
+      "sha256": "a61441509ac31653d1cd9209dcad8482a81a989088d64c1a6164b8525ba2a578"
+    }
+  ],
+  "native_proof": {
+    "target": "approval_caller_ingress",
+    "tests": 1,
+    "scenarios": 4,
+    "details": [
+      "Different authenticated caller cannot borrow requester authority; owner raw approve resolves transformed display after SQLite reopen",
+      "Second custom approval after reopen receives exact original caller claims despite later same-principal refreshed claims/context and forged outer+nested/adapter attribution; requester remains original and execution auth.current not replaced",
+      "Actual coalesced private delivery with approve+cancel raw messages executes no effect",
+      "Multipart raw approve transformed to string executes no effect; explicit replacement raw cancel overrides original approve"
+    ],
+    "fixtureCorrection": "Initial ambiguity attempt used two separate queued sends; approval admission legitimately processes those separately. Changed fixture to intentionally framework-coalesce both into one durable delivery before actual native ingress. No production logic weakened."
+  },
+  "trust_boundary": {
+    "publicSessionCommand": "SessionCommand has no Deliver variant; SendCommand has no original_delivery_auth field; conversion strips nested reserved private key. Native fixture parses forged outer+nested JSON before framework-generated coalescing.",
+    "actualIngress": "Eve session_message_route authenticates/forwards via established principal path and constructs SessionSendOptions. ChannelSource send uses existing accepted auth API. turn_step stamps actual per-payload identity, overwriting forged adapter claims.",
+    "privateHook": "HookPayload/DeliverHookPayload retains legitimate table through serde for durable cold restore; table requires complete ordered payload indexes, invalid selection carries a fail-closed invalid marker.",
+    "webhook": "workflow_webhook_route::resume_webhook checks hook.is_webhook; plain session inbox hooks cannot be resumed through the public webhook route. Callback projection constructs typed runtime/task effects rather than deserializing a private Deliver.",
+    "privacy": "Native public event projection excludes private table; harness model-message projection excludes raw carrier. No credential/token persistence or new identity claim API."
+  },
+  "limitations": [
+    "Full custom-channel-raw-typed-answer and typed-channel-delivery-preservation gaps remain open: no forced nextPrompt/no-op/replacement redesign or platform edit classification claim",
+    "Foreign typed delivery remains governed by existing owner admission; it cannot borrow the pending requester identity",
+    "Public answer_text is string data only. Auth omission/explicit anonymity retain existing delivery semantics."
+  ],
+  "cli_component_publication": {
+    "status": "pending_source_acceptance"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "30 distinct focused cases passed, including actual SQLite ingress with four sequential native scenarios, forged provenance refusal, original refreshed-claim provenance, ambiguity and nonstring controls. Eight owning production libraries and exact native fixture strict Clippy passed; full formatting/diff checks passed."
+}

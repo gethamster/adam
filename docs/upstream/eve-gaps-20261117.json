@@ -532,7 +532,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/delivery.ts#L68"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "5825888f3560702a9cafe35c652faf6630f9bbbf",
+        "verification": "30 distinct focused cases passed, including actual SQLite ingress with four sequential native scenarios, forged provenance refusal, original refreshed-claim provenance, ambiguity and nonstring controls. Eight owning production libraries and exact native fixture strict Clippy passed; full formatting/diff checks passed.",
+        "evidence": "docs/upstream/integration/eve-authenticated-typed-answers-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4152-43",
@@ -21848,15 +21857,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "737a825e06140ccd3fe4a6082f6dc7a8e7ac7039",
-    "implemented_gap_entries": 38,
-    "open_gap_entries": 610,
-    "evidence": "docs/upstream/integration/eve-continuation-redaction-20261118.json",
+    "source_commit": "5825888f3560702a9cafe35c652faf6630f9bbbf",
+    "implemented_gap_entries": 39,
+    "open_gap_entries": 609,
+    "evidence": "docs/upstream/integration/eve-authenticated-typed-answers-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22030,6 +22039,14 @@
           "continuation-capability-log-redaction"
         ],
         "evidence": "docs/upstream/integration/eve-continuation-redaction-20261118.json"
+      },
+      {
+        "source_commit": "5825888f3560702a9cafe35c652faf6630f9bbbf",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4150-46"
+        ],
+        "evidence": "docs/upstream/integration/eve-authenticated-typed-answers-20261118.json"
       }
     ],
     "partial_batches": [
