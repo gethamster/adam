@@ -41,7 +41,7 @@ fn object(value: JsonValue) -> JsonObject {
 }
 fn gh_tool(config: Arc<Config>) -> ToolDefinition {
     let mut tool = ToolDefinition::new(
-        "Run one caller-authorized gh api command against GitHub from an isolated credential session. Put a literal API endpoint immediately after gh api, then method, header, field, pagination, slurp, silent, or include options. Declare the repository and concrete GitHub-side result. Use simple argument quoting. App credentials are scoped to the declared owner/repository; user credentials retain their own permissions. After a failed command check remote effects before retrying.",
+        "Run one caller-authorized gh api command or gh-signed-commit --repo owner/name --branch branch -m headline against GitHub from an isolated credential session. Signed commits publish the staged index of the workspace root to an existing branch; the source must be an ordinary clean Git checkout on that branch. Put a literal API endpoint immediately after gh api, then method, header, field, pagination, slurp, silent, or include options. Declare the repository and concrete GitHub-side result. Use simple argument quoting. App credentials are scoped to the declared owner/repository; user credentials retain their own permissions. After a failed command check remote effects before retrying.",
         object(
             json!({"type":"object","properties":{"command":{"type":"string","minLength":1,"maxLength":20000},"description":{"type":"string","minLength":1,"maxLength":500},"repository":{"type":"string"}},"required":["command","description"],"additionalProperties":false}),
         ),
@@ -80,8 +80,8 @@ fn gh_tool(config: Arc<Config>) -> ToolDefinition {
             let valid = serde_json::from_value::<GitHubShellInput>(input)
                 .map_err(|_| "Invalid GitHub command arguments.".to_string())
                 .and_then(|input| {
-                    crate::input::validate_input(&input)
-                        .and_then(|(argv, _)| crate::api_input::validate_api_command(&argv))
+                    crate::execution::validate_command(&input)
+                        .map(|_| ())
                         .map_err(|error| error.to_string())
                 });
             Ok(match valid {

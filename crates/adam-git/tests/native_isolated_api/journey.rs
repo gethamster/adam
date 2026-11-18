@@ -12,6 +12,7 @@ pub struct Journey {
     pub evictions: Arc<AtomicUsize>,
     pub allowed: Arc<AtomicBool>,
     pub repository_allowlist: Arc<AtomicBool>,
+    pub signed_commit: Arc<AtomicBool>,
     pub hold: Arc<AtomicBool>,
     pub entered: Arc<tokio::sync::Notify>,
     pub requests: Arc<parking_lot::Mutex<Vec<(adam_git::GitHubAuthorizeRequest, usize, usize)>>>,
@@ -98,7 +99,9 @@ impl Journey {
         let state = self.clone();
         let result =
             std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
-                if state.repository_allowlist.load(Ordering::SeqCst) {
+                if state.signed_commit.load(Ordering::SeqCst) {
+                    state.run_signed(context, bundle).await;
+                } else if state.repository_allowlist.load(Ordering::SeqCst) {
                     state.run_repository_allowlist(context, bundle).await;
                 } else {
                     state.run(context, bundle, network).await;
@@ -110,16 +113,68 @@ impl Journey {
         result.unwrap_or_else(|_| Ok(json!({"fixturePanicked":true})))
     }
 
+    async fn run_signed(&self, context: SharedContext, bundle: CompiledBundle) {
+        prepare_tools(&context, &bundle).await;
+        let tools = build_dynamic_tools(&*context.lock()).unwrap();
+        let gh = tools
+            .iter()
+            .find(|tool| tool.name == "gh")
+            .unwrap()
+            .execute
+            .clone()
+            .unwrap();
+        let journal = current_journal().unwrap();
+        let input = json!({"command":"gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged fixture'",
+            "description":"Publish the authorized staged fixture", "repository":"acme/widgets"});
+        for (id, allowed) in [("signed-denied", false), ("signed-fixed-401", true)] {
+            self.allowed.store(allowed, Ordering::SeqCst);
+            let lease = journal
+                .begin(InlineCompletionCall {
+                    tool_name: "gh".into(),
+                    tool_call_id: id.into(),
+                })
+                .await
+                .unwrap();
+            let result = gh(input.clone(), options(id, Some(lease), CancelToken::new())).await;
+            let error = result
+                .err()
+                .expect("synthetic credentials must never publish on fixed GitHub");
+            assert!(!error.to_string().contains(TOKEN));
+            if allowed {
+                assert!(error.to_string().contains("401"), "{error}");
+            } else {
+                assert!(error.to_string().contains("not authorized"), "{error}");
+            }
+            journal
+                .check_admission()
+                .await
+                .expect("positive exact close must ACK");
+        }
+        let requests = self.requests.lock();
+        assert_eq!(requests.len(), 2);
+        for (request, installs, commands) in requests.iter() {
+            assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
+            assert_eq!(request.scope, GitHubCredentialScope::User);
+            assert_eq!(request.repository(), None);
+            assert_eq!(request.token, TOKEN);
+            assert_eq!(
+                request.argv,
+                adam_git::parse_command(input["command"].as_str().unwrap()).unwrap()
+            );
+            assert_eq!((*installs, *commands), (0, 0));
+        }
+        assert_eq!(self.counts.installs.load(Ordering::SeqCst), 1);
+        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 2);
+        assert_eq!(self.evictions.load(Ordering::SeqCst), 1);
+        assert!(
+            !serde_json::to_string(&adam_context::serialize_context(&context.lock()).unwrap())
+                .unwrap()
+                .contains(TOKEN)
+        );
+    }
+
     async fn run_repository_allowlist(&self, context: SharedContext, bundle: CompiledBundle) {
-        dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
-            ctx: &context,
-            resolvers: &bundle.resolved_agent().dynamic_tool_resolvers,
-            event: &StreamEventBody::SessionStarted(SessionStartedData::default()),
-            messages: &[],
-            channel_kind: None,
-        })
-        .await
-        .unwrap();
+        prepare_tools(&context, &bundle).await;
         let tools = build_dynamic_tools(&*context.lock()).unwrap();
         let gh = tools
             .iter()
@@ -184,15 +239,7 @@ impl Journey {
     }
 
     async fn run(&self, context: SharedContext, bundle: CompiledBundle, network: bool) {
-        dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
-            ctx: &context,
-            resolvers: &bundle.resolved_agent().dynamic_tool_resolvers,
-            event: &StreamEventBody::SessionStarted(SessionStartedData::default()),
-            messages: &[],
-            channel_kind: None,
-        })
-        .await
-        .unwrap();
+        prepare_tools(&context, &bundle).await;
         let tools = build_dynamic_tools(&*context.lock()).unwrap();
         let definition = tools
             .iter()
@@ -381,4 +428,45 @@ async fn call(
         .await
         .unwrap();
     gh(input(), options(id, Some(lease), CancelToken::new())).await
+}
+
+async fn prepare_tools(context: &SharedContext, bundle: &CompiledBundle) {
+    let step = StepStartedData {
+        model_id: "openai/gpt-5.4".into(),
+        sequence: 0,
+        step_index: 0,
+        turn_id: "native-turn".into(),
+    };
+    {
+        let mut container = context.lock();
+        adam_context::record_dynamic_commit(
+            &mut container,
+            &StreamEventBody::TurnStarted(TurnStartedData {
+                sequence: 0,
+                turn_id: step.turn_id.clone(),
+                trace: None,
+            })
+            .stamp(None),
+            0,
+        );
+        adam_context::record_dynamic_commit(
+            &mut container,
+            &StreamEventBody::StepStarted(step.clone()).stamp(None),
+            1,
+        );
+    }
+    adam_runtime::lifecycles::resolve_context::prepare_dynamic_revision(
+        context,
+        "native-git-current",
+        None,
+    );
+    evaluate_dynamic_tools(EvaluateDynamicToolsInput {
+        ctx: context,
+        resolvers: &bundle.resolved_agent().dynamic_tool_resolvers,
+        step: &step,
+        messages: &[],
+        channel_kind: None,
+    })
+    .await
+    .unwrap();
 }

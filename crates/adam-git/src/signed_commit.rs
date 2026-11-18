@@ -425,6 +425,15 @@ async fn staged_changes(
     Ok(json!({"additions":additions,"deletions":deletions}))
 }
 
+#[derive(Debug)]
+pub(crate) struct SignedCredentialRejected;
+impl std::fmt::Display for SignedCredentialRejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("GitHub rejected the signed-commit credential with HTTP 401. The command may have remote effects; sign in and inspect remote state before retrying.")
+    }
+}
+impl std::error::Error for SignedCredentialRejected {}
+
 struct Api<'a> {
     client: Client,
     base: Url,
@@ -444,6 +453,7 @@ impl<'a> Api<'a> {
             return Err("Invalid GitHub API base.".into());
         }
         let client = Client::builder()
+            .user_agent(concat!("adam-git/", env!("CARGO_PKG_VERSION")))
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
@@ -487,6 +497,9 @@ impl<'a> Api<'a> {
         };
         if optional && response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
+        }
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Box::new(SignedCredentialRejected));
         }
         if !response.status().is_success() {
             return Err(format!(
@@ -556,6 +569,108 @@ impl<'a> Api<'a> {
             .ok_or("GitHub returned an invalid branch object id.")?;
         Ok(Some(sha.to_ascii_lowercase()))
     }
+}
+
+/// Publishes an immutable private snapshot to an existing branch exactly once.
+/// The caller persists its operation-specific dispatch intent before allowing the mutation.
+pub(crate) async fn publish_private_snapshot<F, Fut>(
+    sandbox: &dyn SandboxSession,
+    options: &SignedCommitOptions,
+    before_publish: F,
+) -> Result<String, BoxError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), BoxError>>,
+{
+    validate_input(&options.input)?;
+    if options.input.base.is_some() {
+        return Err(
+            "Mounted signed commits require an existing branch; --base is not supported.".into(),
+        );
+    }
+    let changes = staged_changes(sandbox, options, &options.working_directory).await?;
+    let api = Api::new(options)?;
+    let (owner, repo) = repository_parts(&options.input.repository)?;
+    let head = api
+        .head(owner, repo, &options.input.branch)
+        .await?
+        .ok_or("The signed-commit branch must already exist.")?;
+    // Comparing remote HEAD with the snapshotted local HEAD prevents applying an unrelated index.
+    let local = git(
+        sandbox,
+        options,
+        &options.working_directory,
+        &arguments(&["rev-parse", "HEAD"]),
+    )
+    .await?;
+    if local.exit_code != 0 || local.stdout.trim() != head {
+        return Err(
+            "The remote branch changed from the snapshotted local HEAD; no commit was published."
+                .into(),
+        );
+    }
+    let mut message = json!({"headline":options.input.headline});
+    if let Some(body) = &options.input.body {
+        message["body"] = Value::String(body.clone());
+    }
+    let payload = json!({"query":"mutation CreateCommitOnBranch($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+        "variables":{"input":{"branch":{"repositoryNameWithOwner":options.input.repository,"branchName":options.input.branch},
+        "expectedHeadOid":head,"message":message,"fileChanges":changes}}});
+    before_publish().await?;
+    let response = api
+        .request(Method::POST, &["graphql"], Some(payload), false)
+        .await?
+        .ok_or(PUBLISHED_WARNING)?;
+    if response
+        .get("errors")
+        .and_then(Value::as_array)
+        .is_some_and(|errors| !errors.is_empty())
+    {
+        return Err(PUBLISHED_WARNING.into());
+    }
+    response
+        .pointer("/data/createCommitOnBranch/commit/oid")
+        .and_then(Value::as_str)
+        .filter(|sha| oid(sha))
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| PUBLISHED_WARNING.into())
+}
+
+/// Fetches only into the immutable private repository, never the shared source metadata.
+pub(crate) async fn fetch_private_publication(
+    sandbox: &dyn SandboxSession,
+    options: &SignedCommitOptions,
+    accepted: &str,
+) -> Result<(), BoxError> {
+    let (owner, repo) = repository_parts(&options.input.repository)?;
+    let remote = format!("https://github.com/{owner}/{repo}.git");
+    let result = git(
+        sandbox,
+        options,
+        &options.working_directory,
+        &arguments(&[
+            "fetch",
+            "--no-tags",
+            "--",
+            &remote,
+            &format!("refs/heads/{}", options.input.branch),
+        ]),
+    )
+    .await?;
+    if result.exit_code != 0 {
+        return Err(PUBLISHED_WARNING.into());
+    }
+    let result = git(
+        sandbox,
+        options,
+        &options.working_directory,
+        &arguments(&["rev-parse", "FETCH_HEAD"]),
+    )
+    .await?;
+    if result.exit_code != 0 || result.stdout.trim() != accepted {
+        return Err(PUBLISHED_WARNING.into());
+    }
+    Ok(())
 }
 
 /// Publishes once. Any inconclusive mutation or post-publication local failure forbids blind retry.

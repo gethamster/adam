@@ -66,6 +66,7 @@ async fn resolve(scope: &ExtensionConfigScope) -> DynamicToolResult {
     assert!(definition.rebind_missing_callbacks);
     let mut context = adam_context::ContextContainer::new();
     context.set(&adam_context::keys::SESSION_ID_KEY, "test-session".into());
+    context.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
     let context = adam_context::build_resolve_context(&context, vec![], None).unwrap();
     scope
         .call_future(|| (definition.evaluate)(context))

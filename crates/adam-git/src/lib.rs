@@ -13,6 +13,7 @@ mod preflight;
 pub use attribution::GitHubCoAuthor;
 pub mod input;
 pub mod signed_commit;
+mod signed_transaction;
 pub use config::{
     Config, GitHubAppConfig, GitHubAuthorize, GitHubAuthorizeRequest, GitHubConfig,
     GitHubCredentialScope, GitHubUserConfig,

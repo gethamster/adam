@@ -169,6 +169,48 @@ fn truncate(text: String, budget: usize) -> (String, bool) {
     (format!("{PREFIX}{}", &text[start..]), true)
 }
 
+type ValidatedCommand = (
+    Vec<String>,
+    crate::GitHubTarget,
+    Option<crate::signed_commit::SignedCommitInput>,
+);
+
+pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedCommand, BoxError> {
+    let (argv, mut target) = validate_input(input)?;
+    let signed_input = if argv
+        .first()
+        .is_some_and(|command| command == "gh-signed-commit")
+    {
+        let signed = crate::signed_commit::parse_signed_commit_args(&argv[1..])?;
+        if signed.base.is_some() {
+            return Err(
+                "Mounted signed commits require an existing branch; --base is unavailable.".into(),
+            );
+        }
+        if target
+            .repository
+            .as_ref()
+            .is_some_and(|repository| repository != &signed.repository)
+            || target.owner.is_some() && target.repository.is_none()
+        {
+            return Err(
+                "The declared repository must match signed-commit --repo owner/name.".into(),
+            );
+        }
+        target = crate::declared_target(Some(&signed.repository))?;
+        if target.repository.as_deref() != Some(signed.repository.as_str()) {
+            return Err(
+                "Signed-commit --repo must use the exact owner/name without a .git suffix.".into(),
+            );
+        }
+        Some(signed)
+    } else {
+        crate::api_input::validate_api_command(&argv)?;
+        None
+    };
+    Ok((argv, target, signed_input))
+}
+
 // Native cleanup/eviction deadlines are outside durable workflow replay.
 #[allow(clippy::disallowed_methods)]
 pub async fn execute(
@@ -176,8 +218,7 @@ pub async fn execute(
     config: Arc<Config>,
     ctx: Arc<dyn ToolContext>,
 ) -> Result<ToolOutcome, ToolError> {
-    let (argv, target) = validate_input(&input).map_err(ToolError::Other)?;
-    crate::api_input::validate_api_command(&argv).map_err(ToolError::Other)?;
+    let (argv, target, signed_input) = validate_command(&input).map_err(ToolError::Other)?;
     config.validate().map_err(ToolError::Other)?;
     let github = config
         .github
@@ -207,6 +248,31 @@ pub async fn execute(
         operation.clone().close().await.map_err(ToolError::Other)?;
         return Err(ToolError::Other(error));
     }
+    let signed = if let Some(input) = signed_input {
+        let prepared = async {
+            let transaction = crate::signed_transaction::SignedTransaction::new(
+                operation.handle.clone(),
+                &prepared.cwd,
+                &input.branch,
+                &ctx.session().id,
+                ctx.tool_name(),
+                ctx.call_id(),
+            )?;
+            operation.set_signed(transaction.clone())?;
+            transaction.snapshot(ctx.abort()).await?;
+            Ok::<_, BoxError>((input, transaction))
+        }
+        .await;
+        match prepared {
+            Ok(signed) => Some(signed),
+            Err(error) => {
+                operation.clone().close().await.map_err(ToolError::Other)?;
+                return Err(ToolError::Other(error));
+            }
+        }
+    } else {
+        None
+    };
     let selected = tokio::select! {
         biased;
         _=ctx.abort().cancelled()=>Err(ToolError::Cancelled),
@@ -290,10 +356,13 @@ pub async fn execute(
         let work = async {
             let rejected = Arc::new(AtomicBool::new(false));
             let result = run_authorized(
-                sandbox.clone(),
-                prepared.clone(),
-                argv,
-                credential,
+                AuthorizedCommand {
+                    sandbox: sandbox.clone(),
+                    prepared: prepared.clone(),
+                    argv,
+                    credential,
+                    signed,
+                },
                 &session_id,
                 &abort,
                 rejected.clone(),
@@ -427,15 +496,32 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 
 // Native command deadlines run outside durable workflow bodies.
 #[allow(clippy::disallowed_methods)]
-async fn run_authorized(
+struct AuthorizedCommand {
     sandbox: Arc<dyn SandboxSession>,
     prepared: PreparedCommand,
     argv: Vec<String>,
     credential: Credential,
+    signed: Option<(
+        crate::signed_commit::SignedCommitInput,
+        Arc<crate::signed_transaction::SignedTransaction>,
+    )>,
+}
+
+// Native command deadlines run outside durable workflow replay.
+#[allow(clippy::disallowed_methods)]
+async fn run_authorized(
+    command: AuthorizedCommand,
     session: &str,
     abort: &CancelToken,
     rejected: Arc<AtomicBool>,
 ) -> Result<(GitHubShellOutput, bool), BoxError> {
+    let AuthorizedCommand {
+        sandbox,
+        prepared,
+        argv,
+        credential,
+        signed,
+    } = command;
     let _queue = tokio::select! {biased;_=abort.cancelled()=>return Err("GitHub command was cancelled before acquiring its credential lease.".into()),guard=tokio::time::timeout(Duration::from_secs(60),queue(session).lock_owned())=>guard.map_err(|_|"Another GitHub command is still using its credentials. Try again shortly.")?};
     let lease = Uuid::new_v4().to_string();
     let placeholder = format!("adam-github-{}", Uuid::new_v4());
@@ -481,6 +567,21 @@ async fn run_authorized(
         ("GIT_WORK_TREE".into(), prepared.cwd.clone()),
         ("PATH".into(), "/usr/bin:/bin".into()),
     ]));
+    let signed = signed
+        .map(|(input, transaction)| {
+            let options = crate::signed_commit::SignedCommitOptions {
+                input,
+                working_directory: transaction.working_directory()?,
+                git_binary: "/usr/bin/git".into(),
+                git_env: transaction.environment(env.clone())?,
+                api_base: "https://api.github.com".into(),
+                token: credential.token.clone(),
+                abort: abort.clone(),
+            };
+            Ok::<_, BoxError>((options, transaction))
+        })
+        .transpose()?;
+    let accepted = Arc::new(Mutex::new(None::<String>));
     let overlay = SandboxCredentialOverlay {
         owner: GITHUB_COMMAND_OVERLAY_OWNER.into(),
         lease_id: lease.clone(),
@@ -488,6 +589,12 @@ async fn run_authorized(
     };
     let result=with_sandbox_lease_lock(sandbox.as_ref(),&prepared.control_path,&lease,abort,||async {
         sandbox.install_credential_overlay(overlay).await?;
+        if let Some((options,transaction))=&signed {
+            let sha=crate::signed_commit::publish_private_snapshot(sandbox.as_ref(),options,||transaction.before_publish()).await?;
+            *accepted.lock()=Some(sha.clone());
+            crate::signed_commit::fetch_private_publication(sandbox.as_ref(),options,&sha).await?;
+            return Ok(adam_definitions::sandbox::SandboxCommandResult {exit_code:0,stdout:format!("Published signed commit {sha}.\n"),stderr:String::new()});
+        }
         let signal=CancelToken::any([abort.clone()]);
         let call=sandbox.run(SandboxRunOptions {cmd:prepared.gh_binary.clone(),args:argv[1..].to_vec(),cwd:Some(prepared.cwd.clone()),env:env.clone(),timeout_ms:Some(COMMAND_TIMEOUT.as_millis() as u64),abort:Some(signal.clone()),..Default::default()});
         let result=match tokio::time::timeout(COMMAND_TIMEOUT,call).await {Ok(result)=>result,Err(_)=>{signal.cancel();Err("GitHub command timed out and may already have applied effects. Check the remote state before retrying.".into())}};
@@ -496,8 +603,30 @@ async fn run_authorized(
         }
         result
     },||async {sandbox.remove_credential_overlay(GITHUB_COMMAND_OVERLAY_OWNER.into(),lease.clone()).await.map_err(|_|crate::credential_boundary::cleanup_error())}).await;
-    let result =
-        result.map_err(|error| redact_error(error, &credential.token, &basic, &placeholder))?;
+    if result.as_ref().is_err_and(|error| {
+        error
+            .downcast_ref::<crate::signed_commit::SignedCredentialRejected>()
+            .is_some()
+    }) {
+        rejected.store(true, Ordering::SeqCst);
+    }
+    let result = result.map_err(|error| {
+        if signed.as_ref().is_some_and(|(_,transaction)|transaction.publication_requested())
+            && !crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {
+            return "The signed commit may already have been published. Local state was preserved or repaired; inspect the remote branch before making a new call.".into();
+        }
+        redact_error(error, &credential.token, &basic, &placeholder)
+    })?;
+    if let Some((_, transaction)) = &signed {
+        let sha = accepted
+            .lock()
+            .clone()
+            .ok_or("Signed-commit publication result is missing.")?;
+        transaction.apply(&sha).await.map_err(|error| {
+            if crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {error}
+            else {format!("The signed commit was published, but its local update was not confirmed: {error} Inspect remote state before retrying.").into()}
+        })?;
+    }
     let (stdout, a) = sanitize(&result.stdout, &credential.token, &basic, &placeholder);
     let (stderr, b) = sanitize(&result.stderr, &credential.token, &basic, &placeholder);
     let (stdout, c) = truncate(stdout, MAX_OUTPUT_BYTES - stderr.len());
@@ -536,6 +665,26 @@ fn redact_error(error: BoxError, token: &str, basic: &str, placeholder: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mounted_signed_command_binds_its_explicit_repository_and_refuses_other_workflows() {
+        let mut input = GitHubShellInput {
+            command: "gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged work'"
+                .into(),
+            description: "Publish authorized staged work".into(),
+            repository: None,
+        };
+        let (_, target, signed) = validate_command(&input).unwrap();
+        assert_eq!(target.repository.as_deref(), Some("acme/widgets"));
+        assert_eq!(signed.unwrap().branch, "main");
+        input.repository = Some("other/private".into());
+        assert!(validate_command(&input).is_err());
+        input.repository = None;
+        input.command.push_str(" --base main");
+        assert!(validate_command(&input).is_err());
+        input.command = "git push origin main".into();
+        assert!(validate_command(&input).is_err());
+    }
 
     #[test]
     fn redaction_preserves_only_the_native_cleanup_control_signal() {

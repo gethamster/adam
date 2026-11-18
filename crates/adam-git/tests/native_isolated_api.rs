@@ -25,13 +25,13 @@ use adam_harness::{
     inline_completion::{InlineCompletionCall, current_journal},
 };
 use adam_protocol::{
-    SessionAuth, SessionAuthContext, SessionStartedData, SessionTurn, StreamEvent, StreamEventBody,
+    SessionAuth, SessionAuthContext, SessionTurn, StepStartedData, StreamEvent, StreamEventBody,
     TurnStartedData,
 };
 use adam_runtime::{
     lifecycles::{
-        DispatchDynamicToolEventInput, DispatchStreamEventHooksInput, dispatch_dynamic_tool_event,
-        dispatch_stream_event_hooks,
+        DispatchStreamEventHooksInput, EvaluateDynamicToolsInput, dispatch_stream_event_hooks,
+        evaluate_dynamic_tools,
     },
     runtime_context_keys::BUNDLE_KEY,
 };
@@ -112,6 +112,15 @@ async fn native_user_repository_allowlists_deny_declared_targets_before_credenti
     qualify_with_state(state, false).await;
 }
 
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; fixed GitHub GET with synthetic credential only"]
+async fn native_mounted_signed_commit_authorizes_private_snapshot_and_refuses_fixed_401_without_source_helpers()
+ {
+    let state = journey::Journey::default();
+    state.signed_commit.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
 async fn qualify(network: bool) {
     qualify_with_state(journey::Journey::default(), network).await;
 }
@@ -148,6 +157,29 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
             .await
             .unwrap(),
     );
+    let signed = state.signed_commit.load(Ordering::SeqCst);
+    let before = if signed {
+        use adam_definitions::sandbox::SandboxRunOptions;
+        let source = handle.session();
+        let setup=source.run(SandboxRunOptions {cmd:"/bin/bash".into(),args:vec!["-c".into(),r#"set -eu
+/usr/bin/git init -q -b main
+/usr/bin/git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm initial
+printf 'staged fixture\n' > README
+/usr/bin/git add README
+printf '#!/bin/sh\nprintf invoked > /workspace/source-helper-ran\n' > /workspace/source-helper
+chmod 755 /workspace/source-helper
+/usr/bin/git config core.fsmonitor /workspace/source-helper
+/usr/bin/git status --porcelain >/dev/null 2>&1
+[ -f /workspace/source-helper-ran ]
+/bin/rm /workspace/source-helper-ran
+/usr/bin/git config core.hooksPath /workspace/source-helper
+"#.into()],cwd:Some(source.resolve_path("")),..Default::default()}).await.unwrap();
+        assert_eq!(setup.exit_code, 0, "{}", setup.stderr);
+        Some(source.run(SandboxRunOptions {cmd:"/usr/bin/python3".into(),args:vec!["-I".into(),"-c".into(),
+            "import hashlib,json; print(json.dumps([open('/workspace/.git/refs/heads/main').read(),hashlib.sha256(open('/workspace/.git/index','rb').read()).hexdigest(),open('/workspace/README').read()]))".into()],..Default::default()}).await.unwrap().stdout)
+    } else {
+        None
+    };
     let access = Arc::new(Access {
         handle: handle.clone(),
         counts: state.counts.clone(),
@@ -176,6 +208,16 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
             }
         })
         .await;
+    if let Some(before) = before {
+        use adam_definitions::sandbox::SandboxRunOptions;
+        let after=handle.session().run(SandboxRunOptions {cmd:"/usr/bin/python3".into(),args:vec!["-I".into(),"-c".into(),
+            "import os,hashlib,json; assert not os.path.exists('/workspace/source-helper-ran'); print(json.dumps([open('/workspace/.git/refs/heads/main').read(),hashlib.sha256(open('/workspace/.git/index','rb').read()).hexdigest(),open('/workspace/README').read()]))".into()],..Default::default()}).await.unwrap();
+        assert_eq!(after.exit_code, 0, "{}", after.stderr);
+        assert_eq!(
+            after.stdout, before,
+            "denial and fixed401 preserve exact head/index/worktree"
+        );
+    }
     let captured = handle.capture_state().await;
     let cleanup = handle.delete(SandboxDeleteOptions::default()).await;
     runtime.shutdown().await;

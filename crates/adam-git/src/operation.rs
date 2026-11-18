@@ -43,6 +43,7 @@ pub(crate) struct Operation {
     completion: Arc<dyn ToolCompletionLease>,
     abort: CancelToken,
     cwd: Mutex<Option<String>>,
+    signed: Mutex<Option<Arc<crate::signed_transaction::SignedTransaction>>>,
     close_gate: tokio::sync::Mutex<()>,
     attempted_close: AtomicBool,
     recovery_needed: AtomicBool,
@@ -70,6 +71,7 @@ impl Operation {
             completion,
             abort,
             cwd: Mutex::new(None),
+            signed: Mutex::new(None),
             close_gate: Default::default(),
             attempted_close: AtomicBool::new(false),
             recovery_needed: AtomicBool::new(false),
@@ -85,6 +87,18 @@ impl Operation {
 
     pub fn set_directory(&self, cwd: String) {
         *self.cwd.lock() = Some(cwd);
+    }
+
+    pub fn set_signed(
+        &self,
+        transaction: Arc<crate::signed_transaction::SignedTransaction>,
+    ) -> Result<(), BoxError> {
+        let mut signed = self.signed.lock();
+        if signed.is_some() {
+            return Err(cleanup_error());
+        }
+        *signed = Some(transaction);
+        Ok(())
     }
 
     /// Resource metadata is private and fsynced before any selected credential can be leased.
@@ -136,6 +150,15 @@ impl Operation {
         }
         self.attempted_close.store(true, Ordering::SeqCst);
         self.recovery_needed.store(true, Ordering::SeqCst);
+        let signed = self.signed.lock().clone();
+        if let Some(transaction) = signed
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(10), transaction.reconcile()).await,
+                Ok(Ok(()))
+            )
+        {
+            return Err(cleanup_error());
+        }
         let cwd = self.cwd.lock().clone();
         if let Some(path) = cwd {
             let _ = tokio::time::timeout(

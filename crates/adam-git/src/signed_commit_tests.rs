@@ -270,6 +270,15 @@ async fn publishes_exact_binary_index_and_preserves_worktree_changes_during_http
                 request.headers.get("authorization").unwrap(),
                 "Bearer fixture-host-token-never-in-sandbox"
             );
+            assert!(
+                request
+                    .headers
+                    .get("user-agent")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("adam-git/")
+            );
             let body: Value = serde_json::from_slice(&request.body).unwrap();
             let input = &body["variables"]["input"];
             assert_eq!(input["expectedHeadOid"], old);
@@ -535,4 +544,70 @@ async fn creates_missing_branch_from_default_base_then_publishes_once() {
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 5);
     assert_eq!(fixture.head(), fixture.accepted);
+}
+
+#[tokio::test]
+async fn private_publication_dispatches_once_without_touching_shared_git_metadata() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let fixture = Fixture::new();
+    let server = MockServer::start().await;
+    fixture.head_mock(&server).await;
+    let accepted = fixture.accepted.clone();
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"data":{"createCommitOnBranch":{"commit":{"oid":accepted}}}}),
+            ),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dispatches = AtomicUsize::new(0);
+    let index = fixture.index();
+    let result = publish_private_snapshot(
+        fixture.sandbox.as_ref(),
+        &fixture.options(&server),
+        || async {
+            assert_eq!(dispatches.fetch_add(1, Ordering::SeqCst), 0);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, fixture.accepted);
+    assert_eq!(fixture.head(), fixture.old);
+    assert_eq!(fixture.index(), index);
+    assert!(
+        !fixture
+            .sandbox
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.args.iter().any(|arg| arg == "fetch" || arg == "reset"))
+    );
+    assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn private_publication_requires_durable_intent_before_any_remote_mutation() {
+    let fixture = Fixture::new();
+    let server = MockServer::start().await;
+    fixture.head_mock(&server).await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let index = fixture.index();
+    let error = publish_private_snapshot(
+        fixture.sandbox.as_ref(),
+        &fixture.options(&server),
+        || async { Err("publication dispatch could not be durably recorded".into()) },
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("durably recorded"));
+    assert_eq!(fixture.head(), fixture.old);
+    assert_eq!(fixture.index(), index);
 }

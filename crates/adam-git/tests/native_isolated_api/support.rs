@@ -66,6 +66,11 @@ impl SandboxCredentialCommandSession for Handle {
             counts: self.counts.clone(),
         })
     }
+    fn acquire_workspace_mutation_lease(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxWorkspaceMutationLease>>, BoxError>> {
+        self.inner.acquire_workspace_mutation_lease()
+    }
     fn close(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         self.counts.closes.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
