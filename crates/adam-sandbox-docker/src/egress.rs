@@ -30,6 +30,7 @@ use adam_sandbox_egress::{CertificateAuthority, EgressProxy, EgressProxyOptions}
 use bollard::Docker;
 use bollard::models::{
     ContainerCreateBody, EndpointSettings, HostConfig, NetworkCreateRequest, NetworkingConfig,
+    VolumeCreateRequest,
 };
 use bollard::query_parameters::{CreateContainerOptions, RemoveContainerOptions};
 use bytes::Bytes;
@@ -141,6 +142,7 @@ pub struct DockerEgress {
     remembered: parking_lot::Mutex<HashMap<String, SandboxNetworkPolicy>>,
     /// Isolated children inherit live base policy from their same-owner source session.
     credential_children: parking_lot::Mutex<HashMap<String, HashSet<String>>>,
+    credential_owner: tokio::sync::OnceCell<String>,
 }
 
 impl DockerEgress {
@@ -154,7 +156,66 @@ impl DockerEgress {
             sessions: parking_lot::Mutex::new(HashMap::new()),
             remembered: parking_lot::Mutex::new(HashMap::new()),
             credential_children: parking_lot::Mutex::new(HashMap::new()),
+            credential_owner: tokio::sync::OnceCell::new(),
         }
+    }
+
+    pub(crate) async fn credential_owner(&self) -> Result<&str, BoxError> {
+        self.credential_owner
+            .get_or_try_init(|| async { adam_sandbox_egress::random_token() })
+            .await
+            .map(String::as_str)
+    }
+
+    /// Initializes private control storage under the owner established at source creation.
+    pub(crate) async fn initialize_credential_control(
+        &self,
+        source: &str,
+    ) -> Result<bool, BoxError> {
+        use crate::credential_command::{CONTROL_OWNER_LABEL, CREDENTIAL_OWNER_LABEL};
+        self.ensure_credential_source_owner(source).await?;
+        let generation = self.credential_owner().await?;
+        let volume = self
+            .docker
+            .create_volume(VolumeCreateRequest {
+                name: Some(format!("adam-credential-control-{source}")),
+                labels: Some(HashMap::from([
+                    (CONTROL_OWNER_LABEL.to_string(), source.to_string()),
+                    (CREDENTIAL_OWNER_LABEL.to_string(), generation.to_string()),
+                ])),
+                ..Default::default()
+            })
+            .await?;
+        Ok(
+            volume.labels.get(CONTROL_OWNER_LABEL).map(String::as_str) == Some(source)
+                && volume
+                    .labels
+                    .get(CREDENTIAL_OWNER_LABEL)
+                    .map(String::as_str)
+                    == Some(generation),
+        )
+    }
+
+    /// Opt-in sources retain their creation owner for their complete lifetime.
+    pub(crate) async fn ensure_credential_source_owner(
+        &self,
+        source: &str,
+    ) -> Result<(), BoxError> {
+        use crate::credential_command::{CREDENTIAL_OWNER_LABEL, WORKSPACE_VOLUME_LABEL};
+        let labels = self
+            .docker
+            .inspect_container(source, None)
+            .await?
+            .config
+            .and_then(|config| config.labels)
+            .unwrap_or_default();
+        if labels.contains_key(WORKSPACE_VOLUME_LABEL)
+            && labels.get(CREDENTIAL_OWNER_LABEL).map(String::as_str)
+                != Some(self.credential_owner().await?)
+        {
+            return Err("This volume-backed sandbox belongs to another provider owner; reconnect, policy and lifecycle changes require its original owner.".into());
+        }
+        Ok(())
     }
 
     /// Whether `container_id` currently routes through a live proxy.
@@ -175,6 +236,7 @@ impl DockerEgress {
         policy: &SandboxNetworkPolicy,
     ) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
+        self.ensure_credential_source_owner(container_id).await?;
         if self
             .credential_children
             .lock()
@@ -290,6 +352,7 @@ impl DockerEgress {
     ) -> Result<(), BoxError> {
         overlay.validate()?;
         let _guard = self.op_lock.lock().await;
+        self.ensure_credential_source_owner(container_id).await?;
         let base = self.base_policy(container_id).await?;
         if !self.is_active(container_id) {
             let session = self.start(container_id, &base).await?;
@@ -327,6 +390,7 @@ impl DockerEgress {
     /// deny network (fail closed). The remembered policy survives so a reopen can restore it.
     pub async fn suspend(&self, container_id: &str) -> Result<(), BoxError> {
         let _guard = self.op_lock.lock().await;
+        self.ensure_credential_source_owner(container_id).await?;
         self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
         let attached_to_egress = self.teardown_locked(container_id).await?;
         if attached_to_egress {

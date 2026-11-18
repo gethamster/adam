@@ -41,7 +41,9 @@ pub struct DockerSandboxCreateOptions {
     /// install authored runtime tools in sandbox bootstrap or provide them through a custom image.
     pub image: Option<String>,
     /// Store new session workspaces in an owned named volume, enabling isolated credential commands.
-    /// Existing containers are never migrated. Defaults to false.
+    /// Existing containers are never migrated. Defaults to false. Opt-in sources remain bound
+    /// to the creating backend owner; another SDK instance cannot reconnect, change policy,
+    /// stop or delete them. Cross-owner recovery is unsupported.
     pub workspace_volume: bool,
     /// Environment variables baked into every container the backend creates (template builds and
     /// sessions).

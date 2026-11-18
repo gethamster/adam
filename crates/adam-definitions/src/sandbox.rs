@@ -321,6 +321,7 @@ pub trait SandboxCredentialCommandSession: Send + Sync {
     /// Normal sandbox commands executed in the isolated process and network namespaces.
     fn session(&self) -> Arc<dyn SandboxSession>;
     /// Stops only this isolated environment and its credential proxy, using immutable ownership.
+    /// Callers must await cleanup; provider drop cleanup is a cancellation backstop.
     fn close(&self) -> BoxFuture<'_, Result<(), BoxError>>;
 }
 

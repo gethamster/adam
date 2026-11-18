@@ -4,6 +4,43 @@ use adam_definitions::sandbox::DomainRule;
 
 use super::*;
 
+struct UnclaimedDocker {
+    docker: Arc<Docker>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for UnclaimedDocker {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn unclaimed_docker() -> UnclaimedDocker {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = vec![0; 4096];
+            let size = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..size]).contains("/containers/"));
+            let body = r#"{"Config":{"Labels":{}}}"#;
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    UnclaimedDocker {
+        docker: Arc::new(
+            Docker::connect_with_http(
+                &format!("http://{address}"),
+                2,
+                bollard::API_DEFAULT_VERSION,
+            )
+            .unwrap(),
+        ),
+        task,
+    }
+}
+
 #[test]
 fn only_a_non_empty_allow_list_needs_the_proxy() {
     assert!(!is_domain_policy(&SandboxNetworkPolicy::ALLOW_ALL));
@@ -39,10 +76,8 @@ fn resource_names_derive_from_the_short_container_id() {
 }
 #[tokio::test]
 async fn active_credentials_never_enter_docker_capture_policy_and_base_updates_preserve_them() {
-    let docker = Arc::new(
-        Docker::connect_with_http("http://127.0.0.1:1", 2, bollard::API_DEFAULT_VERSION).unwrap(),
-    );
-    let egress = DockerEgress::new(docker, "unused-in-existing-proxy-test");
+    let fixture = unclaimed_docker().await;
+    let egress = DockerEgress::new(fixture.docker.clone(), "unused-in-existing-proxy-test");
     let base = SandboxNetworkPolicy::Allow {
         allow: BTreeMap::from([("github.com".into(), vec![])]),
     };
@@ -141,6 +176,11 @@ async fn foreign_provider_generation_is_never_deleted_by_reopen_or_stale_cleanup
             let request = String::from_utf8_lossy(&bytes[..count]);
             seen.lock()
                 .push(request.lines().next().unwrap().to_string());
+            if request.contains("/volumes/") {
+                let body = r#"{"message":"no credential owner claim"}"#;
+                socket.write_all(format!("HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+                continue;
+            }
             let body = if request.contains("/containers/") {
                 serde_json::json!({"Id":"successor-relay-id","Config":{"Labels":{(EGRESS_OWNER_LABEL):"successor"}}})
             } else {
@@ -261,10 +301,8 @@ async fn source_revocation_reaches_existing_child_tls_tunnel_without_capturing_l
             });
         }
     });
-    let docker = Arc::new(
-        Docker::connect_with_http("http://127.0.0.1:1", 2, bollard::API_DEFAULT_VERSION).unwrap(),
-    );
-    let egress = DockerEgress::new(docker, "unused");
+    let fixture = unclaimed_docker().await;
+    let egress = DockerEgress::new(fixture.docker.clone(), "unused");
     let base = SandboxNetworkPolicy::Allow {
         allow: BTreeMap::from([("localhost".into(), vec![])]),
     };
@@ -400,4 +438,60 @@ async fn source_revocation_reaches_existing_child_tls_tunnel_without_capturing_l
         session.proxy.shutdown().await;
     }
     upstream.abort();
+}
+
+#[tokio::test]
+async fn foreign_volume_source_refuses_policy_before_forwarding_without_live_children() {
+    use crate::credential_command::{CREDENTIAL_OWNER_LABEL, WORKSPACE_VOLUME_LABEL};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = requests.clone();
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = vec![0; 4096];
+            let count = socket.read(&mut request).await.unwrap();
+            seen.lock().push(
+                String::from_utf8_lossy(&request[..count])
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .to_string(),
+            );
+            let body = serde_json::json!({"Id":"source","Config":{"Labels":{
+                (WORKSPACE_VOLUME_LABEL):"workspace", (CREDENTIAL_OWNER_LABEL):"foreign-owner"
+            }}})
+            .to_string();
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        }
+    });
+    let docker = Docker::connect_with_http(
+        &format!("http://{address}"),
+        2,
+        bollard::API_DEFAULT_VERSION,
+    )
+    .unwrap();
+    let egress = DockerEgress::new(Arc::new(docker), "unused");
+    assert!(
+        egress
+            .apply("source", &SandboxNetworkPolicy::DENY_ALL)
+            .await
+            .is_err()
+    );
+    assert!(egress.suspend("source").await.is_err());
+    assert!(
+        egress
+            .initialize_credential_control("source")
+            .await
+            .is_err()
+    );
+    assert_eq!(requests.lock().len(), 3);
+    assert!(
+        requests
+            .lock()
+            .iter()
+            .all(|line| line.starts_with("GET ") && line.contains("/containers/source/json"))
+    );
+    task.abort();
 }

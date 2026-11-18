@@ -341,7 +341,13 @@ impl DockerBackend {
         }
         let workspace_volume =
             if self.options.workspace_volume && matches!(role, ContainerRole::Session) {
-                Some(crate::credential_command::create_workspace_volume(&self.docker).await?)
+                Some(
+                    crate::credential_command::create_workspace_volume(
+                        &self.docker,
+                        self.egress.credential_owner().await?,
+                    )
+                    .await?,
+                )
             } else {
                 None
             };
@@ -349,6 +355,10 @@ impl DockerBackend {
             labels.insert(
                 crate::credential_command::WORKSPACE_VOLUME_LABEL.to_string(),
                 volume.clone(),
+            );
+            labels.insert(
+                crate::credential_command::CREDENTIAL_OWNER_LABEL.to_string(),
+                self.egress.credential_owner().await?.to_string(),
             );
         }
         let env: Vec<String> = self
@@ -547,11 +557,27 @@ impl SandboxBackend for DockerBackend {
             let container_name = Self::container_name(&input.session_key);
 
             let running = self.container_running(&container_name).await?;
+            let existing_id = if running.is_some() {
+                let id = self.container_id(&container_name).await?;
+                self.egress.ensure_credential_source_owner(&id).await?;
+                Some(id)
+            } else {
+                None
+            };
             let mut fresh_policy = None;
             match running {
                 // A stopped session (`sandbox.stop()`, or a shutdown pause) reopens the same
                 // durable container: its workspace survives, only compute resumes.
-                Some(false) => docker.start_container(&container_name, None).await?,
+                Some(false) => {
+                    docker
+                        .start_container(
+                            existing_id
+                                .as_deref()
+                                .ok_or("Stopped sandbox identity is missing.")?,
+                            None,
+                        )
+                        .await?
+                }
                 Some(true) => {}
                 None => match &input.template_key {
                     Some(template_key) => {
@@ -611,7 +637,13 @@ impl SandboxBackend for DockerBackend {
 
             // Bind the handle to the container's immutable id, not its session-derived name: a
             // handle kept past `delete()` must never reach a later container that reuses the name.
-            let container_id = self.container_id(&container_name).await?;
+            let container_id = match existing_id {
+                Some(id) => id,
+                None => self.container_id(&container_name).await?,
+            };
+            self.egress
+                .ensure_credential_source_owner(&container_id)
+                .await?;
 
             if let Some(expected) = input
                 .existing_metadata
@@ -839,6 +871,9 @@ impl SandboxBackendHandle for DockerSandboxHandle {
 
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
+            self.egress
+                .ensure_credential_source_owner(&self.container_id)
+                .await?;
             let volume = if self.workspace_volume {
                 crate::credential_command::workspace_volume(&self.docker, &self.container_id)
                     .await?
@@ -872,7 +907,10 @@ impl SandboxBackendHandle for DockerSandboxHandle {
             // The proxy lives in this process; park the container on the deny network until a
             // reopen restores the allow-list.
             self.egress.suspend(&self.container_id).await?;
-            stop_container_now(&self.docker, &self.container_id).await
+            stop_container_now(&self.docker, &self.container_id).await?;
+            self.egress
+                .ensure_credential_source_owner(&self.container_id)
+                .await
         })
     }
 
@@ -2106,7 +2144,7 @@ mod tests {
     /// Run explicitly against a task-owned daemon and a trusted numeric nonroot image.
     #[tokio::test]
     #[ignore = "requires ADAM_ISOLATION_TEST_IMAGE and a task-owned Docker daemon"]
-    async fn isolated_credential_commands_hide_nonce_and_preserve_shared_workspace_and_siblings() {
+    async fn isolated_credential_commands_hide_nonce_and_refuse_foreign_source_ownership() {
         let image = std::env::var("ADAM_ISOLATION_TEST_IMAGE").expect("trusted nonroot test image");
         let backend = DockerBackend::with_options(DockerSandboxCreateOptions {
             image: Some(image.clone()),
@@ -2126,14 +2164,7 @@ mod tests {
         let workspace = captured.metadata["workspaceVolume"]
             .as_str()
             .expect("captured volume identity");
-        let first = source_session
-            .open_credential_command_session()
-            .await
-            .unwrap()
-            .expect("positive isolation");
-        assert_eq!(first.parent_scope_id(), parent_id);
-        assert_eq!(first.session().command_uid().await.unwrap(), Some(1001));
-        // A separately constructed SDK handle opens another independently owned child.
+        // Foreign SDKs cannot reopen or mutate even before the first credential command.
         let other_backend = DockerBackend::with_options(DockerSandboxCreateOptions {
             image: Some(image),
             workspace_volume: true,
@@ -2143,13 +2174,27 @@ mod tests {
         .unwrap();
         let mut reopen = create_input(&session_key, None);
         reopen.existing_metadata = Some(captured.metadata.clone());
-        let other_source = other_backend.create(reopen).await.unwrap();
-        let second = other_source
-            .session()
+        assert!(other_backend.create(reopen).await.is_err());
+        let foreign = other_backend.internal_session(parent_id.to_string(), session_key.clone());
+        assert!(foreign.open_credential_command_session().await.is_err());
+        assert!(
+            foreign
+                .set_network_policy(SandboxNetworkPolicy::DENY_ALL)
+                .await
+                .is_err()
+        );
+        let first = source_session
             .open_credential_command_session()
             .await
             .unwrap()
-            .expect("second SDK isolation");
+            .expect("positive isolation");
+        assert_eq!(first.parent_scope_id(), parent_id);
+        assert_eq!(first.session().command_uid().await.unwrap(), Some(1001));
+        let second = source_session
+            .open_credential_command_session()
+            .await
+            .unwrap()
+            .expect("same owner sibling isolation");
         assert_eq!(second.parent_scope_id(), first.parent_scope_id());
         assert_ne!(second.session().id(), first.session().id());
         let (second_network, second_relay) = crate::egress::resource_names(second.session().id());
@@ -2176,6 +2221,19 @@ mod tests {
             workspace_volume_for_test(&backend, first.session().id()).await,
             workspace
         );
+        source_session
+            .set_network_policy(SandboxNetworkPolicy::DENY_ALL)
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.egress.remembered_policy(first.session().id()),
+            Some(SandboxNetworkPolicy::DENY_ALL)
+        );
+        assert_eq!(
+            backend.egress.remembered_policy(second.session().id()),
+            Some(SandboxNetworkPolicy::DENY_ALL)
+        );
+
         let write = first
             .session()
             .run(SandboxRunOptions::shell(
@@ -2288,6 +2346,13 @@ mod tests {
                 .contains("synthetic-isolated")
         );
         second.close().await.unwrap();
+        assert!(
+            foreign
+                .set_network_policy(SandboxNetworkPolicy::ALLOW_ALL)
+                .await
+                .is_err(),
+            "credential ownership survives last child close"
+        );
         source
             .delete(SandboxDeleteOptions::default())
             .await

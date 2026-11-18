@@ -7,7 +7,10 @@ use adam_definitions::sandbox::{SandboxCredentialCommandSession, SandboxSession}
 use adam_definitions::{BoxError, BoxFuture};
 use adam_sandbox::build_sandbox_session;
 use bollard::Docker;
-use bollard::models::{ContainerCreateBody, HostConfig, Mount, MountType, VolumeCreateRequest};
+use bollard::models::{
+    ContainerCreateBody, ContainerInspectResponse, HostConfig, Mount, MountType,
+    VolumeCreateRequest,
+};
 use bollard::query_parameters::{
     CreateContainerOptions, RemoveContainerOptions, RemoveVolumeOptions,
 };
@@ -19,7 +22,8 @@ use crate::network::DENY_NETWORK;
 
 pub(crate) const WORKSPACE_VOLUME_LABEL: &str = "adam.sandbox.workspace-volume";
 const WORKSPACE_OWNER_LABEL: &str = "adam.sandbox.workspace-owner";
-const CONTROL_OWNER_LABEL: &str = "adam.sandbox.credential-control-owner";
+pub(crate) const CONTROL_OWNER_LABEL: &str = "adam.sandbox.credential-control-owner";
+pub(crate) const CREDENTIAL_OWNER_LABEL: &str = "adam.sandbox.credential-owner-generation";
 const CONTROL_ROOT: &str = "/run/adam-credential-control";
 const CONTROL_PATH: &str = "/run/adam-credential-control/leases";
 
@@ -33,15 +37,18 @@ pub(crate) fn volume_mount(name: &str, target: &str) -> Mount {
     }
 }
 
-pub(crate) async fn create_workspace_volume(docker: &Docker) -> Result<String, BoxError> {
+pub(crate) async fn create_workspace_volume(
+    docker: &Docker,
+    generation: &str,
+) -> Result<String, BoxError> {
     let name = format!("adam-workspace-{}", adam_sandbox_egress::random_token()?);
     docker
         .create_volume(VolumeCreateRequest {
             name: Some(name.clone()),
-            labels: Some(HashMap::from([(
-                WORKSPACE_OWNER_LABEL.to_string(),
-                name.clone(),
-            )])),
+            labels: Some(HashMap::from([
+                (WORKSPACE_OWNER_LABEL.to_string(), name.clone()),
+                (CREDENTIAL_OWNER_LABEL.to_string(), generation.to_string()),
+            ])),
             ..Default::default()
         })
         .await?;
@@ -85,13 +92,16 @@ pub(crate) async fn workspace_volume(
     container: &str,
 ) -> Result<Option<String>, BoxError> {
     let info = docker.inspect_container(container, None).await?;
-    let Some(name) = info
+    let labels = info
         .config
         .and_then(|config| config.labels)
-        .and_then(|labels| labels.get(WORKSPACE_VOLUME_LABEL).cloned())
-    else {
+        .unwrap_or_default();
+    let Some(name) = labels.get(WORKSPACE_VOLUME_LABEL).cloned() else {
         return Ok(None);
     };
+    let generation = labels
+        .get(CREDENTIAL_OWNER_LABEL)
+        .ok_or("Workspace credential ownership is unknown.")?;
     let mounts = info.mounts.unwrap_or_default();
     if mounts
         .iter()
@@ -108,10 +118,38 @@ pub(crate) async fn workspace_volume(
         return Err("Sandbox workspace volume identity does not match host metadata.".into());
     }
     let volume = docker.inspect_volume(&name).await?;
-    if volume.labels.get(WORKSPACE_OWNER_LABEL) != Some(&name) {
+    if volume.labels.get(WORKSPACE_OWNER_LABEL) != Some(&name)
+        || volume.labels.get(CREDENTIAL_OWNER_LABEL) != Some(generation)
+    {
         return Err("Sandbox workspace volume ownership cannot be verified.".into());
     }
     Ok(Some(name))
+}
+
+fn eligible_source(info: &ContainerInspectResponse) -> bool {
+    let Some(host) = &info.host_config else {
+        return false;
+    };
+    let uid = info
+        .config
+        .as_ref()
+        .and_then(|config| config.user.as_deref())
+        .and_then(numeric_command_uid);
+    uid.is_some_and(|uid| uid > 0)
+        && host.privileged == Some(false)
+        && host.pid_mode.as_deref().is_none_or(str::is_empty)
+        && host.userns_mode.as_deref().is_none_or(str::is_empty)
+        && host.cap_add.as_ref().is_none_or(Vec::is_empty)
+        && host.devices.as_ref().is_none_or(Vec::is_empty)
+        && host.device_requests.as_ref().is_none_or(Vec::is_empty)
+        && host.device_cgroup_rules.as_ref().is_none_or(Vec::is_empty)
+        && host.binds.as_ref().is_none_or(Vec::is_empty)
+        && host.volumes_from.as_ref().is_none_or(Vec::is_empty)
+        && info.mounts.as_ref().is_some_and(|mounts| {
+            mounts.len() == 1
+                && mounts[0].destination.as_deref() == Some("/workspace")
+                && mounts[0].typ.as_deref() == Some("volume")
+        })
 }
 
 pub(crate) async fn open(
@@ -120,9 +158,21 @@ pub(crate) async fn open(
     let Some(image) = &source.credential_image else {
         return Ok(None);
     };
+    source
+        .egress
+        .ensure_credential_source_owner(&source.container_id)
+        .await?;
     let Some(workspace) = workspace_volume(&source.docker, &source.container_id).await? else {
         return Ok(None);
     };
+    if !eligible_source(
+        &source
+            .docker
+            .inspect_container(&source.container_id, None)
+            .await?,
+    ) {
+        return Ok(None);
+    }
     // Resolve the authored image through the host daemon, then use only its immutable content ID.
     // The model's mutable session layer never supplies the command binaries or security config.
     let image = source.docker.inspect_image(image).await?;
@@ -145,21 +195,14 @@ pub(crate) async fn open(
     let image_id = image
         .id
         .ok_or("Credential command image content identity is missing.")?;
-    let control = format!("adam-credential-control-{}", source.container_id);
-    let volume = source
-        .docker
-        .create_volume(VolumeCreateRequest {
-            name: Some(control.clone()),
-            labels: Some(HashMap::from([(
-                CONTROL_OWNER_LABEL.to_string(),
-                source.container_id.clone(),
-            )])),
-            ..Default::default()
-        })
-        .await?;
-    if volume.labels.get(CONTROL_OWNER_LABEL) != Some(&source.container_id) {
-        return Err("Credential command control volume ownership cannot be verified.".into());
+    if !source
+        .egress
+        .initialize_credential_control(&source.container_id)
+        .await?
+    {
+        return Ok(None);
     }
+    let control = format!("adam-credential-control-{}", source.container_id);
     let name = format!(
         "adam-credential-command-{}",
         adam_sandbox_egress::random_token()?
@@ -171,7 +214,7 @@ pub(crate) async fn open(
                 name: Some(name),
                 platform: String::new(),
             }),
-            command_config(&image_id, user, &workspace, &control),
+            command_config(&image_id, user, &workspace, &control, &source.container_id),
         )
         .await?;
     let state = Arc::new(CommandState {
@@ -225,17 +268,30 @@ pub(crate) async fn open(
     Ok(Some(Box::new(handle)))
 }
 
-fn command_config(image: &str, user: &str, workspace: &str, control: &str) -> ContainerCreateBody {
+fn command_config(
+    image: &str,
+    user: &str,
+    workspace: &str,
+    control: &str,
+    parent: &str,
+) -> ContainerCreateBody {
     ContainerCreateBody {
         image: Some(image.to_string()),
         user: Some(user.to_string()),
         working_dir: Some("/tmp".to_string()),
         entrypoint: Some(vec!["/bin/sh".to_string()]),
         cmd: Some(DOCKER_KEEPALIVE_ARGS.map(str::to_string).to_vec()),
-        labels: Some(HashMap::from([(
-            "adam.sandbox.role".to_string(),
-            "credential-command".to_string(),
-        )])),
+        labels: Some(HashMap::from([
+            ("adam.sandbox".to_string(), "1".to_string()),
+            (
+                "adam.sandbox.role".to_string(),
+                "credential-command".to_string(),
+            ),
+            (
+                "adam.sandbox.session-container".to_string(),
+                parent.to_string(),
+            ),
+        ])),
         host_config: Some(HostConfig {
             network_mode: Some(DENY_NETWORK.to_string()),
             // Empty PID mode creates a separate PID namespace. No parent namespace or socket is shared.
@@ -339,6 +395,56 @@ impl Drop for DockerCredentialCommandSession {
 mod tests {
     use super::*;
 
+    #[test]
+    fn host_metadata_rejects_sources_that_could_observe_or_control_siblings() {
+        let valid = serde_json::json!({
+            "Config":{"User":"1001:1001"},
+            "HostConfig":{"Privileged":false,"PidMode":""},
+            "Mounts":[{"Type":"volume","Name":"owned-workspace","Destination":"/workspace","RW":true}]
+        });
+        assert!(eligible_source(
+            &serde_json::from_value(valid.clone()).unwrap()
+        ));
+        for (field, value) in [
+            ("Privileged", serde_json::json!(true)),
+            ("PidMode", serde_json::json!("host")),
+            ("PidMode", serde_json::json!("container:other")),
+            ("UsernsMode", serde_json::json!("host")),
+            ("CapAdd", serde_json::json!(["SYS_PTRACE"])),
+            (
+                "Binds",
+                serde_json::json!(["/var/run/docker.sock:/var/run/docker.sock"]),
+            ),
+            ("VolumesFrom", serde_json::json!(["other"])),
+            (
+                "Devices",
+                serde_json::json!([{"PathOnHost":"/dev/mem","PathInContainer":"/dev/mem","CgroupPermissions":"rwm"}]),
+            ),
+        ] {
+            let mut info = valid.clone();
+            info["HostConfig"][field] = value;
+            assert!(
+                !eligible_source(&serde_json::from_value(info).unwrap()),
+                "{field}"
+            );
+        }
+        for user in ["", "0", "root", "named"] {
+            let mut info = valid.clone();
+            info["Config"]["User"] = serde_json::json!(user);
+            assert!(
+                !eligible_source(&serde_json::from_value(info).unwrap()),
+                "user {user}"
+            );
+        }
+        let mut info = valid;
+        info["Mounts"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"Type":"bind","Destination":"/proc"}));
+        assert!(!eligible_source(&serde_json::from_value(info).unwrap()));
+        assert!(!eligible_source(&ContainerInspectResponse::default()));
+    }
+
     #[tokio::test]
     async fn ordinary_rootfs_sessions_do_not_attempt_isolated_execution() {
         let docker = Arc::new(
@@ -357,7 +463,13 @@ mod tests {
 
     #[test]
     fn command_container_shares_only_attested_data_volumes() {
-        let config = command_config("sha256:content", "1001:1001", "workspace", "control");
+        let config = command_config(
+            "sha256:content",
+            "1001:1001",
+            "workspace",
+            "control",
+            "parent",
+        );
         assert_eq!(config.user.as_deref(), Some("1001:1001"));
         assert_eq!(config.working_dir.as_deref(), Some("/tmp"));
         let host = config.host_config.unwrap();
