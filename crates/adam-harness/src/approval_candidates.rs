@@ -67,6 +67,9 @@ pub enum ApprovalSettlementOutcome {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalSettlementAuditRecord {
+    /// Logical admission order shared by responses submitted in one delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_order: Option<u64>,
     /// The original accepted answer note; later answers cannot replace it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -83,6 +86,8 @@ pub struct ApprovalSettlementAuditRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveApprovalCandidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_order: Option<u64>,
     /// Old records only represented approval; omission retains that meaning and wire shape.
     #[serde(default, skip_serializing_if = "is_approve")]
     pub decision: ApprovalResponseKind,
@@ -104,6 +109,8 @@ pub struct ActiveApprovalCandidate {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DurableApprovalState {
+    #[serde(default, skip_serializing_if = "is_zero")]
+    next_response_sequence: u64,
     #[serde(default)]
     active_candidates: IndexMap<String, ActiveApprovalCandidate>,
     #[serde(default)]
@@ -112,6 +119,10 @@ struct DurableApprovalState {
     candidate_history: Vec<ApprovalCandidateAuditRecord>,
     #[serde(default)]
     settlements: IndexMap<String, ApprovalSettlementAuditRecord>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -149,6 +160,15 @@ pub fn create_approval_candidate_with_note(
     input: CreateApprovalCandidateInput<'_>,
     decision: ApprovalResponseKind,
     text: Option<String>,
+) -> HarnessResult<ApprovalStateTransition> {
+    create_approval_candidate_with_note_at(input, decision, text, None)
+}
+
+pub(crate) fn create_approval_candidate_with_note_at(
+    input: CreateApprovalCandidateInput<'_>,
+    decision: ApprovalResponseKind,
+    text: Option<String>,
+    response_order: Option<u64>,
 ) -> HarnessResult<ApprovalStateTransition> {
     let expired_state = expire_approval_candidates(input.created_at, input.state);
     let approval_state = read_approval_state(expired_state.as_ref());
@@ -196,6 +216,7 @@ pub fn create_approval_candidate_with_note(
         )));
     }
     let candidate = ActiveApprovalCandidate {
+        response_order,
         decision,
         text,
         candidate_id: candidate_id.clone(),
@@ -380,6 +401,7 @@ pub fn settle_allowed_candidate(
         settled_at,
         expired_state.as_ref(),
         candidate.text.clone(),
+        candidate.response_order,
     ))
 }
 
@@ -403,6 +425,20 @@ pub fn settle_direct_approval_response_with_note(
     state: Option<&SessionStateMap>,
     text: Option<String>,
 ) -> ApprovalStateTransition {
+    settle_direct_approval_response_with_note_at(
+        actor, outcome, request_id, settled_at, state, text, None,
+    )
+}
+
+pub(crate) fn settle_direct_approval_response_with_note_at(
+    actor: &SessionAuthContext,
+    outcome: ApprovalSettlementOutcome,
+    request_id: &str,
+    settled_at: u64,
+    state: Option<&SessionStateMap>,
+    text: Option<String>,
+    response_order: Option<u64>,
+) -> ApprovalStateTransition {
     let state = expire_approval_candidates(settled_at, state);
     settle_request(
         project_responder(actor),
@@ -412,6 +448,7 @@ pub fn settle_direct_approval_response_with_note(
         settled_at,
         state.as_ref(),
         text,
+        response_order,
     )
 }
 
@@ -450,6 +487,7 @@ fn settle_request(
     settled_at: u64,
     state: Option<&SessionStateMap>,
     text: Option<String>,
+    response_order: Option<u64>,
 ) -> ApprovalStateTransition {
     let approval_state = read_approval_state(state);
     if approval_state.settlements.contains_key(&request_id) {
@@ -459,6 +497,7 @@ fn settle_request(
         };
     }
     let settlement = ApprovalSettlementAuditRecord {
+        response_order,
         text,
         actor,
         candidate_id: candidate_id.clone(),
@@ -486,6 +525,7 @@ fn settle_request(
     let mut settlements = approval_state.settlements.clone();
     settlements.insert(request_id, settlement);
     let next = DurableApprovalState {
+        next_response_sequence: approval_state.next_response_sequence,
         active_candidates,
         candidate_history,
         next_candidate_sequence: approval_state.next_candidate_sequence,
@@ -553,6 +593,10 @@ fn read_approval_state(state: Option<&SessionStateMap>) -> DurableApprovalState 
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
     let mut state = DurableApprovalState {
+        next_response_sequence: object
+            .get("nextResponseSequence")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or_default(),
         active_candidates,
         next_candidate_sequence: 0,
         candidate_history,
@@ -566,6 +610,21 @@ fn read_approval_state(state: Option<&SessionStateMap>) -> DurableApprovalState 
         None => (state.active_candidates.len() + state.candidate_history.len()) as u64,
     };
     state
+}
+
+/// Allocate once for one admitted response delivery, independent of clock resolution.
+pub(crate) fn begin_approval_response_delivery(
+    state: Option<&SessionStateMap>,
+) -> HarnessResult<(u64, SessionStateMap)> {
+    let mut next = read_approval_state(state);
+    next.next_response_sequence = next
+        .next_response_sequence
+        .checked_add(1)
+        .ok_or_else(|| HarnessError::message("Approval response order overflow."))?;
+    Ok((
+        next.next_response_sequence,
+        write_approval_state(state, &next),
+    ))
 }
 
 fn write_approval_state(
@@ -633,6 +692,7 @@ mod tests {
         assert_eq!(
             get_approval_audit_state(transition.state.as_ref()).active_candidates,
             vec![ActiveApprovalCandidate {
+                response_order: None,
                 text: None,
                 decision: ApprovalResponseKind::Approve,
                 candidate_id: "candidate-1".into(),

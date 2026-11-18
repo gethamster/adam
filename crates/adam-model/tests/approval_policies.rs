@@ -44,6 +44,7 @@ impl SessionContext for TestSession {
 
 fn approval_context(tool_input: Value) -> ApprovalContext {
     ApprovalContext {
+        evaluation: None,
         session: Arc::new(TestSession(SessionInfo {
             id: "session-1".into(),
             auth: SessionAuth::default(),
@@ -178,7 +179,7 @@ async fn propagates_cancellation_instead_of_requesting_approval() {
 }
 
 #[tokio::test]
-async fn replays_once_against_the_current_approval_context() {
+async fn once_requires_runtime_evaluation_even_with_a_legacy_name_grant() {
     let approval = once();
     let mut context = default_context();
     context.tool_name = "guarded".into();
@@ -191,6 +192,6 @@ async fn replays_once_against_the_current_approval_context() {
     context.approved_tools = HashSet::from(["guarded".to_string()]);
     assert_eq!(
         run(&approval, context).await.unwrap(),
-        ApprovalStatus::NotApplicable
+        ApprovalStatus::UserApproval
     );
 }

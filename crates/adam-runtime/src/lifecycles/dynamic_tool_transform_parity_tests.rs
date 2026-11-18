@@ -238,6 +238,7 @@ fn approval_context(
     input: Option<JsonValue>,
 ) -> ApprovalContext {
     ApprovalContext {
+        evaluation: None,
         session: Arc::new(build_callback_context_from(&*ctx.lock()).unwrap()),
         abort: Default::default(),
         approved_tools: Default::default(),

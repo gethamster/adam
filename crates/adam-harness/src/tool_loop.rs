@@ -136,10 +136,7 @@ use crate::stale_input_responses::{
 use crate::step_hooks::{HarnessStepResult, StepContentPart, StepToolCall, emit_step_actions};
 use crate::token_estimate::estimate_tokens;
 use crate::tool_call_input_errors::{get_invalid_tool_call_input_error, is_invalid_tool_call};
-use crate::tools::{
-    BuildToolSetInput, build_tool_set_from_definitions, build_tool_set_with_provider_tools,
-    tool_specs,
-};
+use crate::tools::{BuildToolSetInput, build_tool_set_with_provider_tools, tool_specs};
 use crate::turn_cancellation::{is_turn_cancellation, throw_if_turn_aborted};
 use crate::turn_client_context::{
     TurnClientContextState, clear_turn_client_context_state, get_turn_client_context_state,
@@ -2270,11 +2267,13 @@ impl<'a> ModelCallState<'a> {
             self.store.as_ref(),
         )?;
         let background_batch = create_background_tool_call_batch();
+        let approval_memory = crate::approval_memory::approval_memory(&self.session);
         let advertised_harness_tools = get_advertised_tools(&self.session, &harness_tools);
         self.model_call_coordination_tools = advertised_harness_tools.clone();
         let model_reference = require_session_model_reference(&self.session)?;
         let mut flat_tools = build_tool_set_with_provider_tools(
             BuildToolSetInput {
+                approval_memory: Some(&approval_memory),
                 approved_tools: &self.approved_tools,
                 background_batch: &background_batch,
                 capabilities: self.config.capabilities.as_ref(),
@@ -2295,12 +2294,13 @@ impl<'a> ModelCallState<'a> {
             }
             let dynamic = get_advertised_tools(&self.session, &dynamic_by_name);
             let dynamic_definitions: Vec<HarnessToolDefinition> = dynamic.into_values().collect();
-            let dynamic_set = build_tool_set_from_definitions(
+            let dynamic_set = crate::tools::build_tool_set_from_definitions_with_memory(
                 &self.approved_tools,
                 &background_batch,
                 self.config.capabilities.as_ref(),
                 opts.disabled_provider_tools.as_ref(),
                 &dynamic_definitions,
+                Some(&approval_memory),
             )?;
             for (name, tool) in dynamic_set {
                 if let Some(advertised) = advertised_harness_tools.get(&name)

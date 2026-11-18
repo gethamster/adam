@@ -28,6 +28,7 @@ pub mod advertised_tools;
 pub mod announcements;
 pub mod approval_candidates;
 pub mod approval_delivery_coordinator;
+pub mod approval_memory;
 pub mod attachment_staging;
 pub mod authorization;
 pub mod background_tools;

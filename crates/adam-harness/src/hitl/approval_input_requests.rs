@@ -51,6 +51,12 @@ pub fn resolve_approval_input_batches(
     question_batches: &[PendingInputBatch],
     resolve_approval_key: Option<ResolveApprovalKeyFn<'_>>,
 ) -> HarnessResult<ResolvePendingInputResult> {
+    let remembered_session =
+        crate::approval_memory::remember_decisions(input.session, input.responses);
+    let input = InputDomainResolverInput {
+        session: &remembered_session,
+        ..input
+    };
     let response_ids: HashSet<&str> = input
         .responses
         .iter()
@@ -224,32 +230,45 @@ fn record_approved_tools(
     responses: &[InputResponse],
     session: &HarnessSession,
 ) -> HarnessSession {
-    let approved_ids: HashSet<&str> = responses
-        .iter()
-        .filter(|r| r.option_id.as_deref() == Some("approve"))
-        .map(|r| r.request_id.as_str())
-        .collect();
-    let new_keys: Vec<String> = pending_batch
+    let mut decisions = std::collections::BTreeMap::new();
+    for request in pending_batch
         .requests
         .iter()
-        .filter(|request| {
-            is_approval_request(request) && approved_ids.contains(request.request_id.as_str())
-        })
-        .map(|request| {
-            resolve_approval_key
-                .and_then(|resolve| resolve(request))
-                .unwrap_or_else(|| request.action.tool_name.clone())
-        })
-        .collect();
-    if new_keys.is_empty() {
+        .filter(|request| is_approval_request(request))
+    {
+        let Some(response) = responses
+            .iter()
+            .find(|response| response.request_id == request.request_id)
+        else {
+            continue;
+        };
+        let approved = match response.option_id.as_deref() {
+            Some("approve") => true,
+            Some("cancel" | "deny") => false,
+            _ => continue,
+        };
+        let key = resolve_approval_key
+            .and_then(|resolve| resolve(request))
+            .unwrap_or_else(|| request.action.tool_name.clone());
+        decisions
+            .entry(key)
+            .and_modify(|previous| *previous &= approved)
+            .or_insert(approved);
+    }
+    if decisions.is_empty() {
         return session.clone();
     }
     let mut keys: Vec<String> = Vec::new();
     for key in read_recorded_approved_tools_ordered(session)
         .into_iter()
-        .chain(new_keys)
+        .chain(
+            decisions
+                .iter()
+                .filter(|(_, approved)| **approved)
+                .map(|(key, _)| key.clone()),
+        )
     {
-        if !keys.contains(&key) {
+        if decisions.get(&key) != Some(&false) && !keys.contains(&key) {
             keys.push(key);
         }
     }

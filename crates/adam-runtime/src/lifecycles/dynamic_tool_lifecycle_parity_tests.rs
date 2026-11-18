@@ -416,6 +416,7 @@ fn approval_context(
 ) -> ApprovalContext {
     let session = build_callback_context_from(&*ctx.lock()).unwrap();
     ApprovalContext {
+        evaluation: None,
         session: Arc::new(session),
         abort: Default::default(),
         approved_tools: Default::default(),

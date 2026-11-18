@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use adam_context::keys::RuntimeModelReference;
 use adam_context::{build_callback_context, current_context};
-use adam_definitions::approval::{ApprovalContext, ApprovalStatus};
+use adam_definitions::approval::{
+    ApprovalContext, ApprovalMemory, ApprovalStatus, evaluate_approval,
+};
 use adam_definitions::context::{CancelToken, SessionContext};
 use adam_definitions::tool::{ToolError, ToolOutcome};
 use adam_definitions::{BoxFuture, BoxStream};
@@ -29,6 +31,7 @@ use crate::tool_output_serialization::ToolOutputSerializationBoundary;
 use crate::types::HarnessToolMap;
 
 pub struct BuildToolSetInput<'a> {
+    pub approval_memory: Option<&'a ApprovalMemory>,
     pub approved_tools: &'a HashSet<String>,
     pub background_batch: &'a BackgroundToolCallBatch,
     pub capabilities: Option<&'a SessionCapabilities>,
@@ -71,10 +74,13 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
                 None
             },
         );
-        let approval = definition
-            .approval
-            .as_ref()
-            .map(|_| build_approval_fn(definition, input.approved_tools.clone()));
+        let approval = definition.approval.as_ref().map(|_| {
+            build_approval_fn(
+                definition,
+                input.approved_tools.clone(),
+                input.approval_memory.cloned().unwrap_or_default(),
+            )
+        });
         let mut tool = ModelTool::client_side(
             definition.name.clone(),
             Some(definition.description.clone()),
@@ -171,12 +177,31 @@ pub fn build_tool_set_from_definitions(
     disabled_provider_tools: Option<&HashSet<String>>,
     tools: &[HarnessToolDefinition],
 ) -> HarnessResult<ModelToolSet> {
+    build_tool_set_from_definitions_with_memory(
+        approved_tools,
+        background_batch,
+        capabilities,
+        disabled_provider_tools,
+        tools,
+        None,
+    )
+}
+
+pub fn build_tool_set_from_definitions_with_memory(
+    approved_tools: &HashSet<String>,
+    background_batch: &BackgroundToolCallBatch,
+    capabilities: Option<&SessionCapabilities>,
+    disabled_provider_tools: Option<&HashSet<String>>,
+    tools: &[HarnessToolDefinition],
+    approval_memory: Option<&ApprovalMemory>,
+) -> HarnessResult<ModelToolSet> {
     let mut map = HarnessToolMap::new();
     for definition in tools {
         map.entry(definition.name.clone())
             .or_insert_with(|| definition.clone());
     }
     build_tool_set(BuildToolSetInput {
+        approval_memory,
         approved_tools,
         background_batch,
         capabilities,
@@ -311,6 +336,7 @@ pub fn build_tool_set_with_provider_tools(
 fn build_approval_fn(
     definition: &HarnessToolDefinition,
     approved_tools: HashSet<String>,
+    approval_memory: ApprovalMemory,
 ) -> ToolApprovalFn {
     let approval = definition.approval.clone();
     let tool_name = definition.name.clone();
@@ -319,23 +345,39 @@ fn build_approval_fn(
             let approval = approval.clone();
             let tool_name = tool_name.clone();
             let approved_tools = approved_tools.clone();
+            let approval_memory = approval_memory.clone();
             Box::pin(async move {
                 let Some(approval) = approval else {
                     return Ok(None);
                 };
                 let callback = build_callback_context()?;
                 let session: Arc<dyn SessionContext> = Arc::new(callback);
-                let status = approval.request_policy()(ApprovalContext {
-                    session,
-                    abort: abort.unwrap_or_default(),
-                    approved_tools,
-                    call_id,
-                    tool_input: tool_input.as_object().map(|_| tool_input.clone()),
-                    tool_name,
-                })
+                let recheck = adam_context::approval_recheck::is_approval_recheck();
+                let evaluated = evaluate_approval(
+                    approval.request_policy(),
+                    ApprovalContext {
+                        evaluation: None,
+                        session,
+                        abort: abort.unwrap_or_default(),
+                        approved_tools,
+                        call_id: call_id.clone(),
+                        tool_input: tool_input.as_object().map(|_| tool_input.clone()),
+                        tool_name: tool_name.clone(),
+                    },
+                    approval_memory,
+                    recheck,
+                )
                 .await
                 .map_err(HarnessError::from_box)?;
-                Ok(Some(status))
+                if !recheck {
+                    crate::approval_memory::record_evaluation(
+                        &call_id,
+                        &tool_name,
+                        &tool_input,
+                        evaluated.remember,
+                    );
+                }
+                Ok(Some(evaluated.status))
             })
         },
     )
@@ -424,6 +466,7 @@ mod tests {
         disabled_provider_tools: Option<&HashSet<String>>,
     ) -> ModelToolSet {
         build_tool_set(BuildToolSetInput {
+            approval_memory: None,
             approved_tools,
             background_batch: &create_background_tool_call_batch(),
             capabilities,
@@ -905,6 +948,7 @@ mod tests {
             )]);
             let result = build_tool_set_with_provider_tools(
                 BuildToolSetInput {
+                    approval_memory: None,
                     approved_tools: &HashSet::new(),
                     background_batch: &create_background_tool_call_batch(),
                     capabilities: None,
@@ -931,6 +975,7 @@ mod tests {
         )]);
         let result = build_tool_set_with_provider_tools(
             BuildToolSetInput {
+                approval_memory: None,
                 approved_tools: &HashSet::new(),
                 background_batch: &create_background_tool_call_batch(),
                 capabilities: None,
@@ -954,6 +999,7 @@ mod tests {
         )]);
         let result = build_tool_set_with_provider_tools(
             BuildToolSetInput {
+                approval_memory: None,
                 approved_tools: &HashSet::new(),
                 background_batch: &create_background_tool_call_batch(),
                 capabilities: None,
@@ -1213,18 +1259,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn once_skips_approval_when_the_tool_is_already_approved() {
+    async fn once_does_not_reuse_a_legacy_name_grant_without_policy_provenance() {
         assert_eq!(
             resolve_bash_approval(adam_model::once(), HashSet::from(["bash".to_string()])).await,
-            Some(ApprovalStatus::NotApplicable)
+            Some(ApprovalStatus::UserApproval)
         );
     }
 
     /// eve's "approval survives the authorization park so an auth+approval tool is not approved
     /// twice" (`harness/input-requests.test.ts`). A tool requiring both approval and auth is
     /// approved first, then its execute parks for sign-in. On resume the step re-runs and the
-    /// toolset is rebuilt from the persisted approvedTools; the recorded approval must survive on
-    /// session.state across the park, so approval returns `NotApplicable` and the user is never
+    /// toolset is rebuilt from its policy-issued scoped memory; recorded approval survives on
+    /// session.state across the park, so approval returns `Approved` and the user is never
     /// asked to approve a second time.
     #[tokio::test]
     async fn approval_survives_the_authorization_park_so_an_auth_and_approval_tool_is_not_approved_twice()
@@ -1274,14 +1320,26 @@ mod tests {
             ]),
             provider_options: None,
         };
-        let session = append_pending_input_batch(
-            &HarnessSession::default(),
-            None,
-            None,
-            vec![request],
-            None,
-            vec![response_message],
-        );
+        let session = scoped(session_scope(default_session()), async {
+            let mut whoami = value_tool("linear_whoami", json!({"ok":true}));
+            whoami.approval = Some(adam_model::once());
+            let initial = build(&tool_map(vec![whoami]));
+            assert_eq!(
+                resolve_tool_approval(&initial, "linear_whoami", "approval-call", &json!({}), None)
+                    .await
+                    .unwrap(),
+                Some(ApprovalStatus::UserApproval)
+            );
+            append_pending_input_batch(
+                &HarnessSession::default(),
+                None,
+                None,
+                vec![request],
+                None,
+                vec![response_message],
+            )
+        })
+        .await;
 
         let step_input = StepInput {
             input_responses: Some(vec![InputResponse {
@@ -1300,16 +1358,19 @@ mod tests {
         // once() must not re-request approval for the now-approved tool.
         let mut whoami = value_tool("linear_whoami", json!({"ok": true}));
         whoami.approval = Some(adam_model::once());
-        let tools = build_with(
-            &tool_map(vec![whoami]),
-            None,
+        let tools = build_tool_set_from_definitions_with_memory(
             &get_approved_tools(&result.session, None),
+            &create_background_tool_call_batch(),
             None,
-        );
+            None,
+            &[whoami],
+            Some(&crate::approval_memory::approval_memory(&result.session)),
+        )
+        .unwrap();
 
         assert_eq!(
             resolve_approval(&tools, "linear_whoami", json!({}), None, None).await,
-            Some(ApprovalStatus::NotApplicable)
+            Some(ApprovalStatus::Approved { reason: None })
         );
     }
 

@@ -169,6 +169,7 @@ fn responder() -> SessionAuthContext {
 fn approval_context(ctx: &SharedContext, tool_name: &str) -> ApprovalContext {
     let session = adam_context::build_callback_context_from(&*ctx.lock()).unwrap();
     ApprovalContext {
+        evaluation: None,
         session: Arc::new(session),
         abort: Default::default(),
         approved_tools: Default::default(),

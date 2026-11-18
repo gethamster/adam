@@ -6,6 +6,10 @@ use std::sync::Arc;
 use adam_protocol::{JsonValue, SessionAuthContext, SessionParent, SessionTurn};
 use serde::{Deserialize, Serialize};
 
+pub use crate::approval_evaluation::{
+    ApprovalAsk, ApprovalEvaluation, ApprovalMemory, ApprovalMemoryEntry, RememberRequest,
+    RememberedApproval, RememberedApprovalOutcome, approval_evaluation, evaluate_approval,
+};
 use crate::connection::{ConnectionAuthError, TokenResult, ToolAuthOptions, ToolAuthProvider};
 use crate::context::{CancelToken, SessionContext};
 use crate::{BoxError, BoxFuture};
@@ -24,6 +28,9 @@ pub enum ApprovalStatus {
         reason: Option<String>,
     },
     UserApproval,
+    /// Transient evaluator-issued capability; it cannot be decoded from ordinary JSON.
+    #[serde(skip)]
+    UserApprovalWithMemory(ApprovalAsk),
 }
 
 impl ApprovalStatus {
@@ -53,6 +60,8 @@ pub struct ApprovalContext {
     /// Cancels policy work when the active model generation is cancelled.
     pub abort: CancelToken,
     pub approved_tools: HashSet<String>,
+    /// Runtime evaluation capability. Use [`approval_evaluation`] for final-tool scoping.
+    pub evaluation: Option<ApprovalEvaluation>,
     pub call_id: String,
     pub tool_input: Option<JsonValue>,
     pub tool_name: String,
@@ -180,19 +189,29 @@ impl Approval {
     pub fn never() -> Approval {
         Self::constant(ApprovalStatus::NotApplicable)
     }
-    /// Require approval until the user approves this tool once in the current session.
-    ///
-    /// A tool is recorded as approved only on an explicit approval; a denial leaves it unrecorded,
-    /// so the next call prompts again. Keys off the bare tool name (`once()` in eve).
+    /// Remember this caller's accepted approval for the resolved tool in the current session.
+    /// An outstanding prompt still requires its own decision; a later denial revokes consent.
     pub fn once() -> Approval {
         Approval::Policy(Arc::new(|ctx| {
-            let approved = ctx.approved_tools.contains(&ctx.tool_name);
             Box::pin(async move {
-                Ok(if approved {
-                    ApprovalStatus::NotApplicable
-                } else {
-                    ApprovalStatus::UserApproval
-                })
+                let Some(evaluation) = approval_evaluation(&ctx) else {
+                    return Ok(ApprovalStatus::UserApproval);
+                };
+                let remembered = evaluation.read("once");
+                Ok(
+                    if !remembered.pending
+                        && remembered.entry.is_some_and(|entry| {
+                            entry.outcome == RememberedApprovalOutcome::Accepted
+                        })
+                    {
+                        ApprovalStatus::Approved { reason: None }
+                    } else {
+                        evaluation.ask(RememberRequest {
+                            key: "once".into(),
+                            state: None,
+                        })
+                    },
+                )
             })
         }))
     }

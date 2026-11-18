@@ -969,7 +969,9 @@ async fn drive(
                             );
                         }
                     }
-                    Some(ApprovalStatus::UserApproval) => {
+                    Some(
+                        ApprovalStatus::UserApproval | ApprovalStatus::UserApprovalWithMemory(_),
+                    ) => {
                         let approval_id = approval_id_for(&tool_call_id);
                         assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
                             approval_id: approval_id.clone(),

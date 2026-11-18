@@ -195,6 +195,7 @@ async fn cold_approval_rebind_executes_only_the_original_connection_instance() {
                     .request_policy();
                 for index in 0..50 {
                     policy(adam_definitions::approval::ApprovalContext {
+                        evaluation: None,
                         session: Arc::new(adam_context::build_callback_context().unwrap()),
                         abort: Default::default(),
                         approved_tools: Default::default(),

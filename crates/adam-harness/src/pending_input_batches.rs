@@ -31,6 +31,10 @@ pub struct PendingInputBatchEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingInputBatch {
+    /// Policy-issued consent keys, private to this exact parked request.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub approval_memory:
+        std::collections::BTreeMap<String, adam_definitions::approval::RememberRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<PendingInputBatchEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +232,7 @@ fn new_pending_input_batch(
     response_messages: Vec<ModelMessage>,
 ) -> PendingInputBatch {
     PendingInputBatch {
+        approval_memory: crate::approval_memory::capture_requests(&requests),
         event,
         activity_root_turn_id: activity_root_turn_id.or_else(|| {
             current_context().and_then(|ctx| ctx.lock().get(&ACTIVITY_ROOT_TURN_ID_KEY).cloned())

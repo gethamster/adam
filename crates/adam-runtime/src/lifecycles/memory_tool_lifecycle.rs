@@ -596,6 +596,7 @@ mod tests {
         let approval = tool.approval.as_ref().expect("replayed approval");
         let session = adam_context::build_callback_context_from(&*ctx.lock()).unwrap();
         let status = approval.request_policy()(adam_definitions::approval::ApprovalContext {
+            evaluation: None,
             session: Arc::new(session),
             abort: Default::default(),
             approved_tools: Default::default(),

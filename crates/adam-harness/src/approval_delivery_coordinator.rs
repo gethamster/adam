@@ -28,13 +28,16 @@ use adam_protocol::{
 };
 
 #[cfg(test)]
+use crate::approval_candidates::create_approval_candidate_with_note;
+#[cfg(test)]
 use crate::approval_candidates::settle_direct_approval_response;
 use crate::approval_candidates::{
     ActiveApprovalCandidate, ApprovalCandidateStatus, ApprovalSettlementAuditRecord,
-    ApprovalSettlementOutcome, CreateApprovalCandidateInput, create_approval_candidate_with_note,
-    expire_approval_candidates, finish_approval_candidate, get_active_approval_candidate,
-    get_approval_audit_state, mark_approval_candidate_authorization_required, same_responder,
-    settle_allowed_candidate, settle_direct_approval_response_with_note,
+    ApprovalSettlementOutcome, CreateApprovalCandidateInput, begin_approval_response_delivery,
+    create_approval_candidate_with_note_at, expire_approval_candidates, finish_approval_candidate,
+    get_active_approval_candidate, get_approval_audit_state,
+    mark_approval_candidate_authorization_required, same_responder, settle_allowed_candidate,
+    settle_direct_approval_response_with_note_at,
 };
 use crate::authorization::{
     AuthorizationChallenge, authorization_attempt_key, clear_pending_authorization,
@@ -415,6 +418,17 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                 .map(|response| (None, false, response)),
         )
         .collect();
+    let response_order = if delivered.iter().any(|(_, _, response)| {
+        requests.iter().any(|request| {
+            request.request_id == response.request_id && is_approval_request(request)
+        }) && !settled_request_ids.contains(response.request_id.as_str())
+    }) {
+        let (order, state) = begin_approval_response_delivery(session.state.as_ref())?;
+        session = session.with_state(Some(state));
+        Some(order)
+    } else {
+        None
+    };
     for (attributed_responder, attributed, response) in delivered {
         let Some(request) = requests
             .iter()
@@ -461,13 +475,14 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                 ApprovalResponseKind::Approve => ApprovalSettlementOutcome::Allowed,
                 ApprovalResponseKind::Cancel => ApprovalSettlementOutcome::Cancelled,
             };
-            let settled = settle_direct_approval_response_with_note(
+            let settled = settle_direct_approval_response_with_note_at(
                 &responder,
                 outcome,
                 &response.request_id,
                 now,
                 session.state.as_ref(),
                 response.text.clone(),
+                response_order,
             );
             session = session.with_state(settled.state);
             continue;
@@ -481,7 +496,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
             continue;
         };
-        let created = create_approval_candidate_with_note(
+        let created = create_approval_candidate_with_note_at(
             CreateApprovalCandidateInput {
                 candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
                 created_at: now,
@@ -492,6 +507,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             },
             decision,
             response.text.clone(),
+            response_order,
         )?;
         session = session.with_state(created.state);
         did_commit |= created.changed;

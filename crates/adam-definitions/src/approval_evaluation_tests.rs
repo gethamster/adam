@@ -1,0 +1,239 @@
+use super::*;
+use crate::BoxFuture;
+use crate::approval::{Approval, approval_evaluation};
+use crate::context::{SessionAuth, SessionContext, SessionInfo};
+use crate::sandbox::RuntimeSandboxSession;
+use crate::skill::SkillHandle;
+use adam_protocol::{SessionAuthContext, SessionTurn};
+use serde_json::json;
+
+struct Session(SessionInfo);
+impl SessionContext for Session {
+    fn session(&self) -> &SessionInfo {
+        &self.0
+    }
+    fn get_sandbox(&self) -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, BoxError>> {
+        Box::pin(async { Err("no sandbox in approval evaluation test".into()) })
+    }
+    fn get_skill(&self, _: &str) -> Result<Box<dyn SkillHandle>, BoxError> {
+        Err("no skill in approval evaluation test".into())
+    }
+}
+
+fn context(caller: &str, resource: &str) -> ApprovalContext {
+    ApprovalContext {
+        session: Arc::new(Session(SessionInfo {
+            id: "session".into(),
+            auth: SessionAuth {
+                current: Some(SessionAuthContext {
+                    attributes: Default::default(),
+                    authenticator: "oidc".into(),
+                    issuer: Some("https://issuer.test".into()),
+                    principal_id: caller.into(),
+                    principal_type: "user".into(),
+                    subject: None,
+                }),
+                initiator: None,
+            },
+            turn: SessionTurn {
+                id: "turn".into(),
+                sequence: 1,
+            },
+            parent: None,
+        })),
+        abort: Default::default(),
+        approved_tools: Default::default(),
+        evaluation: None,
+        call_id: "call".into(),
+        tool_input: Some(json!({"resource":resource})),
+        tool_name: "connection_execute".into(),
+    }
+}
+
+fn scoped_policy() -> ApprovalPolicy {
+    Arc::new(|mut context| {
+        Box::pin(async move {
+            // A framework connection wrapper delegates to the policy for the resolved tool.
+            context.tool_name = "issues__delete".into();
+            let evaluation = approval_evaluation(&context).unwrap();
+            let key = context.tool_input.as_ref().unwrap()["resource"]
+                .as_str()
+                .unwrap();
+            let remembered = evaluation.read(key);
+            Ok(
+                if !remembered.pending
+                    && remembered
+                        .entry
+                        .is_some_and(|entry| entry.outcome == RememberedApprovalOutcome::Accepted)
+                {
+                    ApprovalStatus::Approved { reason: None }
+                } else {
+                    evaluation.ask(RememberRequest {
+                        key: key.into(),
+                        state: Some(json!({"target":key})),
+                    })
+                },
+            )
+        })
+    })
+}
+
+#[test]
+fn consent_is_scoped_to_resolved_tool_requester_and_resource() {
+    futures::executor::block_on(async {
+        let policy = scoped_policy();
+        let first = evaluate_approval(
+            &policy,
+            context("alice", "one"),
+            ApprovalMemory::default(),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status, ApprovalStatus::UserApproval);
+        let remember = first.remember.unwrap();
+        assert!(remember.key.contains("issues__delete"));
+        assert!(!remember.key.contains("connection_execute"));
+        let mut memory = ApprovalMemory::default();
+        memory.remembered.insert(
+            remember.key.clone(),
+            RememberedApproval {
+                request_id: "approval-1".into(),
+                outcome: RememberedApprovalOutcome::Accepted,
+                state: remember.state.clone(),
+            },
+        );
+        assert_eq!(
+            evaluate_approval(&policy, context("alice", "one"), memory.clone(), false)
+                .await
+                .unwrap()
+                .status,
+            ApprovalStatus::Approved { reason: None }
+        );
+        for context in [context("bob", "one"), context("alice", "two")] {
+            assert_eq!(
+                evaluate_approval(&policy, context, memory.clone(), false)
+                    .await
+                    .unwrap()
+                    .status,
+                ApprovalStatus::UserApproval
+            );
+        }
+        let other_tool: ApprovalPolicy = Arc::new(|context| {
+            Box::pin(async move {
+                let read = approval_evaluation(&context).unwrap().read("one");
+                assert!(read.entry.is_none());
+                Ok(ApprovalStatus::UserApproval)
+            })
+        });
+        evaluate_approval(&other_tool, context("alice", "one"), memory.clone(), false)
+            .await
+            .unwrap();
+        memory.pending.insert(remember.key);
+        let pending = evaluate_approval(&policy, context("alice", "one"), memory, false)
+            .await
+            .unwrap();
+        assert_eq!(pending.status, ApprovalStatus::UserApproval);
+        assert_eq!(
+            pending.remember.unwrap().state,
+            Some(json!({"target":"one"}))
+        );
+    });
+}
+
+#[test]
+fn only_the_exact_issued_and_returned_request_is_remembered() {
+    futures::executor::block_on(async {
+        let cached = Arc::new(Mutex::new(None));
+        let cache = cached.clone();
+        let policy: ApprovalPolicy = Arc::new(move |context| {
+            let cache = cache.clone();
+            Box::pin(async move {
+                let mut cached = cache.lock().unwrap();
+                if let Some(previous) = cached.clone() {
+                    return Ok(previous);
+                }
+                let asked = approval_evaluation(&context).unwrap().ask(RememberRequest {
+                    key: "scope".into(),
+                    state: None,
+                });
+                *cached = Some(asked.clone());
+                Ok(asked)
+            })
+        });
+        assert!(
+            evaluate_approval(
+                &policy,
+                context("alice", "one"),
+                ApprovalMemory::default(),
+                false
+            )
+            .await
+            .unwrap()
+            .remember
+            .is_some()
+        );
+        assert!(
+            evaluate_approval(
+                &policy,
+                context("alice", "one"),
+                ApprovalMemory::default(),
+                false
+            )
+            .await
+            .unwrap()
+            .remember
+            .is_none()
+        );
+        let discards: ApprovalPolicy = Arc::new(|context| {
+            Box::pin(async move {
+                let _discarded = approval_evaluation(&context).unwrap().ask(RememberRequest {
+                    key: "scope".into(),
+                    state: None,
+                });
+                Ok(ApprovalStatus::UserApproval)
+            })
+        });
+        assert!(
+            evaluate_approval(
+                &discards,
+                context("alice", "one"),
+                ApprovalMemory::default(),
+                false
+            )
+            .await
+            .unwrap()
+            .remember
+            .is_none()
+        );
+        let recheck = evaluate_approval(
+            &scoped_policy(),
+            context("alice", "one"),
+            ApprovalMemory::default(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(recheck.status, ApprovalStatus::NotApplicable);
+        assert!(recheck.remember.is_none());
+        let issued = cached.lock().unwrap().clone().unwrap();
+        assert!(serde_json::to_value(issued).is_err());
+        assert!(
+            ApprovalStatus::from_loose(&json!({"type":"user-approval-with-memory","key":"scope"}))
+                .is_none()
+        );
+    });
+}
+
+#[test]
+fn once_ignores_legacy_name_grants_without_evaluation_provenance() {
+    futures::executor::block_on(async {
+        let approval = Approval::once();
+        let mut context = context("alice", "one");
+        context.approved_tools.insert(context.tool_name.clone());
+        assert_eq!(
+            approval.request_policy()(context).await.unwrap(),
+            ApprovalStatus::UserApproval
+        );
+    });
+}
