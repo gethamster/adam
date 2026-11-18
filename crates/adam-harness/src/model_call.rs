@@ -177,6 +177,8 @@ pub struct ModelCallSettings {
         Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     pub instructions: Vec<SystemMessage>,
     pub tools: ModelToolSet,
+    /// Exact private executors for approved call IDs; never advertised to the next model.
+    pub approval_resume_tools: ModelToolSet,
     pub headers: std::collections::BTreeMap<String, String>,
     pub reasoning: Option<adam_definitions::agent::Reasoning>,
     pub provider_options: Option<JsonObject>,
@@ -699,7 +701,11 @@ async fn drive(
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Executed>();
     let mut pending_tools: usize = 0;
     let mut selected = HashMap::<String, u32>::new();
-    for tool in settings.tools.values() {
+    for tool in settings
+        .tools
+        .values()
+        .chain(settings.approval_resume_tools.values())
+    {
         if tool.completion_on_abort_ms.is_some_and(|ms| {
             !(1..=adam_definitions::tool::MAX_TOOL_COMPLETION_ON_ABORT_MS).contains(&ms)
                 || tool.execute.is_none()
@@ -726,7 +732,11 @@ async fn drive(
         let mut spawned = 0;
         let mut selected_resumes = HashMap::<String, u32>::new();
         for resume in &resumes {
-            let Some(tool) = settings.tools.get(&resume.tool_name) else {
+            let Some(tool) = settings
+                .approval_resume_tools
+                .get(&resume.tool_call_id)
+                .or_else(|| settings.tools.get(&resume.tool_name))
+            else {
                 continue;
             };
             let Some(execute) = tool.execute.clone() else {
@@ -829,8 +839,15 @@ async fn drive(
             let part = match executed {
                 Executed::Boundary { error, .. } => return Err(error.clone()),
                 Executed::Result(result) => {
-                    let output =
-                        project_model_output(&settings.tools, result, applied.as_ref()).await?;
+                    let output = project_model_output(
+                        settings
+                            .approval_resume_tools
+                            .get(&result.tool_call_id)
+                            .or_else(|| settings.tools.get(&result.tool_name)),
+                        result,
+                        applied.as_ref(),
+                    )
+                    .await?;
                     content.push(StepContentPart::ToolResult(result.clone()));
                     ToolContentPart::ToolResult {
                         tool_call_id: result.tool_call_id.clone(),
@@ -1444,8 +1461,12 @@ async fn drive(
                     tool_results.push(result.clone());
                     continue;
                 }
-                let output =
-                    project_model_output(&settings.tools, result, applied.as_ref()).await?;
+                let output = project_model_output(
+                    settings.tools.get(&result.tool_name),
+                    result,
+                    applied.as_ref(),
+                )
+                .await?;
                 tool_message.push(ToolContentPart::ToolResult {
                     tool_call_id: result.tool_call_id.clone(),
                     tool_name: result.tool_name.clone(),
@@ -1514,20 +1535,14 @@ async fn drive(
 }
 
 async fn project_model_output(
-    tools: &ModelToolSet,
+    tool: Option<&ModelTool>,
     result: &StepToolResult,
     applied: Option<&crate::applied_session::AppliedSession>,
 ) -> HarnessResult<ToolResultOutput> {
     if let Some(output) = applied.and_then(|applied| applied.output(&result.tool_call_id)) {
         return output;
     }
-    project_output(
-        tools
-            .get(&result.tool_name)
-            .and_then(|tool| tool.to_model_output.as_ref()),
-        result,
-    )
-    .await
+    project_output(tool.and_then(|tool| tool.to_model_output.as_ref()), result).await
 }
 
 async fn project_output(
@@ -1657,6 +1672,7 @@ mod tests {
 
     fn settings(model: MockModel, tools: ModelToolSet) -> ModelCallSettings {
         ModelCallSettings {
+            approval_resume_tools: Default::default(),
             model: Arc::new(model),
             inline_completion_journal: crate::inline_completion::current_journal(),
             instructions: Vec::new(),
@@ -2098,6 +2114,98 @@ mod tests {
             .expect("a tool-error part");
         assert_eq!(error.tool_call_id, "call-boom");
         assert!(error.error.contains("Search failed"));
+    }
+
+    #[tokio::test]
+    async fn approved_call_ids_keep_distinct_captures_without_replacing_current_model_tools() {
+        let model = MockModel::respond(|request| {
+            assert_eq!(
+                request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.name.as_str())
+                    .collect::<Vec<_>>(),
+                ["saved"]
+            );
+            assert!(
+                request
+                    .tool_results
+                    .iter()
+                    .any(|result| result.id == "old-a" && result.output == json!("projected:a"))
+            );
+            assert!(
+                request
+                    .tool_results
+                    .iter()
+                    .any(|result| result.id == "old-b" && result.output == json!("projected:b"))
+            );
+            MockModelResponse {
+                text: None,
+                usage: None,
+                tool_calls: vec![MockModelToolCall {
+                    id: Some("new-call".into()),
+                    name: "saved".into(),
+                    input: Some(json!({})),
+                }],
+            }
+        });
+        let mut settings = settings(
+            model,
+            ModelToolSet::from_iter([("saved".into(), inline_tool("saved", json!("current")))]),
+        );
+        for (id, value) in [("old-a", "a"), ("old-b", "b")] {
+            let mut tool = inline_tool("saved", json!(value));
+            tool.to_model_output = Some(Arc::new(|value, _| {
+                Box::pin(async move {
+                    Ok(ToolResultOutput::Text {
+                        value: format!("projected:{}", value.as_str().unwrap()),
+                    })
+                })
+            }));
+            settings.approval_resume_tools.insert(id.into(), tool);
+        }
+        let messages = serde_json::from_value(json!([
+            {"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"old-a","toolName":"saved","input":{}},
+                {"type":"tool-approval-request","approvalId":"approve-a","toolCallId":"old-a"},
+                {"type":"tool-call","toolCallId":"old-b","toolName":"saved","input":{}},
+                {"type":"tool-approval-request","approvalId":"approve-b","toolCallId":"old-b"}
+            ]},
+            {"role":"tool","content":[
+                {"type":"tool-approval-response","approvalId":"approve-a","approved":true},
+                {"type":"tool-approval-response","approvalId":"approve-b","approved":true}
+            ]}
+        ]))
+        .unwrap();
+        let (_, result) = run(settings, messages).await;
+        let result = result.unwrap();
+        assert!(
+            result.tool_results.iter().any(
+                |result| result.tool_call_id == "new-call" && result.output == json!("current")
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn captured_inline_approval_cannot_borrow_the_current_ordinary_tool_without_a_journal() {
+        let model = MockModel::text("must not run");
+        let observed = model.clone();
+        let mut settings = settings(
+            model,
+            ModelToolSet::from_iter([("saved".into(), inline_tool("saved", json!("ordinary")))]),
+        );
+        let mut captured = inline_tool("saved", json!("private"));
+        captured.completion_on_abort_ms = Some(1000);
+        settings
+            .approval_resume_tools
+            .insert("old-call".into(), captured);
+        let messages=serde_json::from_value(json!([
+            {"role":"assistant","content":[{"type":"tool-call","toolCallId":"old-call","toolName":"saved","input":{}},{"type":"tool-approval-request","approvalId":"approve","toolCallId":"old-call"}]},
+            {"role":"tool","content":[{"type":"tool-approval-response","approvalId":"approve","approved":true}]}
+        ])).unwrap();
+        let (_, result) = run(settings, messages).await;
+        assert!(result.unwrap_err().is_boundary_hook());
+        assert_eq!(observed.calls().len(), 0);
     }
 
     #[tokio::test]

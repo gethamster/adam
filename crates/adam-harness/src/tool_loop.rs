@@ -185,6 +185,7 @@ impl ToolLoopHarness {
         session: HarnessSession,
         input: Option<StepInput>,
     ) -> HarnessResult<StepResult> {
+        let session = crate::approval_tool_bindings::prune(&session)?;
         let generation = GenerationSteering::new(
             self.config.abort.clone(),
             self.config.steering.clone(),
@@ -197,7 +198,9 @@ impl ToolLoopHarness {
             generation,
             attempt_index: 0,
         };
-        step.execute(session, input).await
+        let mut result = step.execute(session, input).await?;
+        result.session = crate::approval_tool_bindings::prune(&result.session)?;
+        Ok(result)
     }
 }
 
@@ -617,6 +620,7 @@ struct ModelCallOptions {
 
 struct PreparedModelTools {
     effective_tools: ModelToolSet,
+    approval_resume_tools: ModelToolSet,
     background_batch: BackgroundToolCallBatch,
     advertised_harness_tools: HarnessToolMap,
 }
@@ -1298,6 +1302,14 @@ impl<'a> StepExecution<'a> {
             }
         }
 
+        let approval_replay_tools = crate::approval_tool_bindings::prepare(
+            store.as_ref(),
+            &pending.session,
+            &pending.messages,
+            config,
+        )
+        .await?;
+
         // --- Turn preamble --------------------------------------------------------------
         let turn_id = active_turn_id(&emission_state);
         let stored_client_context =
@@ -1687,6 +1699,7 @@ impl<'a> StepExecution<'a> {
             cache_path,
             attribution_headers,
             approved_tools,
+            approval_replay_tools,
             delivery_instruction: delivery_policy.instruction.map(str::to_string),
             turn_id: turn_id.clone(),
             auth,
@@ -2174,6 +2187,7 @@ struct ModelCallState<'a> {
     cache_path: PromptCachePath,
     attribution_headers: BTreeMap<String, String>,
     approved_tools: HashSet<String>,
+    approval_replay_tools: HarnessToolMap,
     delivery_instruction: Option<String>,
     turn_id: String,
     auth: Option<adam_protocol::SessionAuthContext>,
@@ -2399,9 +2413,29 @@ impl<'a> ModelCallState<'a> {
                 tool.spec = spec;
             }
         }
+        let mut approval_resume_tools = ModelToolSet::new();
+        for (call_id, definition) in &self.approval_replay_tools {
+            let replay_batch = create_background_tool_call_batch();
+            let mut built = crate::tools::build_tool_set_from_definitions_with_memory(
+                &self.approved_tools,
+                &replay_batch,
+                self.config.capabilities.as_ref(),
+                opts.disabled_provider_tools.as_ref(),
+                std::slice::from_ref(definition),
+                Some(&approval_memory),
+            )?;
+            let tool = built.shift_remove(&definition.name).ok_or_else(|| {
+                HarnessError::message("The approved tool is no longer available.")
+            })?;
+            approval_resume_tools.insert(call_id.clone(), tool);
+        }
+
         // Starting a local effect protects the generation from steering (eve wraps `execute`
         // and `onInputAvailable` with `protectToolExecution`).
-        for tool in flat_tools.values_mut() {
+        for tool in flat_tools
+            .values_mut()
+            .chain(approval_resume_tools.values_mut())
+        {
             if let Some(execute) = tool.execute.take() {
                 let generation = self.generation.clone();
                 tool.execute = Some(Arc::new(move |input, options| {
@@ -2424,6 +2458,7 @@ impl<'a> ModelCallState<'a> {
         }
         Ok(PreparedModelTools {
             effective_tools: flat_tools,
+            approval_resume_tools,
             background_batch,
             advertised_harness_tools,
         })
@@ -2578,6 +2613,7 @@ impl<'a> ModelCallState<'a> {
             model: self.model.clone(),
             instructions: instructions.clone(),
             tools: prepared.effective_tools.clone(),
+            approval_resume_tools: prepared.approval_resume_tools.clone(),
             headers: self.attribution_headers.clone(),
             reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
             provider_options,

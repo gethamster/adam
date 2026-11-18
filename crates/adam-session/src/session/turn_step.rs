@@ -743,18 +743,22 @@ async fn run_session_step_with_completion_journal(
         )
         .await
         .map_err(SessionError::from_box)?;
-        let turn_started =
-            adam_protocol::StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {
-                sequence: initial_emission_state.sequence,
-                turn_id: active_turn_id(&initial_emission_state),
-                trace: None,
-            });
-        scoped(
-            ctx.clone(),
-            lifecycles.rebind_turn_dynamic_tool_callbacks(&ctx, &turn_started, &messages),
-        )
-        .await
-        .map_err(SessionError::from_box)?;
+        // Only the active parked turn owns callbacks to restore. Between turns, the next
+        // turn.started event must establish its context before authored resolvers run.
+        if !is_harness_between_turns(&initial_session) {
+            let turn_started =
+                adam_protocol::StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {
+                    sequence: initial_emission_state.sequence,
+                    turn_id: active_turn_id(&initial_emission_state),
+                    trace: None,
+                });
+            scoped(
+                ctx.clone(),
+                lifecycles.rebind_turn_dynamic_tool_callbacks(&ctx, &turn_started, &messages),
+            )
+            .await
+            .map_err(SessionError::from_box)?;
+        }
     }
 
     let model_resolver = model_resolver_from_context(&*ctx.lock())?;

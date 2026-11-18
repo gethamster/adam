@@ -349,13 +349,24 @@ impl SessionLifecycles {
         config.agent_approval = self.bundle.node.approval.clone();
         config.on_compaction = Some(create_on_compaction_fn());
         let connections = self.connections.clone();
+        let dynamic_tool_resolvers = self.dynamic_tool_resolvers.clone();
         config.prepare_approval_turn = Some(Arc::new(move |ctx, event| {
             let connections = connections.clone();
+            let resolvers = dynamic_tool_resolvers.clone();
             Box::pin(async move {
                 connections
-                    .dispatch(&ctx, &StreamEventBody::TurnStarted(event))
+                    .dispatch(&ctx, &StreamEventBody::TurnStarted(event.clone()))
                     .await
                     .map_err(HarnessError::from_box)?;
+                rebind_missing_compiled_dynamic_tool_callbacks(DispatchDynamicToolEventInput {
+                    ctx: &ctx,
+                    resolvers: &resolvers,
+                    event: &StreamEventBody::TurnStarted(event),
+                    messages: &[],
+                    channel_kind: active_channel_kind(&ctx),
+                })
+                .await
+                .map_err(HarnessError::from_box)?;
                 // Restoring connections can replace resources captured by warm callbacks.
                 // Re-resolve only after this actual scope refresh, retaining the step memo otherwise.
                 ctx.lock()

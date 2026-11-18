@@ -83,6 +83,12 @@ pub(crate) fn retire_unanswered_approvals(
             append_resolved_batch_transcript(&mut result.messages, &batch, parts);
         } else {
             let mut retained = PendingInputBatch { requests, ..batch };
+            retained.turn_tools.retain(|call, _| {
+                retained
+                    .requests
+                    .iter()
+                    .any(|request| &request.action.call_id == call)
+            });
             retained.response_messages.push(ModelMessage::Tool {
                 content: parts,
                 provider_options: None,
@@ -293,6 +299,7 @@ fn resolve_approval_batch(
     session: &HarnessSession,
 ) -> HarnessResult<ResolvedApprovalBatch> {
     let session = record_approved_tools(batch, resolve_approval_key, responses, session);
+    let session = crate::approval_tool_bindings::retain(&session, batch, responses)?;
     let tool_parts = build_approval_batch_tool_response_parts(batch, responses)?;
     append_resolved_batch_transcript(messages, batch, tool_parts);
     let rejected = build_rejected_action_batch(batch, responses);

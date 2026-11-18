@@ -123,6 +123,29 @@ references `tools/durable-callbacks.ts`); this page does not reproduce that mech
 confirm the exact API there before authoring dynamic tools meant to survive a redeploy with
 in-flight sessions.
 
+When a process resumes an active parked turn, adam tries to rebuild its authored
+`turn.started` tool callbacks without requiring `with_callback_rebind()`.
+The persisted tool names and durable callback closure data remain authoritative;
+fresh resolver output does not replace the pending call's captured data. If an
+ordinary authored resolver fails or no longer returns a tool, that tool's missing
+callback fails its call while other work can continue. Framework-derived
+resolvers that use `with_callback_rebind()` still require successful restoration,
+and selected Inline completion tools still fail their binding boundary when an
+exact executor cannot be restored.
+
+An approval keeps the requested turn tool's exact descriptor privately with its
+pending call. If answering it starts a new conversation turn, only that approved
+call uses its original name and closure; the next model sees the new turn's tool
+definitions. The retained descriptor is removed when the call settles.
+
+Between turns, an ordinary new-message transition skips the previous turn's
+resolver and evaluates the next `turn.started` event in its new context. An
+accepted earlier approval restores only the requested call at its recorded
+origin. Rust closure captures are not serialized
+automatically: use `ToolDefinition::new_durable` with an explicit JSON closure
+snapshot for values that must survive a restart. This does not make secrets in
+an arbitrary live closure durable.
+
 ## Dynamic skills
 
 Serve a skill only for callers with a matching attribute — here, each team's own playbook:

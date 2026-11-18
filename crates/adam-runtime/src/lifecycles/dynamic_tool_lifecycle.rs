@@ -837,7 +837,7 @@ pub async fn refresh_dynamic_session_tools_for_runtime_revision(
     Ok(())
 }
 
-/// Re-registers callbacks for compiled resolvers that explicitly support cold replay.
+/// Restores authored callbacks best-effort and requires opted-in framework bindings.
 pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
     input: DispatchDynamicToolEventInput<'_>,
 ) -> Result<(), BoxError> {
@@ -872,20 +872,16 @@ pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
         .iter()
         .map(|entry| entry.resolver_slug())
         .collect();
-    let old_resolver_slugs: Vec<&str> = persisted
-        .iter()
-        .filter(|entry| !is_current_dynamic_tool_metadata(entry))
-        .map(|entry| entry.resolver_slug())
-        .collect();
     let matching: Vec<ResolvedDynamicToolResolver> = input
         .resolvers
         .iter()
-        .filter(|resolver| {
-            resolver_slugs.contains(&resolver.slug.as_str())
-                && (old_resolver_slugs.contains(&resolver.slug.as_str())
-                    || resolver.rebind_missing_callbacks)
-        })
+        .filter(|resolver| resolver_slugs.contains(&resolver.slug.as_str()))
         .cloned()
+        .collect();
+    let strict_resolver_slugs: Vec<&str> = matching
+        .iter()
+        .filter(|resolver| resolver.rebind_missing_callbacks)
+        .map(|resolver| resolver.slug.as_str())
         .collect();
     let unresolved_names: Vec<(String, String)> = needs_resolution
         .iter()
@@ -911,14 +907,33 @@ pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
     // outside the event sink's ambient scope, and authored resolvers may read context.
     let resolved = adam_context::scoped(
         input.ctx.clone(),
-        resolve_tools_from_event(
-            input.ctx,
-            &matching,
-            input.event,
-            event_name,
-            input.messages,
-            input.channel_kind.clone(),
-        ),
+        async {
+            // Rebinding restores exact owners, not a new model-visible tool set. A changed
+            // authored resolver must not invalidate another owner's persisted calls.
+            let outcomes = join_all(matching.iter().map(|resolver| {
+                resolve_tools_from_event(
+                    input.ctx,
+                    std::slice::from_ref(resolver),
+                    input.event,
+                    event_name,
+                    input.messages,
+                    input.channel_kind.clone(),
+                )
+            }))
+            .await;
+            let mut resolved = Vec::new();
+            for (resolver, outcome) in matching.iter().zip(outcomes) {
+                match outcome {
+                    Ok(metadata) => resolved.extend(metadata),
+                    Err(error) if resolver.rebind_missing_callbacks => return Err(error),
+                    Err(_) => tracing::warn!(
+                        resolver = %resolver.slug,
+                        "Authored dynamic callbacks could not be restored; keeping persisted tool metadata."
+                    ),
+                }
+            }
+            Ok(resolved)
+        },
     )
     .await?;
     let updated = to_current_dynamic_tool_metadata_list(&persisted, &resolved)
@@ -935,9 +950,10 @@ pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
     let unresolved: Vec<&CurrentDynamicToolMetadata> = updated
         .iter()
         .filter(|entry| {
-            unresolved_names
-                .iter()
-                .any(|(slug, name)| slug == &entry.base.resolver_slug && name == &entry.base.name)
+            strict_resolver_slugs.contains(&entry.base.resolver_slug.as_str())
+                && unresolved_names.iter().any(|(slug, name)| {
+                    slug == &entry.base.resolver_slug && name == &entry.base.name
+                })
                 && has_unregistered(
                     std::slice::from_ref(*entry),
                     &session_id,
@@ -946,6 +962,16 @@ pub async fn rebind_missing_compiled_dynamic_tool_callbacks(
         })
         .collect();
     if !unresolved.is_empty() {
+        if unresolved.iter().any(|entry| {
+            entry.base.execution
+                == Some(adam_context::dynamic_tool_metadata::DynamicToolExecution::Inline)
+        }) {
+            return Err(Box::new(adam_harness::HarnessError::boundary_hook(
+                adam_harness::HarnessError::message(
+                    "Credential-sensitive tool bindings could not be restored.",
+                ),
+            )));
+        }
         return Err(format!(
             "Dynamic tool callback rebind did not restore: {}. The tool may have been renamed or removed.",
             unresolved

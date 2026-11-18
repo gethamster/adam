@@ -2365,3 +2365,55 @@ fn lookup_is_scoped_to_the_owner() {
     );
     clear_durable_dynamic_callbacks(&session, None);
 }
+
+#[tokio::test]
+async fn framework_opt_in_remains_strict_when_cold_rebind_cannot_restore_its_tool() {
+    let ctx = create_ctx();
+    let original = tool_resolver("strict-owner", &[DynamicEvent::TurnStarted], |_, _| {
+        Ok(map_of(vec![("strict-tool", ok_tool("framework-owned"))]))
+    });
+    dispatch(&ctx, &[original], turn_started(1)).await.unwrap();
+    simulate_cold_start(&ctx);
+    let mut missing = tool_resolver("strict-owner", &[DynamicEvent::TurnStarted], |_, _| {
+        Ok(DynamicToolResult::None)
+    });
+    missing.rebind_missing_callbacks = true;
+    let error = rebind(&ctx, &[missing]).await.unwrap_err().to_string();
+    assert!(
+        error.contains("Dynamic tool callback rebind did not restore: strict-tool"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn authored_best_effort_never_downgrades_missing_selected_inline_callback() {
+    let ctx = create_ctx();
+    let original = tool_resolver("inline-owner", &[DynamicEvent::TurnStarted], |_, _| {
+        let mut tool = ToolDefinition::new(
+            "private inline tool",
+            JsonObject::new(),
+            Arc::new(|_, _| Box::pin(async { Ok(ToolOutcome::Value(JsonValue::Null)) })),
+        );
+        tool.behavior = Some(adam_definitions::tool::CompiledToolBehavior {
+            availability: Vec::new(),
+            handling: Some(adam_definitions::tool::CompiledToolHandling::Inline {
+                completion_on_abort_ms: 1000,
+            }),
+            shape: None,
+            presentation: None,
+        });
+        Ok(map_of(vec![("private-inline", Arc::new(tool))]))
+    });
+    dispatch(&ctx, &[original], turn_started(1)).await.unwrap();
+    simulate_cold_start(&ctx);
+    let missing = tool_resolver("inline-owner", &[DynamicEvent::TurnStarted], |_, _| {
+        Ok(DynamicToolResult::None)
+    });
+    assert!(!missing.rebind_missing_callbacks);
+    rebind(&ctx, &[missing]).await.unwrap();
+    let error = build_dynamic_tools(&*ctx.lock()).unwrap_err();
+    assert!(
+        error.is_boundary_hook(),
+        "selected Inline must retain its exact binding boundary: {error}"
+    );
+}

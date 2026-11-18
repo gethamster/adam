@@ -31,6 +31,12 @@ pub struct PendingInputBatchEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingInputBatch {
+    /// Original descriptors for pending turn-scoped dynamic calls, never model-visible.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub turn_tools: std::collections::BTreeMap<
+        String,
+        adam_context::dynamic_tool_metadata::CurrentDynamicToolMetadata,
+    >,
     /// Policy-issued consent keys, private to this exact parked request.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub approval_memory:
@@ -232,6 +238,7 @@ fn new_pending_input_batch(
     response_messages: Vec<ModelMessage>,
 ) -> PendingInputBatch {
     PendingInputBatch {
+        turn_tools: crate::approval_tool_bindings::capture(&requests),
         approval_memory: crate::approval_memory::capture_requests(&requests),
         event,
         activity_root_turn_id: activity_root_turn_id.or_else(|| {

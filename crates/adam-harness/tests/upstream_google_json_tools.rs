@@ -167,6 +167,7 @@ async fn journey(google: bool) {
     let mut tools = ModelToolSet::new();
     tools.insert("resolveDate".into(), tool);
     let settings = ModelCallSettings {
+        approval_resume_tools: Default::default(),
         inline_completion_journal: adam_harness::inline_completion::current_journal(),
         model,
         instructions: vec![],

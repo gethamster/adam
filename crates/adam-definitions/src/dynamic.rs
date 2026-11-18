@@ -101,7 +101,7 @@ pub type DynamicResolver<R> = Arc<
 pub struct DynamicDefinition<R> {
     pub events: BTreeMap<DynamicEvent, DynamicResolver<R>>,
     pub definition_key: crate::DefinitionKey,
-    /// Marker set by framework-derived resolvers whose callbacks must be rebound on rehydration
+    /// Marker set by framework-derived resolvers whose callback restoration must succeed
     /// (`markDynamicCallbackRebind`).
     pub rebind_missing_callbacks: bool,
 }
@@ -117,7 +117,7 @@ impl<R> DynamicDefinition<R> {
         }
     }
 
-    /// Marks the resolver's callbacks for rebinding on rehydration.
+    /// Requires successful callback restoration for a framework-derived resolver.
     pub fn with_callback_rebind(mut self) -> Self {
         self.rebind_missing_callbacks = true;
         self

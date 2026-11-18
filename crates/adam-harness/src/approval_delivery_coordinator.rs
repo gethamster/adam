@@ -267,6 +267,8 @@ impl ApprovalPolicyPreparation {
         request_id: &str,
         session: &HarnessSession,
     ) -> HarnessResult<HarnessToolMap> {
+        let _metadata =
+            crate::approval_tool_bindings::enter_pending(&self.context, session, request_id);
         let origin = get_pending_input_batches(session.state.as_ref())
             .into_iter()
             .find(|batch| batch.request_ids().any(|id| id == request_id))
