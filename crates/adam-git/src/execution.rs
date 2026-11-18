@@ -232,7 +232,6 @@ pub async fn execute(
     );
     let authorization = authorization(github)(GitHubAuthorizeRequest {
         argv: argv.clone(),
-        target: target.clone(),
         auth: ctx.session().auth.current.clone(),
         scope: credential.scope.clone(),
         token: credential.token.clone(),

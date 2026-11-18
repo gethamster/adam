@@ -26,17 +26,27 @@ pub enum GitHubCredentialScope {
 #[derive(Clone)]
 pub struct GitHubAuthorizeRequest {
     pub argv: Vec<String>,
-    pub target: crate::GitHubTarget,
     pub auth: Option<SessionAuthContext>,
     pub scope: GitHubCredentialScope,
     pub token: String,
+}
+
+impl GitHubAuthorizeRequest {
+    /// Repository enforced by the actual App token scope. User tokens and owner-wide App
+    /// tokens return `None`, regardless of any repository declared by the command.
+    /// Repository allowlists must deny `None`; broad user policies authorize the caller instead.
+    pub fn repository(&self) -> Option<&str> {
+        match &self.scope {
+            GitHubCredentialScope::User => None,
+            GitHubCredentialScope::App { repository, .. } => repository.as_deref(),
+        }
+    }
 }
 
 impl std::fmt::Debug for GitHubAuthorizeRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GitHubAuthorizeRequest")
             .field("argv", &self.argv)
-            .field("target", &self.target)
             .field("auth", &self.auth)
             .field("scope", &self.scope)
             .finish_non_exhaustive()
@@ -264,11 +274,59 @@ mod tests {
     fn authorizer_debug_never_contains_the_actual_token() {
         let request = GitHubAuthorizeRequest {
             argv: vec!["gh".into(), "api".into(), "user".into()],
-            target: crate::declared_target(Some("owner/repo")).unwrap(),
             auth: None,
             scope: GitHubCredentialScope::User,
             token: "secret-must-not-appear".into(),
         };
         assert!(!format!("{request:?}").contains(&request.token));
+    }
+
+    #[tokio::test]
+    async fn repository_allowlists_follow_actual_app_scope_and_explicit_user_opt_in() {
+        let auth = adam_protocol::SessionAuthContext {
+            principal_id: "caller".into(),
+            principal_type: "user".into(),
+            authenticator: "fixture".into(),
+            issuer: None,
+            subject: None,
+            attributes: Default::default(),
+        };
+        let user = GitHubAuthorizeRequest {
+            argv: vec!["gh".into(), "api".into(), "repos/acme/private".into()],
+            auth: Some(auth),
+            scope: GitHubCredentialScope::User,
+            token: "synthetic-user-token".into(),
+        };
+        let allow_repository =
+            |request: &GitHubAuthorizeRequest| request.repository() == Some("acme/allowed");
+        assert!(!allow_repository(&user));
+        let broad_user: GitHubAuthorize = Arc::new(|request| {
+            Box::pin(async move {
+                Ok(matches!(request.scope, GitHubCredentialScope::User)
+                    && request
+                        .auth
+                        .as_ref()
+                        .is_some_and(|auth| auth.principal_id == "caller"))
+            })
+        });
+        assert!(broad_user(user.clone()).await.unwrap());
+        let actual_app = GitHubAuthorizeRequest {
+            scope: GitHubCredentialScope::App {
+                owner: "acme".into(),
+                repository: Some("acme/allowed".into()),
+                permissions: BTreeMap::from([("contents".into(), "read".into())]),
+            },
+            ..user.clone()
+        };
+        assert!(allow_repository(&actual_app));
+        let owner_wide = GitHubAuthorizeRequest {
+            scope: GitHubCredentialScope::App {
+                owner: "acme".into(),
+                repository: None,
+                permissions: BTreeMap::new(),
+            },
+            ..user
+        };
+        assert!(!allow_repository(&owner_wide));
     }
 }

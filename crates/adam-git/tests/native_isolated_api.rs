@@ -104,17 +104,33 @@ async fn native_compiled_api_authorizes_before_lease_settles_401_and_sign_in_nev
     qualify(true).await;
 }
 
+#[tokio::test]
+#[ignore = "requires task-owned Docker and immutable ADAM_GIT_SMOKE_IMAGE; no GitHub requests"]
+async fn native_user_repository_allowlists_deny_declared_targets_before_credential_installation() {
+    let state = journey::Journey::default();
+    state.repository_allowlist.store(true, Ordering::SeqCst);
+    qualify_with_state(state, false).await;
+}
+
+async fn qualify(network: bool) {
+    qualify_with_state(journey::Journey::default(), network).await;
+}
+
 // Native qualification reads a task-owned environment before entering any workflow.
 #[allow(clippy::disallowed_methods)]
-async fn qualify(network: bool) {
+async fn qualify_with_state(state: journey::Journey, network: bool) {
     let image = std::env::var("ADAM_GIT_SMOKE_IMAGE").expect("immutable trusted image ID");
     assert!(image.starts_with("sha256:"));
-    let state = journey::Journey::default();
     let runtime = TestRuntime::start(app(state.config())).await;
     let bundle = runtime.bundle().await;
     let backend = adam_sandbox_docker::docker(DockerSandboxCreateOptions {
         image: Some(image),
         workspace_volume: true,
+        // The authorization-only regression cannot contact GitHub even if it regresses.
+        network_policy: state
+            .repository_allowlist
+            .load(Ordering::SeqCst)
+            .then_some(adam_definitions::sandbox::SandboxNetworkPolicy::DENY_ALL),
         pull_policy: Some(DockerSandboxPullPolicy::Never),
         ..Default::default()
     });

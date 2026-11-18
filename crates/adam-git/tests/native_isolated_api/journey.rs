@@ -11,6 +11,7 @@ pub struct Journey {
     pub tokens: Arc<AtomicUsize>,
     pub evictions: Arc<AtomicUsize>,
     pub allowed: Arc<AtomicBool>,
+    pub repository_allowlist: Arc<AtomicBool>,
     pub hold: Arc<AtomicBool>,
     pub entered: Arc<tokio::sync::Notify>,
     pub requests: Arc<parking_lot::Mutex<Vec<(adam_git::GitHubAuthorizeRequest, usize, usize)>>>,
@@ -43,6 +44,7 @@ impl Journey {
             provider,
             Arc::new(move |request| {
                 let state = state.clone();
+                let repository_allowed = request.repository() == Some("acme/allowed");
                 state.requests.lock().push((
                     request,
                     state.counts.installs.load(Ordering::SeqCst),
@@ -53,7 +55,11 @@ impl Journey {
                         state.entered.notify_one();
                         std::future::pending::<()>().await;
                     }
-                    Ok(state.allowed.load(Ordering::SeqCst))
+                    Ok(if state.repository_allowlist.load(Ordering::SeqCst) {
+                        repository_allowed
+                    } else {
+                        state.allowed.load(Ordering::SeqCst)
+                    })
                 })
             }),
         )))
@@ -92,12 +98,89 @@ impl Journey {
         let state = self.clone();
         let result =
             std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
-                state.run(context, bundle, network).await;
+                if state.repository_allowlist.load(Ordering::SeqCst) {
+                    state.run_repository_allowlist(context, bundle).await;
+                } else {
+                    state.run(context, bundle, network).await;
+                }
                 Ok(json!({"qualified":true,"network":network}))
             }))
             .catch_unwind()
             .await;
         result.unwrap_or_else(|_| Ok(json!({"fixturePanicked":true})))
+    }
+
+    async fn run_repository_allowlist(&self, context: SharedContext, bundle: CompiledBundle) {
+        dispatch_dynamic_tool_event(DispatchDynamicToolEventInput {
+            ctx: &context,
+            resolvers: &bundle.resolved_agent().dynamic_tool_resolvers,
+            event: &StreamEventBody::SessionStarted(SessionStartedData::default()),
+            messages: &[],
+            channel_kind: None,
+        })
+        .await
+        .unwrap();
+        let tools = build_dynamic_tools(&*context.lock()).unwrap();
+        let gh = tools
+            .iter()
+            .find(|tool| tool.name == "gh")
+            .unwrap()
+            .execute
+            .clone()
+            .unwrap();
+        let journal = current_journal().unwrap();
+        // A model declaration must not narrow a caller's broad token, even when the command
+        // appears to use that same repository. Omitted declarations also remain unscoped.
+        let cases = [
+            ("gh api repos/acme/private", Some("acme/allowed")),
+            (
+                r#"gh api graphql --raw-field 'query={repository(owner:"acme",name:"private"){name}}'"#,
+                Some("acme/allowed"),
+            ),
+            ("gh api repos/acme/allowed", Some("acme/allowed")),
+            ("gh api user", None),
+        ];
+        for (index, (command, repository)) in cases.into_iter().enumerate() {
+            let id = format!("user-repository-allowlist-{index}");
+            let lease = journal
+                .begin(InlineCompletionCall {
+                    tool_name: "gh".into(),
+                    tool_call_id: id.clone(),
+                })
+                .await
+                .unwrap();
+            let denied = gh(json!({"command":command,"description":"Inspect synthetic repository authorization","repository":repository}),options(&id,Some(lease),CancelToken::new())).await.err().expect("user repository policy must refuse");
+            assert!(denied.to_string().contains("not authorized"));
+            self.no_command();
+            journal.check_admission().await.unwrap();
+        }
+        let requests = self.requests.lock();
+        assert_eq!(
+            requests.len(),
+            4,
+            "every supported command reaches the actual authorizer"
+        );
+        for ((command, _), (request, installs, commands)) in cases.iter().zip(requests.iter()) {
+            assert_eq!(request.argv, adam_git::parse_command(command).unwrap());
+            assert_eq!(request.repository(), None);
+            assert_eq!(request.scope, GitHubCredentialScope::User);
+            assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
+            assert_eq!(request.token, TOKEN);
+            assert_eq!((*installs, *commands), (0, 0));
+        }
+        assert_eq!(
+            self.counts.closes.load(Ordering::SeqCst),
+            4,
+            "denied preflight handles close before journal ACK"
+        );
+        let host_resolutions = self.tokens.load(Ordering::SeqCst);
+        assert!(
+            host_resolutions > 0,
+            "authorize still receives the host-selected token"
+        );
+        eprintln!(
+            "unscoped user policy: authorizer_calls=4 host_token_resolutions={host_resolutions} credential_installs=0 authenticated_commands=0"
+        );
     }
 
     async fn run(&self, context: SharedContext, bundle: CompiledBundle, network: bool) {
@@ -175,7 +258,7 @@ impl Journey {
         assert_eq!(requests.len(), if network { 4 } else { 3 });
         for (request, installs, commands) in requests.iter() {
             assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
-            assert_eq!(request.target.repository.as_deref(), Some("owner/repo"));
+            assert_eq!(request.repository(), None);
             assert_eq!(request.scope, GitHubCredentialScope::User);
             assert_eq!(request.token, TOKEN);
             assert_eq!(request.argv, ["gh", "api", "user"]);
