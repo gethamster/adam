@@ -5,6 +5,8 @@
 //! boundaries and re-attaches the behavior from the [`crate::registry::RuntimeAdapterRegistry`]
 //! on rehydration (`{ ...adapterConfig, state }`).
 
+use std::error::Error;
+use std::fmt;
 use std::sync::Arc;
 
 use adam_protocol::{
@@ -310,14 +312,58 @@ pub fn default_deliver_result(payload: &DeliverPayload) -> Option<StepInput> {
     None
 }
 
-/// Calls an adapter's event handler for a given event (`callAdapterEventHandler`). Throwing
-/// handlers are logged and swallowed so a downstream delivery failure does not corrupt the event
-/// stream write path. Returns the event with the waiting continuation token filled in.
+/// A trusted channel handler could not establish a boundary required for execution.
+///
+/// This runtime-only marker is never reconstructed from event JSON. Use a fixed, safe message:
+/// credentials and backend error causes must not cross into the session stream or model history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelBoundaryError {
+    message: &'static str,
+}
+
+impl ChannelBoundaryError {
+    /// Creates a boundary failure with a safe, static message and no backend cause.
+    pub const fn new(message: &'static str) -> Self {
+        Self { message }
+    }
+}
+
+impl fmt::Display for ChannelBoundaryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.message)
+    }
+}
+
+impl Error for ChannelBoundaryError {}
+
+/// A critical handler failure together with the event normalized by that handler.
+#[derive(Debug)]
+pub struct AdapterEventFailure {
+    pub event: StreamEventBody,
+    pub error: ChannelBoundaryError,
+}
+
+fn channel_boundary_error(error: &(dyn Error + 'static)) -> Option<ChannelBoundaryError> {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(boundary) = error.downcast_ref::<ChannelBoundaryError>() {
+            return Some(*boundary);
+        }
+        current = error.source();
+    }
+    None
+}
+
+/// Calls an adapter handler and normalizes its event, including waiting continuation aliases.
+///
+/// Ordinary delivery failures are logged and swallowed. A trusted [`ChannelBoundaryError`]
+/// propagates with the normalized event so the caller can persist it before stopping execution.
+/// Only the marker's safe message is retained, even when another error wraps it.
 pub async fn call_adapter_event_handler(
     adapter: &ChannelAdapter,
     event: &StreamEventBody,
     ctx: &AdapterContext,
-) -> StreamEventBody {
+) -> Result<StreamEventBody, AdapterEventFailure> {
     let event_for_handler = with_waiting_continuation_token(event, ctx);
     if adapter
         .behavior
@@ -325,6 +371,12 @@ pub async fn call_adapter_event_handler(
         .contains(&event_for_handler.event_type())
         && let Err(error) = adapter.behavior.on_event(&event_for_handler, ctx).await
     {
+        if let Some(error) = channel_boundary_error(error.as_ref()) {
+            return Err(AdapterEventFailure {
+                event: with_waiting_continuation_token(&event_for_handler, ctx),
+                error,
+            });
+        }
         tracing::error!(
             adapter_kind = %adapter.kind,
             event_type = event.event_type(),
@@ -332,7 +384,7 @@ pub async fn call_adapter_event_handler(
             "adapter event handler threw — event swallowed"
         );
     }
-    with_waiting_continuation_token(&event_for_handler, ctx)
+    Ok(with_waiting_continuation_token(&event_for_handler, ctx))
 }
 
 fn with_waiting_continuation_token(
@@ -611,7 +663,8 @@ mod tests {
             &adam_protocol::create_session_waiting_event("slack:temporary"),
             &ctx,
         )
-        .await;
+        .await
+        .expect("adapter handler");
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
             serde_json::json!({
@@ -638,13 +691,109 @@ mod tests {
             &adam_protocol::create_session_waiting_event(""),
             &ctx,
         )
-        .await;
+        .await
+        .expect("adapter handler");
         assert_eq!(
             serde_json::to_value(&event).unwrap(),
             serde_json::json!({
                 "data": { "continuationToken": "session-1", "wait": "next-user-message" },
                 "type": "session.waiting",
             })
+        );
+    }
+    #[derive(Debug)]
+    struct WrappedBoundaryError(ChannelBoundaryError);
+
+    impl fmt::Display for WrappedBoundaryError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("private backend details that must not reach the session")
+        }
+    }
+
+    impl Error for WrappedBoundaryError {
+        fn source(&self) -> Option<&(dyn Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    struct FailingWaitingHandler {
+        critical: bool,
+    }
+
+    impl AdapterBehavior for FailingWaitingHandler {
+        fn event_types(&self) -> Vec<&'static str> {
+            vec!["session.waiting"]
+        }
+
+        fn on_event<'a>(
+            &'a self,
+            event: &'a StreamEventBody,
+            ctx: &'a AdapterContext,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            Box::pin(async move {
+                let StreamEventBody::SessionWaiting(data) = event else {
+                    panic!("expected waiting event");
+                };
+                assert_eq!(data.continuation_token, "temporary");
+                ctx.session.continuation().unwrap().alias("C1:T2")?;
+                ctx.state.lock().insert("attempted".into(), true.into());
+                if self.critical {
+                    Err(Box::new(WrappedBoundaryError(ChannelBoundaryError::new(
+                        "Credential cleanup could not be confirmed.",
+                    ))) as BoxError)
+                } else {
+                    // A serialized marker name is ordinary adapter data, never an admission signal.
+                    Err(r#"{"name":"ChannelBoundaryError","message":"delivery failed"}"#.into())
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn critical_handler_error_preserves_normalized_event_and_adapter_state() {
+        let ctx = waiting_context(Some("slack:temporary"));
+        let adapter = ChannelAdapter::new(
+            "slack",
+            None,
+            Arc::new(FailingWaitingHandler { critical: true }),
+        );
+        let failure = call_adapter_event_handler(
+            &adapter,
+            &adam_protocol::create_session_waiting_event("slack:temporary"),
+            &ctx,
+        )
+        .await
+        .expect_err("typed critical error must propagate through its wrapper");
+        assert_eq!(
+            failure.error.to_string(),
+            "Credential cleanup could not be confirmed."
+        );
+        assert_eq!(
+            serde_json::to_value(failure.event).unwrap()["data"]["continuationToken"],
+            "C1:T2"
+        );
+        assert_eq!(ctx.state_snapshot()["attempted"], true);
+        assert!(failure.error.source().is_none());
+    }
+
+    #[tokio::test]
+    async fn ordinary_handler_failure_still_publishes_the_aliased_waiting_event() {
+        let ctx = waiting_context(Some("slack:temporary"));
+        let adapter = ChannelAdapter::new(
+            "slack",
+            None,
+            Arc::new(FailingWaitingHandler { critical: false }),
+        );
+        let event = call_adapter_event_handler(
+            &adapter,
+            &adam_protocol::create_session_waiting_event("slack:temporary"),
+            &ctx,
+        )
+        .await
+        .expect("ordinary delivery error remains nonfatal");
+        assert_eq!(
+            serde_json::to_value(event).unwrap()["data"]["continuationToken"],
+            "C1:T2"
         );
     }
 }

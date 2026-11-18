@@ -146,7 +146,8 @@ async fn passes_configured_event_handlers_through_with_session_context() {
         ctx,
         call_adapter_event_handler(&channel.adapter, &event, &adapter_ctx),
     )
-    .await;
+    .await
+    .expect("channel event handler");
 
     assert_eq!(
         *observed.lock(),

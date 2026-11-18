@@ -276,7 +276,15 @@ fn terminal_event_handler(
             let event = match (adapter, ctx) {
                 (Some(adapter), Some(ctx)) => {
                     let adapter_ctx = build_adapter_context(&adapter, ctx);
-                    call_adapter_event_handler(&adapter, &event, &adapter_ctx).await
+                    match call_adapter_event_handler(&adapter, &event, &adapter_ctx).await {
+                        Ok(event) => event,
+                        Err(failure) => {
+                            // Terminal delivery has no next execution phase to admit. Preserve
+                            // the terminal event even when its handler cannot complete cleanup.
+                            tracing::error!(error = %failure.error, event_type, "terminal channel boundary failed");
+                            failure.event
+                        }
+                    }
                 }
                 _ => event,
             };

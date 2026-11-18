@@ -127,9 +127,16 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
             // A forwarded task event, or a scheduled launch event withheld from delivery, is
             // stamped for the lifecycle observers but never written to this session's stream.
             let suppressed = !forwarded && deliverable.is_none();
+            let mut boundary_error = None;
             let stamped = if let Some(deliverable) = deliverable {
                 let to_emit =
-                    call_adapter_event_handler(&adapter, &deliverable, &adapter_ctx).await;
+                    match call_adapter_event_handler(&adapter, &deliverable, &adapter_ctx).await {
+                        Ok(event) => event,
+                        Err(failure) => {
+                            boundary_error = Some(failure.error);
+                            failure.event
+                        }
+                    };
                 let state = adapter_ctx.state_snapshot();
                 let delivery_ids = {
                     let mut guard = ctx.lock();
@@ -154,6 +161,17 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                 .cloned();
                 stamp_message_stream_event(event, delivery_ids.as_deref())
             };
+            // Commit the normalized event and adapter state before stopping admission. This
+            // mirrors authored boundary-hook failures and leaves the session usable next turn.
+            if let Some(error) = boundary_error {
+                let error = adam_harness::HarnessError::message(error.to_string());
+                return Err(match stamped.event_type() {
+                    "turn.started" | "step.started" => {
+                        adam_harness::HarnessError::boundary_hook(error)
+                    }
+                    _ => error,
+                });
+            }
             // Lifecycle dispatch failures propagate exactly like eve's event sink (no catch
             // around `dispatchDynamicModelEvent` and friends): a `session.started` model
             // resolver that fails must surface as the turn's `MODEL_SELECTION_FAILED` with its

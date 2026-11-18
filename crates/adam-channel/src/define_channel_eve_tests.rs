@@ -363,7 +363,8 @@ async fn hands_the_live_sessionhandle_to_the_context_factory_and_exposes_it_on_c
         ctx.clone(),
         call_adapter_event_handler(&channel.adapter, &event, &adapter_ctx),
     )
-    .await;
+    .await
+    .expect("channel event handler");
 
     assert_eq!(captured.lock().len(), 1);
     // The context value and ctx.session expose the same live session.
@@ -417,7 +418,8 @@ async fn passes_sessioncontext_as_third_arg_to_event_handlers_inside_the_als_sco
         ctx,
         call_adapter_event_handler(&channel.adapter, &event, &adapter_ctx),
     )
-    .await;
+    .await
+    .expect("channel event handler");
     assert_eq!(
         *observed.lock(),
         vec![
@@ -475,7 +477,8 @@ async fn registers_reasoning_event_handlers_with_channel_and_session_context() {
             ctx.clone(),
             call_adapter_event_handler(&channel.adapter, event, &adapter_ctx),
         )
-        .await;
+        .await
+        .expect("channel event handler");
     }
     assert_eq!(appended.lock()[0].reasoning_delta, "Need");
     assert_eq!(appended.lock()[0].turn_id, "turn-1");
@@ -511,7 +514,8 @@ async fn session_failed_exposes_its_session_id_in_event_data_without_a_ctx_param
         }),
         &adapter_ctx,
     )
-    .await;
+    .await
+    .expect("channel event handler");
     assert_eq!(*observed.lock(), vec!["sess-1"]);
 }
 
