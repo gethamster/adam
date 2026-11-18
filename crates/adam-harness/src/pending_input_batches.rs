@@ -342,6 +342,33 @@ pub fn queue_deferred_step_input(session: &HarnessSession, input: &StepInput) ->
     )
 }
 
+/// Takes only a queued message for cancelled-turn history; unconsumed answers stay queued.
+pub fn take_deferred_message(session: &HarnessSession) -> (HarnessSession, Option<StepInput>) {
+    let Some(mut deferred) = get_deferred_step_input(session) else {
+        return (session.clone(), None);
+    };
+    let Some(message) = deferred.message.take() else {
+        return (session.clone(), None);
+    };
+    let preserved = StepInput {
+        message: Some(message),
+        message_auth: deferred.message_auth.take(),
+        framework_message_kind: deferred.framework_message_kind.take(),
+        ..Default::default()
+    };
+    let cleared = clear_deferred_step_input(session);
+    let empty = StepInput {
+        text_responses_disabled: deferred.text_responses_disabled,
+        ..Default::default()
+    };
+    let next = if deferred == empty {
+        cleared
+    } else {
+        queue_deferred_step_input(&cleared, &deferred)
+    };
+    (next, Some(preserved))
+}
+
 fn clear_deferred_step_input(session: &HarnessSession) -> HarnessSession {
     session.without_state_entry(DEFERRED_STEP_INPUT_KEY)
 }

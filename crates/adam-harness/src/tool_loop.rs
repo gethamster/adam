@@ -679,6 +679,7 @@ impl<'a> StepExecution<'a> {
         input: Option<StepInput>,
     ) -> HarnessResult<StepResult> {
         let config = self.config;
+        crate::applied_session::enter();
         let mut session = initial_session;
         let mut prepare_history = HistoryViewPreparer::new(
             config.history_view.clone(),
@@ -1117,6 +1118,14 @@ impl<'a> StepExecution<'a> {
             &session,
             coordinated.step_input.as_ref(),
         )?;
+        crate::applied_session::record(
+            pending.session.with_history(pending.messages.clone()),
+            if pending.consumed_message || pending.deferred_message {
+                None
+            } else {
+                effective_step_input.clone()
+            },
+        );
         if pending.outcome == ResolutionOutcome::Unresolved {
             let mut parked_session =
                 if resolved_coordination.outcome == CoordinationOutcome::Resolved {
@@ -1524,6 +1533,7 @@ impl<'a> StepExecution<'a> {
             session = set_turn_client_context_state(&session, context);
         }
         messages.extend(prepared_turn_input.iter().cloned());
+        crate::applied_session::record(session.with_history(messages.clone()), None);
 
         let create_model_messages = |durable: &[ModelMessage],
                                      context: Option<&TurnClientContextState>|

@@ -74,16 +74,40 @@ pub async fn create_cancelled_model_call_batch_result(
         .clone()
         .or_else(|| checkpoint.map(|checkpoint| checkpoint.result.session.clone()))
         .unwrap_or_else(|| initial_session.clone());
-    // With no completed model call the delivered message never reached history; preserving it
-    // keeps the cancelled turn's input for the turn that follows.
+    // The framework can already have consumed approval answers and started effects before a
+    // model checkpoint exists. Its explicit projection excludes speculative provider output.
     let cancelled_session = match checkpoint {
         Some(_) => checkpoint_session,
         None => {
+            let applied = adam_harness::applied_session::read(ctx);
+            let (mut session, preserved) = match applied {
+                Some((session, input)) => {
+                    let (session, queued) =
+                        adam_harness::pending_input_batches::take_deferred_message(&session);
+                    (session, queued.or(input))
+                }
+                None => (checkpoint_session, step_input.cloned()),
+            };
+            // A retained background executor owns only these two state slots. Preserve its
+            // committed handles/task registry without restoring stale approvals or history.
+            if let Some(retained) = &background_task_session {
+                for key in [
+                    adam_harness::handles::store::AGENT_HANDLES_STATE_KEY,
+                    adam_tasks::workflow_tool_runs::WORKFLOW_TOOL_RUNS_STATE_KEY,
+                ] {
+                    if retained.state_value(key) != initial_session.state_value(key) {
+                        session = match retained.state_value(key) {
+                            Some(value) => session.with_state_entry(key, value.clone()),
+                            None => session.without_state_entry(key),
+                        };
+                    }
+                }
+            }
             adam_context::scoped(
                 ctx.clone(),
                 crate::cancelled_turn_message::preserve_cancelled_turn_message(
-                    &checkpoint_session,
-                    step_input,
+                    &session,
+                    preserved.as_ref(),
                 ),
             )
             .await?

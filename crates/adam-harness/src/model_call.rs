@@ -245,14 +245,14 @@ fn executed_boundary_error(results: &[Executed]) -> Option<&HarnessError> {
     })
 }
 
-struct ResumedApproval {
-    tool_call_id: String,
-    tool_name: String,
+pub(crate) struct ResumedApproval {
+    pub(crate) tool_call_id: String,
+    pub(crate) tool_name: String,
     input: JsonValue,
 }
 
 /// Finds approved calls in a tail approval response that still lack a result.
-fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApproval> {
+pub(crate) fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApproval> {
     let Some(ModelMessage::Tool { content, .. }) = messages.last() else {
         return Vec::new();
     };
@@ -441,6 +441,8 @@ struct ToolTask {
     tool_name: String,
     input: JsonValue,
     execute: WrappedExecuteFn,
+    project: Option<ToModelOutputFn>,
+    applied: Option<crate::applied_session::AppliedSession>,
 }
 
 fn spawn_tool(
@@ -450,12 +452,16 @@ fn spawn_tool(
     done_tx: mpsc::UnboundedSender<Executed>,
 ) {
     let ambient = current_context();
+    if let Some(applied) = &task.applied {
+        applied.started(&task.tool_call_id, &task.tool_name, &task.input);
+    }
     let fut = async move {
         let ToolTask {
             tool_call_id,
             tool_name,
             input,
             execute,
+            ..
         } = &task;
         let outcome = (execute)(input.clone(), options).await;
         let finished = match outcome {
@@ -503,6 +509,17 @@ fn spawn_tool(
                 }
             }
         };
+        if let Some(applied) = &task.applied {
+            let output = match &finished {
+                Executed::Result(result) => project_output(task.project.as_ref(), result).await,
+                Executed::Error(error) | Executed::Boundary { result: error, .. } => {
+                    Ok(ToolResultOutput::ErrorText {
+                        value: error.error.clone(),
+                    })
+                }
+            };
+            applied.completed(tool_call_id, output);
+        }
         for action in adam_context::nested_actions::take_nested_tool_actions(tool_call_id) {
             let _ = part_tx.send(HarnessStreamPart::NestedToolAction {
                 parent_call_id: tool_call_id.clone(),
@@ -534,6 +551,7 @@ async fn drive(
     messages: Vec<ModelMessage>,
     part_tx: mpsc::UnboundedSender<HarnessStreamPart>,
 ) -> HarnessResult<HarnessStepResult> {
+    let applied = crate::applied_session::current();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Executed>();
     let mut pending_tools: usize = 0;
     let mut content: Vec<StepContentPart> = Vec::new();
@@ -596,6 +614,8 @@ async fn drive(
                     tool_name: resume.tool_name.clone(),
                     input: resume.input.clone(),
                     execute,
+                    project: tool.to_model_output.clone(),
+                    applied: applied.clone(),
                 },
                 ToolExecuteOptions {
                     tool_call_id: resume.tool_call_id.clone(),
@@ -622,7 +642,8 @@ async fn drive(
             let part = match executed {
                 Executed::Boundary { error, .. } => return Err(error.clone()),
                 Executed::Result(result) => {
-                    let output = project_model_output(&settings.tools, result).await?;
+                    let output =
+                        project_model_output(&settings.tools, result, applied.as_ref()).await?;
                     content.push(StepContentPart::ToolResult(result.clone()));
                     ToolContentPart::ToolResult {
                         tool_call_id: result.tool_call_id.clone(),
@@ -992,6 +1013,8 @@ async fn drive(
                                     tool_name: tool_name.clone(),
                                     input: execute_input.clone(),
                                     execute,
+                                    project: tool.to_model_output.clone(),
+                                    applied: applied.clone(),
                                 },
                                 ToolExecuteOptions {
                                     tool_call_id: tool_call_id.clone(),
@@ -1207,7 +1230,8 @@ async fn drive(
                     tool_results.push(result.clone());
                     continue;
                 }
-                let output = project_model_output(&settings.tools, result).await?;
+                let output =
+                    project_model_output(&settings.tools, result, applied.as_ref()).await?;
                 tool_message.push(ToolContentPart::ToolResult {
                     tool_call_id: result.tool_call_id.clone(),
                     tool_name: result.tool_name.clone(),
@@ -1278,11 +1302,25 @@ async fn drive(
 async fn project_model_output(
     tools: &ModelToolSet,
     result: &StepToolResult,
+    applied: Option<&crate::applied_session::AppliedSession>,
 ) -> HarnessResult<ToolResultOutput> {
-    match tools
-        .get(&result.tool_name)
-        .and_then(|tool| tool.to_model_output.clone())
-    {
+    if let Some(output) = applied.and_then(|applied| applied.output(&result.tool_call_id)) {
+        return output;
+    }
+    project_output(
+        tools
+            .get(&result.tool_name)
+            .and_then(|tool| tool.to_model_output.as_ref()),
+        result,
+    )
+    .await
+}
+
+async fn project_output(
+    project: Option<&ToModelOutputFn>,
+    result: &StepToolResult,
+) -> HarnessResult<ToolResultOutput> {
+    match project {
         Some(project) => project(result.output.clone(), Some(result.tool_call_id.clone())).await,
         None => Ok(match &result.output {
             JsonValue::String(text) => ToolResultOutput::Text {
