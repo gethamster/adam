@@ -16,6 +16,9 @@ use adam_definitions::sandbox::SandboxSession;
 #[path = "checkout_credentials.rs"]
 mod credentials;
 pub use credentials::GITHUB_CREDENTIAL_OVERLAY_OWNER;
+#[path = "checkout_noop.rs"]
+mod noop;
+pub(crate) use noop::checkout_current_if_clean;
 
 use crate::BoxError;
 use crate::api::{
@@ -408,13 +411,12 @@ async fn read_checkout_head(
     sandbox: &Arc<dyn SandboxSession>,
     checkout_path: &str,
 ) -> Option<String> {
-    let result = sandbox
-        .run(credentials::probe_options(format!(
-            "cd {} && /usr/bin/git rev-parse HEAD 2>/dev/null",
-            shell_quote(checkout_path)
-        )))
-        .await
-        .ok()?;
+    let mut options = credentials::probe_options(format!(
+        "cd {} && /usr/bin/git rev-parse HEAD 2>/dev/null",
+        shell_quote(checkout_path),
+    ));
+    options.timeout_ms = Some(5_000);
+    let result = sandbox.run(options).await.ok()?;
     if result.exit_code != 0 {
         return None;
     }

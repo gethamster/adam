@@ -10,7 +10,7 @@ use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use crate::BoxError;
 use crate::api::GitHubApiOptions;
 use crate::auth::{GitHubBotNameResolver, GitHubChannelCredentials};
-use crate::checkout::checkout_boundary_error;
+use crate::checkout::{GitHubCheckoutInput, checkout_current_if_clean};
 use crate::github_channel::{
     GitHubChannelContext, GitHubInboundContext, GitHubInboundResult, GitHubProgressConfig,
 };
@@ -283,13 +283,38 @@ fn render_reply_instruction(
 }
 
 async fn checkout_repository_for_turn(
-    _channel: &ChannelContext<GitHubChannelContext>,
-    _ctx: &dyn SessionContext,
+    channel: &ChannelContext<GitHubChannelContext>,
+    ctx: &dyn SessionContext,
     _options: &GitHubDefaultEventOptions,
 ) -> Result<(), BoxError> {
-    // Sandbox lookup can restart a container and restore a captured credential policy. Refuse
-    // this unsupported boundary before lookup; model admission alone cannot close that window.
-    Err(checkout_boundary_error())
+    let state = &channel.channel.state;
+    let checkout = checkout_current_if_clean(
+        &channel.ctx,
+        &ctx.session().id,
+        GitHubCheckoutInput {
+            owner: Some(state.owner.clone()),
+            installation_id: state.installation_id,
+            repo: Some(state.repo.clone()),
+            head_sha: state.head_sha.clone(),
+            base_ref: state.base_ref.clone(),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let mut patch = channel.state.lock();
+    patch.insert(
+        "checkoutPath".into(),
+        serde_json::Value::String(checkout.path),
+    );
+    patch.insert("headSha".into(), serde_json::Value::String(checkout.sha));
+    patch.insert(
+        "baseRef".into(),
+        checkout
+            .base_ref
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null),
+    );
+    Ok(())
 }
 
 async fn post_comment_chunks(

@@ -1030,6 +1030,7 @@ name = "adam-git"
 version = "0.1.30"
 dependencies = [
  "adam-build",
+ "adam-channel",
  "adam-channel-github",
  "adam-compiler",
  "adam-connections",

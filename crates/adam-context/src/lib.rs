@@ -16,6 +16,8 @@ pub mod accessors;
 pub mod approval_recheck;
 pub mod callback_context;
 pub mod container;
+#[doc(hidden)]
+pub mod credential_restore;
 pub mod durable_callbacks;
 pub mod dynamic_resolve_context;
 pub mod dynamic_tool_metadata;

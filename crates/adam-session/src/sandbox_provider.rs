@@ -61,6 +61,8 @@ use adam_sandbox::template_prewarm_lock::{
 };
 use bytes::Bytes;
 
+mod credential_restore;
+
 /// The framework sandbox provider (`sandboxProvider`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SandboxProvider;
@@ -76,12 +78,14 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for SandboxProvider {
         session: &'a HarnessSession,
     ) -> BoxFuture<'a, Result<Option<ProviderResult<HarnessSession>>, BoxError>> {
         Box::pin(async move {
-            let (bundle, channel_kind, session_id, session_info) = {
-                let guard = ctx.lock();
+            let (bundle, channel, channel_kind, session_id, session_info) = {
+                let mut guard = ctx.lock();
+                adam_context::credential_restore::clear_guarded_sandbox_access(&mut guard);
                 let Some(bundle) = guard.get(&BUNDLE_KEY).cloned() else {
                     return Ok(None);
                 };
-                let channel_kind = guard.get(&CHANNEL_KEY).map(|adapter| adapter.kind.clone());
+                let channel = guard.get(&CHANNEL_KEY).cloned();
+                let channel_kind = channel.as_ref().map(|adapter| adapter.kind.clone());
                 let session_id = guard.require(&SESSION_ID_KEY)?.clone();
                 // `SessionProvider` always runs first (`framework_providers` prepends it), so the
                 // derived `Session` is already on the context by the time this provider runs.
@@ -92,9 +96,12 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for SandboxProvider {
                     turn: session.turn.clone(),
                     parent: session.parent.clone(),
                 };
-                (bundle, channel_kind, session_id, session_info)
+                (bundle, channel, channel_kind, session_id, session_info)
             };
 
+            let source_id = channel
+                .as_ref()
+                .and_then(|adapter| credential_restore::github_source_id(&bundle, adapter));
             let mut input =
                 match build_ensure_input(&bundle, &session_id, session_info, channel_kind, session)
                 {
@@ -108,6 +115,9 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for SandboxProvider {
                         return Ok(None);
                     }
                 };
+            if source_id.is_some() {
+                input.backend = credential_restore::guard_backend(input.backend);
+            }
             // Runs the authored `on_session` hook inside the same context scope the step is
             // running in (`contextStorage.run(ctx, callback)`), so it can call back into
             // `ctx.getSandbox()`/`ctx.getSkill()` like any other authored callback.
@@ -117,9 +127,26 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for SandboxProvider {
                 Box::pin(async move { scoped(scope_ctx, fut).await })
             }));
 
-            let access = ensure_sandbox_access(input);
-            ctx.lock()
-                .set_virtual_context(&SANDBOX_KEY, access as Arc<dyn SandboxAccess>);
+            let access: Arc<dyn SandboxAccess> = ensure_sandbox_access(input);
+            let mut guard = ctx.lock();
+            guard.set_virtual_context(&SANDBOX_KEY, access.clone());
+            if let Some(source_id) = source_id {
+                let owner = bundle.clone();
+                adam_context::credential_restore::bind_guarded_sandbox_access(
+                    &mut guard,
+                    session_id,
+                    access,
+                    Arc::new(move |context| {
+                        context
+                            .get(&BUNDLE_KEY)
+                            .is_some_and(|current| Arc::ptr_eq(current, &owner))
+                            && context.get(&CHANNEL_KEY).is_some_and(|current| {
+                                credential_restore::github_source_id(&owner, current).as_ref()
+                                    == Some(&source_id)
+                            })
+                    }),
+                );
+            }
             Ok(Some(ProviderResult::created()))
         })
     }

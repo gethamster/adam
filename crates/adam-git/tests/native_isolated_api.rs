@@ -175,3 +175,6 @@ async fn qualify(network: bool) {
             .contains(TOKEN)
     );
 }
+
+#[path = "native_isolated_api/checkout.rs"]
+mod checkout;
