@@ -42,6 +42,19 @@ pub fn parse_activity_sink(value: Option<&JsonValue>) -> Result<Option<ActivityS
     Ok(Some(parsed))
 }
 
+/// Reads only the capability suffix of an existing native activity-route URL.
+/// This diagnostic projection does not validate or authorize activity delivery.
+pub fn read_activity_url_token(url: &url::Url) -> Option<String> {
+    let prefix = adam_protocol::routes::create_eve_activity_route_path("");
+    let pathname = normalize_public_eve_route_path(url.path());
+    let index = pathname.rfind(&prefix)?;
+    let encoded = &pathname[index + prefix.len()..];
+    if encoded.is_empty() || encoded.contains('/') {
+        return None;
+    }
+    crate::session_callback::percent_decode(encoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

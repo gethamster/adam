@@ -133,7 +133,7 @@ pub fn read_callback_url_token(url: &url::Url) -> Option<String> {
     percent_decode(encoded)
 }
 
-fn percent_decode(value: &str) -> Option<String> {
+pub(crate) fn percent_decode(value: &str) -> Option<String> {
     let mut bytes = Vec::with_capacity(value.len());
     let raw = value.as_bytes();
     let mut i = 0;

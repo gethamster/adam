@@ -1281,9 +1281,41 @@ mod capability_diagnostics {
         let encoded = "test%3Acapability%2F%E7%A7%98%E5%AF%86";
         let physical = session_inbox_hook_token(token);
         let encoded_physical = format!("eve%3Ainbox%3Av1%3A{encoded}");
-        let failure =
-            format!("backing-store outage for {token} {encoded} {physical} {encoded_physical}");
-        for operation in ["create", "activity-create", "lookup", "dispatch"] {
+        let parent = "parent:bound/separate";
+        let observer_token = "observer:bound/token-01234567890123456789";
+        let observer_url = format!(
+            "https://agent.example{}",
+            adam_protocol::routes::create_eve_activity_route_path(observer_token)
+        );
+        for operation in [
+            "create",
+            "subagent-create",
+            "observer-create",
+            "activity-create",
+            "lookup",
+            "dispatch",
+        ] {
+            let mut known = vec![
+                token.to_string(),
+                encoded.to_string(),
+                physical.clone(),
+                encoded_physical.clone(),
+            ];
+            if operation == "subagent-create" {
+                known.extend([
+                    parent.to_string(),
+                    adam_protocol::routes::encode_uri_component(parent),
+                ]);
+            }
+            if operation == "observer-create" {
+                known.extend([
+                    observer_token.to_string(),
+                    adam_protocol::routes::encode_uri_component(observer_token),
+                    observer_url.clone(),
+                    adam_protocol::routes::encode_uri_component(&observer_url),
+                ]);
+            }
+            let failure = format!("backing-store outage for {}", known.join(" "));
             let h = harness();
             if operation == "dispatch" {
                 seed_owner(
@@ -1297,7 +1329,7 @@ mod capability_diagnostics {
             let events = Events::default();
             let _guard = tracing::subscriber::set_default(Capture(events.clone()));
             let error = match operation {
-                "create" | "activity-create" => {
+                "create" | "subagent-create" | "observer-create" | "activity-create" => {
                     h.store
                         .fail_when(failure.clone(), |event| event.kind == "run_created");
                     let mut input = if operation == "activity-create" {
@@ -1306,6 +1338,28 @@ mod capability_diagnostics {
                         run_input("hello", RunMode::Conversation)
                     };
                     input.continuation_token = Some(token.into());
+                    if operation == "subagent-create" {
+                        input.adapter = ChannelAdapter::bare("subagent");
+                        input.adapter.state = Some(
+                            json!({
+                                "parentContinuationToken": parent,
+                                "callId": "private-parent-call",
+                                "parentSessionId": "private-parent-session",
+                                "subagentName": "research",
+                            })
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                        );
+                    }
+                    if operation == "observer-create" {
+                        input.activity_observer = Some(
+                            serde_json::from_value(
+                                json!({"sink":{"url": observer_url,"version":1}}),
+                            )
+                            .unwrap(),
+                        );
+                    }
                     match h.runtime.create_session(input).await {
                         Err(error) => error,
                         Ok(_) => panic!("start must fail before commit"),
@@ -1335,7 +1389,7 @@ mod capability_diagnostics {
             );
             let logs = events.lock();
             let expected = match operation {
-                "create" => "failed to start workflow run",
+                "create" | "subagent-create" | "observer-create" => "failed to start workflow run",
                 "activity-create" => "failed to start activity collector",
                 "lookup" => "failed to resolve session by continuation token",
                 _ => "failed to dispatch session command",
@@ -1355,13 +1409,37 @@ mod capability_diagnostics {
                 assert_eq!(diagnostic["command"], "send");
             }
             let text = format!("{logs:?}");
-            for capability in [token, encoded, physical.as_str(), encoded_physical.as_str()] {
+            for capability in &known {
                 assert!(
                     !text.contains(capability),
                     "{operation} diagnostic leaked known capability"
                 );
             }
             drop(logs);
+            let observed = h.store.log();
+            if operation == "subagent-create" {
+                assert!(
+                    error.to_string().contains(parent),
+                    "original parent capability stays in returned error"
+                );
+                assert!(
+                    observed
+                        .iter()
+                        .filter_map(|event| event.payload.as_ref())
+                        .any(|payload| payload.to_string().contains(parent)),
+                    "wire input retains exact parent token"
+                );
+            }
+            if operation == "observer-create" {
+                assert!(error.to_string().contains(observer_token));
+                assert!(
+                    observed
+                        .iter()
+                        .filter_map(|event| event.payload.as_ref())
+                        .any(|payload| payload.to_string().contains(&observer_url)),
+                    "wire input retains observer URL"
+                );
+            }
             h.store.disarm();
         }
     }

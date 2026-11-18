@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use adam_channel::BoxError;
 use adam_channel::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInput, Runtime};
-use adam_context::serialize_context;
+use adam_context::{ContextReaderExt, serialize_context};
 use adam_protocol::stable_workflow_names::workflow_entry_workflow_id;
 use adam_protocol::{
     CancelTurnResult, GetEventStreamOptions, ResetSessionResult, SessionCommand,
@@ -199,7 +199,11 @@ impl SessionRuntime {
         }
     }
 
-    async fn start_session(&self, input: RunInput) -> SessionResult<String> {
+    async fn start_session(
+        &self,
+        input: RunInput,
+        diagnostic_capabilities: &mut Vec<String>,
+    ) -> SessionResult<String> {
         adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())
             .map_err(|error| SessionError::message(error.to_string()))?;
         let submission_id = crate::invocation_start::submission_run_id(&input);
@@ -248,6 +252,9 @@ impl SessionRuntime {
         let collector_run_id = self
             .start_activity_collector(&input, &mut ctx, session_timeout_ms)
             .await?;
+        if let Some(observer) = ctx.get(&adam_context::keys::ACTIVITY_OBSERVER_KEY) {
+            append_observer_capabilities(diagnostic_capabilities, observer);
+        }
         let serialized_context = serialize_context(&ctx)?;
         let lineage = read_parent_lineage(&serialized_context);
         let run_id = submission_id
@@ -370,12 +377,11 @@ impl SessionRuntime {
         let collector_run_id = match started {
             Ok(handle) => handle.run_id().to_string(),
             Err(error) => {
+                let mut capabilities = run_input_capabilities(input);
+                capabilities.push(token.clone());
                 let diagnostic = adam_channel::capability_error::format_capability_error(
                     &error,
-                    &[
-                        input.continuation_token.as_deref().unwrap_or_default(),
-                        &token,
-                    ],
+                    &capabilities.iter().map(String::as_str).collect::<Vec<_>>(),
                 );
                 tracing::warn!(
                     error_id = %diagnostic.error_id,
@@ -503,6 +509,36 @@ impl SessionRuntime {
     }
 }
 
+fn run_input_capabilities(input: &RunInput) -> Vec<String> {
+    let mut capabilities: Vec<String> = input.continuation_token.iter().cloned().collect();
+    if input.adapter.kind == "subagent"
+        && let Some(parent) = input
+            .adapter
+            .state
+            .as_ref()
+            .and_then(|state| state.get("parentContinuationToken"))
+            .and_then(serde_json::Value::as_str)
+    {
+        capabilities.push(parent.to_string());
+    }
+    if let Some(observer) = &input.activity_observer {
+        append_observer_capabilities(&mut capabilities, observer);
+    }
+    capabilities
+}
+
+fn append_observer_capabilities(
+    capabilities: &mut Vec<String>,
+    observer: &adam_protocol::ActivityObserverConfig,
+) {
+    capabilities.push(observer.sink.url.clone());
+    if let Ok(url) = url::Url::parse(&observer.sink.url)
+        && let Some(token) = adam_channel::activity_sink::read_activity_url_token(&url)
+    {
+        capabilities.push(token);
+    }
+}
+
 fn log_capability_failure(
     message: &'static str,
     error: &(dyn std::error::Error + 'static),
@@ -570,29 +606,35 @@ fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
 #[async_trait::async_trait]
 impl Runtime for SessionRuntime {
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
-        let continuation = input.continuation_token.clone().unwrap_or_default();
+        let mut diagnostic_capabilities = run_input_capabilities(&input);
         let keyed_continuation = input
             .idempotency_key
             .as_ref()
             .and(input.continuation_token.clone());
-        let session_id = self.start_session(input).await.map_err(|error| {
-            log_capability_failure(
-                "failed to start workflow run",
-                &error,
-                &[&continuation],
-                None,
-            );
-            // Preserve the channel-layer error at the runtime seam. The transparent session
-            // wrapper otherwise hides its type from MCP's structured error classification.
-            match error {
-                SessionError::Other(error)
-                    if error.is::<adam_channel::invocation::InvocationStartError>() =>
-                {
-                    error
+        let session_id = self
+            .start_session(input, &mut diagnostic_capabilities)
+            .await
+            .map_err(|error| {
+                log_capability_failure(
+                    "failed to start workflow run",
+                    &error,
+                    &diagnostic_capabilities
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>(),
+                    None,
+                );
+                // Preserve the channel-layer error at the runtime seam. The transparent session
+                // wrapper otherwise hides its type from MCP's structured error classification.
+                match error {
+                    SessionError::Other(error)
+                        if error.is::<adam_channel::invocation::InvocationStartError>() =>
+                    {
+                        error
+                    }
+                    other => Box::new(other) as BoxError,
                 }
-                other => Box::new(other) as BoxError,
-            }
-        })?;
+            })?;
         let session_id = match keyed_continuation {
             Some(token) => {
                 wait_for_continuation_owner(&self.engine, &token)
