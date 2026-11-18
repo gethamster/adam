@@ -154,6 +154,13 @@ impl ConnectionRegistryAccess for RegistryAccess {
             .then(|| crate::mcp_model_output::mcp_result_model_output(output))
     }
 
+    fn provided_argument_names(&self, connection_name: &str) -> Vec<String> {
+        self.registry
+            .get_connection(connection_name)
+            .map(|connection| connection.provided_argument_names())
+            .unwrap_or_default()
+    }
+
     fn connection_approval(&self, connection_name: &str) -> Option<Approval> {
         self.registry.get_connection_approval(connection_name)
     }

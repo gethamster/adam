@@ -113,11 +113,17 @@ async fn run_connection_tool(
                 target.connection, target.tool
             ))
         })?;
-    let input = validate_connection_input(
-        &target.connection,
-        tool,
-        &JsonValue::Object(target.input.clone()),
-    )?;
+    // Application-owned keys are absent from the advertised schema. Discard model values
+    // before validating it; the connection client resolves the real values only at execution.
+    let provided = registry.provided_argument_names(&target.connection);
+    let model_input = target
+        .input
+        .iter()
+        .filter(|(key, _)| !provided.contains(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let input =
+        validate_connection_input(&target.connection, tool, &JsonValue::Object(model_input))?;
     let report = |output, is_error| {
         report_nested_tool_action(
             ctx.call_id(),

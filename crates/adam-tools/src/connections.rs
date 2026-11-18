@@ -76,6 +76,10 @@ pub trait ConnectionRegistryAccess: Send + Sync {
     ) -> Option<ToolModelOutput> {
         None
     }
+    /// Top-level arguments supplied by the application, hidden from model input validation.
+    fn provided_argument_names(&self, _connection_name: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// The approval policy configured for the connection.
     fn connection_approval(&self, connection_name: &str) -> Option<Approval>;
     /// Resolves interactive capability without starting a sign-in attempt.
