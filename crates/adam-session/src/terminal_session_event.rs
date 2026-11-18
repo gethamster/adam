@@ -15,14 +15,14 @@ use std::sync::Arc;
 
 use adam_channel::adapter::call_adapter_event_handler;
 use adam_channel::adapter_context::build_adapter_context;
-use adam_context::keys::PARENT_SESSION_KEY;
+use adam_context::keys::{AUTH_KEY, INITIATOR_AUTH_KEY, PARENT_SESSION_KEY, SESSION_KEY, Session};
 use adam_context::{ContextReaderExt, SharedContext, deserialize_context, scoped, share};
 use adam_harness::error::create_error_id;
 use adam_harness::semantic_errors::summarize_known_error;
 use adam_harness::types::HandleEventFn;
 use adam_protocol::{
-    JsonObject, JsonValue, SessionFailedData, StreamEventBody, encode_message_stream_event,
-    stamp_message_stream_event,
+    JsonObject, JsonValue, SessionAuth, SessionFailedData, SessionTurn, StreamEventBody,
+    encode_message_stream_event, stamp_message_stream_event,
 };
 use adam_runtime::runtime_context_keys::{BUNDLE_KEY, CHANNEL_KEY};
 use adam_workflow::{RunWritable, StepError, WorkflowCtx};
@@ -39,20 +39,34 @@ pub async fn emit_terminal_session_completion(
     serialized_context: &JsonObject,
     session_writable: &RunWritable,
 ) -> SessionResult<()> {
+    emit_terminal_session_completion_for_turn(ctx, serialized_context, session_writable, None).await
+}
+
+/// Carries the owning session's last turn into its out-of-turn completion callback.
+pub(crate) async fn emit_terminal_session_completion_for_turn(
+    ctx: &WorkflowCtx,
+    serialized_context: &JsonObject,
+    session_writable: &RunWritable,
+    turn: Option<&SessionTurn>,
+) -> SessionResult<()> {
     let writable = session_writable.clone();
     ctx.step(
         "emitTerminalSessionCompletion",
-        serde_json::json!({ "serializedContext": serialized_context }),
+        serde_json::json!({ "serializedContext": serialized_context, "turn": turn }),
         move |_step, input| {
             let writable = writable.clone();
             async move {
                 let serialized_context = read_serialized_context(&input);
-                emit_terminal_session_event(
+                let turn: Option<SessionTurn> =
+                    serde_json::from_value(input.get("turn").cloned().unwrap_or(JsonValue::Null))
+                        .map_err(|error| StepError::fatal(error.to_string()))?;
+                emit_terminal_session_event_for_turn(
                     &serialized_context,
                     &writable,
                     StreamEventBody::SessionCompleted,
                     None,
                     None,
+                    turn.as_ref(),
                 )
                 .await;
                 Ok(JsonValue::Null)
@@ -167,7 +181,7 @@ async fn emit_terminal_session_failure_event(
 ) -> SessionResult<()> {
     let session_id = read_session_id(serialized_context);
     let error_id = create_error_id();
-    let ctx = restore_context(serialized_context, Some(&error_id), "session.failed").await;
+    let ctx = restore_context(serialized_context, Some(&error_id), "session.failed", None).await;
     emit_failure(
         ctx,
         session_writable,
@@ -230,8 +244,27 @@ pub async fn emit_terminal_session_event(
     error_id: Option<&str>,
     turn_id: Option<&str>,
 ) {
+    emit_terminal_session_event_for_turn(
+        serialized_context,
+        session_writable,
+        event,
+        error_id,
+        turn_id,
+        None,
+    )
+    .await;
+}
+
+async fn emit_terminal_session_event_for_turn(
+    serialized_context: &JsonObject,
+    session_writable: &RunWritable,
+    event: StreamEventBody,
+    error_id: Option<&str>,
+    turn_id: Option<&str>,
+    turn: Option<&SessionTurn>,
+) {
     let session_id = read_session_id(serialized_context);
-    let ctx = restore_context(serialized_context, error_id, event.event_type()).await;
+    let ctx = restore_context(serialized_context, error_id, event.event_type(), turn).await;
     deliver_terminal_event(ctx, session_writable, event, error_id, &session_id, turn_id).await;
 }
 
@@ -241,6 +274,7 @@ async fn restore_context(
     serialized_context: &JsonObject,
     error_id: Option<&str>,
     event_type: &str,
+    turn: Option<&SessionTurn>,
 ) -> Option<SharedContext> {
     match deserialize_context(serialized_context.clone()).await {
         Err(error) => {
@@ -252,7 +286,29 @@ async fn restore_context(
             );
             None
         }
-        Ok(container) => Some(share(container)),
+        Ok(mut container) => {
+            let current = container.get(&AUTH_KEY).cloned().flatten();
+            let session = Session {
+                auth: SessionAuth {
+                    initiator: container
+                        .get(&INITIATOR_AUTH_KEY)
+                        .cloned()
+                        .flatten()
+                        .or_else(|| current.clone()),
+                    current,
+                },
+                parent: container.get(&PARENT_SESSION_KEY).cloned(),
+                session_id: read_session_id(serialized_context),
+                turn: turn.cloned().unwrap_or_else(|| SessionTurn {
+                    id: "turn_0".into(),
+                    sequence: 0,
+                }),
+            };
+            // A terminal callback has no turn provider scope. Rebuild its transient projection
+            // from the owning native seeds before instrumentation or channel code runs.
+            container.set_virtual_context(&SESSION_KEY, session);
+            Some(share(container))
+        }
     }
 }
 

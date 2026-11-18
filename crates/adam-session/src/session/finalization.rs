@@ -4,7 +4,7 @@
 //! so, then settles whoever is waiting on this session: the task callback and delegated parent in
 //! task mode, or the parked caller in conversation mode.
 
-use adam_protocol::{JsonValue, RunMode, TokenUsage, TurnCaller};
+use adam_protocol::{JsonValue, RunMode, SessionTurn, TokenUsage, TurnCaller};
 
 use crate::child_session_runtime::{CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput};
 use crate::durable_session_store::DurableSessionState;
@@ -13,7 +13,7 @@ use crate::session::entry_input::WorkflowEntryResult;
 use crate::session::state_cursor::SessionStateCursor;
 use crate::session::turn_step_types::TurnOutcome;
 use crate::terminal_session_event::{
-    emit_terminal_session_completion, emit_terminal_session_failure,
+    emit_terminal_session_completion_for_turn, emit_terminal_session_failure,
 };
 use crate::workflow_errors::normalize_serializable_error;
 
@@ -81,10 +81,11 @@ pub async fn finalize_session(
     }
     match outcome {
         SessionTerminalOutcome::Expired => {
-            emit_terminal_session_completion(
+            emit_terminal_session_completion_for_turn(
                 context.ctx,
                 context.serialized_context,
                 context.session_writable,
+                last_session_turn(context.session_state).as_ref(),
             )
             .await?;
         }
@@ -168,6 +169,24 @@ pub async fn finalize_session(
             usage_delta: None,
         },
     })
+}
+
+/// The open turn or the last completed turn; the epilogue advances the sequence.
+fn last_session_turn(state: Option<&DurableSessionState>) -> Option<SessionTurn> {
+    let emission = &state?.emission_state;
+    if !emission.turn_id.is_empty() {
+        return Some(SessionTurn {
+            id: emission.turn_id.clone(),
+            sequence: emission.sequence,
+        });
+    }
+    emission
+        .sequence
+        .checked_sub(1)
+        .map(|sequence| SessionTurn {
+            id: format!("turn_{sequence}"),
+            sequence,
+        })
 }
 
 fn settled_result(outcome: &SessionTerminalOutcome) -> Settled {
