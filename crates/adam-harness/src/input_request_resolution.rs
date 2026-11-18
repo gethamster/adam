@@ -80,7 +80,22 @@ pub fn resolve_approval_outcome(response: Option<&InputResponse>) -> ApprovalOut
         // ACP uses "deny" while harness-owned approval prompts use "cancel".
         Some("cancel") | Some("deny") => ApprovalOutcome {
             approved: false,
-            reason: Some(TOOL_EXECUTION_DENIED_MESSAGE.into()),
+            reason: Some(
+                response
+                    .text
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|note| !note.is_empty())
+                    .map_or_else(
+                        || TOOL_EXECUTION_DENIED_MESSAGE.into(),
+                        |note| {
+                            format!(
+                                "{TOOL_EXECUTION_DENIED_MESSAGE} The person who denied it wrote: {}",
+                                serde_json::Value::String(note.into())
+                            )
+                        },
+                    ),
+            ),
             status: InputResolutionOutcome::Denied,
         },
         _ => ApprovalOutcome {
@@ -88,5 +103,66 @@ pub fn resolve_approval_outcome(response: Option<&InputResponse>) -> ApprovalOut
             reason: Some(TOOL_EXECUTION_INVALID_APPROVAL_MESSAGE.into()),
             status: InputResolutionOutcome::Invalid,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denial_notes_are_trimmed_quoted_and_attributed_for_both_cancel_forms() {
+        for option in ["cancel", "deny"] {
+            let response = InputResponse {
+                option_id: Some(option.into()),
+                request_id: "approval-1".into(),
+                text: Some(" \nUse \"review\" first.\nDo not publish. 🦀 \t".into()),
+            };
+            let outcome = resolve_approval_outcome(Some(&response));
+            assert!(!outcome.approved);
+            assert_eq!(outcome.status, InputResolutionOutcome::Denied);
+            assert_eq!(
+                outcome.reason.as_deref(),
+                Some(
+                    "Tool execution was denied. The person who denied it wrote: \"Use \\\"review\\\" first.\\nDo not publish. 🦀\""
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn empty_notes_and_non_denial_responses_keep_their_existing_outcomes() {
+        for text in [None, Some(""), Some(" \n\t")] {
+            let response = InputResponse {
+                option_id: Some("cancel".into()),
+                request_id: "approval-1".into(),
+                text: text.map(Into::into),
+            };
+            assert_eq!(
+                resolve_approval_outcome(Some(&response)).reason.as_deref(),
+                Some(TOOL_EXECUTION_DENIED_MESSAGE)
+            );
+        }
+        for (option, status, reason) in [
+            ("approve", InputResolutionOutcome::Approved, None),
+            (
+                "invalid",
+                InputResolutionOutcome::Invalid,
+                Some(TOOL_EXECUTION_INVALID_APPROVAL_MESSAGE),
+            ),
+        ] {
+            let response = InputResponse {
+                option_id: Some(option.into()),
+                request_id: "approval-1".into(),
+                text: Some("Untrusted note must not enter this outcome".into()),
+            };
+            let outcome = resolve_approval_outcome(Some(&response));
+            assert_eq!(outcome.status, status);
+            assert_eq!(outcome.reason.as_deref(), reason);
+        }
+        assert_eq!(
+            resolve_approval_outcome(None).reason.as_deref(),
+            Some(IGNORED_INPUT_REASON)
+        );
     }
 }
