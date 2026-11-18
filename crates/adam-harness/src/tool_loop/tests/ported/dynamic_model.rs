@@ -9,6 +9,79 @@ use adam_definitions::agent::{ModelInstance, Reasoning};
 
 type ResolvedWith = StdArc<PlMutex<Vec<(JsonValue, Option<ModelInstance>)>>>;
 
+#[derive(Default)]
+struct CancellationErrorRecorder(std::sync::atomic::AtomicUsize);
+
+impl crate::types::HarnessInstrumentation for CancellationErrorRecorder {
+    fn record_error(&self, _: &HarnessError) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn propagates_resolver_cancellation_before_failure_reporting_with_a_live_signal() {
+    for mode in [RunMode::Conversation, RunMode::Task] {
+        for emit in [false, true] {
+            for dynamic in [false, true] {
+                for wrapped in [false, true] {
+                    assert_resolver_cancellation(mode, emit, dynamic, wrapped).await;
+                }
+            }
+        }
+    }
+}
+
+async fn assert_resolver_cancellation(mode: RunMode, emit: bool, dynamic: bool, wrapped: bool) {
+    let (_log_guard, logs) = super::logging::capture_logs();
+    let model = ok_model();
+    let collector = EventCollector::new();
+    let (mut config, _) = dynamic_config(&model, &collector);
+    config.mode = mode;
+    config.handle_event = emit.then(|| collector.emit_fn());
+    let abort = adam_definitions::context::CancelToken::new();
+    config.abort = Some(abort.clone());
+    let instrumentation = StdArc::new(CancellationErrorRecorder::default());
+    config.instrumentation = Some(instrumentation.clone());
+    let cancellation = HarnessError::turn_cancelled();
+    let expected = if wrapped {
+        HarnessError::dynamic_model_selection(cancellation)
+    } else {
+        cancellation
+    };
+    let error = expected.clone();
+    if dynamic {
+        config.dispatch_dynamic_model_event = Some(Arc::new(move |_| {
+            let error = error.clone();
+            Box::pin(async move { Err(error) })
+        }));
+    } else {
+        config.resolve_model = Arc::new(move |_, _| {
+            let error = error.clone();
+            Box::pin(async move { Err(error) })
+        });
+    }
+    let result = adam_context::scoped(
+        context_with(|_| {}),
+        ToolLoopHarness::new(config).run_step(test_session(), Some(user_input("Hi"))),
+    )
+    .await
+    .expect_err("resolver cancellation must propagate");
+    assert_eq!(format!("{result:?}"), format!("{expected:?}"));
+    assert!(!abort.is_cancelled());
+    assert!(super::logging::logged(&logs, "model selection failed terminally").is_empty());
+    assert_eq!(
+        instrumentation.0.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert!(
+        !collector
+            .types()
+            .iter()
+            .any(|kind| kind.ends_with(".failed"))
+    );
+    assert_eq!(model.calls(), 0);
+}
+
 /// A resolver that records the reference (as eve JSON) and live instance it was asked for.
 fn recording_resolver(model: &StdArc<ScriptedModel>) -> (ResolveModelFn, ResolvedWith) {
     let calls: ResolvedWith = StdArc::new(PlMutex::new(Vec::new()));

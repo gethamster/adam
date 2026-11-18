@@ -29,6 +29,9 @@ adam::agent! {
 
 (Compiled version: `docs/snippets/src/root/agent_config.rs`, function `dynamic_model_config`.)
 
+A resolver's turn cancellation propagates through its error causes even before the cancellation
+signal fires. It does not record or emit a terminal model-selection failure.
+
 ## Dynamic subagents
 
 A subagent's `agent.rs` can resolve to different configurations — or nothing — per caller. This

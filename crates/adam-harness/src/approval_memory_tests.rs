@@ -69,9 +69,10 @@ async fn latest_human_decision_wins_across_cold_and_out_of_order_batch_resolutio
         let session = settle(&session, "older-acceptance", true, 1);
         let session = settle(&session, "newer-denial", false, 2);
         let session = remember_decisions(&session, &[response("newer-denial", false)]);
-        let mut restored = HarnessSession::default();
-        restored.state =
-            serde_json::from_str(&serde_json::to_string(&session.state).unwrap()).unwrap();
+        let restored = HarnessSession {
+            state: serde_json::from_str(&serde_json::to_string(&session.state).unwrap()).unwrap(),
+            ..HarnessSession::default()
+        };
         // The older suspended call is processed later, but its response cannot undo denial.
         let restored = remember_decisions(&restored, &[response("older-acceptance", true)]);
         let read = approval_memory(&restored);

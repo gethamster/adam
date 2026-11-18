@@ -1897,6 +1897,9 @@ impl<'a> StepExecution<'a> {
         session: HarnessSession,
         has_delegated_caller: bool,
     ) -> HarnessResult<StepResult> {
+        if is_turn_cancellation(&error) {
+            return Err(error);
+        }
         throw_if_turn_aborted(self.config.abort.as_ref())?;
         if let Some(instrumentation) = &self.config.instrumentation {
             instrumentation.record_error(&error);

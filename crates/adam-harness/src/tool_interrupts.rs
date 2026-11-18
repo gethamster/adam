@@ -338,7 +338,8 @@ mod tests {
             scoped(ctx.clone(), async {
                 assert!(!is_inline_authorization_tool_result(&tool_result));
                 assert!(
-                    resolve_inline_authorization_interrupt(&[], &[tool_result.clone()]).is_none()
+                    resolve_inline_authorization_interrupt(&[], std::slice::from_ref(&tool_result))
+                        .is_none()
                 );
                 emit_step_actions(
                     &emit,
