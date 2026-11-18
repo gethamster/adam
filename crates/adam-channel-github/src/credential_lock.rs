@@ -215,7 +215,24 @@ fn command(
     settings: &LockSettings,
     abort: Option<&CancelToken>,
 ) -> SandboxRunOptions {
-    let mut options = SandboxRunOptions::shell(script);
+    let mut options = SandboxRunOptions {
+        cmd: "/bin/bash".into(),
+        args: vec![
+            "--noprofile".into(),
+            "--norc".into(),
+            "-p".into(),
+            "-c".into(),
+            script,
+        ],
+        env: std::collections::BTreeMap::from([
+            ("PATH".into(), "/usr/bin:/bin".into()),
+            ("BASH_ENV".into(), "/dev/null".into()),
+            ("ENV".into(), "/dev/null".into()),
+            ("LD_PRELOAD".into(), String::new()),
+            ("LD_LIBRARY_PATH".into(), String::new()),
+        ]),
+        ..Default::default()
+    };
     // The logging wrapper records command text, not environment values. Never embed the
     // owner in the script, and never use a credential placeholder as the lock identity.
     options

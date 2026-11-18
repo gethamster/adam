@@ -19,6 +19,7 @@ struct ProcessSession {
     root: PathBuf,
     calls: AtomicUsize,
     fail_lookup: AtomicBool,
+    inherited_environment: std::collections::BTreeMap<String, String>,
 }
 
 impl ProcessSession {
@@ -27,6 +28,7 @@ impl ProcessSession {
             root: root.into(),
             calls: AtomicUsize::new(0),
             fail_lookup: AtomicBool::new(false),
+            inherited_environment: Default::default(),
         }
     }
 }
@@ -50,13 +52,15 @@ impl SandboxSession for ProcessSession {
         Box::pin(async move {
             if self.fail_lookup.load(Ordering::SeqCst)
                 && options
-                    .shell_command()
+                    .args
+                    .last()
                     .is_some_and(|script| script.contains("guarded=0"))
             {
                 return Err("Ownership lookup transport failed".into());
             }
             let mut command = tokio::process::Command::new(&options.cmd);
             command
+                .envs(&self.inherited_environment)
                 .args(&options.args)
                 .envs(&options.env)
                 .current_dir(&self.root)
@@ -118,6 +122,42 @@ impl SandboxSession for ProcessSession {
     fn set_network_policy(&self, _: SandboxNetworkPolicy) -> BoxFuture<'_, Result<(), BoxError>> {
         unavailable()
     }
+}
+
+#[tokio::test]
+async fn immutable_bootstrap_ignores_model_startup_files_and_hostile_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let sentinel = root.path().join("startup-executed");
+    let startup = root.path().join("startup.bash");
+    let bin = root.path().join("model-bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(&startup, "printf compromised > \"$SENTINEL\"\n").unwrap();
+    std::fs::write(bin.join("bash"), "#!/bin/sh\nexit 93\n").unwrap();
+    std::fs::set_permissions(bin.join("bash"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let session = ProcessSession {
+        inherited_environment: std::collections::BTreeMap::from([
+            ("BASH_ENV".into(), startup.display().to_string()),
+            ("ENV".into(), startup.display().to_string()),
+            ("SENTINEL".into(), sentinel.display().to_string()),
+            ("PATH".into(), bin.display().to_string()),
+        ]),
+        ..ProcessSession::new(root.path())
+    };
+    with_lock_at(
+        &session,
+        "safe-owner",
+        &CancelToken::new(),
+        || async { Ok(()) },
+        || async { Ok(()) },
+        &settings(root.path()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !sentinel.exists(),
+        "model-controlled startup code must never run"
+    );
 }
 
 fn settings(root: &Path) -> LockSettings {

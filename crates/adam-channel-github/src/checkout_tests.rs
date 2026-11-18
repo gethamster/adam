@@ -26,10 +26,11 @@ async fn checkout_attested_fixture(
 
 fn command_text(options: &SandboxRunOptions) -> &str {
     if options.cmd == "/bin/bash"
-        && options.args.len() == 4
-        && options.args[..3] == ["--noprofile", "--norc", "-c"]
+        && (options.args[..options.args.len().saturating_sub(1)] == ["--noprofile", "--norc", "-c"]
+            || options.args[..options.args.len().saturating_sub(1)]
+                == ["--noprofile", "--norc", "-p", "-c"])
     {
-        &options.args[3]
+        options.args.last().expect("fixed Bash script")
     } else {
         options.shell_command().unwrap_or_default()
     }
@@ -297,7 +298,10 @@ async fn fetches_and_checks_out_a_shallow_commit_brokering_the_token_at_the_fire
     );
     assert!(sandbox.active_overlays.lock().is_empty());
     let options = sandbox.options_log.lock();
-    for options in options.iter().filter(|o| o.cmd == "/bin/bash") {
+    for options in options
+        .iter()
+        .filter(|o| o.cmd == "/bin/bash" && o.env.contains_key("GIT_CONFIG_COUNT"))
+    {
         let count: usize = options.env["GIT_CONFIG_COUNT"].parse().unwrap();
         let config: Vec<_> = (0..count)
             .map(|index| {
