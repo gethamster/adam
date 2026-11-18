@@ -134,6 +134,23 @@ pub async fn run_session_step(
     deps: &TurnStepDependencies,
     workflow_ctx: &adam_workflow::WorkflowCtx,
 ) -> SessionResult<DurableStepResult> {
+    let journal = crate::inline_completion::CompletionLog::for_workflow(workflow_ctx);
+    // This private stream exists independently of the deployment's current mounts or checkpoint.
+    journal.validate().await?;
+    let outcome = run_session_step_with_completion_journal(input, deps, workflow_ctx).await;
+    if outcome.is_err() {
+        // A failed hydration or cancellation cannot hide an unresolved earlier effect.
+        // A settled failure may still checkpoint; the journal guards the next model call.
+        journal.check_admission().await?;
+    }
+    outcome
+}
+
+async fn run_session_step_with_completion_journal(
+    input: &TurnStepInput,
+    deps: &TurnStepDependencies,
+    workflow_ctx: &adam_workflow::WorkflowCtx,
+) -> SessionResult<DurableStepResult> {
     // The delivery as accepted, before authorization callbacks are matched out of it.
     let mut raw_delivery = input
         .input
@@ -320,6 +337,7 @@ pub async fn run_session_step(
     }
 
     let ctx = share(container);
+    crate::inline_completion::install_inline_completion_journal(&ctx, workflow_ctx);
     let background_tool_execution_provider =
         crate::tasks::parent::tool_execution::BackgroundToolExecutionProvider {
             workflow_ctx: workflow_ctx.clone(),
@@ -826,6 +844,7 @@ pub async fn run_session_step(
                     let scripted_step = deps.harness_step.clone();
                     let scripted_emit = emit.clone();
                     let scripted_history = history_view.clone();
+                    let completion_workflow = workflow_ctx.clone();
                     let result: SessionResult<StepResult> = scoped(
                         ctx.clone(),
                         adam_runtime::lifecycles::run_step::run_harness_step(
@@ -844,6 +863,11 @@ pub async fn run_session_step(
                             ],
                             move |session| {
                                 Box::pin(async move {
+                                    // Providers clear temporary context before entering this callback.
+                                    crate::inline_completion::install_inline_completion_journal(
+                                        &resume_ctx,
+                                        &completion_workflow,
+                                    );
                                     // The authorization-resume preamble runs inside the provider
                                     // scope (eve's `runBackgroundStep`), so memory recall and
                                     // resolvers see `eve.session`.

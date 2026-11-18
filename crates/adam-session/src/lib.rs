@@ -49,6 +49,8 @@ pub mod error;
 pub mod eve_workflow_attributes;
 pub mod history_view;
 pub mod hook_ownership;
+#[doc(hidden)]
+pub mod inline_completion;
 pub mod model_call_batching;
 pub mod ndjson_stream;
 pub mod node_step;

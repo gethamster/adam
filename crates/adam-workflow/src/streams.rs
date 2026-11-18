@@ -82,6 +82,17 @@ impl RunWritable {
             .await?
             .tail_index)
     }
+
+    /// Reads a bounded page from this writer's already-bound run and namespace.
+    pub async fn read_chunks(
+        &self,
+        start_index: u64,
+        limit: usize,
+    ) -> Result<crate::model::StreamChunks, WorldError> {
+        self.store
+            .stream_chunks(&self.run_id, &self.name, start_index, limit)
+            .await
+    }
 }
 
 /// Options for [`RunReadable`].
