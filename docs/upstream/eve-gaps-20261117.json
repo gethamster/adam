@@ -356,7 +356,14 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn-step.ts#L605",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/intake.ts#L96"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "verification": "passed local behavioral checks",
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+        "runtime_sdk_deployed": false
+      }
     },
     {
       "key": "dynamic-remote-child-credential-binding",
@@ -756,7 +763,14 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/same-environment-oidc.ts#L3"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "verification": "passed local behavioral checks",
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+        "runtime_sdk_deployed": false
+      }
     },
     {
       "key": "eve-5353-180",
@@ -909,7 +923,14 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/verify.ts#L69",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/teamsChannel.ts#L368",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/api.ts#L240"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "verification": "passed local behavioral checks",
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+        "runtime_sdk_deployed": false
+      }
     },
     {
       "key": "eve-5450-192",
@@ -942,7 +963,14 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/verify.ts#L69",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/teamsChannel.ts#L368",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/api.ts#L240"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "verification": "passed local behavioral checks",
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+        "runtime_sdk_deployed": false
+      }
     },
     {
       "key": "eve-5521-205",
@@ -1027,7 +1055,14 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/verify.ts#L85"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "verification": "passed local behavioral checks",
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+        "runtime_sdk_deployed": false
+      }
     },
     {
       "key": "eve-5571-196",
@@ -1089,7 +1124,14 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/oidc.ts#L32"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "verification": "passed local behavioral checks",
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+        "runtime_sdk_deployed": false
+      }
     },
     {
       "key": "fixed-turn-principal-for-human-answers",
@@ -1191,7 +1233,14 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/authorization.ts#L121",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/step-context.ts#L38",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/forged-sign-in.integration.test.ts#L37"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "verification": "passed local behavioral checks",
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+        "runtime_sdk_deployed": false
+      }
     },
     {
       "key": "steering-retires-unanswered-approvals",
@@ -21496,5 +21545,13 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/apps/docs/registry/connections/tavily.ts#L1"
       ]
     }
-  ]
+  ],
+  "implementation_updates": {
+    "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+    "implemented_gap_entries": 7,
+    "open_gap_entries": 641,
+    "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+    "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+    "runtime_sdk_deployed": false
+  }
 }

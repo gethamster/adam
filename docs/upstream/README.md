@@ -6,6 +6,10 @@ This ledger inventories merged changes in `vercel/ai`, `vercel/chat`, and
 and completes every Eve source-review disposition. Its [prioritized backlog](eve-gaps-20261117.md)
 separates confirmed missing behavior from present, adapted, superseded and inapplicable changes.
 
+The [Adam Gap Closure Register](https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8)
+tracks active fixes, verification, publication and tenant deployment. The dated
+assessment remains the frozen source-review baseline.
+
 The original
 Adam port began September 20, 2026, but retained no single complete set of
 upstream commit baselines. The first collection therefore starts conservatively

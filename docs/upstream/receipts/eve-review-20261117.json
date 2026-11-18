@@ -12309,9 +12309,10 @@
       "source_merge_commit": "b3ede0729f02d412b5b24c81595fdb42b5824a18",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The generic OIDC verifier correctly differentiates current runtime from other same-project service environments, but native Linq and Photon accept any Some auth. Eve current wrapper requires principalType runtime. Discord Gateway part has no native gateway; signing-secret/custom-verifier semantics unchanged. Full diff/tests reviewed. Confirmed remaining behavior: Require current-environment runtime principal for default Linq and Photon OIDC webhooks.",
+        "status": "implemented",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-linq/src/lib.rs:137",
           "crates/adam-channel-photon/src/lib.rs:222",
@@ -12319,7 +12320,7 @@
           "https://github.com/vercel/eve/commit/b3ede0729f02d412b5b24c81595fdb42b5824a18.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/same-environment-oidc.ts#L3"
         ],
-        "adam_commit": null,
+        "adam_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "release": null
       }
     },
@@ -13123,9 +13124,10 @@
       "source_merge_commit": "8329939b4ce69131410ef8aec909a7596a66f91d",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Disable all text-answer inference inside delegated child sessions, including pending approvals, limit prompts and queued deliveries; structured authenticated human answers still route down. This is a surviving current contract. Confirmed remaining behavior: Disable all text-answer inference inside delegated child sessions, including pending approvals, limit prompts and queued deliveries; structured authenticated human answers still route down.",
+        "status": "implemented",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:148",
           "crates/adam-harness/src/input_requests.rs:177",
@@ -13134,7 +13136,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn-step.ts#L605",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/intake.ts#L96"
         ],
-        "adam_commit": null,
+        "adam_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "release": null
       }
     },
@@ -15204,9 +15206,10 @@
       "source_merge_commit": "f20a7a195a0ce63b2989d7e7607f26071fd5021b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full 47-file delta read; 39 public API snapshots only reformat unchanged export arrays. Native verifies JWT but discards returned claims, accepts body service_url without token binding, and sends bearer before validating HTTPS/service URL components. Its default reqwest client follows redirects. Eve current enforces all three boundaries. Confirmed remaining behavior: Require and bind Bot Connector serviceurl claim to inbound activity serviceUrl. Validate connector destination HTTPS/no credentials/query/fragment before token resolution, and refuse redirects.",
+        "status": "implemented",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-teams/src/verify.rs:77",
           "crates/adam-channel-teams/src/teams_channel.rs:808",
@@ -15217,7 +15220,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/teamsChannel.ts#L368",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/api.ts#L240"
         ],
-        "adam_commit": null,
+        "adam_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "release": null
       }
     },
@@ -17089,16 +17092,17 @@
       "source_merge_commit": "a4e53c24d09f051e6d4aa657d2c52e5d9c922373",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Adam validates with Validation::new(header.alg), allowing a supported RSA algorithm selected by the token. Existing none/HS256 forgery checks do not pin Bot Connector to RS256. Current Eve explicitly imports keys as RS256 and sets algorithms:[RS256]. Confirmed remaining behavior: Pin Teams Bot Connector verification to RS256",
+        "status": "implemented",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-teams/src/verify.rs:143",
           "https://github.com/vercel/eve/pull/5530",
           "https://github.com/vercel/eve/commit/a4e53c24d09f051e6d4aa657d2c52e5d9c922373",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/teams/verify.ts#L85"
         ],
-        "adam_commit": null,
+        "adam_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "release": null
       }
     },
@@ -17870,9 +17874,10 @@
       "source_merge_commit": "db103bd8070f6604844aa1d08d8ba2752ed6b7aa",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native has a typed ToolOutcome::Authorization variant, but arbitrary Value and stream outputs are parsed by the public __eveAuthorization JSON flag and stashed as trusted interrupts; inline fallback parses the same raw shape. Current Eve uses a runtime-only symbol and passes explicit challenges across Workflow step envelopes. Connection/file-returned JSON can still be promoted into runtime sign-in control in native. Confirmed remaining behavior: Accept sign-in interrupts only through runtime-controlled typed provenance and an explicit internal durable envelope, never a public JSON flag.",
+        "status": "implemented",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tools.rs:229",
           "crates/adam-harness/src/tools.rs:261",
@@ -17884,7 +17889,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/step-context.ts#L38",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/forged-sign-in.integration.test.ts#L37"
         ],
-        "adam_commit": null,
+        "adam_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "release": null
       }
     },
@@ -23997,9 +24002,10 @@
       "source_merge_commit": "de0172a3e4fa1201e8e3b28e920369e44c9fa1c4",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Adam authenticate_oidc_strategy fetches discovery/JWKS before decoding even the JWT header. Current Eve rejects mismatching or missing unverified issuer before fetching. Native routes trying multiple issuers therefore still incur wrong-issuer cold discovery and may report misconfiguration before proceeding. Confirmed remaining behavior: Reject mismatching/missing token issuer before OIDC discovery or key I/O",
+        "status": "implemented",
+        "reason": "Implemented the complete reviewed approval/caller/credential boundary contract and passed the focused behavioral checks. Runtime SDK consumer publication/deployment remains unqualified; CLI packaging alone does not establish runtime delivery. See docs/upstream/integration/eve-auth-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-auth-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-auth/src/oidc.rs:239",
           "crates/adam-channel-auth/src/oidc.rs:254",
@@ -24007,7 +24013,7 @@
           "https://github.com/vercel/eve/commit/de0172a3e4fa1201e8e3b28e920369e44c9fa1c4",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/oidc.ts#L32"
         ],
-        "adam_commit": null,
+        "adam_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
         "release": null
       }
     },
