@@ -13,10 +13,7 @@ use adam_model::ToolSpec;
 use adam_protocol::{JsonValue, SessionCapabilities, ToolResultOutput};
 use futures::StreamExt;
 
-use crate::authorization::{
-    authorization_pending_model_text, is_authorization_pending_model_output,
-    model_facing_authorization_output, read_pending_connections,
-};
+use crate::authorization::{authorization_pending_model_text, model_facing_authorization_output};
 use crate::background_tools::{
     BackgroundExecutableTool, BackgroundToolCallBatch, execute_background_tool_call,
 };
@@ -26,7 +23,7 @@ use crate::model_call::{
     ModelTool, ModelToolSet, NormalizedToolOutcome, ToolApprovalFn, WrappedExecuteFn,
 };
 use crate::provider_tools::{resolve_web_search_backend, resolve_web_search_provider_tool};
-use crate::tool_interrupts::stash_tool_interrupt;
+use crate::tool_interrupts::{read_ambient_tool_interrupt, stash_tool_interrupt};
 use crate::tool_model_output::normalize_tool_model_output;
 use crate::tool_output_serialization::ToolOutputSerializationBoundary;
 use crate::types::HarnessToolMap;
@@ -107,11 +104,17 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
                     let author = author_to_model_output.clone();
                     let tool_name = tool_name.clone();
                     Box::pin(async move {
-                        if is_authorization_pending_model_output(&output) {
+                        if let Some(signal) = tool_call_id
+                            .as_deref()
+                            .and_then(read_ambient_tool_interrupt)
+                        {
+                            let connections = signal
+                                .challenges
+                                .into_iter()
+                                .map(|entry| entry.name)
+                                .collect::<Vec<_>>();
                             return Ok(ToolResultOutput::Text {
-                                value: authorization_pending_model_text(&read_pending_connections(
-                                    &output,
-                                )),
+                                value: authorization_pending_model_text(&connections),
                             });
                         }
                         if let Some(author) = author {
@@ -226,6 +229,7 @@ pub fn wrap_tool_execute(
                     }
                     None => execute(input, options.clone()).await?,
                 };
+                // Only the typed runtime outcome may interrupt execution; tool JSON is data.
                 Ok(match outcome {
                     ToolOutcome::Value(value) => NormalizedToolOutcome::Value(
                         normalize_tool_execute_output(value, &name, &options.tool_call_id),
@@ -263,10 +267,6 @@ fn normalize_tool_execute_output(
     tool_name: &str,
     tool_call_id: &str,
 ) -> JsonValue {
-    if let Some(signal) = crate::authorization::parse_authorization_signal(&output) {
-        stash_signal(tool_call_id, &signal);
-        return model_facing_authorization_output(&signal);
-    }
     crate::tool_model_output::normalize_tool_json_output(
         ToolOutputSerializationBoundary::Execute,
         Some(output),

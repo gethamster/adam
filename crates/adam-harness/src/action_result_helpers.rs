@@ -2,27 +2,7 @@
 
 use adam_protocol::{JsonValue, ToolContentPart, ToolResultActionResult, ToolResultOutput};
 
-use crate::authorization::{
-    authorization_pending_as_json_object, is_authorization_pending_model_output,
-    parse_authorization_signal, read_pending_connections,
-};
 use crate::step_hooks::{StepToolError, StepToolResult};
-
-/// Coerces framework-owned sentinel values into their JSON-safe shape.
-fn to_json_value(value: &JsonValue) -> JsonValue {
-    if let Some(signal) = parse_authorization_signal(value) {
-        let connections: Vec<String> = signal
-            .challenges
-            .iter()
-            .map(|entry| entry.name.clone())
-            .collect();
-        return authorization_pending_as_json_object(&connections);
-    }
-    if is_authorization_pending_model_output(value) {
-        return authorization_pending_as_json_object(&read_pending_connections(value));
-    }
-    value.clone()
-}
 
 /// The single coercion point for `action.result` projection: always the raw output, never the
 /// `to_model_output` projection.
@@ -37,7 +17,7 @@ pub fn create_runtime_tool_result_from_value(
         call_id: call_id.to_string(),
         is_error: is_error.then_some(true),
         kind: Default::default(),
-        output: to_json_value(output),
+        output: output.clone(),
         tool_name: tool_name.to_string(),
     }
 }
@@ -99,16 +79,12 @@ pub fn tool_result_output_to_json_value(output: &ToolResultOutput) -> JsonValue 
         ToolResultOutput::Text { value } | ToolResultOutput::ErrorText { value } => {
             JsonValue::String(value.clone())
         }
-        ToolResultOutput::Json { value } | ToolResultOutput::ErrorJson { value } => {
-            to_json_value(value)
-        }
+        ToolResultOutput::Json { value } | ToolResultOutput::ErrorJson { value } => value.clone(),
         ToolResultOutput::ExecutionDenied { reason } => serde_json::json!({
             "code": "TOOL_EXECUTION_DENIED",
             "message": reason.clone().unwrap_or_else(|| "Tool execution was denied.".into()),
         }),
-        ToolResultOutput::Content { value } => {
-            to_json_value(&serde_json::to_value(value).expect("serializes"))
-        }
+        ToolResultOutput::Content { value } => serde_json::to_value(value).expect("serializes"),
     }
 }
 

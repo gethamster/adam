@@ -1209,6 +1209,14 @@ async fn emits_authorization_required_and_parks_when_an_approved_tool_returns_an
             .map(|pending| pending.challenges),
         Some(signal.challenges.clone())
     );
+    let cold: HarnessSession =
+        serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();
+    assert_eq!(
+        crate::authorization::get_pending_authorization(cold.state.as_ref())
+            .map(|pending| pending.challenges),
+        Some(signal.challenges.clone()),
+        "runtime authorization retains its exact principal and resume data on cold restore"
+    );
     let required = events_of(&collector, "authorization.required");
     assert_eq!(required.len(), 1, "{:?}", collector.types());
     let data = &required[0]["data"];

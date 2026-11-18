@@ -77,7 +77,7 @@ pub fn redact_signal_resume(signal: &AuthorizationSignal) -> AuthorizationSignal
     )
 }
 
-/// Serializes a signal with its brand so JSON consumers can recognize it.
+/// Serializes a signal for display. JSON brands do not establish runtime authorization.
 pub fn authorization_signal_to_json(signal: &AuthorizationSignal) -> JsonValue {
     let mut object = JsonObject::new();
     object.insert(AUTHORIZATION_BRAND.into(), JsonValue::Bool(true));
@@ -86,16 +86,6 @@ pub fn authorization_signal_to_json(signal: &AuthorizationSignal) -> JsonValue {
         serde_json::to_value(&signal.challenges).expect("serializes"),
     );
     JsonValue::Object(object)
-}
-
-/// Reads a branded signal back from JSON (`isAuthorizationSignal` + payload).
-pub fn parse_authorization_signal(value: &JsonValue) -> Option<AuthorizationSignal> {
-    let object = value.as_object()?;
-    if object.get(AUTHORIZATION_BRAND) != Some(&JsonValue::Bool(true)) {
-        return None;
-    }
-    let challenges = serde_json::from_value(object.get("challenges")?.clone()).ok()?;
-    Some(AuthorizationSignal { challenges })
 }
 
 pub fn is_authorization_signal(value: &JsonValue) -> bool {
@@ -158,10 +148,6 @@ pub fn authorization_pending_model_text(connections: &[String]) -> String {
             connections.join(", ")
         ),
     }
-}
-
-pub fn is_pending_authorization_tool_output(value: &JsonValue) -> bool {
-    is_authorization_pending_model_output(value) || is_authorization_signal(value)
 }
 
 /// Physical hook token embedded in a session's authorization callback URLs.

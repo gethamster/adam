@@ -3,7 +3,7 @@
 //! eve reads the AI SDK `StepResult`; adam's [`HarnessStepResult`] is the equivalent projection
 //! produced by [`crate::model_call`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use adam_model::{FinishReason, ModelUsage};
 use adam_protocol::{
@@ -20,7 +20,6 @@ use crate::action_result_helpers::{
     create_runtime_tool_result_from_message_part, create_runtime_tool_result_from_step_result,
     create_runtime_tool_result_from_tool_error,
 };
-use crate::authorization::{is_authorization_signal, is_pending_authorization_tool_output};
 use crate::emission_state::HarnessEmissionState;
 use crate::error::HarnessResult;
 use crate::finish_reason::normalize_assistant_step_finish_reason;
@@ -183,12 +182,6 @@ pub async fn emit_step_actions(
         .await?;
     }
 
-    let raw_output_by_call_id: HashMap<&str, &JsonValue> = step
-        .tool_results
-        .iter()
-        .map(|result| (result.tool_call_id.as_str(), &result.output))
-        .collect();
-
     for result in reconcile_tool_results(step) {
         if is_excluded(&result.call_id, &result.tool_name) {
             continue;
@@ -196,10 +189,7 @@ pub async fn emit_step_actions(
         if handled_inline_tool_result_call_ids.contains(&result.call_id) {
             continue;
         }
-        if should_skip_authorization_action_result(
-            &result.call_id,
-            raw_output_by_call_id.get(result.call_id.as_str()).copied(),
-        ) {
+        if read_ambient_tool_interrupt(&result.call_id).is_some() {
             continue;
         }
         emit(
@@ -276,18 +266,6 @@ pub fn reconcile_tool_results(step: &HarnessStepResult) -> Vec<ToolResultActionR
         }
     }
     results
-}
-
-fn should_skip_authorization_action_result(call_id: &str, raw_output: Option<&JsonValue>) -> bool {
-    if raw_output.is_some_and(is_pending_authorization_tool_output) {
-        return true;
-    }
-    match read_ambient_tool_interrupt(call_id) {
-        Some(signal) => {
-            is_authorization_signal(&crate::authorization::authorization_signal_to_json(&signal))
-        }
-        None => false,
-    }
 }
 
 /// Projects the model usage into the flat `step.completed` usage shape.
