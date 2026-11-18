@@ -111,9 +111,7 @@ out of durable state. Legacy routes
 without that descriptor remain answer-only. Dynamic opening-bound remote credentials use a
 separate binding contract and are not inferred from the current dynamic selection.
 
-## Verifier helpers
-
-### Callback hook purposes
+## Callback hook purposes
 
 Framework callback routes require the hook's recorded purpose. Remote child replies use
 `RemoteReply`; connection callbacks use `SessionInbox` or `ConnectionAuthorization`. An authored
@@ -122,6 +120,8 @@ hook, webhook, or hook registered for another purpose returns 404 on these route
 The engine checks the exact hook token and purpose again when committing delivery. New framework
 callback tokens are random and retained in the hook journal across restarts. A historical hook
 with no recorded purpose keeps that state and cannot acquire callback authority during replay.
+
+## Verifier helpers
 
 `adam-channel-auth` ships these strategy constructors:
 

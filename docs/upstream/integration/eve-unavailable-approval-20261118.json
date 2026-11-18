@@ -1,0 +1,23 @@
+{
+  "source_commit": "f6d4e60212b7d31a45fc5e786b6f8654d51ce116",
+  "gap_keys": [
+    "unavailable-approved-call-settlement"
+  ],
+  "worker_commit": "e6cda7cb63319aeb04a6932c49cbbb4dab5d9d48",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/unavailable-approval-worker.json",
+  "behavior": [
+    "Definite absence in the successfully restored original requester catalog closes only the unavailable request and competing candidates, with one terminal not-run result; valid siblings survive reload and execute once.",
+    "Foreign responder catalogs and transient resolver failures cannot establish absence. Native cancellation, Inline contract failures and unresolved completion journals retain their control boundaries."
+  ],
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification",
+    "runtime_sdk_deployed": false
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "65 distinct tests passed: SQLite approval group10, coordinator13, existing historical continuation41, and retained authored ColdReplay six cases across13 fresh child processes. Strict owning libraries/native target Clippy and formatting passed."
+}
