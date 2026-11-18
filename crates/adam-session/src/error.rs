@@ -30,9 +30,14 @@ impl SessionError {
     pub fn message(message: impl Into<String>) -> Self {
         SessionError::Message(message.into())
     }
-    /// Wraps a boxed error, keeping a turn cancellation anywhere in its cause chain (eve's
-    /// `isTurnCancellation` walks `cause`) classified as [`SessionError::TurnCancelled`].
+    /// Keeps native boundaries and turn cancellations typed across Rust error wrappers.
+    /// A trusted boundary takes precedence over a cancellation in its cause chain.
     pub fn from_box(error: BoxError) -> Self {
+        if let Some(boundary) = adam_harness::error::find_boundary_hook(error.as_ref()) {
+            return SessionError::Other(Box::new(adam_harness::HarnessError::boundary_hook(
+                adam_harness::HarnessError::message(boundary.to_string()),
+            )));
+        }
         let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
         while let Some(cause) = current {
             if let Some(harness) = cause.downcast_ref::<adam_harness::HarnessError>()
@@ -60,6 +65,10 @@ impl SessionError {
     pub fn is_turn_cancellation(&self) -> bool {
         matches!(self, SessionError::TurnCancelled)
     }
+    /// Whether a trusted native cleanup boundary must take precedence over cancellation.
+    pub fn is_boundary_hook(&self) -> bool {
+        matches!(self, SessionError::Other(error) if adam_harness::error::find_boundary_hook(error.as_ref()).is_some())
+    }
 }
 
 impl From<serde_json::Error> for SessionError {
@@ -70,10 +79,7 @@ impl From<serde_json::Error> for SessionError {
 
 impl From<adam_harness::HarnessError> for SessionError {
     fn from(error: adam_harness::HarnessError) -> Self {
-        if adam_harness::turn_cancellation::is_turn_cancellation(&error) {
-            return SessionError::TurnCancelled;
-        }
-        SessionError::Other(Box::new(error))
+        Self::from_box(Box::new(error))
     }
 }
 
@@ -130,5 +136,28 @@ mod tests {
         assert!(SessionError::from_box(cancelled).is_turn_cancellation());
         let failed: BoxError = Box::new(adam_harness::HarnessError::message("boom"));
         assert!(!SessionError::from_box(failed).is_turn_cancellation());
+    }
+    #[test]
+    fn native_cleanup_boundary_wins_over_a_cancellation_cause() {
+        let error = SessionError::from(adam_harness::HarnessError::BoundaryHook {
+            message: "Credential cleanup could not be confirmed.".into(),
+            cause: Some(Box::new(adam_harness::HarnessError::turn_cancelled())),
+        });
+        assert!(error.is_boundary_hook());
+        assert!(!error.is_turn_cancellation());
+        assert_eq!(
+            error.to_string(),
+            "Credential cleanup could not be confirmed."
+        );
+        assert!(
+            !SessionError::from(adam_harness::HarnessError::Shape(
+                adam_harness::ErrorShape {
+                    name: Some("BoundaryHookError".into()),
+                    message: "ordinary error data".into(),
+                    ..Default::default()
+                }
+            ))
+            .is_boundary_hook()
+        );
     }
 }

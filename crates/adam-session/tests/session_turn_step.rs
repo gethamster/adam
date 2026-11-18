@@ -1177,6 +1177,33 @@ async fn retains_coalesced_delivery_ownership_when_a_message_steers_the_active_t
     }
 }
 
+#[tokio::test]
+async fn observed_cleanup_boundary_is_not_rolled_back_as_a_cancelled_batch() {
+    let abort = adam_definitions::context::CancelToken::new();
+    let signal = abort.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script(move |_, _| {
+            signal.cancel();
+            Err(Box::new(adam_harness::HarnessError::boundary_hook(
+                adam_harness::HarnessError::message("Credential cleanup could not be confirmed."),
+            )) as BoxError)
+        }),
+    );
+    step.abort = Some(abort);
+    step.input = Some(deliver(json!({ "payloads": [{ "message": "hello" }] })));
+    let error = turn_step(step)
+        .await
+        .expect_err("observed cleanup must not return a cancelled batch to replay later");
+    assert!(error.is_boundary_hook());
+    assert!(!error.is_turn_cancellation());
+    assert_eq!(
+        error.to_string(),
+        "Credential cleanup could not be confirmed."
+    );
+}
+
 /// eve: "releases the parent stream writer when the deliver hook throws". adam's writable is not
 /// a locked web stream, so what is observable is that the deliver failure propagates and nothing
 /// was written to the session stream.

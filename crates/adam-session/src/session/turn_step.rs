@@ -931,11 +931,13 @@ pub async fn run_session_step(
     let step_result = match outcome {
         Ok(result) => result,
         Err(error) => {
-            if !error.is_turn_cancellation()
-                && !input
-                    .abort
-                    .as_ref()
-                    .is_some_and(|abort| abort.is_cancelled())
+            // A trusted cleanup failure must never become cancellation rollback of effects.
+            if error.is_boundary_hook()
+                || (!error.is_turn_cancellation()
+                    && !input
+                        .abort
+                        .as_ref()
+                        .is_some_and(|abort| abort.is_cancelled()))
             {
                 return Err(error);
             }

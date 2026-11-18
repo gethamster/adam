@@ -1735,6 +1735,15 @@ impl<'a> StepExecution<'a> {
         {
             Ok(result) => result,
             Err(error) => {
+                if error.is_boundary_hook() {
+                    return call
+                        .fail_model_call(
+                            error,
+                            delivery_policy.allows_empty_delivery,
+                            has_delegated_caller,
+                        )
+                        .await;
+                }
                 call.throw_if_compaction_failed()?;
                 throw_if_turn_aborted(config.abort.as_ref())?;
                 if self.generation.interrupted() {
@@ -2737,7 +2746,8 @@ impl<'a> ModelCallState<'a> {
                     if signal.is_cancelled() {
                         return Err(error);
                     }
-                    if self.compaction_failure.is_some()
+                    if error.is_boundary_hook()
+                        || self.compaction_failure.is_some()
                         || attempt == MODEL_CALL_MAX_ATTEMPTS
                         || classify_model_call_error(&error) != ModelCallErrorClass::Retry
                     {
@@ -2759,6 +2769,12 @@ impl<'a> ModelCallState<'a> {
     }
 
     async fn run_model_call_recovery_pipeline(&mut self, error: HarnessError) -> RecoveryResult {
+        if error.is_boundary_hook() {
+            return RecoveryResult::Failed {
+                error,
+                retry_call_options: None,
+            };
+        }
         let mut current_error = error;
         let mut retry_call_options: Option<ModelCallOptions> = None;
         for stage in 0..2 {
@@ -2867,6 +2883,7 @@ impl<'a> ModelCallState<'a> {
         let Some(emit) = self.emit.clone() else {
             return Err(final_error);
         };
+        let is_boundary_failure = final_error.is_boundary_hook();
         let is_admission_refusal = model_admission_refusal(&final_error).is_some();
         if !is_admission_refusal
             && let Some(stream_write_details) =
@@ -2890,13 +2907,18 @@ impl<'a> ModelCallState<'a> {
                 &emission_state,
             )));
         }
-        let classification = classify_model_call_error(&final_error);
-        let error_id = create_error_id();
-        let catalog_summary: Option<SemanticErrorSummary> = if is_admission_refusal {
-            None
+        let classification = if is_boundary_failure {
+            ModelCallErrorClass::Recoverable
         } else {
-            summarize_known_error(&final_error)
+            classify_model_call_error(&final_error)
         };
+        let error_id = create_error_id();
+        let catalog_summary: Option<SemanticErrorSummary> =
+            if is_admission_refusal || is_boundary_failure {
+                None
+            } else {
+                summarize_known_error(&final_error)
+            };
         let upstream_rejection: Option<UpstreamRejectionSummary> = if catalog_summary.is_none() {
             extract_upstream_rejection_message(&final_error)
         } else {
@@ -2950,6 +2972,7 @@ impl<'a> ModelCallState<'a> {
 
         if config.mode == RunMode::Task {
             if classification == ModelCallErrorClass::Recoverable
+                && !is_boundary_failure
                 && !final_error.is_empty_model_response()
                 && !final_error.is_content_filtered()
             {

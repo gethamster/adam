@@ -309,7 +309,13 @@ impl SessionExecution {
                         // an external workspace awaiting reconciliation). Preserve the
                         // original attempt's diagnostic in private runtime logs.
                         tracing::warn!(%error, "turn step attempt failed before durable checkpoint");
-                        adam_workflow::StepError::failed(error.to_string())
+                        if error.is_boundary_hook() {
+                            // A native cleanup failure that escaped settlement cannot safely
+                            // rerun the durable step and its already-started tool effects.
+                            adam_workflow::StepError::fatal(error.to_string())
+                        } else {
+                            adam_workflow::StepError::failed(error.to_string())
+                        }
                     })?;
                     // eve's turn step tags the run with the title it derived for a top-level
                     // session's first message (`setEveAttributes({ "$eve.title": title })`), which

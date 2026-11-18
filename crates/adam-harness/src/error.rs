@@ -64,7 +64,7 @@ pub enum HarnessError {
         message: String,
         cause: Option<Box<HarnessError>>,
     },
-    /// An authored turn-boundary hook failed (`BoundaryHookError`).
+    /// A trusted execution boundary failed (`BoundaryHookError`).
     BoundaryHook {
         message: String,
         cause: Option<Box<HarnessError>>,
@@ -387,6 +387,23 @@ impl fmt::Display for HarnessError {
 }
 
 impl std::error::Error for HarnessError {}
+
+/// Finds a native boundary failure through Rust error sources and native harness causes.
+/// Serialized error names and shapes never confer execution control.
+pub fn find_boundary_hook<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a HarnessError> {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(harness) = error.downcast_ref::<HarnessError>()
+            && let Some(boundary) = harness.chain().find(|error| error.is_boundary_hook())
+        {
+            return Some(boundary);
+        }
+        current = error.source();
+    }
+    None
+}
 
 impl From<ModelError> for HarnessError {
     fn from(error: ModelError) -> Self {

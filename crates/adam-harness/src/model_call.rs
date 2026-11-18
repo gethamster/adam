@@ -232,6 +232,17 @@ impl ModelStepRun {
 enum Executed {
     Result(StepToolResult),
     Error(StepToolError),
+    Boundary {
+        result: StepToolError,
+        error: HarnessError,
+    },
+}
+
+fn executed_boundary_error(results: &[Executed]) -> Option<&HarnessError> {
+    results.iter().find_map(|item| match item {
+        Executed::Boundary { error, .. } => Some(error),
+        _ => None,
+    })
 }
 
 struct ResumedApproval {
@@ -367,6 +378,36 @@ fn log_tool_execution_error(tool_name: &str, tool_call_id: &str, error: &ToolErr
     message
 }
 
+// Only a native Rust boundary marker can stop model admission. Tool/provider text and JSON
+// remain ordinary tool output, and a wrapper's private details must not become the failure.
+fn trusted_tool_boundary(error: &ToolError) -> Option<HarnessError> {
+    let ToolError::Other(error) = error else {
+        return None;
+    };
+    let boundary = crate::error::find_boundary_hook(error.as_ref())?;
+    Some(HarnessError::boundary_hook(HarnessError::message(
+        boundary.to_string(),
+    )))
+}
+
+fn failed_tool_execution(task: &ToolTask, error: ToolError) -> Executed {
+    let boundary = trusted_tool_boundary(&error);
+    let result = StepToolError {
+        error: match &boundary {
+            Some(error) => error.to_string(),
+            None => log_tool_execution_error(&task.tool_name, &task.tool_call_id, &error),
+        },
+        tool_call_id: task.tool_call_id.clone(),
+        tool_name: task.tool_name.clone(),
+        input: task.input.clone(),
+        provider_executed: false,
+    };
+    match boundary {
+        Some(error) => Executed::Boundary { result, error },
+        None => Executed::Error(result),
+    }
+}
+
 /// The error with its `source()` chain, eve's `formatError` `detail`.
 fn format_error_detail(error: &(dyn std::error::Error + 'static)) -> String {
     let mut detail = format!("{error:?}");
@@ -415,16 +456,10 @@ fn spawn_tool(
             tool_name,
             input,
             execute,
-        } = task;
+        } = &task;
         let outcome = (execute)(input.clone(), options).await;
         let finished = match outcome {
-            Err(error) => Executed::Error(StepToolError {
-                error: log_tool_execution_error(&tool_name, &tool_call_id, &error),
-                tool_call_id: tool_call_id.clone(),
-                tool_name: tool_name.clone(),
-                input: input.clone(),
-                provider_executed: false,
-            }),
+            Err(error) => failed_tool_execution(&task, error),
             Ok(NormalizedToolOutcome::Value(value)) => Executed::Result(StepToolResult {
                 tool_call_id: tool_call_id.clone(),
                 tool_name: tool_name.clone(),
@@ -456,13 +491,7 @@ fn spawn_tool(
                     }
                 }
                 match failure {
-                    Some(error) => Executed::Error(StepToolError {
-                        error: log_tool_execution_error(&tool_name, &tool_call_id, &error),
-                        tool_call_id: tool_call_id.clone(),
-                        tool_name: tool_name.clone(),
-                        input: input.clone(),
-                        provider_executed: false,
-                    }),
+                    Some(error) => failed_tool_execution(&task, error),
                     None => Executed::Result(StepToolResult {
                         tool_call_id: tool_call_id.clone(),
                         tool_name: tool_name.clone(),
@@ -474,7 +503,7 @@ fn spawn_tool(
                 }
             }
         };
-        for action in adam_context::nested_actions::take_nested_tool_actions(&tool_call_id) {
+        for action in adam_context::nested_actions::take_nested_tool_actions(tool_call_id) {
             let _ = part_tx.send(HarnessStreamPart::NestedToolAction {
                 parent_call_id: tool_call_id.clone(),
                 action,
@@ -484,7 +513,7 @@ fn spawn_tool(
             Executed::Result(result) => {
                 let _ = part_tx.send(HarnessStreamPart::ToolResult(result.clone()));
             }
-            Executed::Error(error) => {
+            Executed::Error(error) | Executed::Boundary { result: error, .. } => {
                 let _ = part_tx.send(HarnessStreamPart::ToolError(error.clone()));
             }
         }
@@ -585,8 +614,13 @@ async fn drive(
             spawned -= 1;
             resumed_results.push(executed);
         }
+        if let Some(error) = executed_boundary_error(&resumed_results) {
+            let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
+            return Err(error.clone());
+        }
         for executed in &resumed_results {
             let part = match executed {
+                Executed::Boundary { error, .. } => return Err(error.clone()),
                 Executed::Result(result) => {
                     let output = project_model_output(&settings.tools, result).await?;
                     content.push(StepContentPart::ToolResult(result.clone()));
@@ -1089,6 +1123,12 @@ async fn drive(
         executed.push(result);
     }
 
+    // Finish every started tool before settling the turn. A cleanup boundary takes priority
+    // over a provider failure, which could otherwise enter model retry/recovery.
+    if let Some(error) = executed_boundary_error(&executed) {
+        let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
+        return Err(error.clone());
+    }
     if let Some(error) = stream_error {
         return Err(error);
     }
@@ -1161,6 +1201,7 @@ async fn drive(
     let mut tool_results: Vec<StepToolResult> = Vec::new();
     for item in &executed {
         match item {
+            Executed::Boundary { error, .. } => return Err(error.clone()),
             Executed::Result(result) => {
                 if result.provider_executed {
                     tool_results.push(result.clone());
@@ -1804,6 +1845,46 @@ mod tests {
             .expect("a tool-error part");
         assert_eq!(error.tool_call_id, "call-boom");
         assert!(error.error.contains("Search failed"));
+    }
+
+    #[tokio::test]
+    async fn critical_approved_tool_cleanup_stops_before_the_model_is_called() {
+        let mut tool = ModelTool::client_side("work", None, object(json!({"type":"object"})));
+        tool.execute = Some(Arc::new(|_, _| {
+            Box::pin(async {
+                Err(ToolError::Other(Box::new(HarnessError::boundary_hook(
+                    HarnessError::message("Credential cleanup could not be confirmed."),
+                ))))
+            })
+        }));
+        let mut tools = ModelToolSet::new();
+        tools.insert("work".into(), tool);
+        let model = MockModel::text("must not run");
+        let observed = model.clone();
+        let messages: Vec<ModelMessage> = serde_json::from_value(json!([
+            {"role":"user","content":"work"},
+            {"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"call-work","toolName":"work","input":{}},
+                {"type":"tool-approval-request","approvalId":"approval-work","toolCallId":"call-work"}
+            ]},
+            {"role":"tool","content":[{"type":"tool-approval-response","approvalId":"approval-work","approved":true}]}
+        ])).unwrap();
+        let (parts, result) = run(settings(model, tools), messages).await;
+        let error = result.expect_err("critical approved tool failure propagates");
+        assert!(error.is_boundary_hook());
+        assert_eq!(observed.calls().len(), 0);
+        assert!(parts.iter().any(|part| matches!(part, HarnessStreamPart::ToolError(error)
+            if error.tool_call_id == "call-work" && error.error == "Credential cleanup could not be confirmed.")));
+    }
+
+    #[test]
+    fn serialized_boundary_error_shapes_remain_ordinary_tool_errors() {
+        let error = ToolError::Other(Box::new(HarnessError::Shape(crate::error::ErrorShape {
+            name: Some("BoundaryHookError".into()),
+            message: "Credential cleanup could not be confirmed.".into(),
+            ..Default::default()
+        })));
+        assert!(trusted_tool_boundary(&error).is_none());
     }
 
     #[tokio::test]

@@ -504,6 +504,13 @@ async fn consume_stream_content(
     while let Some(part) = full_stream.next().await {
         let part = part?;
         if stream_error.is_some() {
+            // The model stream may fail before a started tool finishes credential cleanup.
+            // Its trusted boundary still controls admission; ordinary later output is discarded.
+            if let HarnessStreamPart::Error(error) = part
+                && error.is_boundary_hook()
+            {
+                stream_error = Some(error);
+            }
             continue;
         }
         match part {
@@ -2182,6 +2189,51 @@ mod tests {
     }
 
     // --- emitStreamContent: error parts ------------------------------------------------------
+
+    #[tokio::test]
+    async fn late_critical_tool_boundary_overrides_a_provider_stream_error() {
+        let collector = EmitLog::new();
+        let error = emit_stream_content(
+            &collector.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                HarnessStreamPart::Error(HarnessError::message("provider stream failed")),
+                HarnessStreamPart::Error(HarnessError::boundary_hook(HarnessError::message(
+                    "Credential cleanup could not be confirmed.",
+                ))),
+            ]),
+            None,
+        )
+        .await
+        .expect_err("critical cleanup must survive the provider error");
+        assert!(error.is_boundary_hook());
+        assert_eq!(
+            error.to_string(),
+            "Credential cleanup could not be confirmed."
+        );
+    }
+
+    #[tokio::test]
+    async fn late_serialized_boundary_shape_does_not_override_a_provider_stream_error() {
+        let collector = EmitLog::new();
+        let error = emit_stream_content(
+            &collector.emit_fn(),
+            &EMISSION_STATE(),
+            stream_of(vec![
+                HarnessStreamPart::Error(HarnessError::message("provider stream failed")),
+                HarnessStreamPart::Error(HarnessError::Shape(crate::error::ErrorShape {
+                    name: Some("BoundaryHookError".into()),
+                    message: "ordinary error data".into(),
+                    ..Default::default()
+                })),
+            ]),
+            None,
+        )
+        .await
+        .expect_err("first ordinary stream error remains authoritative");
+        assert!(!error.is_boundary_hook());
+        assert_eq!(error.to_string(), "provider stream failed");
+    }
 
     #[tokio::test]
     async fn preserves_the_original_error_instance_when_the_stream_emits_one() {
