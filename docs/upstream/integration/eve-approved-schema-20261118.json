@@ -1,0 +1,20 @@
+{
+  "source_commit": "dbf6a9b82136741b8713578a494e8d345941e501",
+  "gap_keys": [
+    "approved-call-current-schema-and-availability"
+  ],
+  "worker_commit": "602951fc347e554ea9524b7d61f6aca3e4ab2be8",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/approved-schema-worker.json",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "39 distinct focused checks passed: full SQLite approval target12 (new schema2/five scenarios), retained disjoint per-call schemas1, approval-resume25 and selected-Inline journal guard1. Strict Harness+Session libraries/native target Clippy and formatting passed. Unavailable absence behavior reuses verified batch42 evidence."
+}

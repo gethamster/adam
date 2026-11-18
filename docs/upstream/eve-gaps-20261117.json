@@ -4895,7 +4895,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approved-calls.ts#L111",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/call-executor.ts#L95"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "dbf6a9b82136741b8713578a494e8d345941e501",
+        "verification": "39 distinct focused checks passed: full SQLite approval target12 (new schema2/five scenarios), retained disjoint per-call schemas1, approval-resume25 and selected-Inline journal guard1. Strict Harness+Session libraries/native target Clippy and formatting passed. Unavailable absence behavior reuses verified batch42 evidence.",
+        "evidence": "docs/upstream/integration/eve-approved-schema-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "approved-call-requester-identity",
@@ -21902,15 +21911,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f59a246ff894ea8b19e3aa39bfd45953cc4d9008",
-    "implemented_gap_entries": 44,
-    "open_gap_entries": 604,
-    "evidence": "docs/upstream/integration/eve-teams-literal-20261118.json",
+    "source_commit": "dbf6a9b82136741b8713578a494e8d345941e501",
+    "implemented_gap_entries": 45,
+    "open_gap_entries": 603,
+    "evidence": "docs/upstream/integration/eve-approved-schema-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22132,6 +22141,14 @@
           "eve-5529-207"
         ],
         "evidence": "docs/upstream/integration/eve-teams-literal-20261118.json"
+      },
+      {
+        "source_commit": "dbf6a9b82136741b8713578a494e8d345941e501",
+        "gap_entries": 1,
+        "gap_keys": [
+          "approved-call-current-schema-and-availability"
+        ],
+        "evidence": "docs/upstream/integration/eve-approved-schema-20261118.json"
       }
     ],
     "partial_batches": [
