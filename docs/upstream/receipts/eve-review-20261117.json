@@ -5536,9 +5536,10 @@
       "source_merge_commit": "76e907927057b2212079822983161d68c1d6b7f8",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native validates tail only when includeTailIndex is requested and maps all stream acquisition errors to 404. Its terminal-session delivery writes the failure event through instrumentation/fallback but does not close the durable writer in that helper. Upstream always resolves availability before committing HTTP, distinguishes missing from transient stream failures, and closes after terminal failure in both context-restored and fallback paths. Tests and changeset state these contracts; no hang was experimentally reproduced. Confirmed remaining behavior: Resolve stream availability before follow-mode HTTP headers, return 503 for transient lookup failure versus 404 for absence, and close after writing terminal session failure in both restored/fallback paths.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-terminal-session-close-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-terminal-session-close-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-eve/src/request.rs:299",
           "crates/adam-channel-eve/src/request.rs:309",
@@ -5547,7 +5548,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/publish-session-events.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "95cf9aaf6c91bd924f7028b1913a6c8af4005202",
         "release": null
       }
     },

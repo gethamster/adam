@@ -3209,7 +3209,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/publish-session-events.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "95cf9aaf6c91bd924f7028b1913a6c8af4005202",
+        "verification": "Nine native checks passed: terminal target5 including three new tests/18 Memory+SQLite branches, existing terminal unit controls4. Strict Session lib/exact native fixture Clippy and formatting passed. Restored/fallback terminal failed/completed records reach readers then EOF before owner workflow ends. Failed writes leave stream open; ordinary turn.failed accepts later messages. Accepted f3e87 eager unknown404/transient503/readability proof reused for unchanged availability paths.",
+        "evidence": "docs/upstream/integration/eve-terminal-session-close-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "session-stream-readability-before-response",
@@ -22037,15 +22046,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "76fcd6fc05b3909c1dbf972e5e0404ef0b411d65",
-    "implemented_gap_entries": 59,
-    "open_gap_entries": 589,
-    "evidence": "docs/upstream/integration/eve-default-checkout-20261118.json",
+    "source_commit": "95cf9aaf6c91bd924f7028b1913a6c8af4005202",
+    "implemented_gap_entries": 60,
+    "open_gap_entries": 588,
+    "evidence": "docs/upstream/integration/eve-terminal-session-close-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22373,6 +22382,14 @@
           "eve-5172-148"
         ],
         "evidence": "docs/upstream/integration/eve-default-checkout-20261118.json"
+      },
+      {
+        "source_commit": "95cf9aaf6c91bd924f7028b1913a6c8af4005202",
+        "gap_entries": 1,
+        "gap_keys": [
+          "session-stream-availability-and-terminal-close"
+        ],
+        "evidence": "docs/upstream/integration/eve-terminal-session-close-20261118.json"
       }
     ],
     "partial_batches": [

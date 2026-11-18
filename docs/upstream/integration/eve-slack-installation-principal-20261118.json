@@ -9,7 +9,15 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "d9035912e6e139914e78d71cec52f1f3397dc325",
+    "observed_feed_generation": 5838,
+    "publication_receipt_generation": 5835,
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-slack-installation-principal/managed-adam-publication-proof.json",
+    "artifact_sha256": "17e395754ecd3d472207ecc53f2183249ee73631c058947c9e14a10e691497ab",
+    "verified_at": "2026-11-18T18:40:26.204380+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 283.204,
+    "runtime_sdk_deployed": false
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
