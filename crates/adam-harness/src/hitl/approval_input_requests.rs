@@ -117,6 +117,91 @@ pub(crate) fn retire_unanswered_approvals(
     Some(result)
 }
 
+/// Withdraws definitively unavailable calls without treating the withdrawal as human consent.
+pub(crate) fn retire_unavailable_approvals(
+    session: &HarnessSession,
+    history: &[ModelMessage],
+    request_ids: &[String],
+) -> ResolvePendingInputResult {
+    let mut result = ResolvePendingInputResult::simple(
+        ResolutionOutcome::Continue,
+        history.to_vec(),
+        session.clone(),
+    );
+    let mut remaining = Vec::new();
+    for batch in get_pending_input_batches(session.state.as_ref()) {
+        let (retired, requests): (Vec<_>, Vec<_>) =
+            batch.requests.iter().cloned().partition(|request| {
+                is_approval_request(request) && request_ids.contains(&request.request_id)
+            });
+        if retired.is_empty() {
+            remaining.push(batch);
+            continue;
+        }
+        let mut parts = Vec::new();
+        let mut results = Vec::new();
+        for request in &retired {
+            parts.push(ToolContentPart::ToolResult {
+                tool_call_id: request.action.call_id.clone(),
+                tool_name: request.action.tool_name.clone(),
+                output: ToolResultOutput::ErrorText {
+                    value: crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE.into(),
+                },
+                provider_options: None,
+            });
+            results.push(ToolResultActionResult {
+                parent_call_id: None,
+                call_id: request.action.call_id.clone(),
+                is_error: Some(true),
+                kind: Default::default(),
+                output: json!({"code":"TOOL_UNAVAILABLE","message":crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE,"tool":{"result":"not_run"}}),
+                tool_name: request.action.tool_name.clone(),
+            });
+        }
+        if let Some(event) = &batch.event {
+            result.rejected_actions.push(ResolvedInputActionBatch {
+                event: event.clone(),
+                results,
+            });
+            result
+                .resolved_inputs
+                .extend(build_resolved_input_batch(Some(event), &retired, &[]));
+        }
+        if requests.is_empty() {
+            append_resolved_batch_transcript(&mut result.messages, &batch, parts);
+        } else {
+            let mut retained = PendingInputBatch { requests, ..batch };
+            retained.turn_tools.retain(|call, _| {
+                retained
+                    .requests
+                    .iter()
+                    .any(|request| &request.action.call_id == call)
+            });
+            retained.approval_memory.retain(|id, _| {
+                retained
+                    .requests
+                    .iter()
+                    .any(|request| &request.request_id == id)
+            });
+            if let Some(ids) = &mut retained.response_auth_required_request_ids {
+                ids.retain(|id| {
+                    retained
+                        .requests
+                        .iter()
+                        .any(|request| &request.request_id == id)
+                });
+            }
+            retained.response_messages.push(ModelMessage::Tool {
+                content: parts,
+                provider_options: None,
+            });
+            remaining.push(retained);
+        }
+    }
+    result.session = set_pending_input_batches(session, remaining);
+    result
+}
+
 pub fn has_answered_approval_batch(
     batches: &[PendingInputBatch],
     responses: &[InputResponse],

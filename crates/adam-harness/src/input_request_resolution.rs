@@ -8,6 +8,8 @@ use crate::pending_input_batches::PendingInputBatchEvent;
 
 pub const IGNORED_INPUT_REASON: &str = "Ignored because the user continued without responding.";
 pub const TOOL_EXECUTION_DENIED_MESSAGE: &str = "Tool execution was denied.";
+pub(crate) const TOOL_UNAVAILABLE_MESSAGE: &str =
+    "The tool this approval was for is no longer available, so the call won't run.";
 const TOOL_EXECUTION_INVALID_APPROVAL_MESSAGE: &str = "Invalid approval response.";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

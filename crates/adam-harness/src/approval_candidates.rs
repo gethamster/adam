@@ -334,6 +334,45 @@ pub fn finish_approval_candidate(
     Some(write_approval_state(state, &approval_state))
 }
 
+/// Fails the unavailable call's candidate and retires every competing answer to its request.
+pub(crate) fn fail_unavailable_approval_request(
+    candidate_id: &str,
+    request_id: &str,
+    completed_at: u64,
+    state: Option<&SessionStateMap>,
+) -> Option<SessionStateMap> {
+    let candidates = get_approval_audit_state(state).active_candidates;
+    let mut state = state.cloned();
+    for candidate in candidates
+        .iter()
+        .filter(|candidate| candidate.request_id == request_id)
+    {
+        state = crate::authorization::clear_pending_authorization(
+            state.as_ref(),
+            Some(
+                &candidate
+                    .authorization_challenges
+                    .iter()
+                    .flatten()
+                    .map(crate::authorization::authorization_attempt_key)
+                    .collect::<Vec<_>>(),
+            ),
+        );
+        state = finish_approval_candidate(
+            &candidate.candidate_id,
+            completed_at,
+            Some(crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE.into()),
+            state.as_ref(),
+            if candidate.candidate_id == candidate_id {
+                ApprovalCandidateStatus::Failed
+            } else {
+                ApprovalCandidateStatus::Stale
+            },
+        );
+    }
+    state
+}
+
 /// Expires active candidates whose deterministic deadline has passed.
 pub fn expire_approval_candidates(
     now: u64,

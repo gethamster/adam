@@ -558,6 +558,62 @@ fn dispatch_approved_workflow_calls(
     Ok(None)
 }
 
+async fn emit_resolved_inputs(
+    config: &ToolLoopHarnessConfig,
+    emit: Option<&HarnessEmitFn>,
+    session_id: &str,
+    pending: &crate::hitl::pending_input_resolution::ResolvePendingInputResult,
+) -> HarnessResult<()> {
+    for batch in &pending.resolved_inputs {
+        if let Some(instrumentation) = &config.instrumentation {
+            instrumentation
+                .publish_input_resolutions(batch, session_id)
+                .await?;
+        }
+        if let Some(emit) = emit {
+            emit(
+                StreamEventBody::InputResolved(InputResolvedData {
+                    resolutions: batch
+                        .inputs
+                        .iter()
+                        .map(|resolved| InputResolution {
+                            kind: resolved.request.kind,
+                            outcome: resolved.outcome,
+                            request_id: resolved.request.request_id.clone(),
+                            response: resolved.response.clone(),
+                        })
+                        .collect(),
+                    sequence: batch.event.sequence,
+                    step_index: batch.event.step_index,
+                    turn_id: batch.event.turn_id.clone(),
+                }),
+                None,
+            )
+            .await?;
+        }
+    }
+    // Surface terminal not-run tool calls as failed `action.result` events.
+    if let Some(emit) = emit {
+        for rejected in &pending.rejected_actions {
+            for result in &rejected.results {
+                emit(
+                    adam_protocol::create_action_result_event(
+                        None,
+                        true,
+                        adam_protocol::RuntimeActionResult::ToolResult(result.clone()),
+                        rejected.event.sequence,
+                        rejected.event.step_index,
+                        rejected.event.turn_id.clone(),
+                    ),
+                    None,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_deferred_harness_tool(tool: Option<&HarnessToolDefinition>) -> bool {
     tool.is_some_and(|tool| {
         tool.runtime_action.is_some() || (tool.workflow_id.is_some() && !tool.is_background())
@@ -828,6 +884,18 @@ impl<'a> StepExecution<'a> {
 
         let now = config.clock.now_ms();
         let expired_authorizations = expired_approval_authorizations(now, &session);
+        let approval_authorizations: Vec<_> = get_approval_audit_state(session.state.as_ref())
+            .active_candidates
+            .into_iter()
+            .filter(|candidate| candidate.expires_at > now)
+            .flat_map(|candidate| {
+                candidate
+                    .authorization_challenges
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |challenge| (candidate.request_id.clone(), challenge))
+            })
+            .collect();
         // With a resolver, each policy and resolved approval batch owns its origin restore.
         // Without one, retain replay from the already prepared current context.
         let response_authorization_tools = if config.resolve_step_dynamic_tools.is_none()
@@ -879,6 +947,16 @@ impl<'a> StepExecution<'a> {
         )
         .await?;
         session = coordinated.session.clone();
+        if !coordinated.unavailable_requests.is_empty() {
+            let retired = crate::hitl::approval_input_requests::retire_unavailable_approvals(
+                &session,
+                &coordination_messages,
+                &coordinated.unavailable_requests,
+            );
+            session = replace_session_history(&retired.session, retired.messages.clone());
+            crate::applied_session::record(session.clone(), coordinated.step_input.clone());
+            emit_resolved_inputs(config, emit.as_ref(), &session.session_id, &retired).await?;
+        }
         let completed_approval_response = get_approval_audit_state(session.state.as_ref())
             .candidate_history
             .iter()
@@ -892,7 +970,23 @@ impl<'a> StepExecution<'a> {
                     )
             });
         if let Some(emit) = &emit {
-            for challenge in expired_authorizations {
+            let completed_authorizations = expired_authorizations
+                .into_iter()
+                .map(|challenge| (challenge, "Approval response expired."))
+                .chain(
+                    approval_authorizations
+                        .into_iter()
+                        .filter(|(request_id, _)| {
+                            coordinated.unavailable_requests.contains(request_id)
+                        })
+                        .map(|(_, challenge)| {
+                            (
+                                challenge,
+                                crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE,
+                            )
+                        }),
+                );
+            for (challenge, reason) in completed_authorizations {
                 emit(
                     StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
                         name: challenge.name,
@@ -903,7 +997,7 @@ impl<'a> StepExecution<'a> {
                         attempt_id: challenge.attempt_id,
                         authorization: Some(challenge.challenge),
                         candidate_id: challenge.candidate_id,
-                        reason: Some("Approval response expired.".into()),
+                        reason: Some(reason.into()),
                     }),
                     None,
                 )
@@ -1259,53 +1353,7 @@ impl<'a> StepExecution<'a> {
             return Ok(StepResult::park(pending.session));
         }
 
-        for batch in &pending.resolved_inputs {
-            if let Some(instrumentation) = &config.instrumentation {
-                instrumentation
-                    .publish_input_resolutions(batch, &session.session_id)
-                    .await?;
-            }
-            if let Some(emit) = &emit {
-                emit(
-                    StreamEventBody::InputResolved(InputResolvedData {
-                        resolutions: batch
-                            .inputs
-                            .iter()
-                            .map(|resolved| InputResolution {
-                                kind: resolved.request.kind,
-                                outcome: resolved.outcome,
-                                request_id: resolved.request.request_id.clone(),
-                                response: resolved.response.clone(),
-                            })
-                            .collect(),
-                        sequence: batch.event.sequence,
-                        step_index: batch.event.step_index,
-                        turn_id: batch.event.turn_id.clone(),
-                    }),
-                    None,
-                )
-                .await?;
-            }
-        }
-        // Surface denied tool-call approvals as rejected `action.result` events.
-        if let Some(emit) = &emit {
-            for rejected in &pending.rejected_actions {
-                for result in &rejected.results {
-                    emit(
-                        adam_protocol::create_action_result_event(
-                            None,
-                            true,
-                            adam_protocol::RuntimeActionResult::ToolResult(result.clone()),
-                            rejected.event.sequence,
-                            rejected.event.step_index,
-                            rejected.event.turn_id.clone(),
-                        ),
-                        None,
-                    )
-                    .await?;
-                }
-            }
-        }
+        emit_resolved_inputs(config, emit.as_ref(), &session.session_id, &pending).await?;
 
         let approval_replay_tools = crate::approval_tool_bindings::prepare(
             store.as_ref(),

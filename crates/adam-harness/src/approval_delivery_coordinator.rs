@@ -61,6 +61,8 @@ const UNAUTHENTICATED_APPROVAL_FEEDBACK: &str =
 const INVALID_APPROVAL_FEEDBACK: &str = "Respond to this approval with Approve or Cancel.";
 const REQUESTER_ONLY_APPROVAL_FEEDBACK: &str =
     "Only the person who requested this action can respond to this approval.";
+const TEMPORARILY_UNAVAILABLE_FEEDBACK: &str =
+    "Approval authorization is temporarily unavailable. Please try again.";
 const APPROVAL_AUTHORIZER_TIMEOUT_MS: u64 = 10_000;
 const APPROVAL_CANDIDATE_TTL_MS: u64 = 10 * 60_000;
 
@@ -74,6 +76,7 @@ pub enum ApprovalDeliveryKind {
 
 #[derive(Clone, Debug)]
 pub struct ApprovalDeliveryResult {
+    pub unavailable_requests: Vec<String>,
     pub challenges: Vec<AuthorizationChallenge>,
     pub feedback: Vec<String>,
     pub kind: ApprovalDeliveryKind,
@@ -408,6 +411,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
     let mut feedback: Vec<String> = Vec::new();
     let mut consumed: HashSet<String> = HashSet::new();
     let mut did_commit = false;
+    let mut unavailable_requests = Vec::new();
     let candidates_at_start: Vec<ActiveApprovalCandidate> =
         get_approval_audit_state(session.state.as_ref()).active_candidates;
 
@@ -578,7 +582,30 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             continue;
         }
         let prepared_tools = match preparation {
-            Some(preparation) => Some(preparation.tools_for(&request.request_id, &session).await?),
+            Some(preparation) => match preparation.tools_for(&request.request_id, &session).await {
+                Ok(tools) => Some(tools),
+                Err(error) => {
+                    if let Some(control) = approval_control_error(&error) {
+                        return Err(control);
+                    }
+                    // Invalid retained definitions remain contract failures, including Inline shape checks.
+                    if error
+                        .chain()
+                        .any(|cause| matches!(cause, HarnessError::Type(_)))
+                    {
+                        return Err(error);
+                    }
+                    session = fail_candidate(
+                        &candidate.candidate_id,
+                        now,
+                        Some(TEMPORARILY_UNAVAILABLE_FEEDBACK.into()),
+                        session,
+                    )
+                    .session;
+                    did_commit = true;
+                    continue;
+                }
+            },
             None => None,
         };
         let processed = authorize_candidate(
@@ -590,6 +617,9 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             prepared_tools.as_ref().unwrap_or(tools),
         )
         .await?;
+        if processed.unavailable {
+            unavailable_requests.push(request.request_id.clone());
+        }
         session = processed.session;
         did_commit |= processed.did_commit;
         challenges.extend(processed.challenges);
@@ -602,6 +632,20 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
             .collect();
     let resumed_step_input = append_settled_responses(remaining_step_input, &pending_settlements);
+    if !unavailable_requests.is_empty() {
+        let mut result = delivery_result(
+            session,
+            remove_consumed_responses(
+                resumed_step_input.as_ref(),
+                &unavailable_requests.iter().cloned().collect(),
+            ),
+            ApprovalDeliveryKind::ContinueCoordination,
+            challenges,
+            feedback,
+        );
+        result.unavailable_requests = unavailable_requests;
+        return Ok(result);
+    }
     if !pending_settlements.is_empty() {
         return Ok(delivery_result(
             session,
@@ -635,6 +679,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
 }
 
 struct AuthorizedCandidate {
+    unavailable: bool,
     challenges: Vec<AuthorizationChallenge>,
     did_commit: bool,
     session: HarnessSession,
@@ -654,11 +699,40 @@ async fn authorize_candidate(
         get_active_approval_candidate(session.state.as_ref(), candidate_id)
     else {
         return Ok(AuthorizedCandidate {
+            unavailable: false,
             challenges: vec![],
             did_commit: false,
             session,
         });
     };
+    // A responder's differently scoped catalog cannot withdraw the requester's tool.
+    let requester = pending_input_requester(session.state.as_ref(), &request.request_id);
+    let current = current_responder();
+    let requester_scope = match (&requester, &current) {
+        (Some(requester), Some(current)) => same_responder(requester, current),
+        (None, None) => true,
+        (None, Some(current)) => current.principal_type == "anonymous",
+        _ => false,
+    };
+    if requester_scope && !tools.contains_key(&request.action.tool_name) {
+        // A removed catalog entry cannot turn an unresolved native operation into a normal failure.
+        if let Some(journal) = crate::inline_completion::current_journal() {
+            journal.check_admission().await?;
+        }
+        return Ok(AuthorizedCandidate {
+            unavailable: true,
+            challenges: vec![],
+            did_commit: true,
+            session: session.with_state(
+                crate::approval_candidates::fail_unavailable_approval_request(
+                    candidate_id,
+                    &request.request_id,
+                    now,
+                    session.state.as_ref(),
+                ),
+            ),
+        });
+    }
     let Some(response_policy) = tools
         .get(&request.action.tool_name)
         .and_then(|tool| tool.approval.as_ref())
@@ -667,7 +741,7 @@ async fn authorize_candidate(
         return Ok(fail_candidate(
             candidate_id,
             now,
-            Some("Approval authorization is temporarily unavailable. Please try again.".into()),
+            Some(TEMPORARILY_UNAVAILABLE_FEEDBACK.into()),
             session,
         ));
     };
@@ -710,6 +784,7 @@ async fn authorize_candidate(
     };
     match outcome {
         Ok(ApprovalResponseDecision::Rejected { reason }) => Ok(AuthorizedCandidate {
+            unavailable: false,
             challenges: vec![],
             did_commit: true,
             session: session.with_state(finish_approval_candidate(
@@ -723,12 +798,16 @@ async fn authorize_candidate(
         Ok(ApprovalResponseDecision::Allowed) => {
             let settled = settle_allowed_candidate(candidate_id, now, session.state.as_ref())?;
             Ok(AuthorizedCandidate {
+                unavailable: false,
                 challenges: vec![],
                 did_commit: settled.changed,
                 session: session.with_state(settled.state),
             })
         }
         Err(error) => {
+            if let Some(control) = approval_control_error(error.as_ref()) {
+                return Err(control);
+            }
             if let Some(authorization) =
                 handle_approval_response_policy_error(&error, Some(&authorization)).await
             {
@@ -753,6 +832,7 @@ async fn authorize_candidate(
                     session.state.as_ref(),
                 );
                 return Ok(AuthorizedCandidate {
+                    unavailable: false,
                     challenges,
                     did_commit: true,
                     session: session.with_state(state),
@@ -761,6 +841,27 @@ async fn authorize_candidate(
             Ok(fail_candidate(candidate_id, now, None, session))
         }
     }
+}
+
+fn approval_control_error(error: &(dyn std::error::Error + 'static)) -> Option<HarnessError> {
+    if let Some(boundary) = crate::error::find_boundary_hook(error) {
+        return Some(boundary.clone());
+    }
+    let mut current = Some(error);
+    while let Some(error) = current {
+        if let Some(harness) = error.downcast_ref::<HarnessError>() {
+            let cancelled = crate::turn_cancellation::is_turn_cancellation(harness)
+                || harness.chain().any(|cause| {
+                    cause.is_generation_steered()
+                        || matches!(cause, HarnessError::Model(model) if matches!(model.as_ref(), adam_model::ModelError::Aborted))
+                });
+            if cancelled {
+                return Some(harness.clone());
+            }
+        }
+        current = error.source();
+    }
+    None
 }
 
 fn chrono_parse_ms(value: &str) -> Option<u64> {
@@ -777,6 +878,7 @@ fn fail_candidate(
     let reason =
         reason.unwrap_or_else(|| "We couldn’t verify your approval. Please try again.".into());
     AuthorizedCandidate {
+        unavailable: false,
         challenges: vec![],
         did_commit: true,
         session: session.with_state(finish_approval_candidate(
@@ -918,6 +1020,7 @@ fn delivery_result(
     feedback: Vec<String>,
 ) -> ApprovalDeliveryResult {
     ApprovalDeliveryResult {
+        unavailable_requests: Vec::new(),
         challenges,
         feedback,
         kind,

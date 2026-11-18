@@ -262,10 +262,9 @@ When a background subagent requests input, adam emits the same `input.requested`
 parent session. Answering through that parent session routes the response directly to the blocked
 child without invoking the parent model.
 
-For approval requests, unrelated follow-up text does not deny the tool call. adam keeps the
-approval pending and records that pending state in model-visible session history. Follow-up turns
-run normally and may call other tools while the approval remains unresolved. Once it is answered,
-adam settles the original tool call exactly once.
+For approval requests, unrelated follow-up text withdraws unanswered approvals by default.
+An explicitly configured `ApprovalWaitMessagePolicy::Join` keeps them pending while the follow-up
+runs. In either case, answered siblings retain their decisions, and an original call settles once.
 
 See [Sessions, runs & streaming](../concepts/sessions-runs-and-streaming) for the full event and
 resume contract that this builds on.
@@ -298,6 +297,17 @@ while the store is `Submitted`, `Streaming`, or `Resuming` instead of removing t
 prompt. A refused policy attempt returns an idle conversation to `session.waiting` and leaves
 the same request answerable; `approval.candidate` carries its refusal reason. An outstanding
 sign-in challenge continues to own its park until completion or expiry.
+
+If the originating caller's restored tool catalog definitely lacks the approved tool, adam
+withdraws that request and competing answers, closes their sign-in attempts, and records one
+unavailable tool failure. The request resolves as `ignored`; this is not a human denial and does
+not create approval memory. Other pending calls remain answerable. A missing executor also
+produces a terminal tool result instead of silently skipping the approved call.
+
+Temporary resolver or response-policy failures leave the request retryable. A foreign responder's
+empty catalog cannot establish that the requester's tool disappeared. Retained turn tools keep
+the exact definition offered for their original call; native completion failures retain their
+execution boundary and are not converted into ordinary unavailability.
 
 ## Approval-gated workflow tools
 

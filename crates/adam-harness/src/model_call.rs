@@ -732,14 +732,30 @@ async fn drive(
         let mut spawned = 0;
         let mut selected_resumes = HashMap::<String, u32>::new();
         for resume in &resumes {
-            let Some(tool) = settings
+            let runnable = settings
                 .approval_resume_tools
                 .get(&resume.tool_call_id)
                 .or_else(|| settings.tools.get(&resume.tool_name))
-            else {
-                continue;
-            };
-            let Some(execute) = tool.execute.clone() else {
+                .and_then(|tool| tool.execute.clone().map(|execute| (tool, execute)));
+            let Some((tool, execute)) = runnable else {
+                let error = StepToolError {
+                    tool_call_id: resume.tool_call_id.clone(),
+                    tool_name: resume.tool_name.clone(),
+                    input: resume.input.clone(),
+                    error: crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE.into(),
+                    provider_executed: false,
+                };
+                if let Some(applied) = &applied {
+                    applied.started(&error.tool_call_id, &error.tool_name, &error.input);
+                    applied.completed(
+                        &error.tool_call_id,
+                        Ok(ToolResultOutput::ErrorText {
+                            value: error.error.clone(),
+                        }),
+                    );
+                }
+                let _ = part_tx.send(HarnessStreamPart::ToolError(error.clone()));
+                resumed_results.push(Executed::Error(error));
                 continue;
             };
             if let Some(approval) = tool
