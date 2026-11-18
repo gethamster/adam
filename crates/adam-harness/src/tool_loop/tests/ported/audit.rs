@@ -1150,14 +1150,8 @@ async fn reports_content_filter_without_retrying_in_each_mode() {
                     panic!("expected done, got {:?}", result.next);
                 };
                 assert_eq!(done.is_error, Some(true));
-                assert!(
-                    done.output
-                        .as_str()
-                        .unwrap_or_default()
-                        .contains("filtered this response"),
-                    "{:?}",
-                    done.output
-                );
+                assert_eq!(done.output["code"], json!("model_reply_filtered"));
+                assert_eq!(done.output["success"], json!(false));
             } else {
                 assert!(result.next.is_park(), "{:?}", result.next);
                 assert!(types.contains(&"session.waiting"), "{types:?}");
@@ -1620,7 +1614,7 @@ async fn parks_the_session_on_an_ambiguous_gateway_internal_server_error_400_mod
 }
 
 #[tokio::test]
-async fn emits_the_full_terminal_failure_cascade_on_an_explicit_gateway_invalid_request_error() {
+async fn parks_without_a_reissue_on_an_explicit_gateway_invalid_request_error() {
     let collector = EventCollector::new();
     let model = failing_model(|| gateway_error(400, "Bad Request", "invalid_request_error"));
     let harness = ToolLoopHarness::new(scripted_config(
@@ -1635,15 +1629,17 @@ async fn emits_the_full_terminal_failure_cascade_on_an_explicit_gateway_invalid_
         .await
         .unwrap();
 
-    let StepNext::Done(done) = &result.next else {
-        panic!("expected done, got {:?}", result.next);
-    };
-    assert_eq!(done.output, json!(""));
+    assert_eq!(model.calls(), 1);
+    assert!(result.next.is_park(), "{:?}", result.next);
     let types = collector.types();
-    for expected in ["step.failed", "turn.failed", "session.failed"] {
+    for expected in ["step.failed", "turn.failed", "session.waiting"] {
         assert!(types.contains(&expected), "{expected}: {types:?}");
     }
-    assert!(!types.contains(&"session.waiting"), "{types:?}");
+    assert!(!types.contains(&"session.failed"), "{types:?}");
+    assert_eq!(
+        event_json(&collector, "turn.failed")["data"]["failure"]["code"],
+        json!("model_request_refused")
+    );
     let details = event_json(&collector, "step.failed")["data"]["details"].clone();
     assert_eq!(details["gatewayName"], json!("GatewayInvalidRequestError"));
     assert_eq!(details["gatewayType"], json!("invalid_request_error"));

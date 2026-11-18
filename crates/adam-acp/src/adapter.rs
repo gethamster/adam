@@ -1371,6 +1371,7 @@ mod tests {
     async fn surfaces_a_turn_failure_as_an_eve_request_error() {
         let (adapter, _session) =
             adapter_with(vec![vec![StreamEventBody::TurnFailed(TurnFailedData {
+                failure: None,
                 code: "boom".into(),
                 details: None,
                 message: "It broke".into(),

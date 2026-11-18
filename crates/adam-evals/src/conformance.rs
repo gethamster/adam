@@ -391,6 +391,7 @@ pub mod testing {
 
     pub fn turn_failed(code: &str, message: &str) -> StreamEvent {
         event(StreamEventBody::TurnFailed(TurnFailedData {
+            failure: None,
             code: code.to_string(),
             details: None,
             message: message.to_string(),

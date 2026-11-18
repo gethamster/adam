@@ -184,6 +184,17 @@ pub(super) fn private_error(error: ModelError) -> ModelError {
             provider,
             message: PRIVATE_ERROR.into(),
         },
+        ModelError::CallFailed {
+            effect,
+            retryable,
+            retry_after_ms,
+            ..
+        } => ModelError::CallFailed {
+            message: PRIVATE_ERROR.into(),
+            effect,
+            retryable,
+            retry_after_ms,
+        },
         ModelError::Config(_) => invalid(PRIVATE_ERROR),
         ModelError::Other(_) => ModelError::other(PRIVATE_ERROR),
         ModelError::Aborted => ModelError::Aborted,

@@ -100,7 +100,7 @@ The stream is newline-delimited JSON (NDJSON), one event per line:
 | `step.completed` | A model step finished; carries `finishReason` and usage. |
 | `step.failed` | A model step failed; carries `{ code, message, details? }`. |
 | `turn.completed` | The turn finished. |
-| `turn.failed` | The turn failed; carries `{ code, message, details? }`. |
+| `turn.failed` | The turn failed; carries `{ code, message, details?, failure? }`. |
 | `turn.cancelled` | The turn was cancelled before finishing; always followed by `session.waiting`. |
 | `session.waiting` | The session parked and is ready for the next message. |
 | `session.failed` | The session failed. |
@@ -185,6 +185,51 @@ schema, the finalized payload lands on `result.completed` as `data.result` befor
 boundary. `authorization.required` carries the sign-in challenge (`data.authorization` may include
 `url`, `userCode`, `expiresAt`, `instructions`), and `authorization.completed` carries
 `data.outcome` (`"authorized" | "declined" | "failed" | "timed-out"`).
+
+A failed model call does not end a turn. adam sends a throttled, overloaded or unreachable call
+again up to three times. When those retries are used up, and for an empty reply or a call whose
+outcome is unknown, adam reissues the step: a new model call on the same conversation that ends
+with a framework note (`kind: "execution.retry"`) saying that the earlier call gave no reply and
+that the work before it stands. The note is on the wire only, not in durable history. Reissues
+share one budget for the turn: five recovered failures, or three minutes of waiting in total,
+with pauses that grow from two seconds and follow the failure's retry hint. Cancellation and
+steering end a pause at once. Each reissue is logged with the failure's code, and the reissued
+attempt carries the same code as `eve.retry.reason` in its runtime context.
+
+When the budget is used up, a conversation emits `step.failed`, `turn.failed` and
+`session.waiting`, and accepts the next message. A refusal of the request itself (an invalid
+request, a configuration fault) is not reissued, because the same call fails the same way; it
+stops the turn the same way. A failed model call never emits `session.failed` in a conversation.
+A task run has nobody to ask: it fails with the failure as its output, and `session.failed`
+closes the run. A decision that only a person can make (a spent budget, a refused admission)
+is never reissued.
+
+`turn.failed` carries the typed failure as `data.failure`, beside `code`, `message` and
+`details`, which are unchanged:
+
+```json
+{
+  "success": false,
+  "code": "model_call_outcome_unknown",
+  "reason": "The reply to a model call did not arrive.",
+  "effect": "unknown",
+  "retryable": true,
+  "retryAfterMs": 2000,
+  "next": "The work done before the call stands. Send a message to continue."
+}
+```
+
+`code` is from a closed set (`adam_protocol::FailureCode`), and `reason` and `next` are fixed
+sentences for the code: no provider name or upstream text is in them. `effect` says whether the
+call happened: `none`, `unknown` or `done`. A model client states it with
+`adam_model::ModelError::CallFailed { message, effect, retryable, retry_after_ms }`, so the
+harness does not infer it from an HTTP status. `message` there is diagnostic text for logs.
+
+One model call can run tools before it ends: calls the person approved run before the provider
+is asked, and inline tools run while the reply streams. When the call fails after such a tool
+ran, the step keeps what the provider completed (the tool calls and their results), and the
+failure counts against the turn's budget. The next model call reads the results, so no tool runs
+a second time.
 
 A provider response ending with `content-filter` fails with `MODEL_CALL_FAILED`,
 `details.semanticErrorId: "model-response-content-filtered"`, and

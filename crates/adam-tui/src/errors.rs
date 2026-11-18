@@ -285,6 +285,7 @@ mod tests {
 
     fn turn_failure(code: &str, message: &str, details: Option<JsonObject>) -> FailureStreamEvent {
         FailureStreamEvent::Turn(TurnFailedData {
+            failure: None,
             code: code.to_string(),
             details,
             message: message.to_string(),

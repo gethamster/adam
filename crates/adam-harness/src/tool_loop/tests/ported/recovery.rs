@@ -172,12 +172,12 @@ async fn keeps_the_degraded_toolset_when_the_dropped_tool_retry_comes_back_empty
     let attempts = instrumentation.attempts.lock();
     assert_eq!(
         attempts[2].runtime_context.get("eve.retry.reason"),
-        Some(&json!("empty-response"))
+        Some(&json!("model_reply_empty"))
     );
 }
 
 #[tokio::test]
-async fn parks_recoverably_when_the_dropped_tool_retry_and_its_reissue_both_come_back_empty() {
+async fn parks_recoverably_when_the_dropped_tool_retry_and_every_reissue_come_back_empty() {
     let model = ScriptedModel::new(|_, index| match index {
         0 => Err(unsupported_tool_error()),
         _ => Ok(empty_other()),
@@ -189,7 +189,8 @@ async fn parks_recoverably_when_the_dropped_tool_retry_and_its_reissue_both_come
         .await
         .unwrap();
 
-    assert_eq!(model.calls(), 3);
+    // The rejected call, the call without the tool, and the five reissues of the turn's budget.
+    assert_eq!(model.calls(), 7);
     assert!(result.next.is_park(), "{:?}", result.next);
     let types = collector.types();
     for expected in ["step.failed", "turn.failed", "session.waiting"] {
@@ -204,7 +205,7 @@ async fn parks_recoverably_when_the_dropped_tool_retry_and_its_reissue_both_come
 }
 
 #[tokio::test]
-async fn bails_terminally_when_the_empty_response_reissue_hits_a_tool_rejection() {
+async fn parks_without_another_reissue_when_a_tool_rejection_repeats_after_an_empty_reply() {
     let model = ScriptedModel::new(|_, index| match index {
         0 => Ok(empty_other()),
         _ => Err(unsupported_tool_error()),
@@ -216,15 +217,14 @@ async fn bails_terminally_when_the_empty_response_reissue_hits_a_tool_rejection(
         .await
         .unwrap();
 
-    assert_eq!(model.calls(), 2);
-    let StepNext::Done(done) = &result.next else {
-        panic!("expected done, got {:?}", result.next);
-    };
-    assert_eq!(done.output, json!(""));
+    // The empty reply, its reissue (rejected), and the call without the tool (rejected again).
+    // The same request is refused each time, so it is not reissued, and the session stays open.
+    assert_eq!(model.calls(), 3);
+    assert!(result.next.is_park(), "{:?}", result.next);
     let types = collector.types();
     assert!(types.contains(&"step.failed"), "{types:?}");
-    assert!(types.contains(&"session.failed"), "{types:?}");
-    assert!(!types.contains(&"session.waiting"), "{types:?}");
+    assert!(types.contains(&"session.waiting"), "{types:?}");
+    assert!(!types.contains(&"session.failed"), "{types:?}");
 }
 
 #[tokio::test]
@@ -287,7 +287,7 @@ async fn retries_with_the_offending_tool_dropped_and_a_one_shot_system_note() {
 }
 
 #[tokio::test]
-async fn falls_through_to_terminal_cascade_when_recovery_retry_also_fails() {
+async fn parks_without_a_reissue_when_the_recovery_retry_is_also_refused() {
     let model = failing_model(unsupported_tool_error);
     let collector = EventCollector::new();
 
@@ -297,18 +297,16 @@ async fn falls_through_to_terminal_cascade_when_recovery_retry_also_fails() {
         .unwrap();
 
     assert_eq!(model.calls(), 2);
-    let StepNext::Done(done) = &result.next else {
-        panic!("expected done, got {:?}", result.next);
-    };
-    assert_eq!(done.output, json!(""));
+    assert!(result.next.is_park(), "{:?}", result.next);
     let types = collector.types();
-    for expected in ["step.failed", "turn.failed", "session.failed"] {
+    for expected in ["step.failed", "turn.failed", "session.waiting"] {
         assert!(types.contains(&expected), "{types:?}");
     }
+    assert!(!types.contains(&"session.failed"), "{types:?}");
 }
 
 #[tokio::test]
-async fn does_not_retry_when_the_error_is_unrelated_to_unsupported_provider_tools() {
+async fn does_not_drop_tools_when_the_error_is_unrelated_to_unsupported_provider_tools() {
     let model = failing_model(|| ModelError::other("Model blew up"));
     let collector = EventCollector::new();
 
@@ -317,7 +315,12 @@ async fn does_not_retry_when_the_error_is_unrelated_to_unsupported_provider_tool
         .await
         .unwrap();
 
-    assert_eq!(model.calls(), 1);
+    // The first call and the five reissues of the turn's budget, each with every tool.
+    assert_eq!(model.calls(), 6);
+    for request in model.requests.lock().iter() {
+        assert!(tool_names(request).contains(&"add".to_string()));
+        assert!(!system_text(request).contains("not available"));
+    }
     assert!(collector.types().contains(&"session.waiting"));
 }
 
@@ -494,13 +497,13 @@ async fn reissues_once_and_recovers_when_the_stream_rejects_with_no_output_gener
         instrumentation.attempts.lock()[1]
             .runtime_context
             .get("eve.retry.reason"),
-        Some(&json!("empty-response"))
+        Some(&json!("model_reply_empty"))
     );
     assert_retry_nudge(&reissue_tail(&model), false);
 }
 
 #[tokio::test]
-async fn surfaces_the_empty_response_failure_when_the_rejecting_stream_s_reissue_also_rejects() {
+async fn surfaces_the_empty_response_failure_when_every_reissue_of_the_rejecting_stream_rejects() {
     let model = ScriptedModel::new(|_, _| Ok(no_output_stream()));
     let collector = EventCollector::new();
 
@@ -509,7 +512,7 @@ async fn surfaces_the_empty_response_failure_when_the_rejecting_stream_s_reissue
         .await
         .unwrap();
 
-    assert_eq!(model.calls(), 2);
+    assert_eq!(model.calls(), 6);
     assert!(result.next.is_park(), "{:?}", result.next);
     let types = collector.types();
     for expected in ["step.failed", "turn.failed", "session.waiting"] {

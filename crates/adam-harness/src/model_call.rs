@@ -790,6 +790,9 @@ async fn drive(
     let mut content: Vec<StepContentPart> = Vec::new();
     let mut response_messages: Vec<ModelMessage> = Vec::new();
     let mut prompt = messages.clone();
+    // True once this call started an inline executor (an approved call it resumed, or a call
+    // the model made). A provider failure after that must keep the results: see `interrupted`.
+    let mut inline_work_ran = false;
 
     // Recovery hooks ran upstream. Pending private work blocks approved executors as well
     // as the provider call; a new journal begin is not authority to bypass an old operation.
@@ -884,6 +887,7 @@ async fn drive(
                 .await);
             }
             spawned += 1;
+            inline_work_ran = true;
             if let Some(ms) = tool.completion_on_abort_ms {
                 selected_resumes.insert(resume.tool_call_id.clone(), ms);
             }
@@ -1026,6 +1030,28 @@ async fn drive(
     };
     let mut stream = match opened {
         Ok(stream) => stream,
+        // The approved calls this call resumed already ran. Their results are this step's
+        // output, so a new model call reads them and does not run the tools again.
+        Err(error) if inline_work_ran => {
+            let tool_results = content
+                .iter()
+                .filter_map(|part| match part {
+                    StepContentPart::ToolResult(result) => Some(result.clone()),
+                    _ => None,
+                })
+                .collect();
+            let _ = part_tx.send(HarnessStreamPart::FinishStep {
+                finish_reason: FinishReason::ToolCalls,
+            });
+            return Ok(HarnessStepResult {
+                content,
+                response_messages,
+                tool_results,
+                finish_reason: FinishReason::ToolCalls,
+                interrupted: Some(crate::step_hooks::InterruptedModelCall(error.into())),
+                ..Default::default()
+            });
+        }
         Err(error) => return Err(error.into()),
     };
 
@@ -1106,9 +1132,10 @@ async fn drive(
         let part = match part {
             Ok(part) => part,
             Err(error) => {
+                // The error part is sent once the started tools have finished: it ends the
+                // emitted stream, and their results must still be emitted and kept.
                 let error = HarnessError::from(error);
                 log_stream_error(&error);
-                let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
                 stream_error = Some(error);
                 break;
             }
@@ -1337,6 +1364,7 @@ async fn drive(
                         }
                         if let Some(execute) = tool.execute.clone() {
                             pending_tools += 1;
+                            inline_work_ran = true;
                             if let Some(ms) = tool.completion_on_abort_ms {
                                 selected.insert(tool_call_id.clone(), ms);
                             }
@@ -1466,7 +1494,6 @@ async fn drive(
                     ..Default::default()
                 });
                 log_stream_error(&error);
-                let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
                 stream_error = Some(error);
             }
         }
@@ -1501,15 +1528,60 @@ async fn drive(
         let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
         return Err(error.clone());
     }
-    if let Some(error) = stream_error {
-        return Err(error);
-    }
-    let Some((finish_reason, usage, provider_metadata)) = finish else {
-        return Err(HarnessError::Shape(crate::error::ErrorShape {
+    let failure = match (stream_error, &finish) {
+        (Some(error), _) => {
+            if !inline_work_ran {
+                let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
+            }
+            Some(error)
+        }
+        (None, None) => Some(HarnessError::Shape(crate::error::ErrorShape {
             name: Some("AI_NoOutputGeneratedError".into()),
             message: "No output generated. The model stream ended before a finish part.".into(),
             ..Default::default()
-        }));
+        })),
+        (None, Some(_)) => None,
+    };
+    let (finish_reason, usage, provider_metadata, interrupted) = match (failure, finish) {
+        (None, Some((finish_reason, usage, provider_metadata))) => {
+            (finish_reason, Some(usage), provider_metadata, None)
+        }
+        (Some(error), _) if !inline_work_ran => return Err(error),
+        // The call failed after its inline tools ran. Returning the failure alone would lose
+        // their results, and the next model call would ask for the same tools again. The step
+        // keeps what the provider completed instead, and reports the failure beside it.
+        (Some(error), _) => {
+            // Text or reasoning after the last tool part may be cut short.
+            let complete = assistant_parts.len();
+            ordered_ids.retain(|(_, _, position)| *position < complete);
+            text_blocks.retain(|id, _| ordered_ids.iter().any(|(_, kept, _)| kept == id));
+            reasoning_blocks.retain(|id, _| ordered_ids.iter().any(|(_, kept, _)| kept == id));
+            // A provider tool call without its result cannot be sent back to the provider.
+            let answered: HashSet<String> = assistant_parts
+                .iter()
+                .filter_map(|part| match part {
+                    AssistantContentPart::ToolResult { tool_call_id, .. } => {
+                        Some(tool_call_id.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assistant_parts.retain(|part| {
+                !matches!(part, AssistantContentPart::ToolCall { tool_call_id, provider_executed: Some(true), .. } if !answered.contains(tool_call_id))
+            });
+            tool_calls
+                .retain(|call| !call.provider_executed || answered.contains(&call.tool_call_id));
+            content.retain(|part| {
+                !matches!(part, StepContentPart::ToolCall(call) if call.provider_executed && !answered.contains(&call.tool_call_id))
+            });
+            (
+                FinishReason::ToolCalls,
+                None,
+                None,
+                Some(crate::step_hooks::InterruptedModelCall(error)),
+            )
+        }
+        (None, None) => unreachable!("a stream without a finish part is a failure"),
     };
     let _ = part_tx.send(HarnessStreamPart::FinishStep { finish_reason });
 
@@ -1647,8 +1719,9 @@ async fn drive(
         text,
         tool_calls,
         tool_results,
-        usage: Some(usage),
+        usage,
         invalid_input_tool_call_ids,
+        interrupted,
     })
 }
 
@@ -2373,6 +2446,91 @@ mod tests {
         let (_, result) = run(settings, messages).await;
         assert!(result.unwrap_err().is_boundary_hook());
         assert_eq!(observed.calls().len(), 0);
+    }
+
+    /// A model whose provider call fails before any reply.
+    struct UnreachableModel;
+
+    impl adam_model::LanguageModel for UnreachableModel {
+        fn provider(&self) -> &str {
+            "mock"
+        }
+        fn model_id(&self) -> &str {
+            "unreachable"
+        }
+        fn stream(
+            &self,
+            _request: ModelRequest,
+        ) -> BoxFuture<'_, adam_model::ModelResult<adam_model::ModelStream>> {
+            Box::pin(async {
+                Err(adam_model::ModelError::call_failed(
+                    "the reply did not arrive",
+                    adam_protocol::FailureEffect::Unknown,
+                    true,
+                    None,
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_approved_tool_does_not_run_twice_when_the_model_call_after_it_fails() {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tools = || {
+            let runs = runs.clone();
+            let mut tool = ModelTool::client_side("send", None, object(json!({"type":"object"})));
+            tool.execute = Some(Arc::new(move |_, _| {
+                let runs = runs.clone();
+                Box::pin(async move {
+                    runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(NormalizedToolOutcome::Value(json!("sent")))
+                })
+            }));
+            ModelToolSet::from_iter([("send".into(), tool)])
+        };
+        let failing = |tools| {
+            let mut settings = settings(MockModel::text("unused"), tools);
+            settings.model = Arc::new(UnreachableModel);
+            settings
+        };
+        let mut messages: Vec<ModelMessage> = serde_json::from_value(json!([
+            {"role":"user","content":"send it"},
+            {"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"call-send","toolName":"send","input":{}},
+                {"type":"tool-approval-request","approvalId":"approve","toolCallId":"call-send"}
+            ]},
+            {"role":"tool","content":[
+                {"type":"tool-approval-response","approvalId":"approve","approved":true}
+            ]}
+        ]))
+        .unwrap();
+
+        // The approved call runs, then the provider call fails. The step keeps the result
+        // and reports the failure beside it.
+        let (parts, result) = run(failing(tools()), messages.clone()).await;
+        let result = result.expect("the step keeps the result of the tool that ran");
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(result.interrupted.is_some());
+        assert_eq!(result.finish_reason, FinishReason::ToolCalls);
+        assert!(
+            result
+                .tool_results
+                .iter()
+                .any(|result| result.tool_call_id == "call-send" && result.output == json!("sent"))
+        );
+        assert!(
+            !parts
+                .iter()
+                .any(|part| matches!(part, HarnessStreamPart::Error(_))),
+            "an error part would discard the result in the emitted stream"
+        );
+
+        // The next call's input holds the result, so the approved call is not resumed again.
+        messages.extend(result.response_messages);
+        assert!(find_approval_resumes(&messages).is_empty());
+        let (_, retried) = run(failing(tools()), messages).await;
+        assert!(retried.is_err());
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

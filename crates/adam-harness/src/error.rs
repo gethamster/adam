@@ -358,7 +358,7 @@ fn model_error_link(error: &ModelError) -> ErrorLink {
             message: message.clone(),
             ..Default::default()
         },
-        ModelError::Other(message) => ErrorLink {
+        ModelError::Other(message) | ModelError::CallFailed { message, .. } => ErrorLink {
             message: message.clone(),
             ..Default::default()
         },

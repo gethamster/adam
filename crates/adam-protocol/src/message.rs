@@ -575,6 +575,10 @@ pub struct TurnFailedData {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details: Option<JsonObject>,
+    /// The typed failure, when the producer has one. `code`, `message` and `details` stay as
+    /// they were for readers that do not know this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::failure::FailureEnvelope>,
     pub message: String,
     pub sequence: u64,
     pub turn_id: String,

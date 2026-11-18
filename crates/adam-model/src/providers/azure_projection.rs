@@ -461,6 +461,17 @@ pub(super) fn error(provider: &str, error: ModelError) -> ModelError {
             provider: provider.into(),
             message: "Invalid Azure response.".into(),
         },
+        ModelError::CallFailed {
+            effect,
+            retryable,
+            retry_after_ms,
+            ..
+        } => ModelError::CallFailed {
+            message: "Azure model request failed.".into(),
+            effect,
+            retryable,
+            retry_after_ms,
+        },
         ModelError::Other(_) => ModelError::Other("Azure model request failed.".into()),
         ModelError::Config(_) => ModelError::Config("Azure request configuration failed.".into()),
         ModelError::Aborted => ModelError::Aborted,

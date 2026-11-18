@@ -1,6 +1,6 @@
 //! Model-call errors and the transient/terminal classification the harness retries on.
 
-use adam_protocol::JsonValue;
+use adam_protocol::{FailureEffect, JsonValue};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ModelError {
@@ -31,6 +31,19 @@ pub enum ModelError {
         /// This runtime error metadata is not part of any serialized wire format.
         retryable: Option<bool>,
     },
+    /// A failure whose origin knows how far the call got.
+    ///
+    /// `message` is diagnostic text for logs and traces. `effect` says whether the provider
+    /// may have received the call, so a reader does not have to infer it from the presence
+    /// or absence of an HTTP status. `retryable` says whether the same call can succeed
+    /// later without a change, and `retry_after_ms` is the origin's hint for the pause.
+    #[error("{message}")]
+    CallFailed {
+        message: String,
+        effect: FailureEffect,
+        retryable: bool,
+        retry_after_ms: Option<u64>,
+    },
     #[error("network error talking to {provider}: {message}")]
     Network { provider: String, message: String },
     #[error("could not parse {provider} response: {message}")]
@@ -50,6 +63,34 @@ impl ModelError {
     }
     pub fn other(message: impl Into<String>) -> Self {
         ModelError::Other(message.into())
+    }
+    /// A failed call that states its effect. See [`ModelError::CallFailed`].
+    pub fn call_failed(
+        message: impl Into<String>,
+        effect: FailureEffect,
+        retryable: bool,
+        retry_after_ms: Option<u64>,
+    ) -> Self {
+        ModelError::CallFailed {
+            message: message.into(),
+            effect,
+            retryable,
+            retry_after_ms,
+        }
+    }
+    /// The effect the origin stated. `None` when the error does not state one.
+    pub fn effect(&self) -> Option<FailureEffect> {
+        match self {
+            ModelError::CallFailed { effect, .. } => Some(*effect),
+            _ => None,
+        }
+    }
+    /// The origin's hint for the pause before the same call can succeed.
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        match self {
+            ModelError::CallFailed { retry_after_ms, .. } => *retry_after_ms,
+            _ => None,
+        }
     }
     pub fn status_code(&self) -> Option<u16> {
         match self {
@@ -80,6 +121,11 @@ impl ModelError {
                 !quota_exhausted
                     && (is_transient_http_status(*status) || *status == 409 && stream.is_some())
             }
+            // Only a call that did nothing is sent again as it is. A call with an unknown
+            // effect is reissued by the harness as a new call, never retried here.
+            ModelError::CallFailed {
+                effect, retryable, ..
+            } => *retryable && *effect == FailureEffect::None,
             ModelError::Network { .. } => true,
             _ => false,
         }

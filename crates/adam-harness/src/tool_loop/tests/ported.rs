@@ -17,6 +17,7 @@ mod background;
 mod compaction_accounting;
 mod compaction_context;
 mod dynamic_model;
+mod failed_call_recovery;
 mod historical_approval_continuation;
 mod logging;
 mod manual_compaction;
@@ -1194,7 +1195,10 @@ async fn admission_refusal_matches_string_error_failure_events_and_lifecycle() {
                 .run_step(test_session(), Some(user_input("Hi")))
                 .await
                 .unwrap();
-            assert_eq!(model.calls(), 1);
+            // A refused admission is a decision for a person and is asked once. A failure
+            // that states nothing may have reached the model, so the harness reissues it
+            // until the turn's budget is used up. Both then park with the same events.
+            assert_eq!(model.calls(), if typed { 1 } else { 6 });
             assert!(result.next.is_park());
             assert_eq!(result.session.output_schema, None);
             assert_eq!(
@@ -1208,6 +1212,21 @@ async fn admission_refusal_matches_string_error_failure_events_and_lifecycle() {
             let mut events = Vec::new();
             for kind in ["step.failed", "turn.failed", "session.waiting"] {
                 let mut event = serde_json::to_value(collector.find(kind).unwrap()).unwrap();
+                if kind == "turn.failed" {
+                    let failure = event["data"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("failure")
+                        .unwrap();
+                    assert_eq!(
+                        failure["code"],
+                        json!(if typed {
+                            "model_access_refused"
+                        } else {
+                            "model_call_failed"
+                        })
+                    );
+                }
                 if kind != "session.waiting" {
                     assert_eq!(event["data"]["code"], json!("MODEL_CALL_FAILED"));
                     assert_eq!(event["data"]["message"], json!(MESSAGE));
@@ -1436,8 +1455,11 @@ async fn provider_409_and_spoofed_metadata_do_not_become_admission_refusals() {
             .run_step(test_session(), Some(user_input("Hi")))
             .await
             .unwrap();
-        assert_eq!(model.calls(), if status == 409 { 3 } else { 1 });
-        assert_eq!(result.next.is_park(), status == 409);
+        // A 409 is retried three times in each of the six calls of the turn's budget. A 400
+        // refuses the request and is asked once. Neither ends the session.
+        assert_eq!(model.calls(), if status == 409 { 18 } else { 1 });
+        assert!(result.next.is_park(), "{:?}", result.next);
+        assert!(!collector.types().contains(&"session.failed"));
         for kind in ["step.failed", "turn.failed"] {
             let event = serde_json::to_value(collector.find(kind).unwrap()).unwrap();
             assert_eq!(event["data"]["code"], json!("MODEL_CALL_FAILED"));
@@ -1449,35 +1471,7 @@ async fn provider_409_and_spoofed_metadata_do_not_become_admission_refusals() {
 }
 
 #[tokio::test]
-async fn rethrows_a_recoverable_task_mode_model_error_for_durable_step_retry() {
-    let collector = EventCollector::new();
-    let model = failing_model(|| ModelError::other("Model blew up"));
-    let harness = ToolLoopHarness::new(scripted_config(
-        RunMode::Task,
-        HarnessToolMap::new(),
-        &model,
-        &collector,
-    ));
-
-    let error = harness
-        .run_step(test_session(), Some(user_input("Delegated task")))
-        .await
-        .unwrap_err();
-
-    assert!(error.to_string().contains("Model blew up"), "{error}");
-    let types = collector.types();
-    for absent in [
-        "step.failed",
-        "turn.failed",
-        "session.failed",
-        "session.waiting",
-    ] {
-        assert!(!types.contains(&absent), "{absent}: {types:?}");
-    }
-}
-
-#[tokio::test]
-async fn emits_the_full_terminal_failure_cascade_on_a_structural_4xx_model_call_error() {
+async fn parks_without_a_reissue_on_a_structural_4xx_model_call_error() {
     let collector = EventCollector::new();
     let model = failing_model(|| api_error(401, "invalid api key"));
     let harness = ToolLoopHarness::new(scripted_config(
@@ -1492,16 +1486,17 @@ async fn emits_the_full_terminal_failure_cascade_on_a_structural_4xx_model_call_
         .await
         .unwrap();
 
-    let StepNext::Done(done) = &result.next else {
-        panic!("expected done, got {:?}", result.next);
-    };
-    assert_eq!(done.output, json!(""));
-    assert_eq!(done.is_error, None);
+    // The same request fails the same way, so it is asked once. The session stays open.
+    assert_eq!(model.calls(), 1);
+    assert!(result.next.is_park(), "{:?}", result.next);
     let types = collector.types();
-    for expected in ["step.failed", "turn.failed", "session.failed"] {
+    for expected in ["step.failed", "turn.failed", "session.waiting"] {
         assert!(types.contains(&expected), "{expected}: {types:?}");
     }
-    assert!(!types.contains(&"session.waiting"), "{types:?}");
+    assert!(!types.contains(&"session.failed"), "{types:?}");
+    let failure = event_json(&collector, "turn.failed")["data"]["failure"].clone();
+    assert_eq!(failure["effect"], json!("none"), "{failure}");
+    assert_eq!(failure["retryable"], json!(false), "{failure}");
 }
 
 async fn assert_terminal_error_reaches_delegated_caller(mode: RunMode, message: &str) {
@@ -1522,21 +1517,39 @@ async fn assert_terminal_error_reaches_delegated_caller(mode: RunMode, message: 
     .await
     .unwrap();
 
-    let StepNext::Done(done) = &result.next else {
-        panic!("expected done, got {:?}", result.next);
-    };
-    assert_eq!(done.is_error, Some(true));
-    assert!(
-        done.output
-            .as_str()
-            .unwrap_or_default()
-            .contains("No endpoints found for anthropic/claude-3.5-haiku"),
-        "{:?}",
-        done.output
-    );
+    assert_eq!(model.calls(), 1);
     let types = collector.types();
-    for expected in ["step.failed", "turn.failed", "session.failed"] {
+    for expected in ["step.failed", "turn.failed"] {
         assert!(types.contains(&expected), "{expected}: {types:?}");
+    }
+    match mode {
+        // A task run has nobody to ask: the task fails with the failure envelope as its output.
+        RunMode::Task => {
+            let StepNext::Done(done) = &result.next else {
+                panic!("expected done, got {:?}", result.next);
+            };
+            assert_eq!(done.is_error, Some(true));
+            assert_eq!(done.output["success"], json!(false), "{:?}", done.output);
+            assert_eq!(done.output["code"], json!("model_request_refused"));
+            assert!(types.contains(&"session.failed"), "{types:?}");
+        }
+        // A conversation parks and stays open. Its caller reads the failed turn.
+        RunMode::Conversation => {
+            assert!(result.next.is_park(), "{:?}", result.next);
+            let settled = result.settled_turn.as_ref().expect("a settled turn");
+            assert_eq!(settled.is_error, Some(true));
+            assert!(
+                settled
+                    .output
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("No endpoints found for anthropic/claude-3.5-haiku"),
+                "{:?}",
+                settled.output
+            );
+            assert!(types.contains(&"session.waiting"), "{types:?}");
+            assert!(!types.contains(&"session.failed"), "{types:?}");
+        }
     }
 }
 
@@ -1704,7 +1717,7 @@ async fn reissues_a_blank_stop_response_instead_of_treating_it_as_intentional_si
 }
 
 #[tokio::test]
-async fn surfaces_a_recoverable_failure_when_the_reissue_also_comes_back_empty() {
+async fn surfaces_a_recoverable_failure_when_every_reissue_comes_back_empty() {
     let collector = EventCollector::new();
     let model = ScriptedModel::new(|_, _| Ok(reply("", FinishReason::Other)));
     let harness = ToolLoopHarness::new(scripted_config(
@@ -1719,7 +1732,7 @@ async fn surfaces_a_recoverable_failure_when_the_reissue_also_comes_back_empty()
         .await
         .unwrap();
 
-    assert_eq!(model.calls(), 2);
+    assert_eq!(model.calls(), 6);
     assert!(result.next.is_park(), "{:?}", result.next);
     let types = collector.types();
     for expected in ["step.failed", "turn.failed", "session.waiting"] {
@@ -1736,7 +1749,7 @@ async fn surfaces_a_recoverable_failure_when_the_reissue_also_comes_back_empty()
 }
 
 #[tokio::test]
-async fn fails_a_task_run_terminally_when_the_reissue_also_comes_back_empty() {
+async fn fails_a_task_run_terminally_when_every_reissue_comes_back_empty() {
     let collector = EventCollector::new();
     let model = ScriptedModel::new(|_, _| Ok(reply("", FinishReason::Other)));
     let harness = ToolLoopHarness::new(scripted_config(
@@ -1751,16 +1764,14 @@ async fn fails_a_task_run_terminally_when_the_reissue_also_comes_back_empty() {
         .await
         .unwrap();
 
-    assert_eq!(model.calls(), 2);
+    assert_eq!(model.calls(), 6);
     let StepNext::Done(done) = &result.next else {
         panic!("expected done, got {:?}", result.next);
     };
     assert_eq!(done.is_error, Some(true));
-    assert!(
-        done.output
-            .as_str()
-            .unwrap_or_default()
-            .contains("did not return a response"),
+    assert_eq!(
+        done.output["code"],
+        json!("model_reply_empty"),
         "{:?}",
         done.output
     );
@@ -3226,7 +3237,8 @@ async fn does_not_advance_history_state_when_the_model_call_fails() {
     let ctx = skills_context(SKILLS_ANNOUNCEMENT);
     let model = ScriptedModel::new(|_, index| {
         if index == 0 {
-            Err(ModelError::Other("Model unavailable".into()))
+            // A refused request is not reissued, so the turn stops on this call.
+            Err(api_error(400, "Model unavailable"))
         } else {
             Ok(reply("ok", FinishReason::Stop))
         }
@@ -5329,7 +5341,7 @@ async fn retries_an_overloaded_stream_and_preserves_prior_task_work() {
 }
 
 #[tokio::test]
-async fn fails_once_after_the_overloaded_retry_attempts_are_exhausted() {
+async fn fails_once_after_the_overloaded_retries_and_reissues_are_exhausted() {
     let collector = EventCollector::new();
     let model = ScriptedModel::new(|_, _| Ok(overloaded_stream(None)));
     let harness = ToolLoopHarness::new(scripted_config(
@@ -5344,17 +5356,20 @@ async fn fails_once_after_the_overloaded_retry_attempts_are_exhausted() {
         .await
         .unwrap();
 
-    assert_eq!(model.calls(), 3);
+    // Three short retries in each of the six calls of the turn's budget.
+    assert_eq!(model.calls(), 18);
     let StepNext::Done(done) = &result.next else {
         panic!("expected done, got {:?}", result.next);
     };
     assert_eq!(done.is_error, Some(true));
+    assert_eq!(done.output["code"], json!("model_call_unavailable"));
+    assert_eq!(done.output["effect"], json!("none"));
+    let turn_failed = event_json(&collector, "turn.failed");
     assert_eq!(
-        done.output,
-        json!(
-            "The model provider is overloaded or timing out upstream of AI Gateway. This is transient — retry shortly, or switch models with `/model` in `eve dev`."
-        )
+        turn_failed["data"]["message"],
+        json!("The model provider is overloaded or timing out upstream of AI Gateway.")
     );
+    assert_eq!(turn_failed["data"]["failure"], done.output);
     for failed in ["step.failed", "turn.failed", "session.failed"] {
         assert_eq!(events_of(&collector, failed).len(), 1, "{failed}");
     }

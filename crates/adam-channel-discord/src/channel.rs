@@ -2310,6 +2310,7 @@ mod tests {
         let events = default_events();
         (events.turn_failed.unwrap())(
             TurnFailedData {
+                failure: None,
                 code: "internal".to_string(),
                 details: None,
                 message: "boom".to_string(),

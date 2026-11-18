@@ -282,6 +282,7 @@ async fn ordinary_turn_failure_keeps_the_session_stream_readable_and_writable() 
                         });
                         (sink.handle_event)(
                             StreamEventBody::TurnFailed(TurnFailedData {
+                                failure: None,
                                 code: "OWNED_TURN_FAILURE".into(),
                                 details: None,
                                 message: "owned failed turn".into(),

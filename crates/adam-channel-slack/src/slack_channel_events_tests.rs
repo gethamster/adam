@@ -1387,6 +1387,7 @@ async fn turn_failed_posts_a_semantic_errors_remediation_hint() {
 
     (default_events(crate::testing::fixed_clock()).turn_failed.unwrap())(
         TurnFailedData {
+            failure: None,
             code: "MODEL_CALL_FAILED".to_string(),
             details: Some(json_object(json!({
                 "errorId": "abc-123",
@@ -1433,6 +1434,7 @@ async fn keeps_fallback_remediation_outside_a_semantic_error_block_without_a_hin
         .turn_failed
         .unwrap())(
         TurnFailedData {
+            failure: None,
             code: "MODEL_CALL_FAILED".to_string(),
             details: Some(json_object(json!({
                 "message": "The model did not respond.",

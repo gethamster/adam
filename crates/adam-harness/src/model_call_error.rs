@@ -1,7 +1,7 @@
 //! Model-call error classification and diagnostics (`harness/model-call-error.ts`).
 
 use adam_model::ModelError;
-use adam_protocol::{JsonObject, JsonValue};
+use adam_protocol::{FailureCode, FailureEffect, FailureEnvelope, JsonObject, JsonValue};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -248,6 +248,15 @@ pub fn classify_model_call_error(error: &HarnessError) -> ModelCallErrorClass {
     if error.is_empty_model_response() {
         return ModelCallErrorClass::Recoverable;
     }
+    // An origin that states the effect decides the class: only a call that did nothing and
+    // can succeed later is sent again as it is.
+    if let Some((effect, retryable, _)) = stated_call_failure(error) {
+        return match (effect, retryable) {
+            (FailureEffect::None, true) => ModelCallErrorClass::Retry,
+            (FailureEffect::None, false) => ModelCallErrorClass::Terminal,
+            (FailureEffect::Unknown | FailureEffect::Done, _) => ModelCallErrorClass::Recoverable,
+        };
+    }
     if has_retryable_flag(error) {
         return ModelCallErrorClass::Retry;
     }
@@ -287,6 +296,162 @@ pub fn classify_model_call_error(error: &HarnessError) -> ModelCallErrorClass {
         }
     }
     ModelCallErrorClass::Recoverable
+}
+
+/// The effect, retry decision and pause hint of a typed [`ModelError::CallFailed`].
+fn stated_call_failure(error: &HarnessError) -> Option<(FailureEffect, bool, Option<u64>)> {
+    error.chain().find_map(|candidate| match candidate {
+        HarnessError::Model(model) => match model.as_ref() {
+            ModelError::CallFailed {
+                effect,
+                retryable,
+                retry_after_ms,
+                ..
+            } => Some((*effect, *retryable, *retry_after_ms)),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// What the harness does with a failed model call once the short retries are used up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModelCallRecovery {
+    /// A new model call on the same conversation can succeed. The harness reissues the step
+    /// inside the turn's recovery budget.
+    Reissue,
+    /// The same call fails the same way. The turn stops with the failure and is not reissued.
+    Stop,
+    /// Only a person can decide: a spent budget, a refused admission. The turn stops as it did
+    /// before the envelope existed, and nothing is reissued.
+    Person,
+}
+
+/// A failed model call as the harness acts on it and reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModelCallFailure {
+    pub code: FailureCode,
+    pub effect: FailureEffect,
+    pub retryable: bool,
+    pub retry_after_ms: Option<u64>,
+    pub recovery: ModelCallRecovery,
+}
+
+impl ModelCallFailure {
+    pub fn envelope(&self) -> FailureEnvelope {
+        FailureEnvelope::new(self.code, self.effect, self.retryable, self.retry_after_ms)
+    }
+
+    fn new(
+        code: FailureCode,
+        effect: FailureEffect,
+        retryable: bool,
+        recovery: ModelCallRecovery,
+    ) -> Self {
+        ModelCallFailure {
+            code,
+            effect,
+            retryable,
+            retry_after_ms: None,
+            recovery,
+        }
+    }
+}
+
+/// Maps a model-call failure onto the failure envelope and its recovery.
+///
+/// A failure that states its effect ([`ModelError::CallFailed`]) is taken at its word. For
+/// every other failure the effect follows from what is known: an answer with an HTTP status
+/// did nothing, and a failure nobody classified may have reached the model.
+pub fn describe_model_call_failure(error: &HarnessError) -> ModelCallFailure {
+    use FailureCode as Code;
+    use FailureEffect as Effect;
+    use ModelCallRecovery as Recovery;
+
+    if let Some((_, retryable)) = model_admission_refusal(error) {
+        return ModelCallFailure::new(
+            Code::ModelAccessRefused,
+            Effect::None,
+            retryable,
+            Recovery::Person,
+        );
+    }
+    if error.is_empty_model_response() {
+        return ModelCallFailure::new(Code::ModelReplyEmpty, Effect::None, true, Recovery::Reissue);
+    }
+    if error.is_content_filtered() {
+        return ModelCallFailure::new(
+            Code::ModelReplyFiltered,
+            Effect::None,
+            false,
+            Recovery::Stop,
+        );
+    }
+    if let Some((effect, retryable, retry_after_ms)) = stated_call_failure(error) {
+        let (code, recovery) = match (effect, retryable) {
+            (Effect::None, true) => (Code::ModelCallUnavailable, Recovery::Reissue),
+            // The origin did not send the call and says that sending it again does not help.
+            (Effect::None, false) => (Code::ModelCallNotStarted, Recovery::Stop),
+            (Effect::Unknown, true) => (Code::ModelCallOutcomeUnknown, Recovery::Reissue),
+            (Effect::Unknown, false) => (Code::ModelCallOutcomeUnknown, Recovery::Stop),
+            (Effect::Done, _) => (Code::ModelReplyUnusable, Recovery::Stop),
+        };
+        return ModelCallFailure {
+            code,
+            effect,
+            // A call that was done is never made again, whatever its origin said.
+            retryable: retryable && effect != Effect::Done,
+            retry_after_ms,
+            recovery,
+        };
+    }
+    match classify_model_call_error(error) {
+        ModelCallErrorClass::Retry => ModelCallFailure::new(
+            Code::ModelCallUnavailable,
+            Effect::None,
+            true,
+            Recovery::Reissue,
+        ),
+        ModelCallErrorClass::Terminal => {
+            let config = summarize_known_error(error)
+                .is_some_and(|summary| summary.has_tag(SemanticErrorTag::Config));
+            ModelCallFailure::new(
+                if config {
+                    Code::ModelConfigurationInvalid
+                } else {
+                    Code::ModelRequestRefused
+                },
+                Effect::None,
+                false,
+                Recovery::Stop,
+            )
+        }
+        ModelCallErrorClass::Recoverable => {
+            let signals = read_model_call_error_signals(error);
+            let person = signals.status_code == Some(402)
+                || summarize_known_error(error)
+                    .is_some_and(|summary| summary.has_tag(SemanticErrorTag::Recoverable));
+            if person {
+                ModelCallFailure::new(
+                    Code::ModelAccessRefused,
+                    Effect::None,
+                    false,
+                    Recovery::Person,
+                )
+            } else if signals.status_code.is_some() {
+                // An answer with a status that nobody could classify (a gateway's internal
+                // 400): the model did nothing, and a new call can succeed.
+                ModelCallFailure::new(Code::ModelCallFailed, Effect::None, true, Recovery::Reissue)
+            } else {
+                ModelCallFailure::new(
+                    Code::ModelCallFailed,
+                    Effect::Unknown,
+                    true,
+                    Recovery::Reissue,
+                )
+            }
+        }
+    }
 }
 
 fn has_retryable_flag(error: &HarnessError) -> bool {
@@ -1098,6 +1263,136 @@ mod tests {
                 classify_model_call_error(&HarnessError::message("mystery")),
                 ModelCallErrorClass::Recoverable
             );
+        }
+    }
+
+    mod describe_model_call_failure {
+        use super::*;
+        use crate::model_call_error::{ModelCallRecovery, describe_model_call_failure};
+
+        fn stated(effect: FailureEffect, retryable: bool) -> HarnessError {
+            HarnessError::from(ModelError::call_failed(
+                "diagnostic text",
+                effect,
+                retryable,
+                Some(1_500),
+            ))
+        }
+
+        #[test]
+        fn a_stated_effect_decides_the_class_the_code_and_the_recovery() {
+            for (effect, retryable, class, code, recovery) in [
+                (
+                    FailureEffect::None,
+                    true,
+                    ModelCallErrorClass::Retry,
+                    FailureCode::ModelCallUnavailable,
+                    ModelCallRecovery::Reissue,
+                ),
+                (
+                    FailureEffect::None,
+                    false,
+                    ModelCallErrorClass::Terminal,
+                    FailureCode::ModelCallNotStarted,
+                    ModelCallRecovery::Stop,
+                ),
+                (
+                    FailureEffect::Unknown,
+                    true,
+                    ModelCallErrorClass::Recoverable,
+                    FailureCode::ModelCallOutcomeUnknown,
+                    ModelCallRecovery::Reissue,
+                ),
+                (
+                    FailureEffect::Unknown,
+                    false,
+                    ModelCallErrorClass::Recoverable,
+                    FailureCode::ModelCallOutcomeUnknown,
+                    ModelCallRecovery::Stop,
+                ),
+                (
+                    FailureEffect::Done,
+                    true,
+                    ModelCallErrorClass::Recoverable,
+                    FailureCode::ModelReplyUnusable,
+                    ModelCallRecovery::Stop,
+                ),
+            ] {
+                let error = stated(effect, retryable);
+                assert_eq!(classify_model_call_error(&error), class, "{effect:?}");
+                let failure = describe_model_call_failure(&error);
+                assert_eq!(failure.code, code, "{effect:?} {retryable}");
+                assert_eq!(failure.effect, effect);
+                assert_eq!(failure.recovery, recovery, "{effect:?} {retryable}");
+                assert_eq!(failure.retry_after_ms, Some(1_500));
+                assert_eq!(
+                    failure.retryable,
+                    retryable && effect != FailureEffect::Done
+                );
+            }
+        }
+
+        #[test]
+        fn the_envelope_never_carries_the_diagnostic_text() {
+            let envelope =
+                describe_model_call_failure(&stated(FailureEffect::Unknown, true)).envelope();
+            let text = serde_json::to_string(&envelope).unwrap();
+            assert!(!text.contains("diagnostic text"), "{text}");
+            assert!(!envelope.success);
+        }
+
+        #[test]
+        fn an_unstated_effect_follows_from_what_is_known() {
+            // Nobody classified it, so the model may have received the call.
+            let unknown = describe_model_call_failure(&HarnessError::message("mystery"));
+            assert_eq!(unknown.code, FailureCode::ModelCallFailed);
+            assert_eq!(unknown.effect, FailureEffect::Unknown);
+            assert_eq!(unknown.recovery, ModelCallRecovery::Reissue);
+
+            // An answer with a status did nothing.
+            let unavailable = describe_model_call_failure(&with_status("bad gateway", 502));
+            assert_eq!(unavailable.code, FailureCode::ModelCallUnavailable);
+            assert_eq!(unavailable.effect, FailureEffect::None);
+            assert_eq!(unavailable.recovery, ModelCallRecovery::Reissue);
+
+            let refused = describe_model_call_failure(&with_status("bad request", 400));
+            assert_eq!(refused.code, FailureCode::ModelRequestRefused);
+            assert_eq!(refused.recovery, ModelCallRecovery::Stop);
+            assert!(!refused.retryable);
+
+            let empty =
+                describe_model_call_failure(&HarnessError::EmptyModelResponse { cause: None });
+            assert_eq!(empty.code, FailureCode::ModelReplyEmpty);
+            assert_eq!(empty.recovery, ModelCallRecovery::Reissue);
+
+            let filtered = describe_model_call_failure(&HarnessError::ContentFiltered {
+                generation_id: None,
+            });
+            assert_eq!(filtered.code, FailureCode::ModelReplyFiltered);
+            assert_eq!(filtered.recovery, ModelCallRecovery::Stop);
+        }
+
+        #[test]
+        fn a_decision_for_a_person_is_never_reissued() {
+            let refused = HarnessError::from(ModelError::AdmissionRefused {
+                reason: "model_admission_paused".into(),
+                message: "Admission is paused.".into(),
+                retryable: true,
+            });
+            let payment = with_status("payment required", 402);
+            let plan = HarnessError::Shape(ErrorShape {
+                name: Some("GatewayInvalidRequestError".into()),
+                message: "AI Gateway requires a valid credit card on file to service requests."
+                    .into(),
+                status_code: Some(403),
+                error_type: Some("invalid_request_error".into()),
+                ..Default::default()
+            });
+            for error in [refused, payment, plan] {
+                let failure = describe_model_call_failure(&error);
+                assert_eq!(failure.code, FailureCode::ModelAccessRefused, "{error:?}");
+                assert_eq!(failure.recovery, ModelCallRecovery::Person, "{error:?}");
+            }
         }
     }
 

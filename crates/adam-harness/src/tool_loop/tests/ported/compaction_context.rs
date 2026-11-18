@@ -23,7 +23,8 @@ fn summarizing_model(failing_turns: usize, input_tokens: u64) -> StdArc<Scripted
             return Ok(reply(SUMMARY, FinishReason::Stop));
         }
         if turns.fetch_add(1, Ordering::SeqCst) < failing_turns {
-            return Err(ModelError::Other("Model unavailable".into()));
+            // A refused request is not reissued, so the turn stops on this call.
+            return Err(api_error(400, "Model unavailable"));
         }
         let mut parts = text_parts("ok");
         parts.push(finish(FinishReason::Stop, usage(input_tokens, 1)));

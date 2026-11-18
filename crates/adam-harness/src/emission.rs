@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use adam_protocol::{
     ActionInputAppendedData, ActionPartialData, ActionsRequestedData, AssistantStepFinishReason,
-    JsonObject, MessageAppendedData, MessageCompletedData, ModelMessage, ReasoningAppendedData,
-    ReasoningCompletedData, RunMode, RuntimeIdentity, RuntimeTraceContext, SessionFailedData,
-    SessionStartedData, StepFailedData, StepStartedData, StreamEventBody, ToolContentPart,
-    ToolResultActionResult, TurnCompletedData, TurnFailedData, TurnStartedData,
+    FailureEnvelope, JsonObject, MessageAppendedData, MessageCompletedData, ModelMessage,
+    ReasoningAppendedData, ReasoningCompletedData, RunMode, RuntimeIdentity, RuntimeTraceContext,
+    SessionFailedData, SessionStartedData, StepFailedData, StepStartedData, StreamEventBody,
+    ToolContentPart, ToolResultActionResult, TurnCompletedData, TurnFailedData, TurnStartedData,
     create_action_result_event, create_message_received_event, create_session_waiting_event,
 };
 use futures::StreamExt;
@@ -215,6 +215,7 @@ async fn emit_step_and_turn_failed(
     code: &str,
     details: Option<JsonObject>,
     message: &str,
+    failure: Option<&FailureEnvelope>,
 ) -> HarnessResult<()> {
     emit(
         StreamEventBody::StepFailed(StepFailedData {
@@ -232,6 +233,7 @@ async fn emit_step_and_turn_failed(
         StreamEventBody::TurnFailed(TurnFailedData {
             code: code.to_string(),
             details,
+            failure: failure.cloned(),
             message: message.to_string(),
             sequence: state.sequence,
             turn_id: state.turn_id.clone(),
@@ -242,6 +244,9 @@ async fn emit_step_and_turn_failed(
 }
 
 /// The terminal failure cascade: `step.failed` → `turn.failed` → `session.failed`.
+///
+/// This ends the session. A failed model call in a conversation does not use it: that turn
+/// parks with [`emit_recoverable_failed_turn`]. `failure` is the typed failure on `turn.failed`.
 pub async fn emit_failed_step(
     emit: &HarnessEmitFn,
     state: &HarnessEmissionState,
@@ -249,8 +254,9 @@ pub async fn emit_failed_step(
     details: Option<JsonObject>,
     message: &str,
     session_id: &str,
+    failure: Option<&FailureEnvelope>,
 ) -> HarnessResult<()> {
-    emit_step_and_turn_failed(emit, state, code, details.clone(), message).await?;
+    emit_step_and_turn_failed(emit, state, code, details.clone(), message, failure).await?;
     emit(
         StreamEventBody::SessionFailed(SessionFailedData {
             code: code.to_string(),
@@ -271,8 +277,9 @@ pub async fn emit_recoverable_failed_turn(
     details: Option<JsonObject>,
     message: &str,
     continuation_token: &str,
+    failure: Option<&FailureEnvelope>,
 ) -> HarnessResult<HarnessEmissionState> {
-    emit_step_and_turn_failed(emit, state, code, details, message).await?;
+    emit_step_and_turn_failed(emit, state, code, details, message, failure).await?;
     emit(session_waiting_event(continuation_token), None).await?;
     Ok(HarnessEmissionState {
         assistant_output_started: None,

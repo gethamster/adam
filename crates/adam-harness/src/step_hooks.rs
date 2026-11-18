@@ -116,6 +116,20 @@ pub struct HarnessStepResult {
     pub tool_results: Vec<StepToolResult>,
     pub usage: Option<ModelUsage>,
     pub invalid_input_tool_call_ids: HashSet<String>,
+    /// Set when the model call failed after its inline tools had run. The step then holds what
+    /// the call completed (the tool calls and their results), so the next model call reads the
+    /// results and no tool runs a second time.
+    pub interrupted: Option<InterruptedModelCall>,
+}
+
+/// The failure that cut a model call short after its inline tools ran.
+#[derive(Clone, Debug)]
+pub struct InterruptedModelCall(pub crate::error::HarnessError);
+
+impl PartialEq for InterruptedModelCall {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.error_message() == other.0.error_message()
+    }
 }
 
 /// Emits `actions.requested`, `action.result`, and `step.completed` events from a captured step

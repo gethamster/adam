@@ -110,10 +110,12 @@ use crate::model_call::{
     merge_system_instructions, run_accepted_work, run_model_step,
 };
 use crate::model_call_error::{
-    ModelCallErrorClass, UpstreamRejectionSummary, classify_model_call_error,
-    extract_model_call_error_details, extract_unsupported_provider_tool_types,
-    extract_upstream_rejection_message, is_no_output_generated_error, model_admission_refusal,
+    ModelCallErrorClass, ModelCallFailure, ModelCallRecovery, UpstreamRejectionSummary,
+    classify_model_call_error, describe_model_call_failure, extract_model_call_error_details,
+    extract_unsupported_provider_tool_types, extract_upstream_rejection_message,
+    is_no_output_generated_error, model_admission_refusal,
 };
+use crate::model_call_recovery::ModelCallRecoveryState;
 use crate::pending_input_batches::{
     PendingInputBatchEvent, append_pending_input_batch, get_pending_input_batches,
     queue_deferred_step_input,
@@ -830,15 +832,6 @@ struct PreparedModelTools {
     approval_resume_tools: ModelToolSet,
     background_batch: BackgroundToolCallBatch,
     advertised_harness_tools: HarnessToolMap,
-}
-
-enum RecoveryResult {
-    Recovered(HarnessStepResult),
-    Failed {
-        error: HarnessError,
-        retry_call_options: Option<ModelCallOptions>,
-    },
-    Skipped,
 }
 
 struct StepExecution<'a> {
@@ -1986,13 +1979,7 @@ impl<'a> StepExecution<'a> {
                         return call.finish_steered_step();
                     }
                     if error.is_boundary_hook() {
-                        return call
-                            .fail_model_call(
-                                error,
-                                delivery_policy.allows_empty_delivery,
-                                has_delegated_caller,
-                            )
-                            .await;
+                        return call.fail_model_call(error).await;
                     }
                     return Err(error);
                 }
@@ -2036,53 +2023,87 @@ impl<'a> StepExecution<'a> {
             return Ok(result);
         }
 
-        let result: HarnessStepResult = match call
-            .run_one_model_call(ModelCallOptions {
-                suppress_step_started_emission: true,
-                ..Default::default()
-            })
-            .await
-        {
-            Ok(result) => result,
-            Err(error) => {
-                if error.is_boundary_hook() {
-                    return call
-                        .fail_model_call(
-                            error,
-                            delivery_policy.allows_empty_delivery,
-                            has_delegated_caller,
-                        )
-                        .await;
-                }
-                call.throw_if_compaction_failed()?;
-                throw_if_turn_aborted(config.abort.as_ref())?;
-                if self.generation.interrupted() {
-                    return call.finish_steered_step();
-                }
-                // Drop a gateway-rejected provider tool first, then reissue an empty response.
-                let recovery = call.run_model_call_recovery_pipeline(error).await;
-                call.throw_if_compaction_failed()?;
-                throw_if_turn_aborted(config.abort.as_ref())?;
-                if self.generation.interrupted() {
-                    return call.finish_steered_step();
-                }
-                match recovery {
-                    RecoveryResult::Recovered(result) => result,
-                    RecoveryResult::Skipped => {
-                        unreachable!("pipeline resolves to recovered or failed")
-                    }
-                    RecoveryResult::Failed { error, .. } => {
-                        return call
-                            .fail_model_call(
-                                error,
-                                delivery_policy.allows_empty_delivery,
-                                has_delegated_caller,
-                            )
-                            .await;
-                    }
-                }
-            }
+        // A failed model call does not end the turn. Once the short retries inside
+        // `run_one_model_call` are used up, the step is reissued: a new model call on the same
+        // conversation, with a note that the earlier call gave no reply. Reissues share the
+        // turn's recovery budget; when it is used up the turn stops with the failure.
+        let spent_before_step =
+            ModelCallRecoveryState::for_turn(&call.session, &emission_state.turn_id);
+        let mut recovery = spent_before_step.clone();
+        let mut call_options = ModelCallOptions {
+            suppress_step_started_emission: true,
+            ..Default::default()
         };
+        let mut provider_tools_dropped = false;
+        let result: HarnessStepResult = loop {
+            let error = match call.run_one_model_call(call_options.clone()).await {
+                Ok(result) => break result,
+                Err(error) => error,
+            };
+            if error.is_boundary_hook() {
+                return call.fail_model_call(error).await;
+            }
+            call.throw_if_compaction_failed()?;
+            throw_if_turn_aborted(config.abort.as_ref())?;
+            if self.generation.interrupted() {
+                return call.finish_steered_step();
+            }
+            if is_turn_cancellation(&error) {
+                return Err(error);
+            }
+            // A gateway-rejected provider tool is dropped once; the call is sent without it.
+            if !provider_tools_dropped
+                && let Some(degraded) = call.drop_unsupported_provider_tools(&error, &call_options)
+            {
+                provider_tools_dropped = true;
+                call_options = degraded;
+                continue;
+            }
+            let failure = describe_model_call_failure(&error);
+            let pause_ms = match failure.recovery {
+                ModelCallRecovery::Reissue => recovery.next_pause_ms(failure.retry_after_ms),
+                ModelCallRecovery::Stop | ModelCallRecovery::Person => None,
+            };
+            let Some(pause_ms) = pause_ms else {
+                return call.fail_model_call(error).await;
+            };
+            recovery = recovery.recovered(pause_ms);
+            call.record_reissue(&error, &failure, &recovery, pause_ms);
+            // Cancellation, and steering through the generation's listener, wake the pause at
+            // once.
+            let signal = self.generation.signal.clone();
+            tokio::select! {
+                () = config.clock.sleep(pause_ms) => {}
+                () = signal.cancelled() => {}
+            }
+            throw_if_turn_aborted(config.abort.as_ref())?;
+            if self.generation.interrupted() {
+                return call.finish_steered_step();
+            }
+            call_options = ModelCallOptions {
+                retry_reason: Some(failure.code.as_str()),
+                suppress_step_started_emission: true,
+                trailing_user_note: Some(call.reissue_note(&error)),
+                ..call_options
+            };
+        };
+        // A call that failed after its inline tools ran comes back as a step that holds their
+        // results. The step is kept, so the next model call reads the results and no tool runs
+        // twice. The failure still counts against the turn's budget; when the budget is used
+        // up the turn stops after the step is stored.
+        let mut stop_after_step: Option<HarnessError> = None;
+        if let Some(interrupted) = &result.interrupted {
+            let failure = describe_model_call_failure(&interrupted.0);
+            if failure.recovery == ModelCallRecovery::Reissue && recovery.has_failures_left() {
+                recovery = recovery.recovered(0);
+                call.record_reissue(&interrupted.0, &failure, &recovery, 0);
+            } else {
+                stop_after_step = Some(interrupted.0.clone());
+            }
+        }
+        if recovery != spent_before_step {
+            call.session = recovery.store(&call.session);
+        }
         let session = call.session.clone();
         let emission_state = call.emission_state.clone();
 
@@ -2141,6 +2162,14 @@ impl<'a> StepExecution<'a> {
             Ok(step_result) => {
                 if let (Some(store), Some(history_state)) = (&store, &call.current_history_state) {
                     store.lock().set(&HISTORY_STATE_KEY, history_state.clone());
+                }
+                if let Some(error) = stop_after_step
+                    && matches!(step_result.next, StepNext::Continue)
+                {
+                    call.emission_state =
+                        get_harness_emission_state(step_result.session.state.as_ref());
+                    call.session = step_result.session;
+                    return call.fail_model_call(error).await;
                 }
                 Ok(step_result)
             }
@@ -2202,6 +2231,7 @@ impl<'a> StepExecution<'a> {
             Some(details),
             &message,
             &session.session_id,
+            None,
         )
         .await?;
         let next = if self.config.mode == RunMode::Task || has_delegated_caller {
@@ -2250,6 +2280,7 @@ impl<'a> StepExecution<'a> {
             Some(details),
             &message,
             &session.continuation_token,
+            None,
         )
         .await?;
         let mut parked = session.clone();
@@ -3047,7 +3078,10 @@ impl<'a> ModelCallState<'a> {
         match outcome {
             Ok(result) => {
                 if let Some(attempt) = &attempt {
-                    attempt.complete().await;
+                    match &result.interrupted {
+                        Some(interrupted) => attempt.fail(&interrupted.0).await,
+                        None => attempt.complete().await,
+                    }
                 }
                 Ok(result)
             }
@@ -3139,49 +3173,14 @@ impl<'a> ModelCallState<'a> {
         }
     }
 
-    async fn run_model_call_recovery_pipeline(&mut self, error: HarnessError) -> RecoveryResult {
-        if error.is_boundary_hook() {
-            return RecoveryResult::Failed {
-                error,
-                retry_call_options: None,
-            };
-        }
-        let mut current_error = error;
-        let mut retry_call_options: Option<ModelCallOptions> = None;
-        for stage in 0..2 {
-            let outcome = if stage == 0 {
-                self.attempt_unsupported_provider_tool_recovery(&current_error)
-                    .await
-            } else {
-                self.attempt_empty_response_recovery(&current_error, retry_call_options.clone())
-                    .await
-            };
-            match outcome {
-                RecoveryResult::Recovered(result) => return RecoveryResult::Recovered(result),
-                RecoveryResult::Failed {
-                    error,
-                    retry_call_options: options,
-                } => {
-                    current_error = error;
-                    retry_call_options = options;
-                }
-                RecoveryResult::Skipped => {}
-            }
-        }
-        RecoveryResult::Failed {
-            error: current_error,
-            retry_call_options,
-        }
-    }
-
-    async fn attempt_unsupported_provider_tool_recovery(
-        &mut self,
+    /// The call options without the provider tools a gateway rejected, or `None` when the
+    /// failure is not such a rejection.
+    fn drop_unsupported_provider_tools(
+        &self,
         error: &HarnessError,
-    ) -> RecoveryResult {
+        current: &ModelCallOptions,
+    ) -> Option<ModelCallOptions> {
         let unsupported_types = extract_unsupported_provider_tool_types(error);
-        if unsupported_types.is_empty() {
-            return RecoveryResult::Skipped;
-        }
         let mut tools_to_disable: Vec<String> = Vec::new();
         for kind in &unsupported_types {
             if let Some(name) = resolve_framework_tool_from_upstream_type(kind)
@@ -3191,62 +3190,55 @@ impl<'a> ModelCallState<'a> {
             }
         }
         if tools_to_disable.is_empty() {
-            return RecoveryResult::Skipped;
+            return None;
         }
         tracing::warn!(disabled = ?tools_to_disable, session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, upstream_types = ?unsupported_types, "disabling unsupported provider tool(s); retrying step once");
-        let retry_call_options = ModelCallOptions {
+        Some(ModelCallOptions {
             disabled_provider_tools: Some(tools_to_disable.iter().cloned().collect()),
             extra_system_note: Some(build_disabled_tool_note(&tools_to_disable)),
-            ..Default::default()
-        };
-        match self
-            .run_one_model_call(ModelCallOptions {
-                suppress_step_started_emission: true,
-                ..retry_call_options.clone()
-            })
-            .await
-        {
-            Ok(result) => RecoveryResult::Recovered(result),
-            Err(retry_error) => RecoveryResult::Failed {
-                error: retry_error,
-                retry_call_options: Some(retry_call_options),
-            },
-        }
+            suppress_step_started_emission: true,
+            ..current.clone()
+        })
     }
 
-    async fn attempt_empty_response_recovery(
-        &mut self,
+    /// One log line for each reissue, with the failure's code, so a rising rate stays visible.
+    /// The reissued attempt carries the same code as its retry reason in the instrumentation.
+    fn record_reissue(
+        &self,
         error: &HarnessError,
-        retry_call_options: Option<ModelCallOptions>,
-    ) -> RecoveryResult {
-        if !error.is_empty_model_response() {
-            return RecoveryResult::Skipped;
-        }
-        tracing::warn!(session_id = %self.session.session_id, turn_id = %self.emission_state.turn_id, "empty model response; reissuing the model call once");
-        let base = retry_call_options.clone().unwrap_or_default();
-        match self
-            .run_one_model_call(ModelCallOptions {
-                retry_reason: Some("empty-response"),
-                suppress_step_started_emission: true,
-                trailing_user_note: Some(build_empty_response_nudge(self.empty_delivery_enabled)),
-                ..base
-            })
-            .await
-        {
-            Ok(result) => RecoveryResult::Recovered(result),
-            Err(retry_error) => RecoveryResult::Failed {
-                error: retry_error,
-                retry_call_options,
-            },
+        failure: &ModelCallFailure,
+        recovery: &ModelCallRecoveryState,
+        pause_ms: u64,
+    ) {
+        tracing::warn!(
+            code = failure.code.as_str(),
+            effect = failure.effect.as_str(),
+            recovered_failures = recovery.failures,
+            pause_ms,
+            waited_ms = recovery.waited_ms,
+            session_id = %self.session.session_id,
+            turn_id = %self.emission_state.turn_id,
+            error = %error,
+            "model call failed — reissuing the step"
+        );
+    }
+
+    /// The framework note a reissued call ends with.
+    fn reissue_note(&self, error: &HarnessError) -> String {
+        if error.is_empty_model_response() {
+            build_empty_response_nudge(self.empty_delivery_enabled)
+        } else {
+            MODEL_CALL_REISSUE_NOTE.to_string()
         }
     }
 
-    async fn fail_model_call(
-        &mut self,
-        final_error: HarnessError,
-        _empty_delivery_enabled: bool,
-        has_delegated_caller: bool,
-    ) -> HarnessResult<StepResult> {
+    /// Stops the turn on a model-call failure that was not recovered: its recovery budget is
+    /// used up, the request itself was refused, or only a person can decide.
+    ///
+    /// A conversation parks (`step.failed`, `turn.failed`, `session.waiting`) and stays open
+    /// for the next message, whatever the failure: a failed model call never ends a session.
+    /// A task run has nobody to ask, so the task fails with the failure envelope as its output.
+    async fn fail_model_call(&mut self, final_error: HarnessError) -> HarnessResult<StepResult> {
         let config = self.config;
         if let Some(instrumentation) = &config.instrumentation {
             instrumentation.record_error(&final_error);
@@ -3278,6 +3270,7 @@ impl<'a> ModelCallState<'a> {
                 Some(details),
                 &final_error.error_message(),
                 &self.session.continuation_token,
+                None,
             )
             .await?;
             return Ok(StepResult::park(set_harness_emission_state(
@@ -3285,6 +3278,10 @@ impl<'a> ModelCallState<'a> {
                 &emission_state,
             )));
         }
+        // A failed boundary hook is not a model-call failure: it keeps its present handling
+        // and carries no envelope.
+        let failure = (!is_boundary_failure).then(|| describe_model_call_failure(&final_error));
+        let envelope = failure.as_ref().map(ModelCallFailure::envelope);
         let classification = if is_boundary_failure {
             ModelCallErrorClass::Recoverable
         } else {
@@ -3307,7 +3304,7 @@ impl<'a> ModelCallState<'a> {
             .map(|s| s.message.clone())
             .or_else(|| upstream_rejection.as_ref().map(|r| r.message.clone()))
             .unwrap_or_else(|| final_error.error_message());
-        let task_failure_output = match catalog_summary.as_ref().and_then(|s| s.hint.clone()) {
+        let failure_output = match catalog_summary.as_ref().and_then(|s| s.hint.clone()) {
             Some(hint) => format!("{error_message} {hint}"),
             None => error_message.clone(),
         };
@@ -3321,43 +3318,28 @@ impl<'a> ModelCallState<'a> {
         );
         let session_id = self.session.session_id.clone();
         let turn_id = self.emission_state.turn_id.clone();
+        let code = failure.as_ref().map(|failure| failure.code.as_str());
 
         if classification == ModelCallErrorClass::Terminal {
             match &catalog_summary {
                 Some(summary) => {
-                    tracing::error!(error_id, hint = ?summary.hint, session_id, turn_id, "{}: {}", summary.name, summary.message)
+                    tracing::error!(error_id, code, hint = ?summary.hint, session_id, turn_id, "{}: {}", summary.name, summary.message)
                 }
                 None => {
-                    tracing::error!(error_id, session_id, turn_id, error = %final_error, "{}", upstream_rejection.as_ref().map(|r| r.message.clone()).unwrap_or_else(|| "model call failed terminally".into()))
+                    tracing::error!(error_id, code, session_id, turn_id, error = %final_error, "{}", upstream_rejection.as_ref().map(|r| r.message.clone()).unwrap_or_else(|| "the model refused the request".into()))
                 }
             }
-            emit_failed_step(
-                &emit,
-                &self.emission_state,
-                "MODEL_CALL_FAILED",
-                Some(details),
-                &error_message,
-                &session_id,
-            )
-            .await?;
-            let next = if config.mode == RunMode::Task || has_delegated_caller {
-                StepDone::error(task_failure_output)
-            } else {
-                StepDone::output("")
-            };
-            return Ok(StepResult::new(StepNext::Done(next), self.session.clone()));
         }
 
         if config.mode == RunMode::Task {
-            if classification == ModelCallErrorClass::Recoverable
-                && !is_boundary_failure
-                && !final_error.is_empty_model_response()
-                && !final_error.is_content_filtered()
-            {
-                tracing::warn!(error_id, session_id, turn_id, error = %final_error, "model call failed recoverably in task mode — rethrowing for durable step retry");
+            // A decision for a person keeps its present handling: the failure goes back to the
+            // durable step. Every other failure was reissued inside the turn's budget, or
+            // cannot succeed when it is sent again, so nothing above the harness sends it again.
+            if failure.is_some_and(|failure| failure.recovery == ModelCallRecovery::Person) {
+                tracing::warn!(error_id, code, session_id, turn_id, error = %final_error, "model call needs a decision in task mode — rethrowing for durable step retry");
                 return Err(final_error);
             }
-            tracing::error!(error_id, session_id, turn_id, error = %final_error, "model call failed; failing the task run");
+            tracing::error!(error_id, code, session_id, turn_id, error = %final_error, "model call failed; failing the task run");
             emit_failed_step(
                 &emit,
                 &self.emission_state,
@@ -3365,15 +3347,21 @@ impl<'a> ModelCallState<'a> {
                 Some(details),
                 &error_message,
                 &session_id,
+                envelope.as_ref(),
             )
             .await?;
+            let output = match &envelope {
+                Some(envelope) => serde_json::to_value(envelope)
+                    .unwrap_or_else(|_| JsonValue::String(failure_output.clone())),
+                None => JsonValue::String(failure_output),
+            };
             return Ok(StepResult::new(
-                StepNext::Done(StepDone::error(task_failure_output)),
+                StepNext::Done(StepDone::error(output)),
                 self.session.clone(),
             ));
         }
 
-        tracing::error!(error_id, session_id, turn_id, error = %final_error, "model call failed — parking session for retry by the user");
+        tracing::error!(error_id, code, session_id, turn_id, error = %final_error, "model call failed — parking session for retry by the user");
         let emission_state = emit_recoverable_failed_turn(
             &emit,
             &self.emission_state,
@@ -3381,6 +3369,7 @@ impl<'a> ModelCallState<'a> {
             Some(details),
             &error_message,
             &self.session.continuation_token,
+            envelope.as_ref(),
         )
         .await?;
         let mut session = self.session.clone();
@@ -3388,7 +3377,7 @@ impl<'a> ModelCallState<'a> {
         Ok(
             StepResult::park(set_harness_emission_state(&session, &emission_state))
                 .with_settled_turn(SettledTurn {
-                    output: JsonValue::String(task_failure_output),
+                    output: JsonValue::String(failure_output),
                     is_error: Some(true),
                     usage: None,
                     notify_caller: None,
@@ -3454,6 +3443,8 @@ fn build_disabled_tool_note(tool_names: &[String]) -> String {
         "The following {noun} not available with the current model and has been removed: {list}. Proceed using the remaining tools or your training knowledge."
     )
 }
+
+const MODEL_CALL_REISSUE_NOTE: &str = "The previous model call failed and gave no reply. The work before it stands. Continue the current user request. Reuse completed results when they satisfy the request. If existing results are stale or insufficient, use the appropriate read tools to get fresh results. Do not repeat writes or other side effects that already completed. Do not mention this notice.";
 
 const EMPTY_RESPONSE_NUDGE: &str = "Your previous reply was empty and was not delivered. Continue the current user request. Reuse completed results when they satisfy the request. If existing results are stale or insufficient, use the appropriate read tools to get fresh results. Do not repeat writes or other side effects that already completed. Do not mention this notice.";
 
@@ -4017,6 +4008,7 @@ async fn finish_task_turn(
                 None,
                 OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE,
                 &session.session_id,
+                None,
             )
             .await?;
         }
@@ -4082,6 +4074,7 @@ async fn finish_conversation_turn(
                 None,
                 OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE,
                 &session.continuation_token,
+                None,
             )
             .await?;
             session = set_harness_emission_state(&session, &emission_state);

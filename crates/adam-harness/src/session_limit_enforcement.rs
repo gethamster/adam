@@ -263,6 +263,7 @@ async fn fail_session_usage_limit(
             Some(details),
             &message,
             &session.session_id,
+            None,
         )
         .await?;
     }

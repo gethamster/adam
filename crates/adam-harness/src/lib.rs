@@ -63,6 +63,7 @@ pub mod memory_state;
 pub mod messages;
 pub mod model_call;
 pub mod model_call_error;
+pub mod model_call_recovery;
 pub mod ordered_stream_emitter;
 pub mod pending_input_batches;
 pub mod presentation_text;
