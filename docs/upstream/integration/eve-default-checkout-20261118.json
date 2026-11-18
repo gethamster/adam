@@ -1,0 +1,33 @@
+{
+  "source_commit": "76fcd6fc05b3909c1dbf972e5e0404ef0b411d65",
+  "gap_keys": [
+    "eve-5172-148"
+  ],
+  "worker_commit": "f8bfd693d6fb468ca5d2d836743d3a518588392e",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-default-checkout-worker.json",
+  "worker_receipt_sha256": "dd7055f35aa4ce08526f2be50526c76a699a194a5d0544e589a9588005b4ba6c",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "proof_limits": [
+    "Successful authenticated fixed-github.com/default fetch followed by model admission.",
+    "General model-authored gh/git/signed workflows.",
+    "Foreign-SDK shared-sandbox serialization or cross-SDK resource recovery.",
+    "Inbox-cancel responsiveness while startup callback is awaited.",
+    "Approval-responder credential delegation."
+  ],
+  "qualification_scope": "Production successful HTTPS-fetch branch is not proven end-to-end with a valid GitHub token. Actual default negative/no-op, actual private seed/provider/CAS repair and independent smart-HTTP/proxy credential proof qualify the specific cleanup/lease contract as agreed with root; do not combine them into a successful authenticated fixed-GitHub claim.",
+  "remaining_gaps": [
+    "brokered-github-shell",
+    "github-sandbox-credential-serialization"
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Actual built-in default fixed-GitHub401 refusal1 and actual built-in immutable physical-CID no-op/independent gh lease1 passed; owning channel107 and strict owning lib/tests Clippy/fmt passed. Reused actual retained waiter cancellation, independent gh RW lease preservation, local private fetch staging/CAS/WAL repair and separate real TLS smart-Git/proxy proof. Default now recovers retained operations and uses exact event-owned private checkout; credentials are removed before materialization/model tools. Obsolete shared Git metadata implementation removed."
+}

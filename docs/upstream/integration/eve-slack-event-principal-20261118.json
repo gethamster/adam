@@ -9,13 +9,16 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "cli_component_publication": {
-    "status": "own_build_superseded_before_execution_forward_qualification_pending",
+    "status": "qualified_through_signed_descendant",
     "own_source": "ab555e10ef769ab9727c8dc1f30330a90834d93b",
     "own_build_id": "38baf5301987a5d2dda0bba5f175c42ca28c55e8b9285a0d8c96bdb06e3c18c9",
     "superseded_observed_at": "2026-11-18T18:30:16Z",
     "own_artifact_claimed": false,
-    "forward_source_pending": "f3e87b6fcecef11dc9bcea8c09248e0a1d191a02",
-    "runtime_sdk_deployed": false
+    "forward_source_pending": null,
+    "runtime_sdk_deployed": false,
+    "forward_source": "f3e87b6fcecef11dc9bcea8c09248e0a1d191a02",
+    "verified_at": "2026-11-18T18:37:31.407007+00:00",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-slack-event-principal/managed-adam-publication-proof.json"
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",

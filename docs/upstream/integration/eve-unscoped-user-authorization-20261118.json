@@ -9,7 +9,13 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "own_build_superseded_before_execution_forward_qualification_pending",
+    "own_source": "ef57b9138169a5b9c400ebc62cfe75896828f264",
+    "own_build_id": "d66cf5487b3dd8beaf0ec869c776d80120b1aa30e26d202d095f8b682c2bc503",
+    "own_artifact_claimed": false,
+    "forward_source_pending": "d9035912e6e139914e78d71cec52f1f3397dc325",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-unscoped-user-authorization/managed-adam-publication-proof.json",
+    "runtime_sdk_deployed": false
   },
   "prerequisite_in_same_batch": "docs/upstream/integration/eve-github-checkout-waiter-20261118.json",
   "schema_version": 1,

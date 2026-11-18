@@ -887,7 +887,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/apps/templates/eve-coding-agent-template/agent/hooks/reset-github-egress.ts#L15"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "76fcd6fc05b3909c1dbf972e5e0404ef0b411d65",
+        "verification": "Actual built-in default fixed-GitHub401 refusal1 and actual built-in immutable physical-CID no-op/independent gh lease1 passed; owning channel107 and strict owning lib/tests Clippy/fmt passed. Reused actual retained waiter cancellation, independent gh RW lease preservation, local private fetch staging/CAS/WAL repair and separate real TLS smart-Git/proxy proof. Default now recovers retained operations and uses exact event-owned private checkout; credentials are removed before materialization/model tools. Obsolete shared Git metadata implementation removed.",
+        "evidence": "docs/upstream/integration/eve-default-checkout-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5233-154",
@@ -22028,15 +22037,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "3aa4fc217721328f79808ffbf92f6dd0b19849a4",
-    "implemented_gap_entries": 58,
-    "open_gap_entries": 590,
-    "evidence": "docs/upstream/integration/eve-slack-installation-principal-20261118.json",
+    "source_commit": "76fcd6fc05b3909c1dbf972e5e0404ef0b411d65",
+    "implemented_gap_entries": 59,
+    "open_gap_entries": 589,
+    "evidence": "docs/upstream/integration/eve-default-checkout-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22356,6 +22365,14 @@
           "slack-installation-principal-identity"
         ],
         "evidence": "docs/upstream/integration/eve-slack-installation-principal-20261118.json"
+      },
+      {
+        "source_commit": "76fcd6fc05b3909c1dbf972e5e0404ef0b411d65",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5172-148"
+        ],
+        "evidence": "docs/upstream/integration/eve-default-checkout-20261118.json"
       }
     ],
     "partial_batches": [

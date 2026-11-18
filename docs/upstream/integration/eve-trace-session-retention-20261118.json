@@ -20,7 +20,15 @@
   "runtime_sdk_deployed": false,
   "hamster_deployment": "excluded_by_user",
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "f3e87b6fcecef11dc9bcea8c09248e0a1d191a02",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-trace-session-retention/managed-adam-publication-proof.json",
+    "observed_feed_generation": 5833,
+    "publication_receipt_generation": 5831,
+    "artifact_sha256": "17e395754ecd3d472207ecc53f2183249ee73631c058947c9e14a10e691497ab",
+    "verified_at": "2026-11-18T18:37:31.407007+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 484.407,
+    "runtime_sdk_deployed": false
   },
   "explicit_exclusion": "session-stream-availability-and-terminal-close #3403 remains open; no terminal write/close change",
   "verification_limits": [

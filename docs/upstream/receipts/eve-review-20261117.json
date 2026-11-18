@@ -11526,9 +11526,10 @@
       "source_merge_commit": "45f04c95e0a6fb4cae9cea587b55e71d15c1968b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The complete delta fixes the coding-template GitHub credential cleanup hook by matching the channel definition rather than the obsolete bare kind, and documents path-derived channel identity. Native GitHub checkout installs an Authorization transform across github.com/codeload.github.com and returns without restoring the prior policy; default turn checkout has no subsequent cleanup, and no equivalent coding-template reset hook exists. The current Eve template still clears checkout credentials before model execution. Confirmed remaining behavior: Clear channel checkout GitHub credential transforms before agent tool execution, preserving separately scoped gh leases.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-default-checkout-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-default-checkout-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-github/src/checkout.rs:129",
           "https://github.com/vercel/eve/commit/45f04c95e0a6fb4cae9cea587b55e71d15c1968b",
@@ -11536,7 +11537,7 @@
           "crates/adam-channel-github/src/defaults.rs:294",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/apps/templates/eve-coding-agent-template/agent/hooks/reset-github-egress.ts#L15"
         ],
-        "adam_commit": null,
+        "adam_commit": "76fcd6fc05b3909c1dbf972e5e0404ef0b411d65",
         "release": null
       }
     },
