@@ -112,12 +112,10 @@ impl Fixture {
         tools.push(question_tool());
         tools.extend(runtime::tools());
         let collector = EventCollector::new();
-        let harness = ToolLoopHarness::new(request_input_config(
-            RunMode::Conversation,
-            tools,
-            &model,
-            &collector,
-        ));
+        let mut config = request_input_config(RunMode::Conversation, tools, &model, &collector);
+        // These cases intentionally join new work into a wait owned by an earlier call.
+        config.approval_wait_message_policy = crate::types::ApprovalWaitMessagePolicy::Join;
+        let harness = ToolLoopHarness::new(config);
         let mut session = test_session();
         session.session_id = name.into();
         session.continuation_token = name.into();

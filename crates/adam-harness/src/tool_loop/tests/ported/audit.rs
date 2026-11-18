@@ -144,8 +144,8 @@
 //! | emits each tool call as it streams across multiple assistant groups | `adam-harness/src/tool_loop/tests/ported/stream_ordering.rs` `emits_each_tool_call_as_it_streams_across_multiple_assistant_groups` |
 //! | parks tool approval with one durable model-visible projection | `adam-harness/src/tool_loop.rs` `parks_tool_approval_with_one_durable_model_visible_projection` |
 //! | does not park on automatic $label records | `adam-harness/src/tool_loop/tests/ported/audit.rs` `does_not_park_on_automatic_approval_records` (approval and denial) |
-//! | keeps one pending approval across many follow-up questions | `adam-harness/src/tool_loop/tests/ported.rs` `keeps_one_pending_approval_across_many_follow_up_questions` |
-//! | executes an unrelated tool while an earlier approval stays open | `adam-harness/src/tool_loop/tests/ported.rs` `executes_an_unrelated_tool_while_an_earlier_approval_stays_open` |
+//! | keeps one pending approval across many follow-up questions | explicit `Join` policy: `adam-harness/src/tool_loop/tests/ported.rs` `explicit_join_keeps_one_pending_approval_across_many_follow_up_questions`; default withdrawal: `crates/adam-harness/tests/steering_approvals.rs` |
+//! | executes an unrelated tool while an earlier approval stays open | `adam-harness/src/tool_loop/tests/ported.rs` `executes_an_unrelated_tool_after_withdrawing_an_earlier_approval` (default withdrawal) |
 //! | releases a message wedged behind an approval by an earlier version | `adam-harness/src/tool_loop/tests/ported.rs` `releases_a_message_wedged_behind_an_approval_by_an_earlier_version` |
 //! | consumes text approval shortcuts without appending them as user messages | `adam-harness/src/tool_loop/tests/ported.rs` `consumes_text_approval_shortcuts_without_appending_them_as_user_messages` |
 //! | defers durable and ephemeral context past the approval-response model call | `adam-harness/src/tool_loop/tests/ported/approval_resume.rs` `defers_durable_and_ephemeral_context_past_the_approval_response_model_call` |

@@ -548,6 +548,16 @@ impl InputTextPolicy {
     }
 }
 
+/// Whether a new message withdraws pending approvals or joins their existing wait.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApprovalWaitMessagePolicy {
+    /// Steering withdraws unanswered operations before the next model call.
+    #[default]
+    Withdraw,
+    /// The runtime intentionally permits conversation while the same approval stays open.
+    Join,
+}
+
 /// Dependencies injected into the tool-loop harness at construction time.
 #[derive(Clone)]
 pub struct ToolLoopHarnessConfig {
@@ -555,6 +565,8 @@ pub struct ToolLoopHarnessConfig {
     pub agent_approval: Option<adam_definitions::approval::ApprovalPolicy>,
     /// Runtime-owned policy applied before text can resolve pending human input.
     pub input_text_policy: InputTextPolicy,
+    /// Runtime-owned choice between steering and joining an existing approval wait.
+    pub approval_wait_message_policy: ApprovalWaitMessagePolicy,
     pub steering: Option<CancelToken>,
     /// Cancellation signal for the active turn.
     pub abort: Option<CancelToken>,
@@ -606,6 +618,7 @@ impl ToolLoopHarnessConfig {
         ToolLoopHarnessConfig {
             agent_approval: None,
             input_text_policy: InputTextPolicy::HumanResponses,
+            approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,
             steering: None,
             abort: None,
             capabilities: None,

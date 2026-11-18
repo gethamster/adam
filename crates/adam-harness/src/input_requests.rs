@@ -7,6 +7,7 @@ use crate::current_messages::has_tail_approval_response;
 use crate::error::HarnessResult;
 use crate::hitl::approval_input_requests::{
     ResolveApprovalKeyFn, has_answered_approval_batch, resolve_approval_input_batches,
+    retire_unanswered_approvals,
 };
 use crate::hitl::pending_input_resolution::{
     FinishResolvedInput, InputDomainResolverInput, ResolutionOutcome, ResolvePendingInputResult,
@@ -23,7 +24,7 @@ use crate::pending_input_batches::{
     PendingInputBatch, get_deferred_step_input, get_pending_input_batches,
     queue_deferred_step_input, try_get_pending_input_batches,
 };
-use crate::types::{HarnessSession, InputTextPolicy, StepInput};
+use crate::types::{ApprovalWaitMessagePolicy, HarnessSession, InputTextPolicy, StepInput};
 
 pub use crate::hitl::approval_input_requests::get_approved_tools;
 pub use crate::hitl::session_limit_input_requests::clear_pending_session_limit_prompt;
@@ -142,6 +143,31 @@ pub fn resolve_pending_input(
 /// Resolves pending human input under the runtime's delegated-text policy.
 pub fn resolve_pending_input_with_text_policy(
     input_text_policy: InputTextPolicy,
+    defer_messages_while_approvals_pending: bool,
+    history: Option<&[ModelMessage]>,
+    resolve_approval_key: Option<ResolveApprovalKeyFn<'_>>,
+    active_turn_id: Option<&str>,
+    internal_step: bool,
+    session: &HarnessSession,
+    step_input: Option<&StepInput>,
+) -> HarnessResult<ResolvePendingInputResult> {
+    resolve_pending_input_with_policies(
+        input_text_policy,
+        ApprovalWaitMessagePolicy::Withdraw,
+        defer_messages_while_approvals_pending,
+        history,
+        resolve_approval_key,
+        active_turn_id,
+        internal_step,
+        session,
+        step_input,
+    )
+}
+
+/// Resolves runtime-owned message policy separately from the authority to answer prompts.
+pub(crate) fn resolve_pending_input_with_policies(
+    input_text_policy: InputTextPolicy,
+    approval_wait_message_policy: ApprovalWaitMessagePolicy,
     defer_messages_while_approvals_pending: bool,
     history: Option<&[ModelMessage]>,
     resolve_approval_key: Option<ResolveApprovalKeyFn<'_>>,
@@ -282,6 +308,35 @@ pub fn resolve_pending_input_with_text_policy(
             ),
         );
         result.deferred_message = true;
+        return Ok(result);
+    }
+
+    if approval_wait_message_policy == ApprovalWaitMessagePolicy::Withdraw
+        && !defer_messages_while_approvals_pending
+        && !matches!(route, PendingInputRoute::SessionLimit(_))
+        && input_text_policy.allows_turn_input(step_input)
+        && resolved_step_input
+            .as_ref()
+            .is_some_and(|resolved| resolved.input.message.is_some() && !resolved.message_consumed)
+        && let Some(retired) = retire_unanswered_approvals(session, &base_history, &responses)
+    {
+        // Reuse normal tail isolation and question/limit routing after withdrawal. Missing
+        // approvals are already absent from durable state before steering or stale input runs.
+        let mut result = resolve_pending_input_with_policies(
+            input_text_policy,
+            approval_wait_message_policy,
+            defer_messages_while_approvals_pending,
+            Some(&retired.messages),
+            resolve_approval_key,
+            active_turn_id,
+            internal_step,
+            &retired.session,
+            resolved_step_input.as_ref().map(|resolved| &resolved.input),
+        )?;
+        result
+            .rejected_actions
+            .splice(0..0, retired.rejected_actions);
+        result.resolved_inputs.splice(0..0, retired.resolved_inputs);
         return Ok(result);
     }
 
@@ -1208,7 +1263,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_pending_approval_open_while_an_unrelated_follow_up_message_continues() {
+    fn retires_a_pending_approval_when_an_unrelated_follow_up_message_steers() {
         let session = append(
             &create_harness_session(),
             Some(PendingInputBatchEvent {
@@ -1226,13 +1281,13 @@ mod tests {
         );
 
         assert_eq!(result.outcome, ResolutionOutcome::Continue);
-        assert!(result.rejected_actions.is_empty());
-        assert_eq!(result.messages, vec![previous()]);
-        assert!(!has_deferred_step_input(&result.session));
+        assert_eq!(result.rejected_actions.len(), 1);
         assert_eq!(
-            get_pending_input_request_ids(result.session.state.as_ref()),
-            ids(&["approval-1"])
+            result.rejected_actions[0].results[0].output["approval"]["status"],
+            "ignored"
         );
+        assert!(!has_deferred_step_input(&result.session));
+        assert!(get_pending_input_request_ids(result.session.state.as_ref()).is_empty());
     }
 
     #[test]
@@ -1844,7 +1899,7 @@ mod tests {
     }
 
     #[test]
-    fn leaves_every_batch_open_when_a_message_arrives_with_several_batches_pending() {
+    fn steering_retires_approvals_and_resolves_the_remaining_question() {
         let mut session = append(
             &create_harness_session(),
             None,
@@ -1860,13 +1915,9 @@ mod tests {
 
         let result = resolve(&session, Some(&message_input("keep going")));
 
-        assert_eq!(result.outcome, ResolutionOutcome::Continue);
-        assert_eq!(result.messages, vec![previous()]);
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
         assert!(!has_deferred_step_input(&result.session));
-        assert_eq!(
-            get_pending_input_request_ids(result.session.state.as_ref()),
-            ids(&["approval-1", "question-1"])
-        );
+        assert!(get_pending_input_request_ids(result.session.state.as_ref()).is_empty());
     }
 
     #[test]
@@ -1993,6 +2044,23 @@ mod tests {
     }
 
     #[test]
+    fn a_message_behind_a_session_limit_cannot_withdraw_the_approval_it_guards() {
+        let session = append(
+            &create_limit_batch_session(),
+            None,
+            vec![bash_approval("approval-1", "call-1", "pwd")],
+            Vec::new(),
+        );
+        let result = resolve(&session, Some(&message_input("do something else")));
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
+        assert!(result.rejected_actions.is_empty());
+        assert_eq!(
+            get_pending_input_request_ids(result.session.state.as_ref()),
+            ids(&["sess-test:limit:input:12", "approval-1"])
+        );
+    }
+
+    #[test]
     fn matches_text_against_the_limit_batch_while_an_approval_batch_is_also_open() {
         let mut session = append(
             &create_harness_session(),
@@ -2069,13 +2137,13 @@ mod tests {
         );
 
         let kept = clear_pending_session_limit_prompt(&session);
-        let result = resolve(&kept, Some(&message_input("and then this")));
+        let result = resolve(&kept, None);
 
         assert_eq!(
             get_pending_input_request_ids(result.session.state.as_ref()),
             ids(&["approval-1"])
         );
-        assert_eq!(result.outcome, ResolutionOutcome::Continue);
+        assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
         assert!(!has_deferred_step_input(&result.session));
     }
 

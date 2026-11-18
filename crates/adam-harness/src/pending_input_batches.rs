@@ -161,7 +161,7 @@ pub fn remove_pending_input_batches(
     set_pending_input_batches(session, remaining)
 }
 
-fn set_pending_input_batches(
+pub(crate) fn set_pending_input_batches(
     session: &HarnessSession,
     batches: Vec<PendingInputBatch>,
 ) -> HarnessSession {

@@ -55,6 +55,8 @@ use crate::session::turn_step_types::{
 /// Extra wiring one turn step needs that never crosses the durable boundary.
 #[derive(Clone)]
 pub struct TurnStepDependencies {
+    /// New messages withdraw unanswered approvals unless the runtime intentionally joins their wait.
+    pub approval_wait_message_policy: adam_harness::types::ApprovalWaitMessagePolicy,
     /// Model calls this step may run before committing
     /// (`experimental.workflow.modelCallsPerStep`).
     pub model_calls_per_step: u32,
@@ -112,6 +114,7 @@ pub type TurnStepRunner = Arc<
 impl TurnStepDependencies {
     pub fn new(session_writable: adam_workflow::RunWritable) -> Self {
         TurnStepDependencies {
+            approval_wait_message_policy: Default::default(),
             model_calls_per_step: 1,
             extensions: Arc::new(NoSessionEventSinkExtensions),
             session_writable,
@@ -740,6 +743,7 @@ pub async fn run_session_step(
     let control = input.input.as_ref().and_then(|input| input.control);
     let history_projector = history.projector();
     let harness = create_execution_node_step(CreateExecutionNodeStepInput {
+        approval_wait_message_policy: deps.approval_wait_message_policy,
         input_text_policy: input_text_policy_from_context(&*ctx.lock()),
         steering: input.steering.clone(),
         abort: input.abort.clone(),

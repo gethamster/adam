@@ -23,7 +23,7 @@ use crate::input_request_resolution::{
 };
 use crate::pending_input_batches::{
     PendingInputBatch, get_pending_input_batches, queue_deferred_step_input,
-    remove_pending_input_batches,
+    remove_pending_input_batches, set_pending_input_batches,
 };
 use crate::types::{HarnessSession, StepInput};
 
@@ -32,6 +32,84 @@ const TOOL_EXECUTION_DENIED_CODE: &str = "TOOL_EXECUTION_DENIED";
 
 /// Computes the approval key for one request (`resolveApprovalKey`).
 pub type ResolveApprovalKeyFn<'a> = &'a dyn Fn(&InputRequest) -> Option<String>;
+
+/// Withdraw unanswered approvals while preserving answered siblings and their withheld history.
+pub(crate) fn retire_unanswered_approvals(
+    session: &HarnessSession,
+    history: &[ModelMessage],
+    responses: &[InputResponse],
+) -> Option<ResolvePendingInputResult> {
+    let mut result = ResolvePendingInputResult::simple(
+        ResolutionOutcome::Continue,
+        history.to_vec(),
+        session.clone(),
+    );
+    let mut remaining = Vec::new();
+    let mut retired_any = false;
+    for batch in get_pending_input_batches(session.state.as_ref()) {
+        let (retired, requests): (Vec<_>, Vec<_>) =
+            batch.requests.iter().cloned().partition(|request| {
+                is_approval_request(request)
+                    && !responses
+                        .iter()
+                        .any(|response| response.request_id == request.request_id)
+            });
+        if retired.is_empty() {
+            remaining.push(batch);
+            continue;
+        }
+        retired_any = true;
+        let withdrawn = PendingInputBatch {
+            requests: retired,
+            ..batch.clone()
+        };
+        result
+            .rejected_actions
+            .extend(build_rejected_action_batch(&withdrawn, &[]));
+        result.resolved_inputs.extend(build_resolved_input_batch(
+            withdrawn.event.as_ref(),
+            &withdrawn.requests,
+            &[],
+        ));
+        let parts = withdrawn
+            .requests
+            .iter()
+            .flat_map(|request| build_approval_tool_response_parts(request, None))
+            // Withdrawal has no human response. A synthetic approval response would trigger
+            // approval-tail replay and defer steering until after the next model call.
+            .filter(|part| matches!(part, ToolContentPart::ToolResult { .. }))
+            .collect();
+        if requests.is_empty() {
+            append_resolved_batch_transcript(&mut result.messages, &batch, parts);
+        } else {
+            let mut retained = PendingInputBatch { requests, ..batch };
+            retained.response_messages.push(ModelMessage::Tool {
+                content: parts,
+                provider_options: None,
+            });
+            retained.approval_memory.retain(|id, _| {
+                retained
+                    .requests
+                    .iter()
+                    .any(|request| &request.request_id == id)
+            });
+            if let Some(ids) = &mut retained.response_auth_required_request_ids {
+                ids.retain(|id| {
+                    retained
+                        .requests
+                        .iter()
+                        .any(|request| &request.request_id == id)
+                });
+            }
+            remaining.push(retained);
+        }
+    }
+    if !retired_any {
+        return None;
+    }
+    result.session = set_pending_input_batches(session, remaining);
+    Some(result)
+}
 
 pub fn has_answered_approval_batch(
     batches: &[PendingInputBatch],

@@ -95,7 +95,7 @@ use crate::input_request_resolution::ResolvedInputBatch;
 use crate::input_requests::{
     consume_deferred_step_input, get_approved_tools, get_pending_input_request_ids,
     has_pending_approval_batch, has_runnable_deferred_step_input, has_step_input,
-    resolve_pending_input_with_text_policy,
+    resolve_pending_input_with_policies,
 };
 use crate::memory_state::{
     canonicalize_memory_records, clear_memory_session_state, should_canonicalize_memory,
@@ -1106,8 +1106,9 @@ impl<'a> StepExecution<'a> {
         let active_turn_id_for_input = pending_coordination
             .map(|batch| batch.event.turn_id)
             .unwrap_or_else(|| active_turn_id(&emission_state));
-        let pending = resolve_pending_input_with_text_policy(
+        let pending = resolve_pending_input_with_policies(
             config.input_text_policy,
+            config.approval_wait_message_policy,
             config.mode != RunMode::Conversation,
             Some(&coordination_messages),
             Some(&resolve_key),

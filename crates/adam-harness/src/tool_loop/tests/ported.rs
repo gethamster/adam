@@ -3856,7 +3856,7 @@ fn assistant_text(text: &str) -> JsonValue {
 }
 
 #[tokio::test]
-async fn keeps_one_pending_approval_across_many_follow_up_questions() {
+async fn explicit_join_keeps_one_pending_approval_across_many_follow_up_questions() {
     let followups = [
         "What is the current status of my request?",
         "Has the requested action executed yet?",
@@ -3889,12 +3889,14 @@ async fn keeps_one_pending_approval_across_many_follow_up_questions() {
     let executed = StdArc::new(PlMutex::new(0));
     let mut bash = bash_tool(json!("ok"), &executed);
     bash.approval = Some(Approval::always());
-    let harness = ToolLoopHarness::new(scripted_config(
+    let mut config = scripted_config(
         RunMode::Conversation,
         tool_map(vec![bash]),
         &model,
         &EventCollector::new(),
-    ));
+    );
+    config.approval_wait_message_policy = crate::types::ApprovalWaitMessagePolicy::Join;
+    let harness = ToolLoopHarness::new(config);
     let ctx = test_context();
     let parked = adam_context::scoped(
         ctx.clone(),
@@ -4027,7 +4029,7 @@ async fn keeps_one_pending_approval_across_many_follow_up_questions() {
 }
 
 #[tokio::test]
-async fn executes_an_unrelated_tool_while_an_earlier_approval_stays_open() {
+async fn executes_an_unrelated_tool_after_withdrawing_an_earlier_approval() {
     let model = ScriptedModel::new(|_, index| {
         if index == 0 {
             Ok(vec![
@@ -4059,11 +4061,11 @@ async fn executes_an_unrelated_tool_while_an_earlier_approval_stays_open() {
 
     assert_eq!(*status_runs.lock(), 1);
     assert_eq!(*bash_runs.lock(), 0);
-    assert_eq!(pending_ids(&result.session), ids(&["approval-1"]));
+    assert!(pending_ids(&result.session).is_empty());
 }
 
 #[tokio::test]
-async fn parks_a_second_input_batch_while_an_earlier_approval_stays_open() {
+async fn parks_a_new_question_after_withdrawing_an_earlier_approval() {
     let model = ScriptedModel::new(|_, index| match index {
         0 => Ok(vec![
             tool_call(
@@ -4091,20 +4093,25 @@ async fn parks_a_second_input_batch_while_an_earlier_approval_stays_open() {
     });
     let harness = ToolLoopHarness::new(config);
 
-    let question_turn = harness
+    let mut question_turn = harness
         .run_step(
             pending_approval_session("bash", json!({ "command": "rm -rf /tmp/demo" }), None),
             Some(user_input("Ask me which color to use.")),
         )
         .await
         .unwrap();
+    if !question_turn.next.is_park() {
+        question_turn = harness.run_step(question_turn.session, None).await.unwrap();
+    }
     assert!(question_turn.next.is_park(), "{:?}", question_turn.next);
     let request = last_request(&model);
     assert_ne!(request.tool_choice, Some(adam_model::ToolChoice::None));
     assert!(request.tools.iter().any(|tool| tool.name() == "bash"));
     assert_eq!(
         pending_ids(&question_turn.session),
-        ids(&["approval-1", "question-call"])
+        ids(&["question-call"]),
+        "{}",
+        history_json(&question_turn.session)
     );
 
     let answered = harness
@@ -4114,7 +4121,7 @@ async fn parks_a_second_input_batch_while_an_earlier_approval_stays_open() {
         )
         .await
         .unwrap();
-    assert_eq!(pending_ids(&answered.session), ids(&["approval-1"]));
+    assert!(pending_ids(&answered.session).is_empty());
     let answered_prompt = prompt_at(&model, 1);
     assert!(
         answered_prompt
@@ -4122,9 +4129,9 @@ async fn parks_a_second_input_batch_while_an_earlier_approval_stays_open() {
             .any(|message| message["content"].to_string().contains("question-call"))
     );
     assert!(
-        !answered_prompt
+        answered_prompt
             .iter()
-            .any(|message| message["content"].to_string().contains("call-1\""))
+            .any(|message| message["content"].to_string().contains("execution-denied"))
     );
 
     let denied = harness

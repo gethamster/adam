@@ -15,7 +15,10 @@ use adam_harness::execute_tool::{
     FrameworkAction, HarnessRuntimeActionDefinition, HarnessToolDefinition, PreparedDispatchTarget,
     ToolExecutionMode,
 };
-use adam_harness::types::{HarnessToolMap, InputTextPolicy, ResolveModelFn, ToolLoopHarnessConfig};
+use adam_harness::types::{
+    ApprovalWaitMessagePolicy, HarnessToolMap, InputTextPolicy, ResolveModelFn,
+    ToolLoopHarnessConfig,
+};
 use adam_harness::{HarnessError, ToolLoopHarness};
 use adam_model::resolve::{MODEL_RESOLVER_KEY, ModelResolver};
 use adam_protocol::{RunMode, RuntimeIdentity, SessionCapabilities};
@@ -41,6 +44,8 @@ pub const ADAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct CreateExecutionNodeStepInput {
     /// Runtime-owned distinction between a human message and delegated task text.
     pub input_text_policy: InputTextPolicy,
+    /// Runtime-owned choice between steering and joining an existing approval wait.
+    pub approval_wait_message_policy: ApprovalWaitMessagePolicy,
     pub steering: Option<CancelToken>,
     pub abort: Option<CancelToken>,
     pub capabilities: Option<SessionCapabilities>,
@@ -95,6 +100,7 @@ pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLo
     );
     config.agent_approval = input.node.approval.clone();
     config.input_text_policy = input.input_text_policy;
+    config.approval_wait_message_policy = input.approval_wait_message_policy;
     config.steering = input.steering;
     config.abort = input.abort;
     config.capabilities = input.capabilities;
@@ -1118,6 +1124,7 @@ mod tests {
             }
         });
         let step = create_execution_node_step(CreateExecutionNodeStepInput {
+            approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,
             input_text_policy: InputTextPolicy::HumanResponses,
             steering: None,
             abort: None,
@@ -1220,6 +1227,7 @@ mod tests {
             let policy = input_text_policy_from_context(&ctx);
             assert_eq!(policy, InputTextPolicy::DelegatedMessages, "{kind}");
             let step = create_execution_node_step(CreateExecutionNodeStepInput {
+                approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,
                 input_text_policy: policy,
                 steering: None,
                 abort: None,
@@ -1469,6 +1477,7 @@ mod tests {
             },
         ));
         let step = create_execution_node_step(CreateExecutionNodeStepInput {
+            approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,
             input_text_policy: InputTextPolicy::DelegatedMessages,
             steering: None,
             abort: None,
