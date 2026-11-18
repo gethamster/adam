@@ -1,0 +1,169 @@
+{
+  "schema_version": 1,
+  "source_commit": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b",
+  "gap_keys": [
+    "approval-keyed-consent-memory"
+  ],
+  "reverified_gap_keys": [
+    "fixed-turn-principal-for-human-answers"
+  ],
+  "source_records": [
+    "vercel/eve#4933",
+    "vercel/eve#4855",
+    "vercel/eve#5170"
+  ],
+  "implementation_status": "implemented_and_locally_verified",
+  "delivery_scope": {
+    "status": "complete",
+    "endpoint": "accepted_source_and_local_behavioral_verification",
+    "hamster_deployment": "not_requested_by_user"
+  },
+  "behavior": [
+    "Only opaque ask tokens issued and returned by the current policy evaluation may record consent; ordinary JSON, unused asks, stale tokens and legacy approvedTools values confer no remembered authority.",
+    "Read/ask memory binds the authenticated requester, final resolved tool, authored approval key and optional policy resource key. Connection target namespaces prevent ambiguous qualified-name collisions.",
+    "Actual parked call/input provenance and remembered state survive durable continuation. Pending independent prompts need their own answer; later denial revokes consent and denial wins same-delivery ties.",
+    "Original response-delivery groups survive queue coalescing and filtering. Logical admission order prevents delayed OAuth completion or suspended-batch processing from overriding a newer decision.",
+    "Responder sign-in callbacks answer exact runtime-owned challenges before foreign message filtering; turn execution and resource resolution keep the requester while responder authorization stays separately bound.",
+    "Public authoring helpers are exported from adam::approval. Legacy bare grants must be reconfirmed through evaluator-issued scoped requests."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --locked -p adam-definitions --lib approval_evaluation",
+      "result": "passed",
+      "tests": 4
+    },
+    {
+      "command": "cargo test --locked -p adam-harness -p adam-tools -p adam-session --lib",
+      "result": "passed",
+      "tests": 978,
+      "note": "Per-target result from the combined run; repaired session fixtures were verified in the final session run below.",
+      "target": "adam-harness"
+    },
+    {
+      "command": "cargo test --locked -p adam-tools -p adam-session --lib",
+      "result": "passed",
+      "tests": 98,
+      "target": "adam-tools"
+    },
+    {
+      "command": "cargo test --locked -p adam-session --features test-seams --lib --test session_turn_step --test session_turn --test session_next_input",
+      "result": "passed",
+      "library_tests": 338,
+      "integration_tests": 76
+    },
+    {
+      "command": "cargo test --locked -p adam-session --features test-seams --test session_turn_step --test session_turn --test session_next_input --test approval_requester_sqlite --test approval_response_attribution --test approval_duplicate_delivery --test approval_nonapproval_siblings --test approval_response_policy",
+      "result": "passed",
+      "tests": 11,
+      "targets": [
+        "approval_requester_sqlite",
+        "approval_response_attribution",
+        "approval_duplicate_delivery",
+        "approval_nonapproval_siblings",
+        "approval_response_policy"
+      ],
+      "note": "Approval-target results from the combined integration run; turn/queue targets were repeated after the callback fix."
+    },
+    {
+      "command": "cargo test --locked -p adam-session --test approval_resource_process_cold",
+      "result": "passed across focused reruns",
+      "tests": 3,
+      "ignored": 1,
+      "note": "The two whole-session cold-process cases passed after the OAuth owner fix. The six-scenario native reconstruction parent then passed in its focused rerun after correcting the final resource-current expectation to the fixed requester. No production behavior changed between those passing results."
+    },
+    {
+      "command": "cargo test --locked -p adam-runtime --test fixed_connection_framework",
+      "result": "passed",
+      "tests": 2
+    },
+    {
+      "command": "cargo test --locked -p adam-model --test approval_policies",
+      "result": "passed",
+      "tests": 10
+    },
+    {
+      "command": "cargo clippy --locked -p adam-definitions -p adam-protocol -p adam-channel -p adam-harness -p adam-tools -p adam-session -p adam-runtime -p adam-model -p adam --lib -- -D warnings",
+      "result": "passed"
+    },
+    {
+      "command": "cargo fmt --all --check",
+      "result": "passed"
+    }
+  ],
+  "runtime_sdk_consumer": {
+    "status": "not_requested",
+    "deployed": false
+  },
+  "cli_component_publication": {
+    "source_commit": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b",
+    "source_tree": "9a97fef310e2a6e292aac1d0efdc7499332c10d1",
+    "build_id": "fd623f79fe88369c2f9cbc9b44005b5e2bcc67a26b2971248a75fb82e4423d02",
+    "build_state": "succeeded",
+    "queued_at": 1794983911,
+    "started_at": 1794984097,
+    "finished_at": 1794984278,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifacts": [
+      {
+        "name": "adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "49af3bc0fa55f8f13f09fc0c164bf6a3a6855089b9e59204185d0ebaaf64adae",
+        "size": 22373860
+      },
+      {
+        "name": "adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz.sha256",
+        "sha256": "9839bae4481626af71d68689ee37923fa7601db6c8174446b19346ba5a676f9d",
+        "size": 111
+      }
+    ],
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22373860,
+        "sha256": "49af3bc0fa55f8f13f09fc0c164bf6a3a6855089b9e59204185d0ebaaf64adae",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/e521fcb73b94bb03a7d0b68e0ea997275a701a8b/49af3bc0fa55f8f13f09fc0c164bf6a3a6855089b9e59204185d0ebaaf64adae/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b",
+      "target": "local-linux-x86_64"
+    },
+    "independent_preview_receipt": {
+      "digests": [
+        "cfb324ddff0d156157540867ce88fbe7ad307e44ee4f534ac26484a92ab48856"
+      ],
+      "generation": 5635,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "public_readback": "passed ordinary anonymous curl from Foundry; retained/public SHA256 and size match",
+    "packaging_smoke_completed_at": "2026-11-18T06:45:27.481157+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "4f89d698ca305478df790e6f91592d3106b9b45a4b9f42bb78129c443bc1c19f",
+      "signature_verified": true,
+      "preview_generation": 5635,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b",
+        "version": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "2a9332c00ce74775ba9561dafa49edd2fe229547374e38b2083976c3b10753f4",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/e521fcb73b94bb03a7d0b68e0ea997275a701a8b/49af3bc0fa55f8f13f09fc0c164bf6a3a6855089b9e59204185d0ebaaf64adae.json"
+      }
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "scope": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "temporary_artifacts": "TemporaryDirectory removed remote extraction and downloads; no task processes or worktrees created",
+    "commit_created_at": 1794983905,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T06:38:25+00:00",
+      "queued_at": "2026-11-18T06:38:31+00:00",
+      "started_at": "2026-11-18T06:41:37+00:00",
+      "finished_at": "2026-11-18T06:44:38+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 422.481,
+    "qualification": "CLI packaging proof only; the scoped SDK authorization contract is qualified by the focused behavioral checks. Hamster deployment was excluded."
+  },
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8"
+}

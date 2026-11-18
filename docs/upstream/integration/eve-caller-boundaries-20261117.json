@@ -90,9 +90,75 @@
     "deployed": false
   },
   "cli_component_publication": {
-    "status": "in_progress",
     "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
-    "qualification": "CLI packaging is separate from SDK runtime fixes; no tenant delivery is claimed."
+    "source_tree": "9935ee7cb44d9e7580c348dc746917fc1fc70360",
+    "build_id": "03ec30e945ad7601edc086f5cac7eff321c2fd9613089ebcc18c7c549dd61316",
+    "build_state": "succeeded",
+    "queued_at": 1794980920,
+    "started_at": 1794980942,
+    "finished_at": 1794981125,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifacts": [
+      {
+        "name": "adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz",
+        "sha256": "0c54b55b90fbc6183804462fb46fac17d4a7fed03839ce4bdd1aff3555af6180",
+        "size": 22374424
+      },
+      {
+        "name": "adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz.sha256",
+        "sha256": "2b76a02440cc6f8f4cde534e54fce6a37c65f91288a88aa47bc517a80422344a",
+        "size": 111
+      }
+    ],
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22374424,
+        "sha256": "0c54b55b90fbc6183804462fb46fac17d4a7fed03839ce4bdd1aff3555af6180",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/d9ee239626ea81dff72d569b2567003616360b0f/0c54b55b90fbc6183804462fb46fac17d4a7fed03839ce4bdd1aff3555af6180/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+      "target": "local-linux-x86_64"
+    },
+    "independent_preview_receipt": {
+      "digests": [
+        "e2b99999fd420d9fc76cb66054300995e9e82c13a74440a2fbbc5d8692367831"
+      ],
+      "generation": 5608,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "public_readback": "passed ordinary anonymous curl from Foundry; retained/public SHA256 and size match",
+    "packaging_smoke_completed_at": "2026-11-18T05:53:19.852872+00:00",
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "c3c502a3834d7e908d724e33b23ff0ea323aa4e02b34488814f55b7a3c955ac3",
+      "signature_verified": true,
+      "preview_generation": 5608,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "version": "d9ee239626ea81dff72d569b2567003616360b0f"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "d0a657d8dd79addfa5ced1baf247d5f4d6f9bd699a2dee12c79137f4b065bc26",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/d9ee239626ea81dff72d569b2567003616360b0f/0c54b55b90fbc6183804462fb46fac17d4a7fed03839ce4bdd1aff3555af6180.json"
+      }
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "scope": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "temporary_artifacts": "TemporaryDirectory removed remote extraction and downloads; no task processes or worktrees created",
+    "commit_created_at": 1794980914,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T05:48:34+00:00",
+      "queued_at": "2026-11-18T05:48:40+00:00",
+      "started_at": "2026-11-18T05:49:02+00:00",
+      "finished_at": "2026-11-18T05:52:05+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 285.853,
+    "qualification": "CLI packaging evidence only; SDK runtime behavior is qualified by the focused tests above. No tenant was changed."
   },
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "remaining_work": "Scoped approval consent memory is in progress. Other open contracts retain their own backlog status."

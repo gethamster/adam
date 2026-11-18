@@ -2286,8 +2286,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Implementation update at d9ee239626ea81dff72d569b2567003616360b0f: closed Keep turn ownership fixed while routing answers. This source record remains blocked on 10 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
+        "reason": "Implementation update at e521fcb73b94bb03a7d0b68e0ea997275a701a8b: closed Keep turn ownership fixed while routing answers. This source record remains blocked on 10 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
         "evidence": [
+          "docs/upstream/integration/eve-approval-memory-20261117.json",
           "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/tool.rs:600",
@@ -11201,16 +11202,17 @@
       "source_merge_commit": "2d0b8918271e7949c49122c24e59f20f266a2008",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The historical once({key}) public API is obsolete: current once rejects options. Its surviving semantic successor is approvalEvaluation read/ask memory scoped by tool plus caller/custom key and retaining accepted/declined interaction state, including pending/recheck behavior. Native once only checks a bare tool-name HashSet, so it cannot implement the keyed remembered-consent contract or its safe recheck lifecycle. Protocol27 interaction facts differ from Adam25; port semantics without reusing obsolete wire names. Confirmed remaining behavior: Provide durable approval evaluation read/ask memory for custom keys/state, track pending decisions and rechecks, and scope consent to the intended caller/tool/resource rather than a bare tool-name set.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed scoped approval/caller contract, including cold-process continuation with the requester retained and responder authorization separate. Source accepted on Foundry main; Hamster deployment excluded. See docs/upstream/integration/eve-approval-memory-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-approval-memory-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/approval.rs:183",
           "crates/adam-harness/src/hitl/approval_input_requests.rs:221",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tools/approval/policies.ts#L94",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/approval/evaluation.ts#L38"
         ],
-        "adam_commit": null,
+        "adam_commit": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b",
         "release": null
       }
     },
@@ -13044,8 +13046,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The consolidation has real approval-memory, hook-command and delivery/control contracts beyond internal moves. Native preserves client-context privacy, retry/recovery, measurement estimation and label isolation through Rust implementations, but misses scoped revocable decision memory, successful-return hook cancellation and the committed delivery/control/fold contract. Confirmed remaining behavior: Remember only approval decisions actually issued and returned by the policy for the resolved tool; latest human acceptance or denial wins, denial wins ties in one delivery, and a still-pending independent prompt forces its own decision. A later denial revokes earlier approval. Commit admission/consumption/settlement as the owning line facts; settle only actual refused-answer carriers once, settle answer remainders ignored on hook cancellation, and defer prewarm-control settlement until session start or terminal start/end commit. Derive budget renewals from the own accepted budget fact at committed spend, surviving projection pruning and replay. Allow a hook to request cancellation but apply its requested commands only after its handler returns successfully; a handler that requests cancel then throws fails without applying that cancellation. Treat clear/compact as maintenance controls and ignore turn-cancel commands while they run, while settling those cancel deliveries explicitly.",
+        "reason": "Implementation update at e521fcb73b94bb03a7d0b68e0ea997275a701a8b: closed Scoped remembered approval decisions. This source record remains blocked on 3 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
         "evidence": [
+          "docs/upstream/integration/eve-approval-memory-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/approval.rs:187",
           "crates/adam-harness/src/hitl/approval_input_requests.rs:221",
@@ -13783,8 +13786,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Implementation update at d9ee239626ea81dff72d569b2567003616360b0f: closed Keep relayed approval open until child decision; Keep turn ownership fixed while routing answers. This source record remains blocked on 53 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
+        "reason": "Implementation update at e521fcb73b94bb03a7d0b68e0ea997275a701a8b: closed Scoped remembered approval decisions; Keep turn ownership fixed while routing answers. This source record remains blocked on 52 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
         "evidence": [
+          "docs/upstream/integration/eve-approval-memory-20261117.json",
           "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-discover/src/extension_compatibility.rs:13",
@@ -15451,8 +15455,9 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "Implemented and verified the complete reviewed contract: Keep turn ownership fixed while routing answers. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
+        "reason": "Implemented and verified the complete reviewed scoped approval/caller contract, including cold-process continuation with the requester retained and responder authorization separate. Source accepted on Foundry main; Hamster deployment excluded. See docs/upstream/integration/eve-approval-memory-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-approval-memory-20261117.json",
           "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:148",
@@ -15462,7 +15467,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L368",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/principal.ts#L28"
         ],
-        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "adam_commit": "e521fcb73b94bb03a7d0b68e0ea997275a701a8b",
         "release": null
       }
     },
