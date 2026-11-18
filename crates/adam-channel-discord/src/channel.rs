@@ -1538,6 +1538,92 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_overlong_select_ids_before_posting_and_preserves_the_next_answer() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/channels/C01/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "channel_id": "C01", "id": "M01" })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let (channel_context, session_context) = test_channel_context(
+            DiscordChannelState {
+                channel_id: Some("C01".into()),
+                ..Default::default()
+            },
+            DiscordApiConfig {
+                api_base_url: Some(server.uri()),
+                fetch: None,
+            },
+        );
+        let request = |id: String| -> InputRequest {
+            serde_json::from_value(serde_json::json!({
+                "action": { "callId": "call_1", "kind": "tool-call", "toolName": "ask_question", "input": {} },
+                "display": "select", "kind": "question", "prompt": "Choose one", "requestId": "call_1",
+                "options": [{ "id": id, "label": "Visible label" }],
+            })).unwrap()
+        };
+        let requested = |id| adam_protocol::InputRequestedData {
+            requests: vec![request(id)],
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_1".into(),
+        };
+        let handler = default_events().input_requested.unwrap();
+        let before = channel_context.channel.state();
+        let error = handler(
+            requested("x".repeat(101)),
+            channel_context.clone(),
+            session_context.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("select option ids must be at most 100 characters")
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        assert_eq!(channel_context.channel.state(), before);
+
+        let id = "x".repeat(100);
+        handler(requested(id.clone()), channel_context, session_context)
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let posted: JsonValue = requests[0].body_json().unwrap();
+        let select = &posted["components"][0]["components"][0];
+        assert_eq!(select["options"][0]["value"], id);
+        assert_eq!(select["options"][0]["label"], "Visible label");
+
+        let (signing_key, public_key) = test_keys();
+        let channel = discord_channel(DiscordChannelConfig {
+            credentials: Some(DiscordChannelCredentials {
+                public_key: Some(public_key),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let body = serde_json::json!({
+            "application_id": "APP1", "channel_id": "C01", "id": "I02", "type": 3,
+            "data": { "component_type": 3, "custom_id": select["custom_id"], "values": [id] },
+            "message": { "id": "M01" }, "token": "synthetic", "user": { "id": "U01", "username": "ada" }, "version": 1,
+        }).to_string();
+        let fired = fire_post(&channel, signed_request(&signing_key, &body), &["C01:M01"]).await;
+        assert_eq!(fired.response.status, StatusCode::OK);
+        let dispatched = fired.runtime.dispatch_calls.lock();
+        assert_eq!(dispatched.len(), 1);
+        assert_eq!(dispatched[0].0, "discord:C01:M01");
+        let response = &dispatched[0].1.payload.input_responses.as_ref().unwrap()[0];
+        assert_eq!(response.request_id, "call_1");
+        assert_eq!(response.option_id.as_deref(), Some(id.as_str()));
+    }
+
+    #[tokio::test]
     async fn default_events_post_typing_indicators_for_turn_authorization_and_action_progress() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))

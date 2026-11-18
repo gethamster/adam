@@ -124,6 +124,10 @@ become buttons, `select` displays become a string select, and freeform input bec
 opens a modal (`build_freeform_modal_response`). When the user responds, the parked session
 (paused awaiting input) resumes.
 
+Select option IDs must fit Discord's 100-character value limit. An overlong ID fails before the
+request is posted; accepted IDs return unchanged as the answer. Labels and descriptions may be
+shortened for display.
+
 ### Proactive sessions
 
 Start a session without an inbound interaction through the channel's `DiscordReceiveTarget`

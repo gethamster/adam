@@ -63,6 +63,11 @@ pub fn render_input_request_components(request: &InputRequest) -> Result<Vec<Jso
     if !options.is_empty() && request.display == Some(adam_protocol::InputDisplay::Select) {
         let mut select_options = Vec::new();
         for option in options.iter().take(DISCORD_SELECT_OPTION_LIMIT) {
+            // Discord returns this value as the answer identity; it cannot be shortened.
+            // Match the upstream JavaScript string-length budget, including surrogate pairs.
+            if option.id.encode_utf16().count() > DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH {
+                return Err("discordChannel: select option ids must be at most 100 characters, Discord's option value limit.".into());
+            }
             let mut entry = serde_json::Map::new();
             entry.insert(
                 "label".to_string(),
@@ -71,10 +76,7 @@ pub fn render_input_request_components(request: &InputRequest) -> Result<Vec<Jso
                     DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH,
                 )),
             );
-            entry.insert(
-                "value".to_string(),
-                JsonValue::String(truncate(&option.id, DISCORD_SELECT_OPTION_TEXT_MAX_LENGTH)),
-            );
+            entry.insert("value".to_string(), JsonValue::String(option.id.clone()));
             if let Some(description) = &option.description {
                 entry.insert(
                     "description".to_string(),
@@ -424,6 +426,67 @@ mod tests {
                 text: None,
             }]
         );
+    }
+
+    #[test]
+    fn refuses_overlong_select_values_instead_of_changing_the_answer_identity() {
+        for id in ["x".repeat(101), "🦀".repeat(51)] {
+            let error = render_input_request_components(&request(|request| {
+                request.display = Some(InputDisplay::Select);
+                request.options = Some(vec![
+                    InputOption {
+                        id: "x".repeat(100),
+                        label: "Exact".into(),
+                        description: None,
+                        style: None,
+                    },
+                    InputOption {
+                        id,
+                        label: "Too long".into(),
+                        description: None,
+                        style: None,
+                    },
+                ]);
+            }))
+            .unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("select option ids must be at most 100 characters")
+            );
+        }
+    }
+
+    #[test]
+    fn preserves_boundary_select_values_and_truncates_only_display_text() {
+        for id in ["x".repeat(100), "🦀".repeat(50)] {
+            let components = render_input_request_components(&request(|request| {
+                request.display = Some(InputDisplay::Select);
+                request.options = Some(vec![InputOption {
+                    id: id.clone(),
+                    label: "l".repeat(101),
+                    description: Some("d".repeat(101)),
+                    style: None,
+                }]);
+            }))
+            .unwrap();
+            let select = &components[0]["components"][0];
+            assert_eq!(select["options"][0]["value"], id);
+            assert_eq!(
+                select["options"][0]["label"],
+                format!("{}...", "l".repeat(97))
+            );
+            assert_eq!(
+                select["options"][0]["description"],
+                format!("{}...", "d".repeat(97))
+            );
+            let responses = derive_component_input_responses(&base_component(
+                select["custom_id"].as_str().unwrap().into(),
+                vec![id.clone()],
+            ));
+            assert_eq!(responses[0].request_id, "call_1");
+            assert_eq!(responses[0].option_id.as_deref(), Some(id.as_str()));
+        }
     }
 
     #[test]
