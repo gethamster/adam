@@ -111,6 +111,9 @@ selects to `Input.ChoiceSet`, and freeform to `Input.Text`. Teams may return a s
 message or invoke; adam handles both before the normal message mention gate and resumes the thread
 recorded in the card.
 
+Prompts, tool inputs, and answered labels display literally in the cards and plain-text message
+fallbacks, so a Markdown link keeps its full destination visible.
+
 By default, submissions use the Teams identity of the user who clicked the card. If you customize
 `on_message` for an allowlist, configure the same policy in `on_input_response`; adam otherwise
 rejects HITL submissions rather than bypassing the message gate.

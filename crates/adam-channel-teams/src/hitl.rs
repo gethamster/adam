@@ -56,6 +56,7 @@ pub fn render_input_request_message(
     TeamsMessageBody {
         attachments: Some(vec![render_input_request_attachment(request, options)]),
         text: Some(text),
+        text_format: Some("plain".into()),
         ..Default::default()
     }
 }
@@ -69,18 +70,9 @@ pub fn render_input_request_attachment(
     options: &RenderInputRequestOptions,
 ) -> TeamsAttachment {
     let details = format_approval_input(request);
-    let mut body = vec![json!({
-        "text": truncate(&request.prompt, TEAMS_ADAPTIVE_CARD_TEXT_MAX_LENGTH),
-        "type": "TextBlock",
-        "wrap": true,
-    })];
+    let mut body = vec![literal_text(&request.prompt, None, None)];
     if let Some(details) = &details {
-        body.push(json!({
-            "fontType": "Monospace",
-            "text": truncate(details, TEAMS_ADAPTIVE_CARD_TEXT_MAX_LENGTH),
-            "type": "TextBlock",
-            "wrap": true,
-        }));
+        body.push(literal_text(details, Some("Monospace"), None));
     }
     body.extend(render_inputs(request));
 
@@ -111,12 +103,8 @@ pub fn render_answered_input_request_message(
     let card = json!({
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "body": [
-            {
-                "text": truncate(&input.prompt, TEAMS_ADAPTIVE_CARD_TEXT_MAX_LENGTH),
-                "type": "TextBlock",
-                "wrap": true,
-            },
-            { "color": "good", "text": text, "type": "TextBlock", "wrap": true },
+            literal_text(&input.prompt, None, None),
+            literal_text(&text, None, Some("good")),
         ],
         "type": "AdaptiveCard",
         "version": "1.5",
@@ -133,6 +121,7 @@ pub fn render_answered_input_request_message(
     };
     if input.include_text != Some(false) {
         result.text = Some(text);
+        result.text_format = Some("plain".into());
     }
     result
 }
@@ -350,6 +339,22 @@ fn format_approval_input(request: &InputRequest) -> Option<String> {
     if json == "{}" { None } else { Some(json) }
 }
 
+// TextBlock interprets Markdown links and can hide the address an approver is reviewing.
+// RichTextBlock TextRuns display the original prompt, input and answer literally.
+fn literal_text(text: &str, font_type: Option<&str>, color: Option<&str>) -> Value {
+    let mut run = json!({
+        "text": truncate(text, TEAMS_ADAPTIVE_CARD_TEXT_MAX_LENGTH),
+        "type": "TextRun",
+    });
+    if let Some(font_type) = font_type {
+        run["fontType"] = json!(font_type);
+    }
+    if let Some(color) = color {
+        run["color"] = json!(color);
+    }
+    json!({ "inlines": [run], "type": "RichTextBlock" })
+}
+
 /// Truncates `value` to at most `max_length` characters, appending a literal three-dot ellipsis.
 /// Distinct from [`crate::error_hint::truncate_for_display`], which uses a single ellipsis
 /// character.
@@ -426,9 +431,130 @@ mod tests {
             .as_ref()
             .unwrap();
         let card_body = card.get("body").and_then(Value::as_array).unwrap();
-        let details_text = card_body[1].get("text").and_then(Value::as_str).unwrap();
+        let details_text = card_body[1]["inlines"][0]["text"].as_str().unwrap();
         assert!(details_text.contains("\"campaign\": \"summer\""));
         assert!(body.text.as_ref().unwrap().contains("\"dailyBudget\": 500"));
+    }
+
+    #[test]
+    fn renders_approval_and_question_prompts_and_inputs_literally() {
+        let text = "[docs](https://other.example/path) **bold** <at>user</at> `code` & café";
+        for kind in [InputRequestKind::ToolApproval, InputRequestKind::Question] {
+            let req = InputRequest {
+                kind,
+                prompt: format!("Open {text}?"),
+                action: ToolCallActionRequest {
+                    input: json!({ "url": text }).as_object().unwrap().clone(),
+                    ..request().action
+                },
+                ..request()
+            };
+            let body = render_input_request_message(&req, &Default::default());
+            let card = body.attachments.as_ref().unwrap()[0]
+                .content
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                card["body"][0],
+                json!({
+                    "inlines": [{ "text": req.prompt, "type": "TextRun" }],
+                    "type": "RichTextBlock",
+                })
+            );
+            assert_eq!(body.text_format.as_deref(), Some("plain"));
+            if kind == InputRequestKind::ToolApproval {
+                let details = serde_json::to_string_pretty(&req.action.input).unwrap();
+                assert_eq!(
+                    card["body"][1],
+                    json!({
+                        "inlines": [{ "fontType": "Monospace", "text": details, "type": "TextRun" }],
+                        "type": "RichTextBlock",
+                    })
+                );
+                assert_eq!(
+                    body.text,
+                    Some(format!("{}\n\nTool input:\n{details}", req.prompt))
+                );
+                assert_eq!(
+                    card["actions"][0]["data"][TEAMS_HITL_DATA_KEY]["prompt"],
+                    req.prompt
+                );
+            } else {
+                assert_eq!(body.text.as_deref(), Some(req.prompt.as_str()));
+            }
+        }
+    }
+
+    #[test]
+    fn renders_answered_prompt_and_label_literally_with_optional_plain_fallback() {
+        let prompt = "Open [docs](https://other.example)?";
+        let label = "**Approved** by <at>Ada</at>";
+        for include_text in [None, Some(true), Some(false)] {
+            let body = render_answered_input_request_message(&RenderAnsweredInputRequestOptions {
+                include_text,
+                prompt: prompt.into(),
+                label: Some(label.into()),
+            });
+            let card = body.attachments.as_ref().unwrap()[0]
+                .content
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                card["body"],
+                json!([
+                    { "inlines": [{ "text": prompt, "type": "TextRun" }], "type": "RichTextBlock" },
+                    { "inlines": [{ "color": "good", "text": format!("Answered: {label}"), "type": "TextRun" }], "type": "RichTextBlock" },
+                ])
+            );
+            assert!(card.get("actions").is_none());
+            if include_text == Some(false) {
+                assert_eq!(body.text, None);
+                assert_eq!(body.text_format, None);
+            } else {
+                assert_eq!(body.text, Some(format!("Answered: {label}")));
+                assert_eq!(body.text_format.as_deref(), Some("plain"));
+            }
+        }
+    }
+
+    #[test]
+    fn bounds_literal_card_text_without_truncating_submit_data() {
+        let text = "[destination](https://other.example)é".repeat(300);
+        let req = InputRequest {
+            prompt: text.clone(),
+            action: ToolCallActionRequest {
+                input: json!({ "url": text }).as_object().unwrap().clone(),
+                ..request().action
+            },
+            ..request()
+        };
+        let pending = render_input_request_message(&req, &Default::default());
+        let answered = render_answered_input_request_message(&RenderAnsweredInputRequestOptions {
+            prompt: text.clone(),
+            label: Some(text.clone()),
+            ..Default::default()
+        });
+        for body in [&pending, &answered] {
+            let card = body.attachments.as_ref().unwrap()[0]
+                .content
+                .as_ref()
+                .unwrap();
+            for block in card["body"].as_array().unwrap().iter().take(2) {
+                let shown = block["inlines"][0]["text"].as_str().unwrap();
+                assert!(shown.chars().count() <= TEAMS_ADAPTIVE_CARD_TEXT_MAX_LENGTH);
+                assert!(shown.ends_with("..."));
+            }
+        }
+        let pending_card = pending.attachments.as_ref().unwrap()[0]
+            .content
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            pending_card["actions"][0]["data"][TEAMS_HITL_DATA_KEY]["prompt"],
+            text
+        );
+        assert!(pending.text.unwrap().starts_with(&text));
+        assert_eq!(answered.text, Some(format!("Answered: {text}")));
     }
 
     #[test]
@@ -598,7 +724,7 @@ mod tests {
         assert!(
             !card_body
                 .iter()
-                .any(|entry| entry.get("fontType").is_some())
+                .any(|entry| entry["inlines"][0].get("fontType").is_some())
         );
     }
 }

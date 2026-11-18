@@ -721,6 +721,80 @@ async fn records_a_posted_tool_approval_card_for_settlement() {
 }
 
 #[tokio::test]
+async fn posts_literal_hitl_text_and_settles_with_the_literal_responder_name() {
+    let server = connector("card1").await;
+    let prompt = "Open [docs](https://other.example/path)? **Review** <at>user</at>";
+    let responder = "**Ada** [profile](https://other.example/ada)";
+    let harness = defaults_harness(
+        &server,
+        json!({
+            "approvalResponderAccounts": { "teams:TENANT:USER": { "id": "USER", "name": responder } },
+        }),
+    );
+    let events = default_events();
+    for kind in ["tool-approval", "question"] {
+        let mut requested = approval_request();
+        requested["requests"][0]["kind"] = json!(kind);
+        requested["requests"][0]["requestId"] = json!(kind);
+        requested["requests"][0]["prompt"] = json!(prompt);
+        requested["requests"][0]["action"]["input"] = json!({ "url": prompt });
+        (events.input_requested.clone().unwrap())(
+            event(requested),
+            harness.channel.clone(),
+            harness.session.clone(),
+        )
+        .await
+        .unwrap();
+    }
+    (events.approval_settled.unwrap())(
+        event(json!({
+            "outcome": "approved",
+            "requestId": "tool-approval",
+            "responderPrincipalId": "teams:TENANT:USER",
+            "sequence": 1,
+            "stepIndex": 0,
+            "turnId": "turn-1",
+        })),
+        harness.channel.clone(),
+        harness.session.clone(),
+    )
+    .await
+    .unwrap();
+
+    let sent = requests(&server).await;
+    let posts: Vec<_> = sent
+        .iter()
+        .filter(|(method, _, _)| method == "POST")
+        .collect();
+    assert_eq!(posts.len(), 2);
+    for (_, _, body) in posts {
+        assert_eq!(body["textFormat"], "plain");
+        assert!(body["text"].as_str().unwrap().starts_with(prompt));
+        assert_eq!(
+            body["attachments"][0]["content"]["body"][0],
+            json!({
+                "inlines": [{ "text": prompt, "type": "TextRun" }],
+                "type": "RichTextBlock",
+            })
+        );
+    }
+    let (_, path, updated) = sent.iter().find(|(method, _, _)| method == "PUT").unwrap();
+    assert!(path.ends_with("/activities/card1"));
+    let card = &updated["attachments"][0]["content"];
+    assert_eq!(card["body"][0]["inlines"][0]["text"], prompt);
+    assert_eq!(card["body"][1]["type"], "RichTextBlock");
+    assert_eq!(card["body"][1]["inlines"][0]["type"], "TextRun");
+    assert_eq!(
+        card["body"][1]["inlines"][0]["text"],
+        format!("Answered: Approved by {responder}")
+    );
+    assert!(card.get("actions").is_none());
+    assert!(updated.get("text").is_none());
+    assert!(updated.get("textFormat").is_none());
+    assert!(harness.state().pending_approval_cards.is_empty());
+}
+
+#[tokio::test]
 async fn replaces_the_settled_approval_card_with_the_responder_s_identity() {
     let server = connector("act1").await;
     let harness = defaults_harness(
