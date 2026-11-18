@@ -22,6 +22,13 @@ use crate::clock::{SharedClock, system_clock};
 use crate::env::{SharedEnv, process_env};
 use crate::verify::GitHubWebhookVerifier;
 
+#[path = "auth_scoped.rs"]
+mod scoped;
+pub use scoped::{
+    GitHubInstallationScope, ScopedGitHubInstallationToken, ScopedGitHubInstallationTokenInput,
+    resolve_scoped_github_installation_token,
+};
+
 /// A value supplied directly or resolved lazily (from a secret manager, Connect metadata
 /// lookup, ...), matching eve's `T | (() => T | Promise<T>)` credential fields.
 #[derive(Clone)]
