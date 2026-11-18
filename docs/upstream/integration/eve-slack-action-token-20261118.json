@@ -1,0 +1,20 @@
+{
+  "source_commit": "63aaaca52360cc661cb014d707c4dab092abb4a0",
+  "gap_keys": [
+    "eve-6088-225"
+  ],
+  "worker_commit": "63aaaca52360cc661cb014d707c4dab092abb4a0",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-action-token-worker.json",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "All520 owning Slack native tests and strict library Clippy passed. Five new cases and enhanced signed imperative/installation fixtures cover token source/precedence/blank handling, identity unchanged, no carryover, Debug redaction and omission from actual model-facing input fields, channel state and outbound replies. No model or live Slack search/expiry was invoked; no such proof is claimed."
+}

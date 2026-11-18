@@ -20419,9 +20419,10 @@
       "source_merge_commit": "997954608e5934826235f0147c983a987f99e1fe",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Adam SlackMessage and SlackAuthContextInput do not carry actionToken and the auth builder inserts no action_token attribute. Current Eve extracts the first nonblank top-level or assistant_thread action token and exposes it in default auth. Raw event retention is available but does not supply this automatic tool-context behavior. Confirmed remaining behavior: Propagate Slack per-message action token into message and default auth",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-slack-action-token-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-slack-action-token-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-slack/src/inbound.rs:49",
           "crates/adam-channel-slack/src/auth.rs:12",
@@ -20431,7 +20432,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/inbound.ts#L344",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/auth.ts#L51"
         ],
-        "adam_commit": null,
+        "adam_commit": "63aaaca52360cc661cb014d707c4dab092abb4a0",
         "release": null
       }
     },

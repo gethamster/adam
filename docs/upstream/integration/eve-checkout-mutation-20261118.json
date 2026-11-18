@@ -98,5 +98,9 @@
     "commit_to_cli_packaging_smoke_seconds": 283.007
   },
   "runtime_sdk_deployed": false,
-  "hamster_deployment": "excluded_by_user"
+  "hamster_deployment": "excluded_by_user",
+  "native_evidence_qualification": {
+    "status": "correction_recorded_followup_host_id_assertion_pending",
+    "note": "Earlier guarded no-op fixture compared SandboxSession.id(), a logical session key, and overstated that equality as immutable container-ID proof. Independent Docker guard fixtures attest actual container ownership. Combined checkout fixture is adding captured+host-inspected containerId comparison; no full Git contract closure is claimed."
+  }
 }
