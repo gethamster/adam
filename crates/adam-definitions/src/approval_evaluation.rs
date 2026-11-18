@@ -123,12 +123,13 @@ pub async fn evaluate_approval(
     recheck: bool,
 ) -> Result<EvaluatedApproval, BoxError> {
     let issued = Arc::new(Mutex::new(Vec::new()));
-    context.evaluation = Some(ApprovalEvaluation {
+    let evaluation = ApprovalEvaluation {
         memory: Arc::new(memory),
         issued: issued.clone(),
         scope: String::new(),
         recheck,
-    });
+    };
+    context.evaluation = Some(evaluation.for_context(&context));
     let status = policy(context).await?;
     let (status, remember) = match status {
         ApprovalStatus::UserApprovalWithMemory(ask) => {
