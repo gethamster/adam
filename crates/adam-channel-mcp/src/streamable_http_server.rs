@@ -12,6 +12,7 @@
 //! return 405 because no process-local session is opened. No response carries a session ID.
 
 use std::collections::HashMap;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -178,40 +179,90 @@ where
     Fut: std::future::Future<Output = Result<McpCallToolResult, crate::BoxError>> + Send + 'static,
 {
     let schema = JsonValue::Object((*definition.input_schema).clone());
-    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string());
+    let validator =
+        jsonschema::validator_for(&schema).map_err(|error| validation_error_reason(&error));
     let validate: McpToolInputValidator = Arc::new(move |arguments| {
         let validator = validator.as_ref().map_err(Clone::clone)?;
         let instance = JsonValue::Object(arguments.clone());
-        let issues: Vec<String> = validator
-            .iter_errors(&instance)
-            .map(|error| {
-                let path = error
-                    .instance_path()
-                    .segments()
-                    .map(|segment| match segment {
-                        jsonschema::paths::LocationSegment::Property(name) => name.into_owned(),
-                        jsonschema::paths::LocationSegment::Index(index) => index.to_string(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(".");
-                if path.is_empty() {
-                    error.to_string()
-                } else {
-                    format!("{path}: {error}")
-                }
-            })
-            .collect();
-        if issues.is_empty() {
-            Ok(())
-        } else {
-            Err(issues.join("; "))
-        }
+        // iter_errors eagerly collects every failure, even if its iterator is later capped.
+        // A single native first error also stays within the upstream ten-issue budget.
+        validator
+            .validate(&instance)
+            .map_err(|error| validation_error_reason(&error))
     });
     McpServerTool {
         definition,
         validate,
         call: Arc::new(move |arguments, context| Box::pin(call(arguments, context))),
     }
+}
+
+const MAX_VALIDATION_MESSAGE_CHARS: usize = 4_096;
+const VALIDATION_TRUNCATED: &str = " ... (validation details truncated)";
+
+/// The upstream character budget uses JavaScript UTF-16 units. Stop on a Rust character
+/// boundary, including when a supplementary character would straddle the remaining unit.
+struct ValidationMessage {
+    text: String,
+    remaining: usize,
+}
+
+impl ValidationMessage {
+    fn new(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            remaining: limit,
+        }
+    }
+}
+
+impl fmt::Write for ValidationMessage {
+    fn write_str(&mut self, part: &str) -> fmt::Result {
+        for (index, character) in part.char_indices() {
+            let units = character.len_utf16();
+            if units > self.remaining {
+                self.text.push_str(&part[..index]);
+                return Err(fmt::Error);
+            }
+            self.remaining -= units;
+        }
+        self.text.push_str(part);
+        Ok(())
+    }
+}
+
+/// Bound formatting itself; a huge error or path must not first become an unbounded String.
+fn validation_error_reason(error: &jsonschema::ValidationError<'_>) -> String {
+    let mut message = ValidationMessage::new(MAX_VALIDATION_MESSAGE_CHARS);
+    let mut has_path = false;
+    for segment in error.instance_path().segments() {
+        if has_path && message.write_str(".").is_err() {
+            return message.text;
+        }
+        has_path = true;
+        let written = match segment {
+            jsonschema::paths::LocationSegment::Property(name) => write!(message, "{name}"),
+            jsonschema::paths::LocationSegment::Index(index) => write!(message, "{index}"),
+        };
+        if written.is_err() {
+            return message.text;
+        }
+    }
+    if !has_path || message.write_str(": ").is_ok() {
+        let _ = write!(message, "{error}");
+    }
+    // No suffix here: call_tool bounds the complete prefix/name/reason once. The reason
+    // budget is larger than that complete-message budget, so a cut reason is still marked.
+    message.text
+}
+
+fn format_input_error(name: &str, reason: &str) -> String {
+    let mut message =
+        ValidationMessage::new(MAX_VALIDATION_MESSAGE_CHARS - VALIDATION_TRUNCATED.len());
+    if write!(message, "Invalid arguments for tool {name}: {reason}").is_err() {
+        message.text.push_str(VALIDATION_TRUNCATED);
+    }
+    message.text
 }
 
 /// Resolves the request principal, or answers the request itself (eve's
@@ -526,7 +577,7 @@ impl McpStreamableHttpServer {
         if let Err(message) = (tool.validate)(&arguments) {
             let result = tool_error(
                 McpToolOperationErrorCode::InvalidInput,
-                &format!("Invalid arguments for tool {name}: {message}"),
+                &format_input_error(name, &message),
                 None,
             );
             return Box::pin(std::future::ready(result));

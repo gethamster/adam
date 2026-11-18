@@ -895,3 +895,6 @@ async fn ui_resources_require_the_same_authentication_as_tools() {
 
 #[path = "streamable_http_modern_tests.rs"]
 mod modern;
+
+#[path = "streamable_http_validation_tests.rs"]
+mod bounded_validation;
