@@ -1,0 +1,208 @@
+{
+  "source_commit": "6cd0838758c80ccea9c79ba2d7f93cd74d13c3d2",
+  "gap_keys": [
+    "workflow-answer-responder"
+  ],
+  "behavior": [
+    "Existing ApprovalResponderIdentity retained as source/wire alias of protocol ResponderIdentity; additive optional ToolInputResponse.responder",
+    "Public answerer comes from accepted authenticated delivery, separate from frozen requester and initiator",
+    "Task-input capability alone asserts no identity; explicit anonymous policy returns no responder and cannot assert a third party",
+    "Third-party claims require winning authenticated AuthFn request-local forwarder grant, default deny; OAuth composition preserves winning policy; malformed/private claim fields rejected",
+    "Accepted remote attribution is server-only request extension then narrow workflowResponder envelope; it never populates execution/approval auth",
+    "Local proxy/task-controller hook output keeps legacy optionId/text null shape and adds only accepted public responder",
+    "Static remote answer credentials re-resolve retained name/baseURL/resolverID only after exact capability route URL validation, reject unknown/dynamic resolver/current URL drift, refuse redirects",
+    "Queue next-turn/steering grouping keeps distinct public responders separate"
+  ],
+  "security_followup": {
+    "reason": "Initial static_headers selected the first resolver ID/name/URL match across owner registries, which cannot establish credential authority for a source reused under distinct parents. Corrected before publication.",
+    "commit": "b25420ddf61d20fe5bfa017dfe2326fe6b1b51f9",
+    "base_commit": "4f755e4c271d35f599b9f9437b5eaf62826f8be3",
+    "status": "passed",
+    "implementation": [
+      "Safe RemoteWorkflowAnswerTarget adds optional ownerNodeId with absent/default wire compatibility",
+      "Parent proxy derives owner exclusively by rehydrating existing retained BUNDLE_KEY artifact source+active-node codec, separate from request body/auth attributes",
+      "Credentialed transport requires retained owner before bundle load and directly selects graph.nodes_by_node_id[owner]; no cross-node credential search or fallback",
+      "Static resolver validates owner scope, rejects ambiguity before callback, then matches exact resolver ID/name/baseURL; exact capability URL validation and redirect refusal retained",
+      "No headers or resolved tokens added to descriptor or durable inputs"
+    ],
+    "trust_trace": [
+      "crates/adam-runtime/src/runtime_context_keys.rs:26 SerializedBundle retains source+nodeId; codec rehydrates exact active node",
+      "crates/adam-session/src/workflow_runtime.rs builds/serializes the owning runtime bundle before session execution",
+      "crates/adam-subagents/src/proxied_deliver.rs:116 derives descriptor from retained parent handles and BUNDLE_KEY, never URL/name inference for runtime owner",
+      "crates/adam-runtime/src/resolve_agent_graph.rs:148 rejects duplicate runtime agent node IDs; remote resolver IDs are treated as owner-scoped",
+      "crates/adam-subagents/src/workflow_answer.rs:108 selects exact retained graph owner before resolving any static credentials"
+    ],
+    "regressions": [
+      "Two valid runtime registries reuse identical remote source/id/name/URL with different header callbacks. Missing/wrong/ambiguous owner causes zero callback evaluations; correct child/root gets only own headers; reversing traversal preserves selection",
+      "Actual parent proxy rehydrates retained BUNDLE_KEY, asserts derived owner at built-in remote transport boundary and completes real authenticated Eve route/inbox/ctx.ask chain",
+      "Real outbound missing-owner/wrong-owner/static-name/static-URL/dynamic-resolver/hostile-destination cases cause zero credential resolutions and zero requests; 307 sends no foreign credentials"
+    ],
+    "constructor_inspection": {
+      "files": [
+        "crates/adam-harness/tests/inline_completion.rs",
+        "crates/adam-session/tests/cancelled_approval_applied_state.rs",
+        "crates/adam-session/src/inline_completion_tests.rs",
+        "crates/adam-session/src/inline_completion_http_tests.rs"
+      ],
+      "result": "No explicit SendCommand/DeliverHookPayload/ToolInputResponse constructors, no field patches needed; actual combined tests and module compilation pass."
+    },
+    "checks": [
+      {
+        "command": "cargo test --offline --locked -p adam-subagents --lib workflow_answer::owner_tests",
+        "passed": 1
+      },
+      {
+        "command": "cargo test --offline --locked -p adam-channel-eve --test eve_channel workflow_answers",
+        "passed": 6,
+        "runtime_seconds": 1.01
+      },
+      {
+        "command": "cargo test --offline --locked -p adam-protocol --lib responder_tests",
+        "passed": 1
+      },
+      {
+        "command": "cargo test --offline --locked -p adam-harness --test inline_completion",
+        "passed": 9
+      },
+      {
+        "command": "cargo test --offline --locked -p adam-session --test cancelled_approval_applied_state",
+        "passed": 2
+      },
+      {
+        "command": "cargo test --offline --locked -p adam-session --lib only_the_complete_original_binding_can_acknowledge_a_begin",
+        "passed": 1
+      },
+      {
+        "command": "cargo test --offline --locked -p adam-session --lib public_http_stream_cannot_select_the_private_namespace",
+        "passed": 1
+      },
+      {
+        "command": "cargo clippy --offline --locked -p adam-protocol -p adam-subagents --lib -- -D warnings",
+        "result": "passed"
+      },
+      {
+        "command": "cargo clippy --offline --locked -p adam-channel-eve --test eve_channel -- -D warnings -A clippy::disallowed_methods",
+        "result": "passed; same native-only workflow-body method exemption for existing process env fixture, production libraries strict"
+      },
+      {
+        "command": "rustfmt --check --edition 2024 --config skip_children=true <four owning Rust files>",
+        "result": "passed"
+      },
+      {
+        "command": "git diff --check",
+        "result": "passed"
+      }
+    ],
+    "actual_test_cases": 21,
+    "limitations": [
+      "Inputs with no retained static descriptor keep legacy answer-only behavior. A retained descriptor missing a trustworthy parent runtime owner explicitly refuses credentialed attribution instead of selecting a global match.",
+      "Dynamic opening-bound credentials remain their separate existing unsupported gap."
+    ],
+    "cleanup": {
+      "cargo_sessions": "all closed",
+      "cargo_lane": "explicitly released to /root/approval_denial_notes for ColdReplay",
+      "shared_target_size_kib": 16424920,
+      "shared_target_bound_gib": 16,
+      "no_task_owned_target_dir": true,
+      "worktree": "clean committed; retain until root integrates then retire",
+      "ignored_artifacts": []
+    }
+  },
+  "checks": [
+    {
+      "command": "cargo check --offline -p adam-subagents -p adam-channel-eve --lib",
+      "result": "passed; lockfile changed only eight existing workspace dev-dependency edges"
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-protocol --lib responder_tests",
+      "passed": 1
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-channel-eve --lib workflow_responder",
+      "passed": 5
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-channel-eve --test eve_channel workflow_answers",
+      "passed": 5,
+      "final_runtime_seconds": 0.8
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-channel-eve --test eve_channel info_access",
+      "passed": 4
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-subagents --lib remote_answer_target",
+      "passed": 1
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-harness --lib preserves_public_workflow_answer",
+      "passed": 1
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-session --lib queued_workflow_answers",
+      "passed": 1
+    },
+    {
+      "command": "cargo test --offline --locked -p adam-session --test tasks_child_notify",
+      "passed": 18
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-protocol -p adam-harness -p adam-channel-auth -p adam-channel-eve -p adam-session -p adam-subagents --lib -- -D warnings",
+      "result": "passed"
+    },
+    {
+      "command": "cargo clippy --offline --locked -p adam-channel-eve --test eve_channel -- -D warnings -A clippy::disallowed_methods",
+      "result": "passed; test-only deterministic-body method lint exemption for existing info_access env/process fixture; all other warnings errors, production libs strict"
+    },
+    {
+      "command": "rustfmt --check --edition 2024 --config skip_children=true <23 task-owned Rust files>",
+      "result": "passed"
+    },
+    {
+      "command": "git diff --cached --check",
+      "result": "passed before commit"
+    }
+  ],
+  "limitations": [
+    "Dynamic opening-bound remote credential attribution is deliberately unsupported and remains the separate existing gap; no fallback to current dynamic selection",
+    "Legacy/custom transports without new method implementation and retained static descriptor keep answer-only behavior with no authenticated responder",
+    "Root owns canonical integration, publication and register; no GitHub writes or Hamster deployment performed",
+    "Credentialed attribution now requires a trustworthy retained parent runtime owner; ownerless descriptors fail explicitly rather than borrow another registry. Repeated static definitions with a retained owner are supported and tested."
+  ],
+  "prerequisite": {
+    "gap_entries_closed": 0,
+    "scope": "Immutable Git credential-lock bootstrap",
+    "source_commit": "6cd08387",
+    "checks": [
+      {
+        "command": "cargo test --offline -p adam-channel-github --lib",
+        "log": "git-positive-channel.log",
+        "passed": 113,
+        "failed": 1,
+        "explanation": "One checkout fixture classified hardened lock Bash as checkout Git configuration; corrected test filter."
+      },
+      {
+        "command": "cargo test --offline -p adam-channel-github --lib checkout::tests::fetches_and_checks_out_a_shallow_commit_brokering_the_token_at_the_firewall",
+        "log": "git-positive-channel-fix.log",
+        "passed": 1,
+        "failed": 0
+      },
+      {
+        "command": "cargo clippy --offline -p adam-git -p adam-channel-github --all-targets -- -D warnings",
+        "log": "git-positive-clippy.log",
+        "result": "pass"
+      }
+    ]
+  },
+  "cli_component_publication": {
+    "status": "pending_source_acceptance",
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "36 original focused tests plus 21 owner-binding and combined-boundary follow-up executions passed (overlapping cases); six production libraries passed strict Clippy. Actual local/proxied/static-remote ctx.ask, SQLite reopen, authenticated forwarding, destination refusal and real redirect privacy were exercised."
+}

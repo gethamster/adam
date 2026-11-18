@@ -752,7 +752,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/github-shell.ts#L247"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "01f4f4542fb199e44a8adc82a10e13f4a19a24f3",
+        "verification": "Git36 and channel114 native cases, two actual Docker/journal integration cases, repeated hostile-image API journey, owning all-target Clippy and full formatting passed.",
+        "evidence": "docs/upstream/integration/eve-github-command-authorization-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4982-168",
@@ -1547,7 +1556,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/answer.ts#L15",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/answer.ts#L12",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/messages.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "6cd0838758c80ccea9c79ba2d7f93cd74d13c3d2",
+        "verification": "36 original focused tests plus 21 owner-binding and combined-boundary follow-up executions passed (overlapping cases); six production libraries passed strict Clippy. Actual local/proxied/static-remote ctx.ask, SQLite reopen, authenticated forwarding, destination refusal and real redirect privacy were exercised.",
+        "evidence": "docs/upstream/integration/eve-workflow-responder-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "current-remote-agent-protocol",
@@ -21785,15 +21803,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
-    "implemented_gap_entries": 31,
-    "open_gap_entries": 617,
-    "evidence": "docs/upstream/integration/eve-cancelled-approval-20261118.json",
+    "source_commit": "01f4f4542fb199e44a8adc82a10e13f4a19a24f3",
+    "implemented_gap_entries": 33,
+    "open_gap_entries": 615,
+    "evidence": "docs/upstream/integration/eve-github-command-authorization-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21911,6 +21929,22 @@
           "cancelled-approval-applied-state"
         ],
         "evidence": "docs/upstream/integration/eve-cancelled-approval-20261118.json"
+      },
+      {
+        "source_commit": "6cd0838758c80ccea9c79ba2d7f93cd74d13c3d2",
+        "gap_entries": 1,
+        "gap_keys": [
+          "workflow-answer-responder"
+        ],
+        "evidence": "docs/upstream/integration/eve-workflow-responder-20261118.json"
+      },
+      {
+        "source_commit": "01f4f4542fb199e44a8adc82a10e13f4a19a24f3",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4869-127"
+        ],
+        "evidence": "docs/upstream/integration/eve-github-command-authorization-20261118.json"
       }
     ],
     "partial_batches": [

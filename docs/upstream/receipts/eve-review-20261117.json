@@ -1865,16 +1865,17 @@
       "source_merge_commit": "fc0a8d63a3ecf536df316e91d9e376eb5bbc75bc",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Workflow ask answers must carry the public authenticated responder fields across local and remote routes without changing the run-start auth snapshot. This is a surviving current contract. Confirmed remaining behavior: Workflow ask answers must carry the public authenticated responder fields across local and remote routes without changing the run-start auth snapshot.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-workflow-responder-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-responder-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-protocol/src/workflow_tool.rs:62",
           "crates/adam-subagents/src/runtime.rs:243",
           "https://github.com/vercel/eve/commit/fc0a8d63a3ecf536df316e91d9e376eb5bbc75bc.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/answer.ts#L15"
         ],
-        "adam_commit": null,
+        "adam_commit": "6cd0838758c80ccea9c79ba2d7f93cd74d13c3d2",
         "release": null
       }
     },
@@ -1902,16 +1903,17 @@
       "source_merge_commit": "1cfe7e7d645636601ed928383802ba30389894e2",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The full source adds a public responder projection to workflow-tool answers and propagates it through local/remote task response paths without channel attributes. Native ToolInputResponse has status/option/text but no responder identity; the workflow ask result cannot tell who answered. Confirmed remaining behavior: Propagate authenticated responder identity into ctx.ask results across direct, proxied and remote answer paths.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-workflow-responder-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-responder-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-protocol/src/workflow_tool.rs:62",
           "crates/adam-subagents/src/proxied_deliver.rs:266",
           "https://github.com/vercel/eve/commit/1cfe7e7d645636601ed928383802ba30389894e2.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/answer.ts#L15"
         ],
-        "adam_commit": null,
+        "adam_commit": "6cd0838758c80ccea9c79ba2d7f93cd74d13c3d2",
         "release": null
       }
     },
@@ -2228,8 +2230,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Run-owned agent sessions, owner-ordered question decisions, same-turn human waits and complete workflow publication survive upstream and remain incomplete in native. Native already provides blocking durable execution, exact-turn cancellation, routed child replies, invocation identity checks and trace ceilings. The original universal blocking/no-background-task removal is superseded by current task/serve entry points; neither obsolete turn.waiting/agent.started events nor the removed interruptSignal property should be copied. Serve was not introduced by this original patch. Confirmed remaining behavior: Expose lazy agent session handles with ordered send and per-message result, optional output schema/signal, stable child identity and opening-call ownership, forward child human input, and end children when the run finishes. Native old target+agent_id invocation is not the run-private session API. Give each ask a run-scoped request identity and decide answer/withdrawal through the owner control order. Preserve an accepted answer even if a signal aborts later; report cancelled/unavailable statuses and withdraw on effective abort. Steering only the leftover model message interrupts unfinished execute calls once; tasks keep independent cancellation and genuine answers do not steer. Current uses execute abortSignal rather than the removed interruptSignal property. Keep workflow/child question and sign-in waits attached to their open receiving call/turn, retaining source request coordinates. Answer routing resumes that turn rather than emitting a completed-turn/session boundary; current work/interaction facts and delivery awaiting-input replace old turn.waiting. Native proxy path still emits turn epilogue. Route run progress and owner question settlements through the normal restored session publisher, including adapter effects, stream-event hooks, instrumentation and channel-state updates; suppress progress once recorded owner ended. Native emit_session_event_step writes report bytes directly. Publish a final cancelled/withdrawn interaction when the asking run/turn ends, not just remove its proxy route. Return the accepted question answer with authenticated responder identity separately from requester execution context. Native ToolInputResponse only carries option_id/text and delegate discards responder. Negotiate remote version/callback shape, retain peer version, reject malformed/unsupported contracts, and select supported earlier-caller input translation and stream behavior. Native create/continue schema has no protocol field although signed forwarding and durable operation IDs already exist.",
+        "reason": "Partial implementation update: workflow-answer-responder shipped at 6cd0838758c80ccea9c79ba2d7f93cd74d13c3d2, with focused behavior verification in docs/upstream/integration/eve-workflow-responder-20261118.json. This source still contributes open gaps: current-remote-agent-protocol, same-turn-workflow-human-wait, withdraw-ended-run-interactions, workflow-ordered-ask-withdrawal-and-steering, run-owned-agent-session-handles, workflow-progress-session-publication. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-responder-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/tool.rs:321",
           "crates/adam-subagents/src/workflow_delegate.rs:75",
@@ -10116,16 +10119,17 @@
       "source_merge_commit": "4210766b5c5449e5b59bbddd5bb80a42111666ed",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The complete delta adds per-gh-call authorization after minting the scoped token and before lease/command execution, with caller/repository/token callback and deny test. Current Eve has strengthened this into required app/user callbacks including argv. Adam has self-modification publish authorization and repository credentials but no gh extension tool or per-command caller authorization callback. The portable capability remains missing, though current target is stronger than this historical optional API. Confirmed remaining behavior: Per-command GitHub shell authorization using current caller, declared target, command arguments, and scoped token before credential lease/execution.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-github-command-authorization-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-github-command-authorization-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-self-modification/src/setup.rs:92",
           "crates/adam-self-modification/src/github_publisher.rs:77",
           "https://github.com/vercel/eve/commit/4210766b5c5449e5b59bbddd5bb80a42111666ed",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/github-shell.ts#L247"
         ],
-        "adam_commit": null,
+        "adam_commit": "01f4f4542fb199e44a8adc82a10e13f4a19a24f3",
         "release": null
       }
     },

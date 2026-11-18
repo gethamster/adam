@@ -1,0 +1,88 @@
+{
+  "source_commit": "01f4f4542fb199e44a8adc82a10e13f4a19a24f3",
+  "gap_keys": [
+    "eve-4869-127"
+  ],
+  "behavior": [
+    "Actual generated PACKAGE module callbacks compiled into a runtime bundle, typed config bound by scoped native exports; normal dynamic metadata replay and actual workflow private journal used, no fake completion lease.",
+    "Mandatory authorizer observes actual caller native-caller, declared owner/repo, final gh/api/user argv, actual synthetic token and User scope before any overlay or authenticated command.",
+    "Denied authorization performs zero credential installations and zero gh commands.",
+    "Dropped waiter during pending authorization retains exact native handle cleanup and positively acknowledges real durable journal afterward; zero gh commands.",
+    "Injected first exact native close failure leaves admission denied; mandatory generated turn hook retries same native handle/capability and acknowledges only after positive close; zero command replay.",
+    "One actual /usr/bin/gh api user request gets expected GitHub401 using synthetic credential; framework and provider exact-token caches invalidated; separate sign_in reacquires token with original command count still1.",
+    "Same complete API journey passes on hostile startup/PATH/preload image; underlying isolated loader marker controls separately qualified by provider bootstrap receipt.",
+    "Provider capture and public context serialization contain no synthetic credential.",
+    "Checkout-vs-command overlay owners separated; checkout unit cleanup preserves an independent gh lease and known checkout successor."
+  ],
+  "checks": [
+    {
+      "command": "cargo test --offline -p adam-git --lib --test native_isolated_api",
+      "log": "git-positive-core-final.log",
+      "passed": 36,
+      "native_ignored_by_default": 2,
+      "failed": 0
+    },
+    {
+      "command": "cargo test --offline -p adam-git --test native_isolated_api -- --ignored --nocapture",
+      "log": "git-positive-native-final.log",
+      "passed": 2,
+      "failed": 0,
+      "image": "sha256:b13b378b90f24a58f64f8531cd9123fce9622eacb1455c6b03bee0e4371b9ef7"
+    },
+    {
+      "command": "cargo test --offline -p adam-git --test native_isolated_api native_compiled_api_authorizes_before_lease_settles_401_and_sign_in_never_replays -- --ignored --nocapture",
+      "log": "git-positive-native-hostile-image.log",
+      "passed": 1,
+      "failed": 0,
+      "image": "sha256:0ba4deb4dbd10e1fdaeb992f4b332b1def59381885d932a0d5fa6ddc3c165bf1"
+    },
+    {
+      "command": "cargo test --offline -p adam-channel-github --lib",
+      "log": "git-positive-channel-final.log",
+      "passed": 114,
+      "failed": 0
+    },
+    {
+      "command": "cargo clippy --offline -p adam-git -p adam-channel-github --all-targets -- -D warnings",
+      "log": "git-positive-clippy-final.log",
+      "result": "pass"
+    },
+    {
+      "command": "cargo fmt --all -- --check; git diff --check",
+      "result": "pass"
+    }
+  ],
+  "limitations": [
+    "No actual authorized GitHub success or real App mint performed; scoped App mint/cache tested against mock HTTP service in114 channel cases.",
+    "Memory compiler contributes generated package module sources with explicit native scoped export binding; actual repeated package mount/config/cold-rebind behavior separately qualified in canonical mount prerequisite.",
+    "Unknown cold/lost resource handles remain denied by private journal; cross-SDK recovery unsupported."
+  ],
+  "gap_assessment": {
+    "eve-4869-127": "Per-command boundary qualified on safely supported isolated gh api path; ready for parent integration/publication decision.",
+    "brokered-github-shell": "Open: general gh/git/signed workflows still rejected pending private clean Git metadata and CAS integration.",
+    "eve-5172-148": "Open: snapshot/base cleanup prerequisite and legacy pre-restore ownership/quarantine not complete; public channel checkout remains critical fail-closed.",
+    "github-sandbox-credential-serialization": "Open: source foreign SDK ownership refused, not cross-process shared-sandbox serialization."
+  },
+  "environment": {
+    "docker_host": "unix:///tmp/adam-lima.wXzQS5yy/adam-p1/sock/docker.sock",
+    "host_gateway": "192.168.5.2",
+    "setup_owner": "root task; task-local Docker route corrected without product source workaround",
+    "credentials": "synthetic only",
+    "github_effects": "GET /user only; expected401, no writes",
+    "hamster_deployment": false,
+    "owned_containers_remaining": 0,
+    "owned_volumes_remaining": 0,
+    "shared_allow_deny_networks_retained": true
+  },
+  "cli_component_publication": {
+    "status": "pending_source_acceptance",
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Git36 and channel114 native cases, two actual Docker/journal integration cases, repeated hostile-image API journey, owning all-target Clippy and full formatting passed."
+}

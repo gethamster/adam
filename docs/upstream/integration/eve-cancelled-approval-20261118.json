@@ -80,8 +80,68 @@
     "The fixture mapper uses the existing tagged model-output contract; raw-private-output exclusion and exactly-once mapping assertions remain."
   ],
   "cli_component_publication": {
-    "status": "pending_accepted_source_publication",
-    "qualifies": "CLI packaging only; native source proof qualifies behavior"
+    "source_commit": "bc105917efd2aa7fd491c50a7be12d671b44f4f7",
+    "source_tree": "9d32dd4a760b199ebb01af8fc96b126e3c94785f",
+    "build_id": "dcf1900765daf7eacd4fd3b90c9486532fafacff14b50ade6283a1480a53f47d",
+    "build_state": "succeeded",
+    "queued_at": 1795008301,
+    "started_at": 1795008313,
+    "finished_at": 1795009547,
+    "required_checks": [],
+    "managed_checks": [],
+    "artifact": {
+      "bytes": 22599932,
+      "sha256": "f0a6989f360ba8341e591510a5f2b63016defe300289ac79a627ec72b8837bd5",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/bc105917efd2aa7fd491c50a7be12d671b44f4f7/f0a6989f360ba8341e591510a5f2b63016defe300289ac79a627ec72b8837bd5/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "packaging_smoke_completed_at": "2026-11-18T13:46:55.472778+00:00",
+    "packaging_evidence_reused": null,
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "a81df28f79cbc47100d9e3d5e9e75058397d09dc78a9e106e48d3965caeffcab",
+      "signature_verified": true,
+      "preview_generation": 5762,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "bc105917efd2aa7fd491c50a7be12d671b44f4f7",
+        "version": "bc105917efd2aa7fd491c50a7be12d671b44f4f7"
+      },
+      "target_descriptor": {
+        "bytes": 763,
+        "sha256": "a95dcb60e7e179b9c6e0198220e5d311d31d5f6ea404a0fb0cbfd8062bbb93fe",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/bc105917efd2aa7fd491c50a7be12d671b44f4f7/f0a6989f360ba8341e591510a5f2b63016defe300289ac79a627ec72b8837bd5.json"
+      }
+    },
+    "publication_receipt": {
+      "digests": [
+        "abc931968047ca608f571bd3f06f301919038b17727a0cbd0c2b5572e7f2805d"
+      ],
+      "generation": 5762,
+      "status": "published",
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json"
+    },
+    "limitation": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "batch": "applied-approval-inline-journal",
+    "r2_receipt": {
+      "artifact": {
+        "bytes": 22599932,
+        "sha256": "f0a6989f360ba8341e591510a5f2b63016defe300289ac79a627ec72b8837bd5",
+        "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/bc105917efd2aa7fd491c50a7be12d671b44f4f7/f0a6989f360ba8341e591510a5f2b63016defe300289ac79a627ec72b8837bd5/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+      },
+      "component": "adam",
+      "source_commit": "bc105917efd2aa7fd491c50a7be12d671b44f4f7",
+      "target": "local-linux-x86_64"
+    },
+    "packaging_smoke_proof": "managed-adam-packaging-smoke.json",
+    "commit_created_at": 1795008295,
+    "timeline_utc": {
+      "commit_created_at": "2026-11-18T13:24:55+00:00",
+      "queued_at": "2026-11-18T13:25:01+00:00",
+      "started_at": "2026-11-18T13:25:13+00:00",
+      "finished_at": "2026-11-18T13:45:47+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1320.473,
+    "acceptance_observation_upper_bound": "2026-11-18T13:25:22Z"
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
