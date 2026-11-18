@@ -25,6 +25,7 @@ use crate::client::{ConnectionClient, ConnectionToolError, ConnectionToolExecute
 use crate::errors::{
     ConnectionAuthorizationRequiredErrorOptions, connection_authorization_required,
 };
+use crate::mcp_call_context::CallContextTransport;
 use crate::mcp_http_client::{CredentialHttpClient, McpHttpError};
 use crate::mcp_sse_transport::{SseClientTransport, SseTransportError};
 use crate::provided_arguments::{omit_provided_arguments_from_schema, resolve_provided_arguments};
@@ -43,9 +44,42 @@ struct McpToolCache {
 enum McpSession {
     Http(
         RunningService<RoleClient, ()>,
-        Option<adam_context::SharedContext>,
+        McpServiceScope,
         Option<String>,
     ),
+}
+
+/// Both pointer identities are immutable for the lifetime of one native service.
+struct McpServiceScope {
+    context: Option<adam_context::SharedContext>,
+    approval: Option<Arc<adam_context::approved_call::ApprovedCallBinding>>,
+}
+impl McpServiceScope {
+    fn capture() -> Self {
+        use adam_context::ContextReaderExt;
+        let context = adam_context::current_context();
+        let approval = context.as_ref().and_then(|context| {
+            context
+                .lock()
+                .get(&adam_context::approved_call::APPROVED_CALL_BINDING_KEY)
+                .cloned()
+        });
+        Self { context, approval }
+    }
+    fn matches_current(&self) -> bool {
+        let current = Self::capture();
+        let contexts = match (&self.context, &current.context) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let approvals = match (&self.approval, &current.approval) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        contexts && approvals
+    }
 }
 
 impl McpSession {
@@ -94,16 +128,10 @@ impl McpConnectionClient {
     /// connection.
     async fn connect(&self) -> Result<(), ConnectionToolError> {
         let mut guard = self.session.lock().await;
-        let current = adam_context::current_context();
-        if let Some(McpSession::Http(_, previous, _)) = guard.as_ref() {
-            let same_scope = match (previous, &current) {
-                (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
-                (None, None) => true,
-                _ => false,
-            };
-            if same_scope {
-                return Ok(());
-            }
+        if let Some(McpSession::Http(_, previous, _)) = guard.as_ref()
+            && previous.matches_current()
+        {
+            return Ok(());
         }
         // A connection may be retained by a caller beyond its provider scope. Never carry
         // one step's user credentials or authored callback context into the next step.
@@ -136,11 +164,7 @@ impl McpConnectionClient {
                 let lifecycle = self.lifecycle();
                 let result = self.create_http_session(config).await;
                 match result {
-                    Ok(service) => Ok(McpSession::Http(
-                        service,
-                        adam_context::current_context(),
-                        None,
-                    )),
+                    Ok(service) => Ok(McpSession::Http(service, McpServiceScope::capture(), None)),
                     Err(error) => {
                         if !is_mcp_http_fallback_retryable_error(error.as_ref()) {
                             // The session lock is held by `connect`, so classification must not tear the
@@ -151,11 +175,21 @@ impl McpConnectionClient {
                             SseClientTransport::connect(self.client.clone(), &url, headers.clone())
                                 .await
                                 .map_err(|error| ConnectionToolError::Other(Box::new(error)))?
-                                .with_telemetry_context(self.telemetry_context.clone());
-                        match ().serve_with_lifecycle(transport, lifecycle).await {
+                                .with_telemetry_context(self.telemetry_context.clone())
+                                .with_connection(self.connection.clone());
+                        match ()
+                            .serve_with_lifecycle(
+                                CallContextTransport::new(
+                                    transport,
+                                    &self.connection.connection_name,
+                                ),
+                                lifecycle,
+                            )
+                            .await
+                        {
                             Ok(service) => Ok(McpSession::Http(
                                 service,
-                                adam_context::current_context(),
+                                McpServiceScope::capture(),
                                 bearer_from_headers(&headers),
                             )),
                             Err(error) => {
@@ -198,7 +232,13 @@ impl McpConnectionClient {
             self.credential_http_client(),
             config.clone(),
         );
-        match ().serve_with_lifecycle(transport, lifecycle).await {
+        match ()
+            .serve_with_lifecycle(
+                CallContextTransport::new(transport, &self.connection.connection_name),
+                lifecycle,
+            )
+            .await
+        {
             Err(error)
                 if self.connection.protocol_version_discovery() != Some(false)
                     && legacy_discovery_error(&error) =>
@@ -209,9 +249,12 @@ impl McpConnectionClient {
                     self.credential_http_client(),
                     config,
                 );
-                ().serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
-                    .await
-                    .map_err(Box::new)
+                ().serve_with_lifecycle(
+                    CallContextTransport::new(transport, &self.connection.connection_name),
+                    ClientLifecycleMode::Initialize,
+                )
+                .await
+                .map_err(Box::new)
             }
             result => result.map_err(Box::new),
         }
@@ -311,7 +354,7 @@ impl McpConnectionClient {
         let arguments =
             resolve_provided_arguments(&args, &options.call_id, &self.connection, tool_name)
                 .await
-                .map_err(ConnectionToolError::Other)?;
+                .map_err(crate::client::callback_error)?;
 
         *self.tool_bearer.lock() = None;
         let call = {
@@ -374,6 +417,9 @@ impl McpConnectionClient {
         &self,
         error: Box<dyn std::error::Error + Send + Sync>,
     ) -> ConnectionToolError {
+        if let Some(authorization) = approved_callback_failure(error.as_ref()) {
+            return ConnectionToolError::Authorization(authorization);
+        }
         if !is_mcp_auth_required_error(error.as_ref()) {
             return ConnectionToolError::Other(error);
         }
@@ -398,6 +444,9 @@ impl McpConnectionClient {
         &self,
         error: Box<dyn std::error::Error + Send + Sync>,
     ) -> ConnectionToolError {
+        if let Some(authorization) = approved_callback_failure(error.as_ref()) {
+            return ConnectionToolError::Authorization(authorization);
+        }
         if !is_mcp_auth_required_error(error.as_ref()) {
             return ConnectionToolError::Other(error);
         }
@@ -682,6 +731,15 @@ pub(crate) async fn resolve_request_headers(
     connection: &ResolvedConnection,
     allow_anonymous: bool,
 ) -> Result<BTreeMap<String, String>, ConnectionAuthError> {
+    resolve_request_headers_with_context(connection, allow_anonymous, connection_callback_context())
+        .await
+}
+
+pub(crate) async fn resolve_request_headers_with_context(
+    connection: &ResolvedConnection,
+    allow_anonymous: bool,
+    callback: Arc<dyn adam_definitions::context::SessionContext>,
+) -> Result<BTreeMap<String, String>, ConnectionAuthError> {
     let mut merged = BTreeMap::new();
     let authorization = resolve_connection_authorization(connection, None).await?;
     if let Some(authorization) = &authorization {
@@ -695,7 +753,7 @@ pub(crate) async fn resolve_request_headers(
     }
 
     if let Some(headers) = connection.headers() {
-        let resolved = resolve_headers_definition(headers).await?;
+        let resolved = resolve_headers_definition(headers, callback).await?;
         for (key, value) in resolved {
             if authorization.is_some() && key.eq_ignore_ascii_case("authorization") {
                 return Err(ConnectionAuthError::Other(format!(
@@ -729,16 +787,56 @@ async fn resolve_token(
 
 async fn resolve_headers_definition(
     headers: &HeadersDefinition,
+    callback: Arc<dyn adam_definitions::context::SessionContext>,
 ) -> Result<BTreeMap<String, String>, ConnectionAuthError> {
     headers
-        .resolve(connection_callback_context())
+        .resolve(callback)
         .await
-        .map_err(|error| ConnectionAuthError::Other(error.to_string()))
+        .map_err(|error| match error.downcast::<ConnectionAuthError>() {
+            Ok(error) => *error,
+            Err(error) => ConnectionAuthError::Other(error.to_string()),
+        })
 }
 
 /// The JSON object form of an authored MCP tool's input schema.
 pub fn tool_input_schema(schema: &JsonObject) -> JsonObject {
     schema.clone()
+}
+
+fn approved_callback_failure(
+    error: &(dyn std::error::Error + 'static),
+) -> Option<ConnectionAuthError> {
+    let mut current = Some(error);
+    while let Some(error) = current {
+        // rmcp's wrappers do not consistently expose their native payload through Error::source.
+        if let Some(ServiceError::TransportSend(transport)) = error.downcast_ref::<ServiceError>() {
+            current = Some(transport);
+            continue;
+        }
+        if let Some(StreamableHttpError::<McpHttpError>::Client(client)) =
+            error.downcast_ref::<StreamableHttpError<McpHttpError>>()
+        {
+            current = Some(client);
+            continue;
+        }
+        if let Some(SseTransportError::Authorization(authorization)) =
+            error.downcast_ref::<SseTransportError>()
+        {
+            current = Some(authorization);
+            continue;
+        }
+        if let Some(ConnectionAuthError::Failed(failure)) =
+            error.downcast_ref::<ConnectionAuthError>()
+            && matches!(
+                failure.reason.as_deref(),
+                Some("approver_authorization_required" | "approved_call_inactive")
+            )
+        {
+            return Some(ConnectionAuthError::Failed(failure.clone()));
+        }
+        current = error.source();
+    }
+    None
 }
 
 #[cfg(test)]

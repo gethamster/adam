@@ -32,3 +32,11 @@ pub trait ConnectionClient: Send + Sync {
     /// Closes the underlying transport and drops cached tool metadata.
     fn close(&self) -> BoxFuture<'_, ()>;
 }
+
+/// Keeps native callback authorization errors typed; arbitrary callback failures retain sources.
+pub(crate) fn callback_error(error: adam_definitions::BoxError) -> ConnectionToolError {
+    match error.downcast::<adam_definitions::connection::ConnectionAuthError>() {
+        Ok(error) => ConnectionToolError::Authorization(*error),
+        Err(error) => ConnectionToolError::Other(error),
+    }
+}

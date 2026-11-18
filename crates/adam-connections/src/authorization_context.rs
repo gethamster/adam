@@ -90,6 +90,49 @@ impl AuthorizationContext {
         self.execution.get_token(scoped).await
     }
 
+    /// Looks up a separately verified approver without entering interactive authorization.
+    /// Only provider/authKey ambiguity state is shared; credential caches remain principal-keyed.
+    pub async fn get_responder_token(
+        &self,
+        responder: SessionAuthContext,
+        provider: ToolAuthProvider,
+        options: Option<ToolAuthOptions>,
+    ) -> Result<TokenResult, ConnectionAuthError> {
+        if responder.principal_type == "anonymous"
+            || responder.principal_id.is_empty()
+            || responder.authenticator.is_empty()
+        {
+            return Err(crate::errors::connection_authorization_failed(
+                &self.scope,
+                crate::errors::ConnectionAuthorizationFailedErrorOptions {
+                    message: Some(
+                        "Approver credential lookup requires an authenticated principal.".into(),
+                    ),
+                    reason: Some("principal_required".into()),
+                    retryable: Some(false),
+                },
+            ));
+        }
+        let scoped = build_inline_scoped_authorization(
+            &self.scope,
+            Some(responder),
+            &self.inline_auth_state,
+            provider,
+            options.as_ref(),
+        )?;
+        match crate::scoped_authorization::resolve_scoped_token(&scoped).await {
+            Err(ConnectionAuthError::Required(_)) => Err(crate::errors::connection_authorization_failed(
+                &scoped.scope,
+                crate::errors::ConnectionAuthorizationFailedErrorOptions {
+                    message: Some("The approver must authorize this provider separately before this approved call can continue.".into()),
+                    reason: Some("approver_authorization_required".into()),
+                    retryable: Some(false),
+                },
+            )),
+            result => result,
+        }
+    }
+
     /// `ctx.require_auth(provider, options)`.
     pub fn require_auth(
         &self,
@@ -531,5 +574,95 @@ mod invalidation_forwarding_tests {
             .await;
         assert_eq!(evictions.load(Ordering::SeqCst), 0);
         assert_eq!(*rejected.lock(), vec!["old-token"]);
+    }
+}
+
+#[cfg(test)]
+mod approver_tests {
+    use super::*;
+    use adam_context::{ContextContainer, scoped, share};
+    use adam_definitions::connection::{ConnectionPrincipal, CredentialOwner, StaticAuthorization};
+    use serde_json::json;
+    fn actor(id: &str) -> SessionAuthContext {
+        serde_json::from_value(json!({"attributes":{"private":id},"authenticator":"verified","issuer":format!("issuer-{id}"),"principalId":id,"principalType":"user"})).unwrap()
+    }
+    fn provider(seen: Arc<Mutex<Vec<String>>>, required: bool) -> ToolAuthProvider {
+        Arc::new(StaticAuthorization {
+            credential_owner: CredentialOwner::User,
+            display_name: None,
+            connector: None,
+            evict: None,
+            get_token: Arc::new(move |request| {
+                let ConnectionPrincipal::User {
+                    id,
+                    issuer,
+                    attributes,
+                } = request.principal
+                else {
+                    panic!("user");
+                };
+                assert_eq!(issuer, actor(&id).issuer);
+                assert_eq!(attributes, Some(actor(&id).attributes));
+                seen.lock().push(id.clone());
+                Box::pin(async move {
+                    if required && id == "bob" {
+                        Err(ConnectionAuthError::required("provider"))
+                    } else {
+                        Ok(TokenResult {
+                            token: format!("token-{id}"),
+                            expires_at: None,
+                            provider_subject: None,
+                        })
+                    }
+                })
+            }),
+        })
+    }
+    #[tokio::test]
+    async fn requester_and_approver_share_auth_key_bookkeeping_but_never_principal_credentials() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let first = provider(seen.clone(), false);
+        let second = provider(seen.clone(), false);
+        let mut context = ContextContainer::new();
+        context.set(&AUTH_KEY, Some(actor("alice")));
+        scoped(share(context),async {
+            let auth=AuthorizationContext::new("shared",None);
+            assert_eq!(auth.get_token(first.clone(),None).await.unwrap().token,"token-alice");
+            assert_eq!(auth.get_responder_token(actor("bob"),first.clone(),None).await.unwrap().token,"token-bob");
+            assert!(matches!(auth.get_responder_token(actor("bob"),second.clone(),None).await,Err(ConnectionAuthError::Other(message))if message.contains("explicit auth keys")));
+            let options=Some(ToolAuthOptions {auth_key:Some("explicit".into()),..Default::default()});
+            assert_eq!(auth.get_token(first,options.clone()).await.unwrap().token,"token-alice");
+            assert_eq!(auth.get_responder_token(actor("bob"),second,options).await.unwrap().token,"token-bob");
+        }).await;
+        assert_eq!(seen.lock().as_slice(), ["alice", "bob", "alice", "bob"]);
+    }
+    #[tokio::test]
+    async fn required_approver_lookup_leaves_no_requester_auth_memo_signal_or_signin_state() {
+        let mut context = ContextContainer::new();
+        context.set(&AUTH_KEY, Some(actor("alice")));
+        let context = share(context);
+        scoped(context.clone(),async {
+            let auth=AuthorizationContext::new("shared",None);let provider=provider(Arc::default(),true);
+            let error=auth.get_responder_token(actor("bob"),provider.clone(),None).await.unwrap_err();
+            assert!(matches!(error,ConnectionAuthError::Failed(failure) if failure.reason.as_deref()==Some("approver_authorization_required") && !failure.retryable));
+            assert!(auth.execution().handle_error(ConnectionAuthError::required("shared__inline_auth"),None).await.is_err(),"no Required memo was left for later requester execution");
+            assert_eq!(auth.get_token(provider,None).await.unwrap().token,"token-alice");
+            let mut anonymous=actor("anonymous");anonymous.principal_type="anonymous".into();
+            let app:ToolAuthProvider=Arc::new(StaticAuthorization {credential_owner:CredentialOwner::App,display_name:None,connector:None,evict:None,get_token:Arc::new(|_|panic!("anonymous approver cannot receive app credentials"))});
+            assert!(matches!(auth.get_responder_token(anonymous,app,None).await,Err(ConnectionAuthError::Failed(error))if error.reason.as_deref()==Some("principal_required")));
+
+        }).await;
+        assert!(
+            context
+                .lock()
+                .get(&adam_harness::tool_interrupts::PENDING_TOOL_INTERRUPTS_KEY)
+                .is_none()
+        );
+        assert!(
+            context
+                .lock()
+                .get(&adam_harness::authorization::PENDING_AUTHORIZATION_RESULT_KEY)
+                .is_none()
+        );
     }
 }

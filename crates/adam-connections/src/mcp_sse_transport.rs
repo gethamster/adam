@@ -25,6 +25,8 @@ pub enum SseTransportError {
     Protocol(String),
     #[error("MCP SSE transport error: {0}")]
     Serialize(#[from] serde_json::Error),
+    #[error(transparent)]
+    Authorization(#[from] adam_definitions::connection::ConnectionAuthError),
 }
 
 impl SseTransportError {
@@ -182,6 +184,7 @@ pub struct SseClientTransport {
     incoming: mpsc::Receiver<RxJsonRpcMessage<RoleClient>>,
     stream_task: StreamTask,
     telemetry_context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
+    connection: Option<crate::resolved::ResolvedConnection>,
 }
 
 impl SseClientTransport {
@@ -324,6 +327,7 @@ impl SseClientTransport {
             headers,
             incoming,
             stream_task,
+            connection: None,
             telemetry_context: Arc::new(parking_lot::Mutex::new(parent_trace)),
         })
     }
@@ -337,6 +341,14 @@ impl SseClientTransport {
     }
 
     /// The resolved POST endpoint announced by the server.
+    pub(crate) fn with_connection(
+        mut self,
+        connection: crate::resolved::ResolvedConnection,
+    ) -> Self {
+        self.connection = Some(connection);
+        self
+    }
+
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
@@ -350,13 +362,36 @@ impl Transport<RoleClient> for SseClientTransport {
         item: TxJsonRpcMessage<RoleClient>,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
         let client = self.client.clone();
+        let connection = self.connection.clone();
         let endpoint = self.endpoint.to_string();
         let headers = self.headers.clone();
+        let call_context = crate::mcp_call_context::context(&item).cloned();
         let mut observation =
             crate::mcp_telemetry::Trace::message(&item, &self.telemetry_context.lock().clone());
         observation.attribute("mcp.transport", "sse");
         async move {
             let result = async {
+                let headers = if let Some(call) = &call_context {
+                    call.ensure_active()?;
+                    let connection = connection.as_ref().ok_or_else(|| {
+                        SseTransportError::Protocol(
+                            "Approved MCP call has no retained connection.".into(),
+                        )
+                    })?;
+                    let resolve = crate::mcp_client::resolve_request_headers_with_context(
+                        connection,
+                        false,
+                        call.callback.clone(),
+                    );
+                    let headers = match &call.requester {
+                        Some(context) => adam_context::scoped(context.clone(), resolve).await?,
+                        None => resolve.await?,
+                    };
+                    call.ensure_active()?;
+                    headers
+                } else {
+                    headers
+                };
                 let mut request = client
                     .post(endpoint)
                     .header("content-type", "application/json")

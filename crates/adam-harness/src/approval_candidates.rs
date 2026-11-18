@@ -9,6 +9,8 @@ use crate::authorization::AuthorizationChallenge;
 use crate::error::{HarnessError, HarnessResult};
 use crate::types::{SessionStateMap, state_entry, write_state_entry};
 
+const VERIFIED_RESPONDERS_KEY: &str = "eve.runtime.hitl.verifiedApprovalResponders";
+
 pub const APPROVAL_STATE_KEY: &str = "eve.runtime.hitl.approvalState";
 
 fn is_approve(decision: &ApprovalResponseKind) -> bool {
@@ -422,7 +424,7 @@ pub fn settle_allowed_candidate(
         )));
     };
     Ok(settle_request(
-        project_responder(&candidate.responder),
+        candidate.responder.clone(),
         Some(candidate.candidate_id.clone()),
         match candidate.decision {
             ApprovalResponseKind::Approve => ApprovalSettlementOutcome::Allowed,
@@ -472,7 +474,7 @@ pub(crate) fn settle_direct_approval_response_with_note_at(
 ) -> ApprovalStateTransition {
     let state = expire_approval_candidates(settled_at, state);
     settle_request(
-        project_responder(actor),
+        actor.clone(),
         None,
         outcome,
         request_id.to_string(),
@@ -511,7 +513,7 @@ pub fn get_approval_audit_state(state: Option<&SessionStateMap>) -> ApprovalAudi
 }
 
 fn settle_request(
-    actor: ApprovalResponderIdentity,
+    actor: SessionAuthContext,
     candidate_id: Option<String>,
     outcome: ApprovalSettlementOutcome,
     request_id: String,
@@ -530,7 +532,7 @@ fn settle_request(
     let settlement = ApprovalSettlementAuditRecord {
         response_order,
         text,
-        actor,
+        actor: project_responder(&actor),
         candidate_id: candidate_id.clone(),
         outcome,
         request_id: request_id.clone(),
@@ -554,6 +556,7 @@ fn settle_request(
         ));
     }
     let mut settlements = approval_state.settlements.clone();
+    let settlement_request_id = request_id.clone();
     settlements.insert(request_id, settlement);
     let next = DurableApprovalState {
         next_response_sequence: approval_state.next_response_sequence,
@@ -562,9 +565,18 @@ fn settle_request(
         next_candidate_sequence: approval_state.next_candidate_sequence,
         settlements,
     };
+    let mut written = write_approval_state(state, &next);
+    if outcome == ApprovalSettlementOutcome::Allowed {
+        let mut responders = verified_responders(state);
+        responders.insert(settlement_request_id, actor);
+        written.insert(
+            VERIFIED_RESPONDERS_KEY.into(),
+            serde_json::to_value(responders).expect("verified responders serialize"),
+        );
+    }
     ApprovalStateTransition {
         changed: true,
-        state: Some(write_approval_state(state, &next)),
+        state: Some(written),
     }
 }
 
@@ -662,6 +674,38 @@ fn write_approval_state(
         APPROVAL_STATE_KEY,
         serde_json::to_value(approval_state).expect("serializes"),
     )
+}
+
+fn verified_responders(
+    state: Option<&SessionStateMap>,
+) -> std::collections::BTreeMap<String, SessionAuthContext> {
+    state_entry(state, VERIFIED_RESPONDERS_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default()
+}
+/// Private winning snapshot; public audit identities never supply credential authority.
+pub(crate) fn verified_approval_responder(
+    state: Option<&SessionStateMap>,
+    request_id: &str,
+) -> Option<SessionAuthContext> {
+    verified_responders(state).remove(request_id)
+}
+pub(crate) fn forget_verified_approval_responders(
+    session: &crate::types::HarnessSession,
+    ids: &[String],
+) -> crate::types::HarnessSession {
+    let mut responders = verified_responders(session.state.as_ref());
+    for id in ids {
+        responders.remove(id);
+    }
+    if responders.is_empty() {
+        session.without_state_entry(VERIFIED_RESPONDERS_KEY)
+    } else {
+        session.with_state_entry(
+            VERIFIED_RESPONDERS_KEY,
+            serde_json::to_value(responders).expect("verified responders serialize"),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1011,5 +1055,97 @@ mod tests {
         assert_eq!(audit.active_candidates.len(), 1);
         assert_eq!(audit.active_candidates[0].candidate_id, "candidate-2");
         assert_eq!(audit.active_candidates[0].request_id, "request-2");
+    }
+}
+
+#[cfg(test)]
+mod verified_snapshot_tests {
+    use super::*;
+    use serde_json::json;
+    fn actor(id: &str) -> SessionAuthContext {
+        serde_json::from_value(json!({"attributes":{"private":format!("claim-{id}")},"authenticator":"verified","issuer":format!("issuer-{id}"),"principalId":id,"principalType":"user"})).unwrap()
+    }
+    #[test]
+    fn first_winning_candidate_keeps_private_full_snapshot_across_cold_serde_and_public_audit_stays_narrow()
+     {
+        let first = create_approval_candidate(CreateApprovalCandidateInput {
+            candidate_id_prefix: "candidate".into(),
+            created_at: 100,
+            expires_at: 1000,
+            request_id: "request".into(),
+            responder: actor("bob"),
+            state: None,
+        })
+        .unwrap();
+        let second = create_approval_candidate(CreateApprovalCandidateInput {
+            candidate_id_prefix: "competitor".into(),
+            created_at: 101,
+            expires_at: 1000,
+            request_id: "request".into(),
+            responder: actor("carol"),
+            state: first.state.as_ref(),
+        })
+        .unwrap();
+        let id = get_approval_audit_state(second.state.as_ref())
+            .active_candidates
+            .iter()
+            .find(|c| c.responder.principal_id == "bob")
+            .unwrap()
+            .candidate_id
+            .clone();
+        let settled = settle_allowed_candidate(&id, 102, second.state.as_ref()).unwrap();
+        let state: Option<SessionStateMap> =
+            serde_json::from_value(serde_json::to_value(settled.state).unwrap()).unwrap();
+        assert_eq!(
+            verified_approval_responder(state.as_ref(), "request"),
+            Some(actor("bob"))
+        );
+        let public = get_approval_audit_state(state.as_ref());
+        let public =
+            serde_json::to_string(&(public.settlements, public.candidate_history)).unwrap();
+        assert!(!public.contains("claim-bob"));
+        assert!(
+            public.contains("issuer-bob"),
+            "existing public identity wire shape is preserved"
+        );
+        let repeat = settle_direct_approval_response(
+            &actor("carol"),
+            ApprovalSettlementOutcome::Allowed,
+            "request",
+            103,
+            state.as_ref(),
+        );
+        assert!(!repeat.changed);
+        assert_eq!(
+            verified_approval_responder(repeat.state.as_ref(), "request"),
+            Some(actor("bob"))
+        );
+    }
+    #[test]
+    fn cancelled_or_legacy_public_actor_records_never_create_approver_credential_authority() {
+        let cancelled = settle_direct_approval_response(
+            &actor("bob"),
+            ApprovalSettlementOutcome::Cancelled,
+            "cancelled",
+            100,
+            None,
+        );
+        assert!(verified_approval_responder(cancelled.state.as_ref(), "cancelled").is_none());
+        let approved = settle_direct_approval_response(
+            &actor("bob"),
+            ApprovalSettlementOutcome::Allowed,
+            "old",
+            100,
+            None,
+        );
+        let mut legacy = approved.state.unwrap();
+        legacy.remove(VERIFIED_RESPONDERS_KEY);
+        assert_eq!(
+            get_approval_audit_state(Some(&legacy)).settlements[0]
+                .actor
+                .principal_id,
+            "bob"
+        );
+        assert!(verified_approval_responder(Some(&legacy), "old").is_none());
     }
 }

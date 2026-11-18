@@ -2,6 +2,9 @@
 //! server-resolution cases in `openapi_spec.rs`, every eve `it()` title in that file has a
 //! matching case here; none are eve-only.
 
+#[path = "openapi_client_tests/approver.rs"]
+mod approver;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

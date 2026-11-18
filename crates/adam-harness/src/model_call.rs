@@ -594,7 +594,19 @@ fn spawn_tool(
     if let Some(applied) = &task.applied {
         applied.started(&task.tool_call_id, &task.tool_name, &task.input);
     }
+    let approval_owner = task
+        .context
+        .as_ref()
+        .and_then(|context| {
+            use adam_context::ContextReaderExt;
+            context
+                .lock()
+                .get(&adam_context::approved_call::APPROVED_CALL_BINDING_KEY)
+                .cloned()
+        })
+        .map(|binding| binding.start(options.abort.clone()));
     let fut = async move {
+        let _approval_owner = approval_owner;
         let ToolTask {
             tool_call_id,
             tool_name,

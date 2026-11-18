@@ -26,6 +26,7 @@ pub mod dynamic_connections;
 pub mod errors;
 pub mod instance_identity;
 pub mod mcp;
+mod mcp_call_context;
 pub mod mcp_client;
 pub mod mcp_events;
 mod mcp_http_client;

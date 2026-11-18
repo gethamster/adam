@@ -14,6 +14,7 @@
 
 pub mod accessors;
 pub mod approval_recheck;
+pub mod approved_call;
 pub mod callback_context;
 pub mod channel_completion;
 pub mod container;

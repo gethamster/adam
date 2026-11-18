@@ -27,6 +27,10 @@ pub struct SessionInfo {
 /// (tools, hooks, channel events).
 pub trait SessionContext: Send + Sync {
     fn session(&self) -> &SessionInfo;
+    /// Verified approval capability, present only in the actual approved connection call.
+    fn approval(&self) -> Option<&crate::approved_call::ApprovedCall> {
+        None
+    }
     /// Resolves the session's sandbox. Errors when no sandbox is available in this context.
     fn get_sandbox(&self)
     -> BoxFuture<'_, Result<Arc<dyn RuntimeSandboxSession>, crate::BoxError>>;

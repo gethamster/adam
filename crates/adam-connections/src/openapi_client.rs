@@ -16,7 +16,7 @@ use adam_protocol::{JsonObject, JsonValue};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{ConnectionClient, ConnectionToolError, ConnectionToolExecuteOptions};
-use crate::mcp_client::{passes_tool_filter, resolve_headers};
+use crate::mcp_client::passes_tool_filter;
 use crate::openapi_operations::{
     HTTP_METHODS, OpenApiOperation, operation_description, operation_name, unique_name,
 };
@@ -307,10 +307,19 @@ impl OpenApiConnectionClient {
             &operation.tool_name,
         )
         .await
+        .map_err(crate::client::callback_error)?;
+        let callback = crate::session_context::connection_call_callback_context(
+            &self.connection.connection_name,
+            &options.call_id,
+        )
         .map_err(ConnectionToolError::Other)?;
-        let mut headers = resolve_headers(&self.connection)
-            .await
-            .map_err(ConnectionToolError::Authorization)?;
+        let mut headers = crate::mcp_client::resolve_request_headers_with_context(
+            &self.connection,
+            false,
+            callback,
+        )
+        .await
+        .map_err(ConnectionToolError::Authorization)?;
 
         let mut path = operation.path_template.clone();
         let mut query: Vec<(String, String)> = Vec::new();

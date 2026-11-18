@@ -5,7 +5,7 @@ use adam_definitions::connection::{ProvidedArgumentContext, ProvidedArgumentValu
 use adam_protocol::{JsonObject, JsonValue};
 
 use crate::resolved::ResolvedConnection;
-use crate::session_context::connection_callback_context;
+use crate::session_context::connection_call_callback_context;
 
 /// Resolves and merges application-provided arguments, with application values winning.
 pub async fn resolve_provided_arguments(
@@ -35,12 +35,13 @@ pub async fn resolve_provided_arguments(
         let value = match configured {
             ProvidedArgumentValue::Static(value) => value,
             ProvidedArgumentValue::Resolver(resolver) => resolver(ProvidedArgumentContext {
-                session: connection_callback_context(),
+                session: connection_call_callback_context(&connection.connection_name,call_id)?,
                 call_id: call_id.to_string(),
                 tool_name: tool_name.to_string(),
             })
             .await
             .map_err(|error| -> BoxError {
+                if error.is::<adam_definitions::connection::ConnectionAuthError>() {return error;}
                 format!(
                     "Connection \"{}\" provided argument \"{key}\" must resolve to a JSON-serializable value: {error}",
                     connection.connection_name

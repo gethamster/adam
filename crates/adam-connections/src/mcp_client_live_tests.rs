@@ -7,6 +7,9 @@
 //! tried, which headers were sent, which JSON-RPC methods were called, and how HTTP failures are
 //! classified.
 
+#[path = "mcp_client_live_tests/approver.rs"]
+mod approver;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 

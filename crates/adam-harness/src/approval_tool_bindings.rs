@@ -29,6 +29,8 @@ struct ApprovedBinding {
     metadata: Option<CurrentDynamicToolMetadata>,
     #[serde(default)]
     requester: Option<SessionAuthContext>,
+    #[serde(default)]
+    responder: Option<SessionAuthContext>,
 }
 
 /// Captures only the turn definition that actually won this request's scope resolution.
@@ -99,15 +101,29 @@ pub(crate) fn retain(
                 origin: origin.clone(),
                 metadata: batch.turn_tools.get(&request.action.call_id).cloned(),
                 requester: batch.requester.clone(),
+                responder: crate::approval_candidates::verified_approval_responder(
+                    session.state.as_ref(),
+                    &request.request_id,
+                ),
             });
     }
     if bindings.is_empty() {
         return Ok(session.clone());
     }
-    Ok(session.with_state_entry(
+    let retained = session.with_state_entry(
         APPROVED_BINDINGS,
         serde_json::to_value(bindings).expect("typed bindings serialize"),
-    ))
+    );
+    Ok(
+        crate::approval_candidates::forget_verified_approval_responders(
+            &retained,
+            &batch
+                .requests
+                .iter()
+                .map(|request| request.request_id.clone())
+                .collect::<Vec<_>>(),
+        ),
+    )
 }
 
 pub(crate) fn prune(session: &HarnessSession) -> HarnessResult<HarnessSession> {
@@ -176,6 +192,16 @@ pub(crate) fn execution_context(
     // Old approval transcripts without a private capture must never borrow the answerer's auth.
     let requester = binding.and_then(|binding| binding.requester.clone());
     let mut fork = context.lock().fork();
+    fork.delete(&adam_context::approved_call::APPROVED_CALL_BINDING_KEY);
+    if let Some(responder) = binding.and_then(|binding| binding.responder.clone()) {
+        fork.set_virtual_context(
+            &adam_context::approved_call::APPROVED_CALL_BINDING_KEY,
+            std::sync::Arc::new(adam_context::approved_call::ApprovedCallBinding::new(
+                call_id.into(),
+                responder,
+            )),
+        );
+    }
     fork.delete(&AUTH_KEY);
     fork.set(&AUTH_KEY, requester.clone());
     if let Some(mut projected) = fork.get(&SESSION_KEY).cloned() {

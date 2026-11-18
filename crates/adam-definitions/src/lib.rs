@@ -16,6 +16,7 @@ mod agent_approval;
 pub mod agent_session_model;
 pub mod approval;
 pub mod approval_evaluation;
+pub mod approved_call;
 pub mod authorization;
 pub mod channel;
 pub mod connection;

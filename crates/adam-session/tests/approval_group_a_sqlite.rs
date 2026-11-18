@@ -1,6 +1,8 @@
 //! Group A: actual tool-loop authority and mixed-park recovery through Engine SQLite.
 //! Uses the existing durable-session checkpoint/hydration API, not a live provider or ingress.
 
+#[path = "approval_group_a_sqlite/connection_approver.rs"]
+mod connection_approver;
 #[path = "approval_group_a_sqlite/requester.rs"]
 mod requester;
 #[path = "approval_group_a_sqlite/schema.rs"]

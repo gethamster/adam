@@ -191,6 +191,18 @@ and a new denial settles the call without running it. Other approved siblings co
 An anonymous or uncaptured requester cannot inherit the approver's credentials. Later session
 input still runs as its authenticated caller.
 
+Connection provided-argument and header callbacks can read `ctx.approval()` during an approved
+connection tool call. Its `responder.identity` is the full verified winning responder snapshot;
+`responder.get_token(provider, options)` looks up that person's credentials separately. The
+callback's `session().auth.current` and the connection's primary bearer remain the requester.
+Metadata, connection setup, listings, and control requests receive `None`.
+
+Approver token lookup never starts sign-in. A provider that requires authorization returns a
+nonretryable `approver_authorization_required` failure; authorize that approver separately before
+starting a new call. Token caches remain principal-specific, and ambiguous unnamed providers
+still need explicit auth keys. The capability expires with its owning call, including cancellation.
+Its private MCP request binding is excluded from wire metadata and cannot be restored by JSON.
+
 Return `ApprovalResponseDecision::Allowed` to accept the approval. Return
 `ApprovalResponseDecision::Rejected { reason }` to leave the shared request pending so another
 eligible responder can approve it.

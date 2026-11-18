@@ -21,7 +21,7 @@ use rmcp::{
 };
 
 use crate::{
-    mcp_client::{read_http_status, resolve_request_headers},
+    mcp_client::read_http_status,
     resolve_authorization::resolve_connection_authorization,
     resolved::ResolvedConnection,
     scoped_authorization::{ScopedAuthorization, invalidate_rejected_scoped_token},
@@ -83,6 +83,7 @@ pub(crate) struct CredentialHttpClient {
     telemetry_context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
     tool_bearer: Arc<parking_lot::Mutex<Option<String>>>,
     first_get_session: Arc<parking_lot::Mutex<Option<Arc<str>>>>,
+    call_context: Option<crate::session_context::ConnectionCallContext>,
     #[cfg(test)]
     get_retry_started: Option<Arc<GetRetryObserver>>,
 }
@@ -101,6 +102,7 @@ impl CredentialHttpClient {
             )),
             tool_bearer: Arc::default(),
             first_get_session: Arc::default(),
+            call_context: None,
             #[cfg(test)]
             get_retry_started: None,
         }
@@ -228,16 +230,43 @@ impl CredentialHttpClient {
         }
     }
 
+    fn for_message(&self, message: &ClientJsonRpcMessage) -> Self {
+        let mut client = self.clone();
+        client.call_context = crate::mcp_call_context::context(message).cloned();
+        if let Some(call) = &client.call_context {
+            client.context = call.requester.clone();
+        }
+        client
+    }
+
     async fn headers(
         &self,
         mut protocol: HashMap<HeaderName, HeaderValue>,
     ) -> Result<(Option<String>, HashMap<HeaderName, HeaderValue>), StreamableHttpError<McpHttpError>>
     {
-        let future = resolve_request_headers(&self.connection, true);
+        if let Some(call) = &self.call_context {
+            call.ensure_active().map_err(McpHttpError::auth)?;
+        }
+        let future = async {
+            let callback = self
+                .call_context
+                .as_ref()
+                .map(|call| call.callback.clone())
+                .unwrap_or_else(crate::session_context::connection_callback_context);
+            crate::mcp_client::resolve_request_headers_with_context(
+                &self.connection,
+                true,
+                callback,
+            )
+            .await
+        };
         let result = match &self.context {
             Some(ctx) => scoped(ctx.clone(), future).await,
             None => future.await,
         };
+        if let Some(call) = &self.call_context {
+            call.ensure_active().map_err(McpHttpError::auth)?;
+        }
         let mut headers = match result {
             Ok(headers) => headers,
             // Metadata and public tools may be available without a grant. Authorization starts
@@ -273,6 +302,13 @@ impl CredentialHttpClient {
     }
 
     pub(crate) async fn invalidate(&self, token: &str) {
+        if self
+            .call_context
+            .as_ref()
+            .is_some_and(|call| call.ensure_active().is_err())
+        {
+            return;
+        }
         let future = async {
             let Ok(Some(authorization)) =
                 resolve_connection_authorization(&self.connection, None).await
@@ -410,11 +446,12 @@ impl StreamableHttpClient for CredentialHttpClient {
         _auth: Option<String>,
         headers: HashMap<HeaderName, HeaderValue>,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let client = self.for_message(&message);
         let mut trace =
             crate::mcp_telemetry::Trace::message(&message, &self.telemetry_context.lock().clone());
         trace.attribute("http.request.method", "POST");
         let result = trace
-            .scope(self.send(headers, |auth, mut headers| async {
+            .scope(client.send(headers, |auth, mut headers| async {
                 if let Some(value) = traceparent(&self.telemetry_context.lock().clone())
                     && !headers.contains_key("traceparent")
                 {
@@ -459,11 +496,12 @@ impl StreamableHttpClient for CredentialHttpClient {
         headers: HashMap<HeaderName, HeaderValue>,
         max: usize,
     ) -> Result<StreamableHttpPostResponse, StreamableHttpError<Self::Error>> {
+        let client = self.for_message(&message);
         let mut trace =
             crate::mcp_telemetry::Trace::message(&message, &self.telemetry_context.lock().clone());
         trace.attribute("http.request.method", "POST");
         let result = trace
-            .scope(self.send(headers, |auth, mut headers| async {
+            .scope(client.send(headers, |auth, mut headers| async {
                 if let Some(value) = traceparent(&self.telemetry_context.lock().clone())
                     && !headers.contains_key("traceparent")
                 {
