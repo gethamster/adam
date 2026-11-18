@@ -48,6 +48,7 @@ pub struct ObservedStore {
     rewrite: parking_lot::Mutex<Option<Arc<EventRewrite>>>,
     /// Fails every `get_hook_by_token` read with a storage error carrying this message.
     read_fault: parking_lot::Mutex<Option<String>>,
+    stream_write_fault: parking_lot::Mutex<Option<String>>,
 }
 
 impl ObservedStore {
@@ -58,6 +59,7 @@ impl ObservedStore {
             fault: parking_lot::Mutex::new(None),
             rewrite: parking_lot::Mutex::new(None),
             read_fault: parking_lot::Mutex::new(None),
+            stream_write_fault: parking_lot::Mutex::new(None),
         })
     }
 
@@ -88,6 +90,13 @@ impl ObservedStore {
     pub fn disarm(&self) {
         *self.read_fault.lock() = None;
         *self.fault.lock() = None;
+        *self.stream_write_fault.lock() = None;
+    }
+
+    /// Fails stream writes before commit until [`ObservedStore::disarm`].
+    #[allow(dead_code)]
+    pub fn fail_stream_writes(&self, message: impl Into<String>) {
+        *self.stream_write_fault.lock() = Some(message.into());
     }
 
     /// Appends a test-owned marker (e.g. an injected double's call) to the ordered log.
@@ -252,6 +261,9 @@ impl WorldStore for ObservedStore {
         name: &'a str,
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
+        if let Some(message) = self.stream_write_fault.lock().clone() {
+            return Box::pin(async move { Err(WorldError::Storage(message)) });
+        }
         self.inner.stream_write(run_id, name, chunks)
     }
     fn stream_close<'a>(

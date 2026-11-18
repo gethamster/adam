@@ -9,6 +9,9 @@
 #[path = "support/mod.rs"]
 mod support;
 
+#[path = "terminal_session_event_instrumentation/stream_close.rs"]
+mod stream_close;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

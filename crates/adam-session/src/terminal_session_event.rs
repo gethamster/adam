@@ -217,11 +217,12 @@ fn read_session_id(serialized_context: &JsonObject) -> String {
 
 /// Delivers one out-of-turn terminal event through the native instrumentation lifecycle
 /// (`emitTerminalSessionEvent`): the session's context is restored, the event is handed to the
-/// channel adapter and written to the durable stream through the installed session
+/// channel adapter and written to the durable stream, then the stream closes after that write
+/// succeeds, through the installed session
 /// instrumentation's handler (the seam turn steps bind through), and the runtime is flushed.
 ///
 /// Best effort, as in eve: a context that no longer deserializes, a missing bundle, a throwing
-/// adapter handler or instrumentation wrapper, and a failed write are all logged, never raised.
+/// adapter handler or instrumentation wrapper, and a failed write/close are logged, never raised.
 pub async fn emit_terminal_session_event(
     serialized_context: &JsonObject,
     session_writable: &RunWritable,
@@ -256,7 +257,8 @@ async fn restore_context(
 }
 
 /// The terminal event's own handler (eve's inner `handleEvent`): the channel adapter first, then
-/// the durable stream. Neither a throwing adapter handler nor a failed write escapes it.
+/// the durable stream, then close after the terminal write succeeds. Neither a throwing adapter
+/// handler nor a failed write/close escapes it.
 fn terminal_event_handler(
     ctx: Option<SharedContext>,
     session_writable: RunWritable,
@@ -298,6 +300,12 @@ fn terminal_event_handler(
                     error_id,
                     session_id,
                     "failed to write terminal {event_type} event to durable stream"
+                );
+            } else if session_writable.close().await.is_err() {
+                tracing::error!(
+                    error_id,
+                    session_id,
+                    "failed to close durable stream after terminal {event_type} event"
                 );
             }
             Ok(())
