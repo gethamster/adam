@@ -791,7 +791,7 @@ async fn runs_the_configured_number_of_model_calls_inside_one_workflow_step() {
     assert_eq!(
         inputs,
         vec![
-            json!({ "message": "thread=unset; user=run the chain" }),
+            json!({ "message": "thread=unset; user=run the chain", "messageAuth": null }),
             JsonValue::Null,
             JsonValue::Null,
         ]

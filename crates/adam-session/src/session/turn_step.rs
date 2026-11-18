@@ -172,6 +172,26 @@ pub async fn run_session_step(
             )
         });
     if foreign_active_delivery {
+        // External actor/project conflicts retain their durable rejection receipt. A
+        // structured responder is interpreted separately and never changes execution auth.
+        if let Some(incoming) = &delivery
+            && incoming.payloads.iter().any(|payload| {
+                payload.message.is_some()
+                    || payload.context.is_some()
+                    || payload.output_schema.is_some()
+            })
+            && let Some(auth) = incoming.auth.clone()
+            && let Err(error) = super::external_turn_auth::delivery_auth(
+                previous_auth.as_ref().and_then(Option::as_ref),
+                auth,
+                false,
+            )
+        {
+            tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
+            emit_actor_scope_rejection(input, deps, incoming).await?;
+            raw_delivery = None;
+            delivery = None;
+        }
         // Foreign text belongs in the owner's input queue, never this turn. Only current,
         // structured answers can cross the boundary, under their responder's identity.
         let pending_ids = adam_harness::input_requests::get_pending_input_request_ids(
@@ -215,31 +235,9 @@ pub async fn run_session_step(
         match auth {
             Err(error) => {
                 tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
-                let delivery_ids = delivery
-                    .as_ref()
-                    .map(|delivery| {
-                        delivery
-                            .delivery_metadata
-                            .iter()
-                            .flatten()
-                            .map(|metadata| metadata.metadata.delivery_id.clone())
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let rejection = adam_protocol::StreamEventBody::DeliveryRejected(
-                    adam_protocol::message::DeliveryRejectedData {
-                        delivery_ids: delivery_ids.clone(),
-                        reason: "actor_scope_conflict".into(),
-                        turn_id: input.session_state.emission_state.turn_id.clone(),
-                    },
-                );
-                // Persist rejection directly: rejected input must never reach adapter hooks.
-                let stamped =
-                    adam_protocol::stamp_message_stream_event(rejection, Some(&delivery_ids));
-                deps.session_writable
-                    .write(adam_protocol::encode_message_stream_event(&stamped))
-                    .await
-                    .map_err(|error| SessionError::message(error.to_string()))?;
+                if let Some(incoming) = &delivery {
+                    emit_actor_scope_rejection(input, deps, incoming).await?;
+                }
                 raw_delivery = None;
                 delivery = None;
             }
@@ -958,6 +956,31 @@ pub async fn run_session_step(
         sink.close().await?;
     }
     Ok(durable)
+}
+
+async fn emit_actor_scope_rejection(
+    input: &TurnStepInput,
+    deps: &TurnStepDependencies,
+    delivery: &adam_protocol::DeliverHookPayload,
+) -> SessionResult<()> {
+    let delivery_ids: Vec<String> = delivery
+        .delivery_metadata
+        .iter()
+        .flatten()
+        .map(|metadata| metadata.metadata.delivery_id.clone())
+        .collect();
+    let rejection = adam_protocol::StreamEventBody::DeliveryRejected(
+        adam_protocol::message::DeliveryRejectedData {
+            delivery_ids: delivery_ids.clone(),
+            reason: "actor_scope_conflict".into(),
+            turn_id: input.session_state.emission_state.turn_id.clone(),
+        },
+    );
+    let stamped = adam_protocol::stamp_message_stream_event(rejection, Some(&delivery_ids));
+    deps.session_writable
+        .write(adam_protocol::encode_message_stream_event(&stamped))
+        .await
+        .map_err(|error| SessionError::message(error.to_string()))
 }
 
 struct ResumeAuthorizationTurn<'a> {
