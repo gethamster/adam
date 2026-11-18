@@ -461,14 +461,21 @@ mod eve_ports {
 
     #[tokio::test]
     async fn enforces_its_redirect_policy_for_info_health_raw_fetch_and_sessions() {
-        let mut options = ClientOptions::new("https://eve.test");
-        options.redirect = Some(RedirectPolicy::Manual);
-        let (client, transport) = client_with(options, every_request_responses());
-        drive_every_request(&client).await;
-        let requests = transport.requests.lock().await;
-        assert_eq!(requests.len(), 5);
-        for request in requests.iter() {
-            assert_eq!(request.redirect, RedirectPolicy::Manual, "{}", request.url);
+        for (configured, expected) in [
+            (None, RedirectPolicy::Error),
+            (Some(RedirectPolicy::Error), RedirectPolicy::Error),
+            (Some(RedirectPolicy::Manual), RedirectPolicy::Manual),
+            (Some(RedirectPolicy::Follow), RedirectPolicy::Follow),
+        ] {
+            let mut options = ClientOptions::new("https://eve.test");
+            options.redirect = configured;
+            let (client, transport) = client_with(options, every_request_responses());
+            drive_every_request(&client).await;
+            let requests = transport.requests.lock().await;
+            assert_eq!(requests.len(), 5);
+            for request in requests.iter() {
+                assert_eq!(request.redirect, expected, "{}", request.url);
+            }
         }
     }
 

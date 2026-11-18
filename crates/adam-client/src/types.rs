@@ -85,6 +85,7 @@ pub struct ClientOptions {
     pub host: String,
     pub auth: Option<ClientAuth>,
     pub headers: Option<HeadersValue>,
+    /// Defaults to refusing redirects; opt in explicitly to manual handling or following.
     pub redirect: Option<RedirectPolicy>,
 }
 

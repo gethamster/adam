@@ -33,10 +33,11 @@ impl Method {
 }
 
 /// Redirect policy for a transport request, mirroring `RequestInit.redirect`.
+/// Redirects are refused by default so credentials stay bound to the selected agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum RedirectPolicy {
-    #[default]
     Follow,
+    #[default]
     Error,
     Manual,
 }
@@ -163,7 +164,7 @@ pub struct ReqwestTransport {
     /// Serves `RedirectPolicy::Manual`/`Error` requests: reqwest has no per-request redirect
     /// override, so a second client never follows (a credential-bearing request must not reach
     /// another origin, eve's `redirect: "manual"`).
-    no_redirect_client: reqwest::Client,
+    no_redirect_client: Result<reqwest::Client, reqwest::Error>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -173,8 +174,7 @@ impl ReqwestTransport {
     pub fn new(client: reqwest::Client) -> Self {
         let no_redirect_client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap_or_else(|_| client.clone());
+            .build();
         Self {
             client,
             no_redirect_client,
@@ -203,7 +203,10 @@ impl HttpTransport for ReqwestTransport {
 
         let client = match request.redirect {
             RedirectPolicy::Follow => &self.client,
-            RedirectPolicy::Error | RedirectPolicy::Manual => &self.no_redirect_client,
+            RedirectPolicy::Error | RedirectPolicy::Manual => self
+                .no_redirect_client
+                .as_ref()
+                .map_err(|error| TransportError::Other(error.to_string()))?,
         };
         let mut builder = client.request(request.method.as_reqwest(), &request.url);
         for (name, value) in &request.headers {
@@ -261,7 +264,9 @@ impl HttpTransport for ReqwestTransport {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn classify_reqwest_error(error: reqwest::Error) -> TransportError {
-    if error.is_timeout() || error.is_connect() || error.is_request() {
+    if error.is_redirect() {
+        TransportError::Other(error.to_string())
+    } else if error.is_timeout() || error.is_connect() || error.is_request() {
         TransportError::Disconnected(error.to_string())
     } else {
         TransportError::Other(error.to_string())
@@ -341,14 +346,18 @@ async fn gloo_send(request: TransportRequest) -> Result<TransportResponse, Trans
         return Err(TransportError::Aborted);
     }
 
-    let mut builder =
-        gloo_net::http::RequestBuilder::new(&request.url).method(request.method.as_gloo());
+    // Fetch rejects `redirect: error` with an indistinguishable network TypeError. Use
+    // manual mode to identify a refused redirect without retrying it as a disconnect.
+    let redirect = match request.redirect {
+        RedirectPolicy::Follow => web_sys::RequestRedirect::Follow,
+        RedirectPolicy::Error | RedirectPolicy::Manual => web_sys::RequestRedirect::Manual,
+    };
+    let mut builder = gloo_net::http::RequestBuilder::new(&request.url)
+        .method(request.method.as_gloo())
+        .redirect(redirect);
     for (name, value) in &request.headers {
         builder = builder.header(name, value);
     }
-    // `request.redirect` has no gloo-net equivalent worth wiring up yet (same scope note as
-    // `ReqwestTransport`: credential-bearing callers should interpret 3xx themselves).
-    let _ = request.redirect;
 
     let controller = web_sys::AbortController::new().ok();
     if let Some(controller) = &controller {
@@ -383,6 +392,14 @@ async fn gloo_send(request: TransportRequest) -> Result<TransportResponse, Trans
     let response = result.map_err(classify_gloo_error)?;
 
     let status = response.status();
+    if request.redirect == RedirectPolicy::Error
+        && (response.type_() == web_sys::ResponseType::Opaqueredirect
+            || matches!(status, 301 | 302 | 303 | 307 | 308))
+    {
+        return Err(TransportError::Other(
+            "unexpected redirect with redirect: \"error\"".into(),
+        ));
+    }
     let headers = response.headers().entries().collect();
 
     let body: ByteStream = match response.body() {

@@ -49,6 +49,8 @@ getrandom = { version = "0.3", features = ["wasm_js"] }
 web-sys = { workspace = true, features = [
     "AbortController",
     "AbortSignal",
+    "RequestRedirect",
+    "ResponseType",
 ], optional = true }
 
 [features]

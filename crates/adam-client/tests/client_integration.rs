@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adam_client::Client;
 use adam_client::client::HealthError;
-use adam_client::transport::RedirectPolicy;
-use adam_client::types::{ClientAuth, ClientOptions, TokenValue};
+use adam_client::transport::{HttpTransport, RedirectPolicy, ReqwestTransport, TransportRequest};
+use adam_client::types::{ClientAuth, ClientOptions, StreamOptions, TokenValue};
+use futures::StreamExt;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -33,7 +35,7 @@ async fn listen(response: String) -> (String, Arc<AtomicUsize>) {
 }
 
 #[tokio::test]
-async fn does_not_follow_a_credential_bearing_redirect_to_another_origin() {
+async fn manual_policy_exposes_a_redirect_without_following_it() {
     let (destination, redirected_requests) =
         listen("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into()).await;
     let (source, _) = listen(format!(
@@ -52,4 +54,111 @@ async fn does_not_follow_a_credential_bearing_redirect_to_another_origin() {
         Ok(_) => panic!("expected a ClientError, got a healthy result"),
     }
     assert_eq!(redirected_requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn defaults_refuse_credential_bearing_redirects_on_native_requests() {
+    let (destination, redirected_requests) =
+        listen("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into()).await;
+    for status in [301, 302, 303, 307, 308] {
+        let (source, source_requests) = listen(format!(
+            "HTTP/1.1 {status} Redirect\r\nlocation: {destination}/capture\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        )).await;
+        let mut options = ClientOptions::new(&source);
+        options.auth = Some(ClientAuth::Bearer(TokenValue::static_value("secret")));
+        let client = Client::new(options);
+        let Err(HealthError::Transport(error)) = client.health().await else {
+            panic!("default policy must refuse status {status}")
+        };
+        assert!(
+            !error.is_stream_disconnect(),
+            "redirect refusal is terminal"
+        );
+        assert!(error.to_string().contains("unexpected redirect"));
+        assert!(
+            client
+                .fetch(
+                    "/raw",
+                    adam_client::transport::Method::Get,
+                    None,
+                    None,
+                    None
+                )
+                .await
+                .is_err()
+        );
+        let transport = ReqwestTransport::default();
+        for request in [
+            TransportRequest::get(&source),
+            TransportRequest::post(&source),
+        ] {
+            let result = transport
+                .send(request.header("authorization", "Bearer secret"))
+                .await;
+            assert!(result.is_err(), "raw transport requests default to refusal");
+        }
+        assert_eq!(source_requests.load(Ordering::SeqCst), 4);
+        assert_eq!(redirected_requests.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn explicit_follow_policy_still_reaches_the_destination() {
+    let body = r#"{"ok":true,"status":"ready","workflowId":"workflow"}"#;
+    let (destination, redirected_requests) = listen(format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",body.len()
+    )).await;
+    let (source, source_requests) = listen(format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: {destination}/capture\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    )).await;
+    let mut options = ClientOptions::new(source);
+    options.redirect = Some(RedirectPolicy::Follow);
+    let health = Client::new(options)
+        .health()
+        .await
+        .expect("explicit follow succeeds");
+    assert_eq!(health.workflow_id, "workflow");
+    assert_eq!(source_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(redirected_requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn default_session_stream_redirect_refusal_is_terminal_without_reconnecting() {
+    let (destination, redirected_requests) =
+        listen("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into()).await;
+    let (source, source_requests) = listen(format!(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: {destination}/capture\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    )).await;
+    let mut options = ClientOptions::new(source);
+    options.auth = Some(ClientAuth::Bearer(TokenValue::static_value("secret")));
+    let session = Client::new(options)
+        .sessions
+        .attach("session", None)
+        .unwrap();
+    let mut events = session.stream(StreamOptions::default()).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(1), events.next())
+        .await
+        .expect("refused redirect fails promptly")
+        .expect("stream failure")
+        .expect_err("redirect refused");
+    assert!(error.to_string().contains("unexpected redirect"), "{error}");
+    assert!(events.next().await.is_none());
+    assert_eq!(source_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(redirected_requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn explicit_follow_redirect_limit_failure_is_not_a_reconnectable_disconnect() {
+    let (source, _) = listen(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: /again\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into(),
+    )
+    .await;
+    let error = match ReqwestTransport::default()
+        .send(TransportRequest::get(source).redirect(RedirectPolicy::Follow))
+        .await
+    {
+        Err(error) => error,
+        Ok(_) => panic!("redirect loop must exceed the follow limit"),
+    };
+    assert!(!error.is_stream_disconnect(), "{error}");
 }
