@@ -207,10 +207,9 @@ impl SessionRuntime {
 
     async fn assert_history_readable(&self, session_id: &str) -> Result<(), BoxError> {
         let metadata = self.engine.store().get_run_metadata(session_id).await?;
-        if metadata
-            .expired_at
-            .is_some_and(|at| at <= self.engine.now())
-        {
+        // `expired_at` is a tombstone marker, not the retention deadline. Another store's
+        // clock may be ahead of this engine; a purged run never becomes readable again.
+        if metadata.expired_at.is_some() {
             return Err(Box::new(adam_workflow::WorldError::RunExpired(
                 session_id.into(),
             )));

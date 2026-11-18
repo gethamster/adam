@@ -155,26 +155,34 @@ async fn expired_run_metadata_refuses_history_even_when_native_chunk_records_rem
         .await
         .unwrap();
     engine.execute_once(run.run_id()).await.unwrap();
-    // Model a backend that retains nonempty chunk records after marking data expired.
-    sqlx::query("UPDATE runs SET expired_at = ? WHERE run_id = ?")
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(run.run_id())
-        .execute(store.pool())
-        .await
-        .unwrap();
-    let chunks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stream_chunks WHERE run_id = ?")
-        .bind(run.run_id())
-        .fetch_one(store.pool())
-        .await
-        .unwrap();
-    assert_eq!(chunks, 1);
-    assert!(
-        store
-            .get_run_metadata(run.run_id())
+    // Retained chunk records never override a tombstone, including a marker from a store
+    // whose clock was ahead of the current engine. `retention_expires_at` is the deadline.
+    for offset in [-1, 1] {
+        let marker = chrono::Utc::now() + chrono::Duration::days(offset);
+        sqlx::query("UPDATE runs SET expired_at = ? WHERE run_id = ?")
+            .bind(marker.to_rfc3339())
+            .bind(run.run_id())
+            .execute(store.pool())
             .await
-            .unwrap()
-            .expired_at
-            .is_some()
-    );
-    assert_expired(&runtime, run.run_id()).await;
+            .unwrap();
+        let chunks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM stream_chunks WHERE run_id = ?")
+            .bind(run.run_id())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(chunks, 1);
+        assert!(
+            store
+                .get_run_metadata(run.run_id())
+                .await
+                .unwrap()
+                .expired_at
+                .is_some()
+        );
+        assert!(matches!(
+            store.get_run(run.run_id()).await,
+            Err(WorldError::RunExpired(_))
+        ));
+        assert_expired(&runtime, run.run_id()).await;
+    }
 }
