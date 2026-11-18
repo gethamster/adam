@@ -723,9 +723,10 @@ mod tests {
             })
         };
         let recorder = Recorder::default();
+        let owner_context = JsonObject::from_iter([("eve.auth".into(), auth.clone())]);
         let routed = route_proxied_deliver(
             &recorder,
-            &JsonObject::new(),
+            &owner_context,
             &state,
             deliver(json!({
                 "auth": auth,

@@ -403,7 +403,6 @@ impl SessionInputQueue {
             && let Some((delivery, sequence)) = self.entries[index].as_delivery()
             && !super::turn_principal::delivery_matches_turn_principal(owner.as_ref(), delivery)
         {
-            let sequence = sequence;
             let (answer, later) = split_foreign_answers(delivery);
             self.replace_delivery(sequence, later);
             return Ok(Some(SessionInputSelection::Turn(TurnSelection {

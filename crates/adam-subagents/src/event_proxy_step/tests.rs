@@ -474,7 +474,7 @@ async fn child_settlement_retires_only_its_approval_and_closes_the_parent_visibl
                 json!({
                     "childContinuationToken": "child-token",
                     "childSessionInbox": { "sessionId": "child-session" },
-                    "childRequestId": "approval-1",
+                    "childRequestId": task_id.map(|_| "approval-1"),
                     "requestOwner": { "callId": "call-child", "childSessionId": "child-session", "turnId": "child-turn" },
                     "kind": "tool-approval", "taskId": task_id,
                 }),
