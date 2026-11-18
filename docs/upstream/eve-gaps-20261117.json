@@ -3723,7 +3723,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/github-shell.ts#L89"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "304332ed57475e0f47b1f3944c59f04a680fe111",
+        "verification": "40 actual checks passed: Git37, native four-vector repository policy1, existing native cleanup1 and scoped App mint/cache1; owning Git lib/native Clippy and formatting passed. User authorizer repository is None regardless of declared target; actual App scope remains real. Native recorded four authorization callbacks, one synthetic host token resolution, zero credential overlays/authenticated commands and four positive closes with journal admission. Token resolution still precedes authorizer by contract.",
+        "evidence": "docs/upstream/integration/eve-unscoped-user-authorization-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "attachments-staged-or-noted-before-history",
@@ -22010,10 +22019,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "cfefdcbdd37beabc3bd987037de7e9a18931364b",
-    "implemented_gap_entries": 56,
-    "open_gap_entries": 592,
-    "evidence": "docs/upstream/integration/eve-trace-session-retention-20261118.json",
+    "source_commit": "304332ed57475e0f47b1f3944c59f04a680fe111",
+    "implemented_gap_entries": 57,
+    "open_gap_entries": 591,
+    "evidence": "docs/upstream/integration/eve-unscoped-user-authorization-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22322,6 +22331,14 @@
           "session-stream-readability-before-response"
         ],
         "evidence": "docs/upstream/integration/eve-trace-session-retention-20261118.json"
+      },
+      {
+        "source_commit": "304332ed57475e0f47b1f3944c59f04a680fe111",
+        "gap_entries": 1,
+        "gap_keys": [
+          "github-unscoped-user-authorization"
+        ],
+        "evidence": "docs/upstream/integration/eve-unscoped-user-authorization-20261118.json"
       }
     ],
     "partial_batches": [

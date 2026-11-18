@@ -1,0 +1,22 @@
+{
+  "source_commit": "304332ed57475e0f47b1f3944c59f04a680fe111",
+  "gap_keys": [
+    "github-unscoped-user-authorization"
+  ],
+  "worker_commit": "cc8eabab5e7b3e1a575ded3281c22bf2b0a428de",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/unscoped-user-authorization-worker.json",
+  "worker_receipt_sha256": "478d1a2eb07466c9c2441c71144dc927492d8708ef173e35c40f4088080c6d99",
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "prerequisite_in_same_batch": "docs/upstream/integration/eve-github-checkout-waiter-20261118.json",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "40 actual checks passed: Git37, native four-vector repository policy1, existing native cleanup1 and scoped App mint/cache1; owning Git lib/native Clippy and formatting passed. User authorizer repository is None regardless of declared target; actual App scope remains real. Native recorded four authorization callbacks, one synthetic host token resolution, zero credential overlays/authenticated commands and four positive closes with journal admission. Token resolution still precedes authorizer by contract."
+}

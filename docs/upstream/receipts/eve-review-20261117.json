@@ -19330,16 +19330,17 @@
       "source_merge_commit": "2cc2f252f22f633c495ea2356d5e57f902a0a198",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The complete delta changes user authorization to repository:null, narrows its type, updates docs and proves no lease/run occurs when a repository allowlist rejects it. Native lacks the brokered Git extension prerequisite; this is a missing safe execution capability, not evidence of a vulnerability in native channel clients. Confirmed remaining behavior: No brokered Git authorization contract passes repository:null for an unrestricted user token.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-unscoped-user-authorization-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-unscoped-user-authorization-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/mod.rs:1",
           "crates/adam-tools/src/framework.rs:60",
           "crates/adam-extension/src/lib.rs:1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/github-shell.ts#L89"
         ],
-        "adam_commit": null,
+        "adam_commit": "304332ed57475e0f47b1f3944c59f04a680fe111",
         "release": null
       }
     },
