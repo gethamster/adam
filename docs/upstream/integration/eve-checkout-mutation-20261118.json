@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "source_commit": "3a2a2fcaeab1d8a9bc51d19b2fbb44eb548e3747",
+  "source_commits": [
+    "42bd266e459affe2755e642ec0bc45301e90b4f1",
+    "3a2a2fcaeab1d8a9bc51d19b2fbb44eb548e3747"
+  ],
+  "worker_commits": [
+    "61be6e86bbe1e260c926dc34bfaddebdec3c3338",
+    "dae34310bb566287cb92832627e0a0a334f7bd25"
+  ],
+  "closed_gap_entries": 0,
+  "gap_keys": [
+    "eve-5172-148",
+    "brokered-github-shell",
+    "github-sandbox-credential-serialization"
+  ],
+  "status": "verified_prerequisites_full_contracts_open",
+  "verification": [
+    "Token-free guarded default checkout: production provider3, context1, channel2 and combined actual Docker/journal3; owning four-library/test Clippy and formatting passed.",
+    "Native workspace mutation:17 named checks including three actual Docker fault/cancellation cases; definitions+Docker library/test Clippy and formatting passed.",
+    "Disjoint changes integrated with existing native proofs retained; primitive remains unused by credentialed checkout."
+  ],
+  "worker_receipts": [
+    "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-checkout-guarded-noop-worker.json",
+    "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/workspace-mutation-worker.json"
+  ],
+  "remaining": [
+    "Private immutable Git metadata and safe staged workspace apply.",
+    "Exact native channel/event completion lease in existing private session journal.",
+    "Full general Git workflows and cross-SDK shared sandbox serialization."
+  ],
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "runtime_sdk_deployed": false,
+  "hamster_deployment": "excluded_by_user"
+}

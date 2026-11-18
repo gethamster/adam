@@ -21892,7 +21892,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22167,6 +22167,12 @@
         "status": "verified_receiver_followup",
         "closed_gap_entries": 0,
         "note": "Restores original sender closure after paired receiver storage-disposition correction; no duplicate closure credit."
+      },
+      {
+        "source_commit": "3a2a2fcaeab1d8a9bc51d19b2fbb44eb548e3747",
+        "evidence": "docs/upstream/integration/eve-checkout-mutation-20261118.json",
+        "status": "verified_prerequisites",
+        "closed_gap_entries": 0
       }
     ]
   }
