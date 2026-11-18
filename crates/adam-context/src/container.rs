@@ -63,6 +63,15 @@ impl ContextContainer {
         self.get(&LOCAL_DEV_REQUEST_KEY)
     }
 
+    /// Forks the current value slots for an isolated execution scope.
+    /// Shared capabilities retain their handles; replacing a slot cannot change the parent scope.
+    pub fn fork(&self) -> Self {
+        Self {
+            durable: self.durable.clone(),
+            virtual_values: self.virtual_values.clone(),
+        }
+    }
+
     /// Sets the durable value of a key.
     pub fn set<T: Send + Sync + 'static>(&mut self, key: &ContextKey<T>, value: T) -> &T {
         self.set_erased(key.name(), Arc::new(value));

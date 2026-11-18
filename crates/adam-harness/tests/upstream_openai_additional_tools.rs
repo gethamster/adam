@@ -127,6 +127,7 @@ async fn history_loaded_tools_execute_after_followup_and_restore_but_invalid_inp
         tools.insert("list_issues".into(), tool);
         let settings = ModelCallSettings {
             approval_resume_tools: Default::default(),
+            approval_resume_contexts: Default::default(),
             inline_completion_journal: adam_harness::inline_completion::current_journal(),
             model: Arc::new(OpenAiResponsesModel::new("gpt-5.4", "fixture").with_base_url(base)),
             instructions: vec![],
@@ -292,6 +293,7 @@ async fn actual_search_execution_prepares_two_definition_positions_and_restores_
         }
         let settings = ModelCallSettings {
             approval_resume_tools: Default::default(),
+            approval_resume_contexts: Default::default(),
             inline_completion_journal: adam_harness::inline_completion::current_journal(),
             model: Arc::new(OpenAiResponsesModel::new("gpt-5.4", "fixture").with_base_url(base)),
             instructions: vec![],

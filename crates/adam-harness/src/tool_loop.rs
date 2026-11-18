@@ -489,15 +489,41 @@ fn extract_token_usage_delta(
 
 /// Parks only the workflow calls this invocation authoritatively resolved as approved.
 /// Their approval tail stays with the batch so completed results can resume local siblings.
-fn dispatch_approved_workflow_calls(
-    messages: &[ModelMessage],
-    resolved_inputs: &[ResolvedInputBatch],
-    session: &HarnessSession,
-    tools: &HarnessToolMap,
-) -> HarnessResult<Option<HarnessSession>> {
+struct ApprovedWorkflowDispatch {
+    session: HarnessSession,
+    pending: bool,
+}
+
+struct ApprovedWorkflowDispatchInput<'a> {
+    messages: &'a [ModelMessage],
+    resolved_inputs: &'a [ResolvedInputBatch],
+    session: &'a HarnessSession,
+    tools: &'a HarnessToolMap,
+    retained_tools: &'a HarnessToolMap,
+    contexts: &'a std::collections::HashMap<String, SharedContext>,
+    config: &'a ToolLoopHarnessConfig,
+    emit: Option<&'a HarnessEmitFn>,
+    abort: &'a CancelToken,
+}
+
+async fn dispatch_approved_workflow_calls(
+    input: ApprovedWorkflowDispatchInput<'_>,
+) -> HarnessResult<Option<ApprovedWorkflowDispatch>> {
+    let ApprovedWorkflowDispatchInput {
+        messages,
+        resolved_inputs,
+        session,
+        tools,
+        retained_tools,
+        contexts,
+        config,
+        emit,
+        abort,
+    } = input;
     let answered = extract_tool_result_call_ids(messages);
     for batch in resolved_inputs {
         let mut tasks = Vec::new();
+        let mut terminal_parts = Vec::new();
         for resolved in &batch.inputs {
             if resolved.outcome != InputResolutionOutcome::Approved {
                 continue;
@@ -506,25 +532,127 @@ fn dispatch_approved_workflow_calls(
             if answered.contains(action.call_id.as_str()) {
                 continue;
             }
-            let Some(definition) = tools.get(&action.tool_name) else {
+            let Some(definition) = retained_tools
+                .get(&action.call_id)
+                .or_else(|| tools.get(&action.tool_name))
+            else {
                 continue;
             };
             // Native background tools retain their existing inline admission executor.
             if definition.workflow_id.is_none() || definition.is_background() {
                 continue;
             }
+            let input = JsonValue::Object(action.input.clone());
+            let invalid = crate::execute_tool::validate_tool_input_schema(
+                &action.tool_name,
+                &definition.input_schema,
+                &input,
+            )
+            .is_some();
+            let call_context = contexts.get(&action.call_id).cloned();
+            let selected = [(definition.name.clone(), definition.clone())]
+                .into_iter()
+                .collect();
+            let selected = crate::tools::build_tool_set(crate::tools::BuildToolSetInput {
+                approval_memory: Some(&crate::approval_memory::approval_memory(session)),
+                approved_tools: &HashSet::new(),
+                background_batch: &create_background_tool_call_batch(),
+                capabilities: config.capabilities.as_ref(),
+                disabled_provider_tools: None,
+                tools: &selected,
+            })?;
+            let status = if invalid {
+                None
+            } else {
+                let recheck = adam_context::approval_recheck::with_approval_recheck(
+                    crate::tools::resolve_tool_approval(
+                        &selected,
+                        &action.tool_name,
+                        &action.call_id,
+                        &input,
+                        Some(abort.clone()),
+                    ),
+                );
+                match call_context {
+                    Some(context) => adam_context::scoped(context, recheck).await?,
+                    None => recheck.await?,
+                }
+            };
+            let failure = if invalid {
+                Some((
+                    false,
+                    format!(
+                        "The approved input is no longer valid for tool \"{}\". Request a new tool call and approval.",
+                        action.tool_name
+                    ),
+                ))
+            } else if let Some(adam_definitions::approval::ApprovalStatus::Denied { reason }) =
+                status
+            {
+                Some((
+                    true,
+                    reason.unwrap_or_else(|| "Tool execution was denied.".into()),
+                ))
+            } else {
+                None
+            };
+            if let Some((denied, reason)) = failure {
+                terminal_parts.push(ToolContentPart::ToolResult {
+                    tool_call_id: action.call_id.clone(),
+                    tool_name: action.tool_name.clone(),
+                    output: if denied {
+                        adam_protocol::ToolResultOutput::ExecutionDenied {
+                            reason: Some(reason.clone()),
+                        }
+                    } else {
+                        adam_protocol::ToolResultOutput::ErrorText {
+                            value: reason.clone(),
+                        }
+                    },
+                    provider_options: None,
+                });
+                if let Some(emit) = emit {
+                    let result = adam_protocol::ToolResultActionResult {
+                        parent_call_id: None,
+                        call_id: action.call_id.clone(),
+                        is_error: Some(true),
+                        kind: Default::default(),
+                        output: serde_json::json!({"code": if denied { "TOOL_EXECUTION_DENIED" } else { "INVALID_TOOL_INPUT" }, "message": reason, "tool":{"result":"not_run"}}),
+                        tool_name: action.tool_name.clone(),
+                    };
+                    emit(
+                        adam_protocol::create_action_result_event(
+                            None,
+                            true,
+                            adam_protocol::RuntimeActionResult::ToolResult(result),
+                            batch.event.sequence,
+                            batch.event.step_index,
+                            batch.event.turn_id.clone(),
+                        ),
+                        None,
+                    )
+                    .await?;
+                }
+                continue;
+            }
+            if abort.is_cancelled() {
+                return Err(HarnessError::turn_cancelled());
+            }
             let call = StepToolCall {
                 tool_call_id: action.call_id.clone(),
                 tool_name: action.tool_name.clone(),
-                input: JsonValue::Object(action.input.clone()),
+                input,
                 raw_input: None,
                 provider_executed: false,
                 invalid: None,
                 dynamic: false,
                 provider_metadata: None,
             };
+            let definitions = [(definition.name.clone(), definition.clone())]
+                .into_iter()
+                .collect();
             let CoordinationRequest::Task(task) =
-                create_coordination_request_from_tool_call(&call, tools)?
+                create_coordination_request_from_tool_call(&call, &definitions)?
             else {
                 return Err(HarnessError::message(
                     "An approved workflow call must lower to a workflow task.",
@@ -532,7 +660,7 @@ fn dispatch_approved_workflow_calls(
             };
             tasks.push(task);
         }
-        if tasks.is_empty() {
+        if tasks.is_empty() && terminal_parts.is_empty() {
             continue;
         }
         if !has_tail_approval_response(messages) {
@@ -541,6 +669,18 @@ fn dispatch_approved_workflow_calls(
             ));
         }
         let (tail, history) = messages.split_last().expect("approval tail is present");
+        let mut tail = tail.clone();
+        if let ModelMessage::Tool { content, .. } = &mut tail {
+            content.extend(terminal_parts);
+        }
+        if tasks.is_empty() {
+            let mut history = history.to_vec();
+            history.push(tail);
+            return Ok(Some(ApprovedWorkflowDispatch {
+                session: session.with_history(validate_harness_model_messages(history)?),
+                pending: false,
+            }));
+        }
         let parked = set_pending_coordination_batch(
             Vec::new(),
             tasks,
@@ -550,10 +690,13 @@ fn dispatch_approved_workflow_calls(
                 turn_id: batch.event.turn_id.clone(),
             },
             None,
-            vec![tail.clone()],
+            vec![tail],
             &session.with_history(validate_harness_model_messages(history.to_vec())?),
         )?;
-        return Ok(Some(parked));
+        return Ok(Some(ApprovedWorkflowDispatch {
+            session: parked,
+            pending: true,
+        }));
     }
     Ok(None)
 }
@@ -1752,7 +1895,8 @@ impl<'a> StepExecution<'a> {
             cache_path,
             attribution_headers,
             approved_tools,
-            approval_replay_tools,
+            approval_replay_tools: approval_replay_tools.tools,
+            approval_replay_contexts: approval_replay_tools.contexts,
             delivery_instruction: delivery_policy.instruction.map(str::to_string),
             turn_id: turn_id.clone(),
             auth,
@@ -1770,16 +1914,26 @@ impl<'a> StepExecution<'a> {
 
         // Approval authorizes existing work, not another model call. Session spend limits
         // still gate the model call after these workflows have actually completed.
-        if let Some(dispatched) = dispatch_approved_workflow_calls(
-            &messages,
-            &pending.resolved_inputs,
-            &session,
-            &response_tools_for_approval,
-        )? {
-            return Ok(StepResult::park(set_harness_emission_state(
-                &dispatched,
-                &advance_step(&emission_state),
-            )));
+        if let Some(dispatched) = dispatch_approved_workflow_calls(ApprovedWorkflowDispatchInput {
+            messages: &messages,
+            resolved_inputs: &pending.resolved_inputs,
+            session: &session,
+            tools: &response_tools_for_approval,
+            retained_tools: &call.approval_replay_tools,
+            contexts: &call.approval_replay_contexts,
+            config,
+            emit: emit.as_ref(),
+            abort: &self.generation.signal,
+        })
+        .await?
+        {
+            let session =
+                set_harness_emission_state(&dispatched.session, &advance_step(&emission_state));
+            return Ok(if dispatched.pending {
+                StepResult::park(session)
+            } else {
+                StepResult::new(StepNext::Continue, session)
+            });
         }
 
         // An owner-funded local child at its ceiling hands the step back to its session, which
@@ -2244,6 +2398,7 @@ struct ModelCallState<'a> {
     attribution_headers: BTreeMap<String, String>,
     approved_tools: HashSet<String>,
     approval_replay_tools: HarnessToolMap,
+    approval_replay_contexts: std::collections::HashMap<String, SharedContext>,
     delivery_instruction: Option<String>,
     turn_id: String,
     auth: Option<adam_protocol::SessionAuthContext>,
@@ -2670,6 +2825,7 @@ impl<'a> ModelCallState<'a> {
             instructions: instructions.clone(),
             tools: prepared.effective_tools.clone(),
             approval_resume_tools: prepared.approval_resume_tools.clone(),
+            approval_resume_contexts: self.approval_replay_contexts.clone(),
             headers: self.attribution_headers.clone(),
             reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
             provider_options,

@@ -623,6 +623,7 @@ mod start {
 
     fn task_input(call_id: &str) -> StartWorkflowTaskInput {
         StartWorkflowTaskInput {
+            requester: None,
             agents: serde_json::from_value(
                 json!({ "reviewer": { "description": "Review deployments." } }),
             )

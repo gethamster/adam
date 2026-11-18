@@ -43,6 +43,7 @@ hex = { workspace = true }
 testing = []
 
 [dev-dependencies]
+tempfile.workspace = true
 indexmap = { workspace = true }
 futures = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

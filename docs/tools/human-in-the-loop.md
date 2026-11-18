@@ -183,6 +183,14 @@ The response policy receives an `ApprovalResponseContext`:
   (`ApprovalResponseAuth`). Use these when authorization depends on a provider identity or
   permission; an interactive provider flow parks durably and then retries the policy.
 
+Accepting another person's answer does not transfer execution identity. Each approved call
+retains the original verified requester privately, including its issuer and attributes. Resumed
+inline tools and their token lookup use that requester; durable workflow and agent admission
+carry the same identity. Request policies are checked again before execution or deferred dispatch,
+and a new denial settles the call without running it. Other approved siblings continue normally.
+An anonymous or uncaptured requester cannot inherit the approver's credentials. Later session
+input still runs as its authenticated caller.
+
 Return `ApprovalResponseDecision::Allowed` to accept the approval. Return
 `ApprovalResponseDecision::Rejected { reason }` to leave the shared request pending so another
 eligible responder can approve it.

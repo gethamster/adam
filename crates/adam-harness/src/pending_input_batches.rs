@@ -258,8 +258,7 @@ fn current_requester() -> Option<SessionAuthContext> {
     context
         .get(&AUTH_KEY)
         .cloned()
-        .flatten()
-        .or_else(|| {
+        .unwrap_or_else(|| {
             context
                 .get(&SESSION_KEY)
                 .and_then(|session| session.auth.current.clone())

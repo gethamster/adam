@@ -112,6 +112,12 @@ pub async fn dispatch_coordination(
                 task: task.clone(),
                 event: batch.event.clone(),
                 agents: workflow_agents.clone(),
+                requester: adam_harness::approval_tool_bindings::approved_call_requester(
+                    cursor.session_state().session_state(),
+                    &cursor.session_state().session().history,
+                    &task.call_id,
+                )
+                .map_err(|error| crate::error::SessionError::message(error.to_string()))?,
             },
         )
         .await

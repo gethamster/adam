@@ -8,6 +8,9 @@ mod support;
 mod fixture;
 use fixture::*;
 
+#[path = "deferred_workflow_approval_3983/requester.rs"]
+mod requester;
+
 #[path = "deferred_workflow_approval_3983/native_runtime.rs"]
 mod native_runtime;
 

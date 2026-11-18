@@ -31,6 +31,8 @@ pub struct StartWorkflowTaskInput {
     pub owner: WorkflowToolRunOwner,
     pub task: WorkflowTaskRequest,
     pub event: PendingCoordinationEventMetadata,
+    /// Private original caller of an approved call; outer absence means ordinary admission.
+    pub requester: Option<Option<adam_protocol::SessionAuthContext>>,
 }
 
 /// Starts one durable workflow task and records it on the owning session.
@@ -56,7 +58,9 @@ pub async fn start_workflow_task(
         owner: input.owner.clone(),
         session: WorkflowToolRunSession {
             auth: SessionAuth {
-                current: durable_value(serialized, adam_context::keys::AUTH_KEY.name()),
+                current: input.requester.unwrap_or_else(|| {
+                    durable_value(serialized, adam_context::keys::AUTH_KEY.name())
+                }),
                 initiator: durable_value(serialized, adam_context::keys::INITIATOR_AUTH_KEY.name()),
             },
             id: session.session_id.clone(),

@@ -81,6 +81,7 @@ fn settings(tools: ModelToolSet, abort: CancelToken, calls: Arc<AtomicUsize>) ->
     let names = tools.keys().cloned().collect::<Vec<_>>();
     ModelCallSettings {
         approval_resume_tools: Default::default(),
+        approval_resume_contexts: Default::default(),
         inline_completion_journal: adam_harness::inline_completion::current_journal(),
         model: Arc::new(MockModel::respond(move |_| {
             calls.fetch_add(1, Ordering::SeqCst);

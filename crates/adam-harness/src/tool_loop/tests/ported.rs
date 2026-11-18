@@ -4159,7 +4159,15 @@ async fn releases_a_message_wedged_behind_an_approval_by_an_earlier_version() {
         },
     })));
 
-    let result = ok_harness(RunMode::Conversation, &model)
+    let executed = StdArc::new(PlMutex::new(0));
+    let mut config = scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![bash_tool(json!("ok"), &executed)]),
+        &model,
+        &EventCollector::new(),
+    );
+    config.approval_wait_message_policy = crate::types::ApprovalWaitMessagePolicy::Join;
+    let result = ToolLoopHarness::new(config)
         .run_step(wedged, Some(user_input("Are you there?")))
         .await
         .unwrap();
@@ -4235,12 +4243,14 @@ async fn follow_up_message_precedes_a_late_approval_denial_in_committed_history(
         }
     });
     let executed = StdArc::new(PlMutex::new(0));
-    let harness = ToolLoopHarness::new(scripted_config(
+    let mut config = scripted_config(
         RunMode::Conversation,
         tool_map(vec![bash_tool(json!("ok"), &executed)]),
         &model,
         &EventCollector::new(),
-    ));
+    );
+    config.approval_wait_message_policy = crate::types::ApprovalWaitMessagePolicy::Join;
+    let harness = ToolLoopHarness::new(config);
 
     let first = harness
         .run_step(

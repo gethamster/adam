@@ -6,9 +6,13 @@ use adam_context::durable_callbacks::DynamicToolCallbackScope;
 use adam_context::dynamic_tool_metadata::{
     CurrentDynamicToolMetadata, PersistedDynamicToolMetadata,
 };
-use adam_context::keys::{STEP_DYNAMIC_TOOL_METADATA_KEY, TURN_DYNAMIC_TOOL_METADATA_KEY};
+use adam_context::keys::{
+    AUTH_KEY, SESSION_KEY, STEP_DYNAMIC_TOOL_METADATA_KEY, TURN_DYNAMIC_TOOL_METADATA_KEY,
+};
 use adam_context::{ContextReaderExt, SharedContext, current_context};
-use adam_protocol::{InputRequest, InputResponse, ModelMessage, TurnStartedData};
+use adam_protocol::{
+    InputRequest, InputResponse, ModelMessage, SessionAuthContext, TurnStartedData,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{HarnessError, HarnessResult};
@@ -21,7 +25,10 @@ const APPROVED_BINDINGS: &str = "eve.runtime.approvalToolBindings";
 #[serde(rename_all = "camelCase")]
 struct ApprovedBinding {
     origin: PendingInputBatchEvent,
-    metadata: CurrentDynamicToolMetadata,
+    #[serde(default)]
+    metadata: Option<CurrentDynamicToolMetadata>,
+    #[serde(default)]
+    requester: Option<SessionAuthContext>,
 }
 
 /// Captures only the turn definition that actually won this request's scope resolution.
@@ -86,14 +93,13 @@ pub(crate) fn retain(
         }) {
             continue;
         }
-        if let Some(metadata) = batch.turn_tools.get(&request.action.call_id) {
-            bindings
-                .entry(request.action.call_id.clone())
-                .or_insert_with(|| ApprovedBinding {
-                    origin: origin.clone(),
-                    metadata: metadata.clone(),
-                });
-        }
+        bindings
+            .entry(request.action.call_id.clone())
+            .or_insert_with(|| ApprovedBinding {
+                origin: origin.clone(),
+                metadata: batch.turn_tools.get(&request.action.call_id).cloned(),
+                requester: batch.requester.clone(),
+            });
     }
     if bindings.is_empty() {
         return Ok(session.clone());
@@ -109,7 +115,12 @@ pub(crate) fn prune(session: &HarnessSession) -> HarnessResult<HarnessSession> {
         return Ok(session.clone());
     }
     let mut bindings = read(session)?;
-    let pending: HashSet<_> = crate::model_call::find_approval_resumes(&session.history)
+    let mut messages = session.history.clone();
+    if let Some(batch) = crate::coordination::get_pending_coordination_batch(session.state.as_ref())
+    {
+        messages.extend(batch.response_messages);
+    }
+    let pending: HashSet<_> = crate::model_call::find_approval_resumes(&messages)
         .into_iter()
         .map(|call| call.tool_call_id)
         .collect();
@@ -124,6 +135,58 @@ pub(crate) fn prune(session: &HarnessSession) -> HarnessResult<HarnessSession> {
         );
     }
     Ok(session.with_state(Some(state)))
+}
+
+/// The verified requester of one retained approval, including an explicitly absent principal.
+/// This private state is never reconstructed from a public approval actor.
+pub fn approved_call_requester(
+    state: Option<&crate::types::SessionStateMap>,
+    history: &[ModelMessage],
+    call_id: &str,
+) -> HarnessResult<Option<Option<SessionAuthContext>>> {
+    let session = HarnessSession {
+        state: state.cloned(),
+        history: history.to_vec(),
+        ..Default::default()
+    };
+    if let Some(binding) = read(&session)?.get(call_id) {
+        return Ok(Some(binding.requester.clone()));
+    }
+    let mut messages = history.to_vec();
+    if let Some(batch) = crate::coordination::get_pending_coordination_batch(state) {
+        messages.extend(batch.response_messages);
+    }
+    // Legacy approval transcripts carry no verified snapshot. Treat those as unattributed,
+    // never as ordinary new calls allowed to inherit the latest caller.
+    Ok(crate::model_call::find_approval_resumes(&messages)
+        .iter()
+        .any(|call| call.tool_call_id == call_id)
+        .then_some(None))
+}
+
+/// Builds an independent scope for the exact original caller and turn. Authorization factories
+/// construct their token capabilities inside this scope, after its principal has been restored.
+pub(crate) fn execution_context(
+    context: &SharedContext,
+    session: &HarnessSession,
+    call_id: &str,
+) -> HarnessResult<SharedContext> {
+    let bindings = read(session)?;
+    let binding = bindings.get(call_id);
+    // Old approval transcripts without a private capture must never borrow the answerer's auth.
+    let requester = binding.and_then(|binding| binding.requester.clone());
+    let mut fork = context.lock().fork();
+    fork.delete(&AUTH_KEY);
+    fork.set(&AUTH_KEY, requester.clone());
+    if let Some(mut projected) = fork.get(&SESSION_KEY).cloned() {
+        projected.auth.current = requester;
+        if let Some(binding) = binding {
+            projected.turn.id = binding.origin.turn_id.clone();
+            projected.turn.sequence = binding.origin.sequence;
+        }
+        fork.set_virtual_context(&SESSION_KEY, projected);
+    }
+    Ok(adam_context::share(fork))
 }
 
 pub(crate) struct TurnMetadataScope {
@@ -177,41 +240,69 @@ impl Drop for TurnMetadataScope {
     }
 }
 
+pub(crate) struct PreparedApprovalTools {
+    pub tools: HarnessToolMap,
+    pub contexts: std::collections::HashMap<String, SharedContext>,
+}
+
 /// Reconstructs only approved call IDs; the next model's dynamic tool set stays current.
 pub(crate) async fn prepare(
     context: Option<&SharedContext>,
     session: &HarnessSession,
     messages: &[ModelMessage],
     config: &ToolLoopHarnessConfig,
-) -> HarnessResult<HarnessToolMap> {
+) -> HarnessResult<PreparedApprovalTools> {
     let mut tools = HarnessToolMap::new();
+    let mut contexts = std::collections::HashMap::new();
     let bindings = read(session)?;
     for call in crate::model_call::find_approval_resumes(messages) {
-        let Some(binding) = bindings.get(&call.tool_call_id) else {
-            continue;
-        };
-        if binding.metadata.base.name != call.tool_name {
+        let binding = bindings.get(&call.tool_call_id);
+        let metadata = binding.and_then(|binding| binding.metadata.as_ref());
+        if metadata.is_some_and(|metadata| metadata.base.name != call.tool_name) {
             return Err(HarnessError::type_error(
                 "Retained approval tool identity changed.",
             ));
         }
-        let _metadata = context.map(|context| TurnMetadataScope::enter(context, &binding.metadata));
-        if let (Some(context), Some(prepare)) = (context, &config.prepare_approval_turn) {
-            prepare(
-                context.clone(),
-                TurnStartedData {
-                    sequence: binding.origin.sequence,
-                    turn_id: binding.origin.turn_id.clone(),
-                    trace: None,
-                },
-            )
-            .await?;
+        let call_context = context
+            .map(|context| execution_context(context, session, &call.tool_call_id))
+            .transpose()?;
+        if let Some(context) = &call_context {
+            if let Some(metadata) = metadata {
+                context.lock().set(
+                    &TURN_DYNAMIC_TOOL_METADATA_KEY,
+                    vec![PersistedDynamicToolMetadata::Current(metadata.clone())],
+                );
+            }
+            if let (Some(binding), Some(prepare)) = (binding, &config.prepare_approval_turn) {
+                adam_context::scoped(
+                    context.clone(),
+                    prepare(
+                        context.clone(),
+                        TurnStartedData {
+                            sequence: binding.origin.sequence,
+                            turn_id: binding.origin.turn_id.clone(),
+                            trace: None,
+                        },
+                    ),
+                )
+                .await?;
+            }
+            contexts.insert(call.tool_call_id.clone(), context.clone());
         }
-        let mut restored = crate::dynamic_tools::replay_dynamic_tools(
-            std::slice::from_ref(&binding.metadata),
-            &session.session_id,
-            DynamicToolCallbackScope::Turn,
-        )?;
+        let Some(metadata) = metadata else {
+            continue;
+        };
+        let replay = || {
+            crate::dynamic_tools::replay_dynamic_tools(
+                std::slice::from_ref(metadata),
+                &session.session_id,
+                DynamicToolCallbackScope::Turn,
+            )
+        };
+        let mut restored = match &call_context {
+            Some(context) => adam_context::with_context(context, replay),
+            None => replay(),
+        }?;
         let tool = restored
             .pop()
             .expect("one captured definition produces one tool");
@@ -223,7 +314,7 @@ pub(crate) async fn prepare(
             ),
         );
     }
-    Ok(tools)
+    Ok(PreparedApprovalTools { tools, contexts })
 }
 
 #[cfg(test)]
@@ -346,6 +437,72 @@ mod tests {
             "a winning step binding must not borrow turn metadata"
         );
     }
+    #[tokio::test]
+    async fn concurrent_requester_scopes_keep_distinct_claims_and_leave_receiver_unchanged() {
+        let actor = |id: &str| {
+            serde_json::from_value::<SessionAuthContext>(json!({
+            "attributes":{"private":id},"authenticator":"verified","issuer":format!("issuer-{id}"),
+            "principalId":id,"principalType":"user"
+        })).unwrap()
+        };
+        let context = share(ContextContainer::new());
+        let mut session = HarnessSession::default();
+        for id in ["alice", "carol"] {
+            context.lock().set(&AUTH_KEY, Some(actor(id)));
+            let mut request = request();
+            request.request_id = format!("approval-{id}");
+            request.action.call_id = format!("call-{id}");
+            let pending = with_context(&context, || {
+                crate::pending_input_batches::append_pending_input_batch(
+                    &session,
+                    Some(PendingInputBatchEvent {
+                        sequence: 1,
+                        step_index: 0,
+                        turn_id: format!("origin-{id}"),
+                    }),
+                    None,
+                    vec![request.clone()],
+                    None,
+                    Vec::new(),
+                )
+            });
+            let batch =
+                crate::pending_input_batches::get_pending_input_batches(pending.state.as_ref())
+                    .pop()
+                    .unwrap();
+            session = retain(
+                &session,
+                &batch,
+                &[InputResponse {
+                    request_id: request.request_id,
+                    option_id: Some("approve".into()),
+                    text: None,
+                }],
+            )
+            .unwrap();
+        }
+        context.lock().set(&AUTH_KEY, Some(actor("bob")));
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let mut tasks = Vec::new();
+        for id in ["alice", "carol"] {
+            let scope = execution_context(&context, &session, &format!("call-{id}")).unwrap();
+            let expected = actor(id);
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(adam_context::scoped(scope, async move {
+                barrier.wait().await;
+                tokio::task::yield_now().await;
+                assert_eq!(
+                    current_context().unwrap().lock().get(&AUTH_KEY),
+                    Some(&Some(expected))
+                );
+            })));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(context.lock().get(&AUTH_KEY), Some(&Some(actor("bob"))));
+    }
+
     #[test]
     fn original_metadata_scope_restores_even_when_dropped_before_completion() {
         let mut context = ContextContainer::new();

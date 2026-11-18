@@ -106,6 +106,7 @@ async fn journey(byok: bool) {
     }
     let settings = ModelCallSettings {
         approval_resume_tools: Default::default(),
+        approval_resume_contexts: Default::default(),
         inline_completion_journal: adam_harness::inline_completion::current_journal(),
         model,
         instructions: vec![],

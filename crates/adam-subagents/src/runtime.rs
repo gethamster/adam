@@ -775,6 +775,12 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         &message.reply_to,
                         input,
                         invocation_id,
+                        adam_harness::approval_tool_bindings::approved_call_requester(
+                            session_state.session_state(),
+                            &session_state.session().history,
+                            &message.from.call_id,
+                        )
+                        .map_err(|error| SessionError::message(error.to_string()))?,
                     )
                     .await
                 }
@@ -821,6 +827,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                         &delivery.reply_to,
                         input,
                         invocation_id,
+                        None,
                     )
                     .await
                 }
@@ -1102,6 +1109,7 @@ impl SubagentChildRuntime {
         reply_to: &str,
         input: &adam_protocol::InternalAgentInput,
         invocation_id: &str,
+        requester: Option<Option<adam_protocol::SessionAuthContext>>,
     ) -> SessionResult<SessionStateTransition> {
         let session = session_from_durable(session_state)?;
         // `dispatchTaskAgentInvocationStep`: a task-owned invocation plans under the context
@@ -1128,7 +1136,7 @@ impl SubagentChildRuntime {
                 .map_err(SessionError::from)?,
             session.state.as_ref(),
         )?;
-        let container = match planning_context {
+        let mut container = match planning_context {
             Some(planning_context) => deserialize_context(planning_context)
                 .await
                 .map_err(SessionError::from)?,
@@ -1136,6 +1144,13 @@ impl SubagentChildRuntime {
                 .await
                 .map_err(SessionError::from)?,
         };
+        if task_id.is_none()
+            && let Some(requester) = requester
+        {
+            // Only execution planning adopts the exact approved call's verified requester.
+            // The receiving context above still owns lifecycle emission and subsequent input.
+            container.set(&AUTH_KEY, requester);
+        }
         let bundle = {
             container
                 .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)

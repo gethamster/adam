@@ -109,8 +109,8 @@ async fn an_independent_complete_batch_runs_without_spinning_a_partially_answere
     assert_answer(&result, "Independent B completed");
     assert_eq!(
         *restored_turns.lock(),
-        vec![independent_turn],
-        "only the complete batch restores its exact originating turn"
+        vec![independent_turn.clone(), independent_turn],
+        "response preparation and isolated execution both restore only the complete batch's origin"
     );
     assert_eq!(
         get_pending_input_batches(f.session.state.as_ref()),

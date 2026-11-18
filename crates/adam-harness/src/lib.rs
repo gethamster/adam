@@ -31,7 +31,8 @@ pub mod applied_session;
 pub mod approval_candidates;
 pub mod approval_delivery_coordinator;
 pub mod approval_memory;
-mod approval_tool_bindings;
+#[doc(hidden)]
+pub mod approval_tool_bindings;
 pub mod attachment_staging;
 pub mod authorization;
 pub mod background_tools;

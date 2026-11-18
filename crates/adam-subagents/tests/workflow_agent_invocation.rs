@@ -28,6 +28,9 @@
 
 #![allow(clippy::result_large_err)]
 
+#[path = "workflow_agent_invocation/requester.rs"]
+mod requester;
+
 use std::sync::{Arc, Mutex};
 
 use adam_context::ContextReaderExt;

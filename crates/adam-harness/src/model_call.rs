@@ -179,6 +179,8 @@ pub struct ModelCallSettings {
     pub tools: ModelToolSet,
     /// Exact private executors for approved call IDs; never advertised to the next model.
     pub approval_resume_tools: ModelToolSet,
+    /// Framework-owned isolated caller scopes for approved calls; never model-visible.
+    pub approval_resume_contexts: HashMap<String, adam_context::SharedContext>,
     pub headers: std::collections::BTreeMap<String, String>,
     pub reasoning: Option<adam_definitions::agent::Reasoning>,
     pub provider_options: Option<JsonObject>,
@@ -578,6 +580,7 @@ struct ToolTask {
     journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     project: Option<ToModelOutputFn>,
     applied: Option<crate::applied_session::AppliedSession>,
+    context: Option<adam_context::SharedContext>,
 }
 
 fn spawn_tool(
@@ -586,7 +589,8 @@ fn spawn_tool(
     part_tx: mpsc::UnboundedSender<HarnessStreamPart>,
     done_tx: mpsc::UnboundedSender<Executed>,
 ) {
-    let ambient = current_context();
+    let parent_context = current_context();
+    let ambient = task.context.clone().or_else(|| parent_context.clone());
     if let Some(applied) = &task.applied {
         applied.started(&task.tool_call_id, &task.tool_name, &task.input);
     }
@@ -670,6 +674,17 @@ fn spawn_tool(
                 }
             }
         };
+        if let Some(parent) = parent_context.as_ref().filter(|parent| {
+            task.context
+                .as_ref()
+                .is_some_and(|context| !Arc::ptr_eq(parent, context))
+        }) && let Some(signal) =
+            crate::tool_interrupts::read_ambient_tool_interrupt(tool_call_id)
+        {
+            // Only the runtime's typed signal crosses back to the owning step. Public tool
+            // output and the isolated call's auth/context slots are never merged.
+            crate::tool_interrupts::stash_tool_interrupt(&mut parent.lock(), tool_call_id, signal);
+        }
         if let Some(applied) = &task.applied {
             let output = match &finished {
                 Executed::Result(result) => project_output(task.project.as_ref(), result).await,
@@ -794,15 +809,18 @@ async fn drive(
                 .as_ref()
                 .filter(|_| settings.approvals_enabled)
             {
-                let status = adam_context::approval_recheck::with_approval_recheck(async {
+                let recheck = adam_context::approval_recheck::with_approval_recheck(async {
                     approval(
                         resume.input.clone(),
                         resume.tool_call_id.clone(),
                         Some(settings.abort.clone()),
                     )
                     .await
-                })
-                .await?;
+                });
+                let status = match settings.approval_resume_contexts.get(&resume.tool_call_id) {
+                    Some(context) => scoped(context.clone(), recheck).await?,
+                    None => recheck.await?,
+                };
                 if let Some(ApprovalStatus::Denied { reason }) = status {
                     let error = StepToolError {
                         tool_call_id: resume.tool_call_id.clone(),
@@ -848,6 +866,10 @@ async fn drive(
                     journal: settings.inline_completion_journal.clone(),
                     project: tool.to_model_output.clone(),
                     applied: applied.clone(),
+                    context: settings
+                        .approval_resume_contexts
+                        .get(&resume.tool_call_id)
+                        .cloned(),
                 },
                 ToolExecuteOptions {
                     completion_lease: None,
@@ -1280,6 +1302,7 @@ async fn drive(
                                     journal: settings.inline_completion_journal.clone(),
                                     project: tool.to_model_output.clone(),
                                     applied: applied.clone(),
+                                    context: None,
                                 },
                                 ToolExecuteOptions {
                                     completion_lease: None,
@@ -1720,6 +1743,7 @@ mod tests {
     fn settings(model: MockModel, tools: ModelToolSet) -> ModelCallSettings {
         ModelCallSettings {
             approval_resume_tools: Default::default(),
+            approval_resume_contexts: Default::default(),
             model: Arc::new(model),
             inline_completion_journal: crate::inline_completion::current_journal(),
             instructions: Vec::new(),
