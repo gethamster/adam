@@ -250,8 +250,23 @@ fn routes(input: Arc<EveChannelInput>, upload_policy: Arc<UploadPolicy>) -> Vec<
         post(EVE_CALLBACK_ROUTE_PATTERN, |request, args| {
             dispatch_framework_route(FrameworkRoute::SessionCallback, request, args)
         }),
-        post(EVE_TASK_INPUT_ROUTE_PATTERN, |request, args| {
-            dispatch_framework_route(FrameworkRoute::TaskInput, request, args)
+        post(EVE_TASK_INPUT_ROUTE_PATTERN, {
+            let input = input.clone();
+            move |request, args| {
+                let input = input.clone();
+                async move {
+                    let request = match crate::workflow_responder::authenticate_workflow_responder(
+                        request,
+                        &input.auth,
+                    )
+                    .await
+                    {
+                        Ok(request) => request,
+                        Err(response) => return Ok(response),
+                    };
+                    dispatch_framework_route(FrameworkRoute::TaskInput, request, args).await
+                }
+            }
         }),
         get(WORKFLOW_WEBHOOK_ROUTE_PATTERN, |request, args| {
             dispatch_framework_route(FrameworkRoute::WorkflowWebhook, request, args)

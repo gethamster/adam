@@ -88,6 +88,26 @@ inside an `adam dev`/`serve --dev` process. This same ordered list is what
 (`adam-channel-mcp`) both accept — see [the eve channel](../channels/eve#authentication) and
 [the MCP channel](../channels/mcp).
 
+## Workflow answer forwarding
+
+The task-input capability route accepts answers without granting the bearer authority to assert
+an identity. A directly authenticated caller is projected into the public `ctx.ask()` responder.
+A body-supplied third-party `responder` requires the winning `AuthFn` to grant
+`with_workflow_responder_forwarding` for that authenticated request. The default is deny; later
+authenticators cannot add authority after an earlier one accepts the request. This grant is
+request-local and never enters `SessionAuthContext` or changes the workflow's requester.
+
+Authorize only the authenticated service that forwards answers. Applying
+`allow_workflow_responder_forwarding(true)` unconditionally to a broad user authenticator
+authorizes every caller it accepts to assert third-party identities. Malformed assertions and
+private attributes are rejected before delivery.
+
+The built-in static remote answer transport re-resolves the retained authored remote name, URL,
+and resolver ID. It validates the exact task-input destination before invoking credential
+callbacks, refuses redirects, and keeps resolved headers out of durable state. Legacy routes
+without that descriptor remain answer-only. Dynamic opening-bound remote credentials use a
+separate binding contract and are not inferred from the current dynamic selection.
+
 ## Verifier helpers
 
 `adam-channel-auth` ships these strategy constructors:

@@ -245,14 +245,24 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
         token: &'a str,
         responses: Vec<adam_protocol::InputResponse>,
     ) -> BoxFuture<'a, SessionResult<()>> {
+        self.resume_answer_hook_with_responder(token, responses, None)
+    }
+
+    fn resume_answer_hook_with_responder<'a>(
+        &'a self,
+        token: &'a str,
+        responses: Vec<adam_protocol::InputResponse>,
+        responder: Option<adam_protocol::ResponderIdentity>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
         Box::pin(async move {
-            // A workflow tool body's own `ctx.ask()` hook takes the bare answer
-            // (`resumeWorkflowToolRunAnswers`).
             for response in responses {
-                let answer = serde_json::json!({
+                let mut answer = serde_json::json!({
                     "optionId": response.option_id,
                     "text": response.text,
                 });
+                if let Some(responder) = &responder {
+                    answer["responder"] = serde_json::to_value(responder)?;
+                }
                 self.engine()
                     .resume_hook(token, answer)
                     .await
@@ -312,6 +322,34 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
                     "Child task-input delivery failed with HTTP {}.",
                     response.status
                 )))
+            }
+        })
+    }
+    fn post_remote_answers_with_responder<'a>(
+        &'a self,
+        url: &'a str,
+        responses: Vec<adam_protocol::InputResponse>,
+        responder: Option<adam_protocol::ResponderIdentity>,
+        child_token: &'a str,
+        target: Option<adam_protocol::RemoteWorkflowAnswerTarget>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            match crate::workflow_answer::post_answers(
+                self.http(),
+                &self.config.compiled_artifacts_source,
+                url,
+                &responses,
+                responder.as_ref(),
+                child_token,
+                target.as_ref(),
+            )
+            .await
+            .map_err(SessionError::message)?
+            {
+                true => Ok(()),
+                false => Err(SessionError::message(
+                    "Child task-input target is no longer pending.",
+                )),
             }
         })
     }
@@ -1528,6 +1566,7 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
     adam_session::tasks::child::notify::install_remote_task_input_delivery(Arc::new(
         HttpRemoteTaskInputDelivery {
             http: runtime.config().http.clone(),
+            source: runtime.config().compiled_artifacts_source.clone(),
         },
     ));
     set_installed_subagent_tier_config(runtime.config().clone());
@@ -1538,6 +1577,7 @@ pub fn install_subagent_runtime(config: SubagentTierConfig) -> Arc<SubagentChild
 /// (`deliverTaskInputResponsesStep`'s remote branch).
 struct HttpRemoteTaskInputDelivery {
     http: Arc<dyn RemoteHttp>,
+    source: adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource,
 }
 
 impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInputDelivery {
@@ -1568,6 +1608,24 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
             }
             Ok(true)
         })
+    }
+    fn post_input_responses_with_responder<'a>(
+        &'a self,
+        url: &'a str,
+        responses: &'a [adam_protocol::InputResponse],
+        responder: Option<&'a adam_protocol::ResponderIdentity>,
+        child_token: &'a str,
+        target: Option<&'a adam_protocol::RemoteWorkflowAnswerTarget>,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(crate::workflow_answer::post_answers(
+            self.http.as_ref(),
+            &self.source,
+            url,
+            responses,
+            responder,
+            child_token,
+            target,
+        ))
     }
 }
 
@@ -1628,6 +1686,7 @@ mod redirect_tests {
         });
         let delivery = HttpRemoteTaskInputDelivery {
             http: Arc::new(http.clone()),
+            source: adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource::bundled(),
         };
         let error = delivery
             .post_input_responses("https://child.example/eve/v1/task-input/token", &[])

@@ -406,6 +406,8 @@ mod deliver_task_input_responses_step_tests {
 
     fn answer() -> TaskInboundAnswerInput {
         TaskInboundAnswerInput {
+            workflow_responder: None,
+            remote_target: None,
             auth: None,
             child_continuation_token: "eve:eve:op:0123456789abcdef0123456789abcdef".into(),
             child_session_inbox: None,
@@ -424,6 +426,57 @@ mod deliver_task_input_responses_step_tests {
             ],
             kind: Default::default(),
             task_id: "task-1".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn answer_hook_projects_accepted_provenance_and_rejects_malformed_auth() {
+        let actor: adam_protocol::SessionAuthContext = serde_json::from_value(json!({
+            "authenticator":"verified","issuer":"fixture","principalId":"answerer","principalType":"user",
+            "attributes":{"private":"never-publish-canary"}
+        })).unwrap();
+        let forwarded = adam_protocol::ResponderIdentity {
+            principal_id: "forwarded".into(),
+            ..adam_protocol::ResponderIdentity::from(&actor)
+        };
+        for (auth, expected) in [
+            (
+                Some(serde_json::to_value(&actor).unwrap()),
+                Some("answerer"),
+            ),
+            (Some(JsonValue::Null), None),
+            (None, Some("forwarded")),
+        ] {
+            let token = "private-answer";
+            let (engine, run_id) = park_hook_raw(token).await;
+            let mut input = answer();
+            input.child_continuation_token = token.into();
+            input.auth = Some(json!({"principalId":"forged"}));
+            assert!(
+                deliver_task_input_responses_step(
+                    &engine,
+                    None,
+                    &input,
+                    Some(&run_id),
+                    &["req-1".into()]
+                )
+                .await
+                .is_err()
+            );
+            input.auth = auth;
+            input.workflow_responder = Some(forwarded.clone());
+            deliver_task_input_responses_step(
+                &engine,
+                None,
+                &input,
+                Some(&run_id),
+                &["req-1".into()],
+            )
+            .await
+            .unwrap();
+            let payload = drive_and_read(&engine, &run_id).await;
+            assert_eq!(payload["responder"]["principalId"].as_str(), expected);
+            assert!(!payload.to_string().contains("never-publish-canary"));
         }
     }
 

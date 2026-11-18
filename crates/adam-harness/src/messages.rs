@@ -341,6 +341,14 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
             "Cannot coalesce an empty delivery batch.",
         ));
     };
+    if items
+        .iter()
+        .any(|item| item.workflow_responder != first.workflow_responder)
+    {
+        return Err(HarnessError::message(
+            "Cannot coalesce answers from different workflow responders.",
+        ));
+    }
     let mut auth = first.auth.clone();
     let mut task_delivery_policy = first.task_delivery_policy;
     let mut caller = first.caller.clone();
@@ -527,6 +535,24 @@ mod tests {
 
     mod coalesce_deliveries {
         use super::*;
+
+        #[test]
+        fn preserves_public_workflow_answer_provenance_without_mixing_responders() {
+            let make = |id: &str| DeliverHookPayload {
+                workflow_responder: Some(adam_protocol::ResponderIdentity {
+                    authenticator: "verified".into(),
+                    issuer: None,
+                    principal_id: id.into(),
+                    principal_type: "user".into(),
+                }),
+                ..Default::default()
+            };
+            let alice = make("alice");
+            let combined = coalesce_deliveries(&[alice.clone(), alice.clone()]).unwrap();
+            assert_eq!(combined.workflow_responder, alice.workflow_responder);
+            assert!(coalesce_deliveries(&[alice.clone(), make("bob")]).is_err());
+            assert!(coalesce_deliveries(&[alice, DeliverHookPayload::default()]).is_err());
+        }
 
         fn caller(call_id: &str) -> TurnCaller {
             TurnCaller {

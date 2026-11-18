@@ -7,7 +7,7 @@
 //! - a task-owned child is answered through its task controller (the task run forwards the
 //!   answer and clears `input_required` as one durable decision); a task that is gone or no
 //!   longer reachable hands its answers back to the parent under their namespaced ids;
-//! - a workflow tool run's own `ask()` hook is resumed with the bare answers;
+//! - a workflow tool run's own `ask()` hook is resumed with answers and accepted public responder;
 //! - any other child receives the full envelope (auth, caller, request and task-delivery ids,
 //!   turn policy) with its payloads and their delivery metadata reindexed.
 //!
@@ -64,6 +64,17 @@ pub trait ProxiedDeliverTransport: Send + Sync {
         responses: Vec<InputResponse>,
     ) -> BoxFuture<'a, SessionResult<()>>;
 
+    /// Forwards public attribution derived from the accepted delivery, separate from run auth.
+    /// Legacy custom transports keep their previous answer-only behavior.
+    fn resume_answer_hook_with_responder<'a>(
+        &'a self,
+        token: &'a str,
+        responses: Vec<InputResponse>,
+        _responder: Option<adam_protocol::ResponderIdentity>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        self.resume_answer_hook(token, responses)
+    }
+
     /// Delivers the child's share of the envelope to its session inbox (`resumeSessionInbox`),
     /// addressed by the persisted session when the route recorded one.
     fn resume_child_inbox<'a>(
@@ -79,6 +90,110 @@ pub trait ProxiedDeliverTransport: Send + Sync {
         url: &'a str,
         responses: Vec<InputResponse>,
     ) -> BoxFuture<'a, SessionResult<()>>;
+    /// Authenticates a retained static remote destination before forwarding attribution.
+    fn post_remote_answers_with_responder<'a>(
+        &'a self,
+        url: &'a str,
+        responses: Vec<InputResponse>,
+        _responder: Option<adam_protocol::ResponderIdentity>,
+        _child_token: &'a str,
+        _target: Option<adam_protocol::RemoteWorkflowAnswerTarget>,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        self.post_remote_answers(url, responses)
+    }
+}
+
+fn delivery_responder(delivery: &DeliverHookPayload) -> Option<adam_protocol::ResponderIdentity> {
+    match &delivery.auth {
+        Some(auth) => auth
+            .as_ref()
+            .filter(|auth| auth.principal_type != "anonymous")
+            .map(Into::into),
+        None => delivery.workflow_responder.clone(),
+    }
+}
+
+fn remote_answer_target(
+    session: &HarnessSession,
+    child: &ChildBucket,
+) -> SessionResult<Option<adam_protocol::RemoteWorkflowAnswerTarget>> {
+    let Some(response_url) = &child.child_response_url else {
+        return Ok(None);
+    };
+    let token = adam_session::task_input_capability::create_task_input_capability_token(
+        &child.child_continuation_token,
+    )
+    .map_err(SessionError::message)?;
+    let routes =
+        adam_harness::proxy_input_requests::get_proxy_input_requests(session.state.as_ref());
+    let owner_ids: BTreeSet<&str> = routes
+        .values()
+        .filter(|route| {
+            route.child_continuation_token == child.child_continuation_token
+                && route.task_id == child.task_id
+        })
+        .filter_map(|route| {
+            route
+                .request_owner
+                .as_ref()
+                .map(|owner| owner.child_session_id.as_str())
+        })
+        .collect();
+    if child.task_id.is_none() && owner_ids.is_empty() {
+        // A legacy URL alone does not bind this answer to a retained parent-owned handle.
+        return Ok(None);
+    }
+    let handles = adam_harness::handles::store::get_agent_handle_store(session.state.as_ref())
+        .map_err(SessionError::from)?
+        .map(|store| store.handles)
+        .unwrap_or_default();
+    let mut target = None;
+    for handle in handles {
+        let adam_harness::handles::store::AgentHandle::Claimed {
+            identity,
+            address:
+                adam_harness::handles::store::AgentAddress::Remote {
+                    session_id,
+                    url,
+                    credential_resolver,
+                    ..
+                },
+            owner_id,
+            ..
+        } = handle
+        else {
+            continue;
+        };
+        if child.task_id.as_ref().is_some_and(|task| task != &owner_id)
+            || (!owner_ids.is_empty() && !owner_ids.contains(session_id.as_str()))
+        {
+            continue;
+        }
+        let expected = crate::remote_route_url::create_remote_agent_route_url(
+            &url,
+            &adam_protocol::routes::create_eve_task_input_route_path(&token),
+        )
+        .map_err(|_| SessionError::message("Invalid retained remote answer destination."))?;
+        if &expected != response_url {
+            continue;
+        }
+        let Some(resolver_id) = credential_resolver.and_then(|resolver| resolver.resolver_id)
+        else {
+            continue;
+        };
+        let candidate = adam_protocol::RemoteWorkflowAnswerTarget {
+            name: identity.name,
+            url,
+            resolver_id,
+        };
+        if target.as_ref().is_some_and(|prior| prior != &candidate) {
+            return Err(SessionError::message(
+                "Ambiguous retained remote answer destination.",
+            ));
+        }
+        target = Some(candidate);
+    }
+    Ok(target)
 }
 
 /// One child's share of the envelope (`ChildBucket`).
@@ -241,6 +356,12 @@ pub async fn route_proxied_deliver(
                 continue;
             };
             let answer = TaskInboundAnswerInput {
+                workflow_responder: delivery
+                    .auth
+                    .is_none()
+                    .then(|| delivery.workflow_responder.clone())
+                    .flatten(),
+                remote_target: remote_answer_target(&session, &child)?,
                 auth: delivery
                     .auth
                     .as_ref()
@@ -275,10 +396,22 @@ pub async fn route_proxied_deliver(
             .unwrap_or_default();
         if child.answer_hook.is_some() {
             transport
-                .resume_answer_hook(&child.child_continuation_token, responses)
+                .resume_answer_hook_with_responder(
+                    &child.child_continuation_token,
+                    responses,
+                    delivery_responder(&delivery),
+                )
                 .await?;
         } else if let Some(url) = &child.child_response_url {
-            transport.post_remote_answers(url, responses).await?;
+            transport
+                .post_remote_answers_with_responder(
+                    url,
+                    responses,
+                    delivery_responder(&delivery),
+                    &child.child_continuation_token,
+                    remote_answer_target(&session, &child)?,
+                )
+                .await?;
         } else {
             let child_delivery = DeliverHookPayload {
                 delivery_metadata: (!child.metadata.is_empty()).then(|| child.metadata.clone()),
@@ -544,6 +677,74 @@ mod tests {
 
     fn route(value: JsonValue) -> ProxyInputRequest {
         serde_json::from_value(value).expect("route")
+    }
+
+    #[test]
+    fn remote_answer_target_requires_retained_owner_and_exact_destination() {
+        use adam_harness::handles::store::{
+            AgentAddress, AgentHandle, AgentIdentity, CredentialResolverRef, write_handles,
+        };
+        let token = "eve:eve:op:0123456789abcdef0123456789abcdef";
+        let capability =
+            adam_session::task_input_capability::create_task_input_capability_token(token).unwrap();
+        let url = crate::remote_route_url::create_remote_agent_route_url(
+            "https://remote.test",
+            &adam_protocol::routes::create_eve_task_input_route_path(&capability),
+        )
+        .unwrap();
+        let handle = AgentHandle::Claimed {
+            identity: AgentIdentity {
+                id: "ag_child:1".into(),
+                name: "child".into(),
+                node_id: "child".into(),
+            },
+            operation_id: "operation-1".into(),
+            call_id: Some("call-1".into()),
+            owner_id: "task-1".into(),
+            address: AgentAddress::Remote {
+                session_id: "child-session".into(),
+                url: "https://remote.test".into(),
+                callback_base_url: "https://parent.test".into(),
+                credential_resolver: Some(CredentialResolverRef {
+                    resolver_id: Some("child".into()),
+                }),
+            },
+        };
+        let session = write_handles(&HarnessSession::default(), vec![handle]).unwrap();
+        let mut child = ChildBucket {
+            answer_hook: None,
+            child_continuation_token: token.into(),
+            child_session_inbox: None,
+            child_response_url: Some(url),
+            metadata: Vec::new(),
+            payloads: Vec::new(),
+            retire_request_ids: Vec::new(),
+            source_payload_indexes: Vec::new(),
+            task_id: None,
+        };
+        assert!(
+            remote_answer_target(&session, &child).unwrap().is_none(),
+            "URL alone grants no parent-owned binding"
+        );
+        child.task_id = Some("other-task".into());
+        assert!(remote_answer_target(&session, &child).unwrap().is_none());
+        child.task_id = Some("task-1".into());
+        let target = remote_answer_target(&session, &child).unwrap().unwrap();
+        assert_eq!(
+            target,
+            adam_protocol::RemoteWorkflowAnswerTarget {
+                name: "child".into(),
+                url: "https://remote.test".into(),
+                resolver_id: "child".into()
+            }
+        );
+        assert!(
+            !serde_json::to_string(&target)
+                .unwrap()
+                .contains("authorization")
+        );
+        child.child_response_url = Some("https://foreign.test/eve/v1/task-input/x".into());
+        assert!(remote_answer_target(&session, &child).unwrap().is_none());
     }
 
     fn session(state: Option<JsonValue>) -> HarnessSession {

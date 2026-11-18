@@ -27,15 +27,7 @@ pub enum ApprovalCandidateStatus {
     Stale,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ApprovalResponderIdentity {
-    pub authenticator: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issuer: Option<String>,
-    pub principal_id: String,
-    pub principal_type: String,
-}
+pub use adam_protocol::ResponderIdentity as ApprovalResponderIdentity;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -558,12 +550,7 @@ fn to_candidate_audit_record(
 }
 
 pub fn project_responder(responder: &SessionAuthContext) -> ApprovalResponderIdentity {
-    ApprovalResponderIdentity {
-        authenticator: responder.authenticator.clone(),
-        issuer: responder.issuer.clone(),
-        principal_id: responder.principal_id.clone(),
-        principal_type: responder.principal_type.clone(),
-    }
+    responder.into()
 }
 
 pub(crate) fn same_responder(a: &SessionAuthContext, b: &SessionAuthContext) -> bool {

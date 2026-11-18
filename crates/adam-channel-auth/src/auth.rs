@@ -486,8 +486,28 @@ pub struct AgentInfoAuth {
     pub allow_agent_info: Option<bool>,
 }
 
-type RequestAuthResult = Result<Option<AgentInfoAuth>, AuthError>;
-type AgentInfoAccessFn = Arc<
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RequestAuthPurpose {
+    Ordinary,
+    AgentInfo,
+    WorkflowAnswer,
+}
+
+struct RequestAuth {
+    caller: SessionAuthContext,
+    allow_agent_info: Option<bool>,
+    allow_workflow_responder_forwarding: Option<bool>,
+}
+
+/// Request-local authority to assert a workflow answerer, never part of session identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowResponderAuth {
+    pub caller: SessionAuthContext,
+    pub allow_workflow_responder_forwarding: bool,
+}
+
+type RequestAuthResult = Result<Option<RequestAuth>, AuthError>;
+type RequestAccessFn = Arc<
     dyn Fn(
             ChannelRequest,
             SessionAuthContext,
@@ -499,8 +519,13 @@ type AgentInfoAccessFn = Arc<
 /// Route auth callback with its declared challenges and request-local inspection policy.
 #[derive(Clone)]
 pub struct AuthFn {
-    inner: Arc<dyn Fn(ChannelRequest, bool) -> BoxFuture<'static, RequestAuthResult> + Send + Sync>,
-    agent_info_access: Option<AgentInfoAccessFn>,
+    inner: Arc<
+        dyn Fn(ChannelRequest, RequestAuthPurpose) -> BoxFuture<'static, RequestAuthResult>
+            + Send
+            + Sync,
+    >,
+    agent_info_access: Option<RequestAccessFn>,
+    workflow_responder_forwarding: Option<RequestAccessFn>,
     local_dev: bool,
     challenges: Option<Vec<UnauthorizedChallenge>>,
     oauth_resource: Option<OAuthResourceOptions>,
@@ -527,13 +552,15 @@ impl AuthFn {
             inner: Arc::new(move |request, _| {
                 let result = f(request);
                 Box::pin(async move {
-                    Ok(result.await?.map(|caller| AgentInfoAuth {
+                    Ok(result.await?.map(|caller| RequestAuth {
                         caller,
                         allow_agent_info: None,
+                        allow_workflow_responder_forwarding: None,
                     }))
                 })
             }),
             agent_info_access: None,
+            workflow_responder_forwarding: None,
             local_dev: false,
             challenges: None,
             oauth_resource: None,
@@ -541,28 +568,58 @@ impl AuthFn {
     }
 
     pub fn call(&self, request: ChannelRequest) -> BoxFuture<'static, AuthFnResult> {
-        let result = self.call_authenticated(request, false);
+        let result = self.call_authenticated(request, RequestAuthPurpose::Ordinary);
         Box::pin(async move { Ok(result.await?.map(|auth| auth.caller)) })
     }
 
     fn call_authenticated(
         &self,
         request: ChannelRequest,
-        inspection: bool,
+        purpose: RequestAuthPurpose,
     ) -> BoxFuture<'static, RequestAuthResult> {
-        let result = (self.inner)(request.clone(), inspection);
-        let access = self.agent_info_access.clone().filter(|_| inspection);
+        let result = (self.inner)(request.clone(), purpose);
+        let access = self
+            .agent_info_access
+            .clone()
+            .filter(|_| purpose == RequestAuthPurpose::AgentInfo);
+        let workflow = self
+            .workflow_responder_forwarding
+            .clone()
+            .filter(|_| purpose == RequestAuthPurpose::WorkflowAnswer);
         Box::pin(async move {
             let Some(mut auth) = result.await? else {
                 return Ok(None);
             };
             if let Some(access) = access
-                && let Some(allow) = access(request, auth.caller.clone()).await?
+                && let Some(allow) = access(request.clone(), auth.caller.clone()).await?
             {
                 auth.allow_agent_info = Some(allow);
             }
+            if let Some(workflow) = workflow
+                && let Some(allow) = workflow(request.clone(), auth.caller.clone()).await?
+            {
+                auth.allow_workflow_responder_forwarding = Some(allow);
+            }
             Ok(Some(auth))
         })
+    }
+
+    /// Authorizes this authenticator's admitted callers to assert third-party workflow answerers.
+    /// An unconditional grant on a broad user authenticator authorizes every admitted user.
+    pub fn allow_workflow_responder_forwarding(self, allow: bool) -> Self {
+        self.with_workflow_responder_forwarding(move |_, _| async move { Ok(Some(allow)) })
+    }
+
+    /// Resolves forwarding authority for the winning request only; the default is deny.
+    pub fn with_workflow_responder_forwarding<F, Fut>(mut self, access: F) -> Self
+    where
+        F: Fn(ChannelRequest, SessionAuthContext) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Option<bool>, AuthError>> + Send + 'static,
+    {
+        self.workflow_responder_forwarding = Some(Arc::new(move |request, caller| {
+            Box::pin(access(request, caller))
+        }));
+        self
     }
 
     /// Overrides inspection access for this authenticator's admitted callers only.
@@ -647,11 +704,11 @@ pub fn oauth_resource(auth: AuthList, options: OAuthResourceOptions) -> Result<A
     let walk = list.clone();
     let composed = AuthFn {
         local_dev: walk.iter().any(AuthFn::is_local_dev),
-        inner: Arc::new(move |request, inspection| {
+        inner: Arc::new(move |request, purpose| {
             let walk = walk.clone();
             Box::pin(async move {
                 for f in walk.iter() {
-                    if let Some(result) = f.call_authenticated(request.clone(), inspection).await? {
+                    if let Some(result) = f.call_authenticated(request.clone(), purpose).await? {
                         return Ok(Some(result));
                     }
                 }
@@ -659,6 +716,7 @@ pub fn oauth_resource(auth: AuthList, options: OAuthResourceOptions) -> Result<A
             })
         }),
         agent_info_access: None,
+        workflow_responder_forwarding: None,
         challenges: None,
         oauth_resource: None,
     };
@@ -691,10 +749,12 @@ pub async fn route_auth(
     request: &ChannelRequest,
     auth: &[AuthFn],
 ) -> Result<Outcome<SessionAuthContext>, BoxError> {
-    Ok(match route_auth_request(request, auth, false).await? {
-        Outcome::Value(auth) => Outcome::Value(auth.caller),
-        Outcome::Response(response) => Outcome::Response(response),
-    })
+    Ok(
+        match route_auth_request(request, auth, RequestAuthPurpose::Ordinary).await? {
+            Outcome::Value(auth) => Outcome::Value(auth.caller),
+            Outcome::Response(response) => Outcome::Response(response),
+        },
+    )
 }
 
 /// Authenticates an inspection request, retaining only the winning policy's local permission.
@@ -702,16 +762,41 @@ pub async fn route_auth_with_agent_info_access(
     request: &ChannelRequest,
     auth: &[AuthFn],
 ) -> Result<Outcome<AgentInfoAuth>, BoxError> {
-    route_auth_request(request, auth, true).await
+    Ok(
+        match route_auth_request(request, auth, RequestAuthPurpose::AgentInfo).await? {
+            Outcome::Value(auth) => Outcome::Value(AgentInfoAuth {
+                caller: auth.caller,
+                allow_agent_info: auth.allow_agent_info,
+            }),
+            Outcome::Response(response) => Outcome::Response(response),
+        },
+    )
+}
+
+/// Authenticates a workflow-answer assertion with an explicit request-local forwarding grant.
+pub async fn route_auth_for_workflow_answer(
+    request: &ChannelRequest,
+    auth: &[AuthFn],
+) -> Result<Outcome<WorkflowResponderAuth>, BoxError> {
+    Ok(
+        match route_auth_request(request, auth, RequestAuthPurpose::WorkflowAnswer).await? {
+            Outcome::Value(auth) => Outcome::Value(WorkflowResponderAuth {
+                caller: auth.caller,
+                allow_workflow_responder_forwarding: auth.allow_workflow_responder_forwarding
+                    == Some(true),
+            }),
+            Outcome::Response(response) => Outcome::Response(response),
+        },
+    )
 }
 
 async fn route_auth_request(
     request: &ChannelRequest,
     auth: &[AuthFn],
-    inspection: bool,
-) -> Result<Outcome<AgentInfoAuth>, BoxError> {
+    purpose: RequestAuthPurpose,
+) -> Result<Outcome<RequestAuth>, BoxError> {
     for f in auth {
-        match f.call_authenticated(request.clone(), inspection).await {
+        match f.call_authenticated(request.clone(), purpose).await {
             Ok(Some(result)) => return Ok(Outcome::Value(result)),
             Ok(None) => {}
             Err(error) => {

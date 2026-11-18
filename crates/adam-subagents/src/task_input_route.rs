@@ -2,7 +2,8 @@
 //! (`execution/task-input-capability.ts`, `execution/task-input-response-route.ts`).
 //!
 //! A child parked on HITL is answered through this route without opening a parent turn: the
-//! capability token narrows one private create-once session token to input delivery only.
+//! capability token narrows a create-once session address to input delivery only; it does not
+//! authenticate the answerer or authorize an identity assertion.
 
 use std::sync::Arc;
 
@@ -78,12 +79,33 @@ pub async fn handle_task_input_response_request(
             "Expected a non-empty inputResponses array.",
         );
     };
+    let responder = request
+        .extensions
+        .get::<adam_channel::route_context::AcceptedWorkflowResponder>()
+        .and_then(|accepted| accepted.0.clone());
+    if let Some(claim) = body.get("responder") {
+        let Ok(claim) = adam_protocol::parse_responder_identity(claim) else {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "Invalid workflow responder identity.",
+            );
+        };
+        if responder.as_ref() != Some(&claim) {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "Workflow responder assertion requires authenticated forwarding authority.",
+            );
+        }
+    }
     // Child inboxes outlive deployments; cross the hook in the durable delivery envelope like
     // every other session-inbox producer.
-    let payload = serde_json::json!({
-        "kind": "send",
-        "payload": { "inputResponses": input_responses },
+    let mut payload = serde_json::json!({
+        "kind": "send", "payload": { "inputResponses": input_responses },
     });
+    if let Some(responder) = responder {
+        payload["workflowResponder"] =
+            serde_json::to_value(responder).expect("public responder identity");
+    }
     match resume_session_inbox(engine, &SessionAddress::Token(target_token), payload).await {
         Ok(_) => ChannelResponse::json(StatusCode::ACCEPTED, &serde_json::json!({ "ok": true })),
         Err(_) => json_error(StatusCode::NOT_FOUND, "Task input target is not pending."),

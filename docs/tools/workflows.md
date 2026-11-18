@@ -162,12 +162,20 @@ the workflow, reuses recorded step results, and continues past the wait. Put sid
 ## Ask a human: `ctx.ask`
 
 ```rust
-let answer = ctx.ask(request).await?; // ToolInputRequest -> ToolInputResponse { option_id, text }
+let answer = ctx.ask(request).await?; // ToolInputResponse { responder, option_id, text }
 ```
 
 `ctx.ask` publishes an `input.requested` event on the session — rendered the way channels render
 `ask_question` and tool approvals — and returns an awaitable answer. Awaiting it suspends the run
 until a response arrives.
+
+`answer.responder` identifies the accepted answerer with public `authenticator`, `principalId`,
+`principalType`, and optional `issuer` fields. It excludes channel attributes and credentials.
+It is separate from the workflow's requester: answering does not change
+`ctx.session().auth.current` or the initiator. Older answer-only routes may return no responder.
+Remote attribution requires an authenticated forwarder explicitly authorized by the receiving
+channel; a task-input capability alone grants answer delivery, not identity assertion. See
+[workflow answer forwarding](../guides/auth-and-route-protection#workflow-answer-forwarding).
 
 - The request belongs to the run, not the turn. It stays answerable until it is answered or the
   run ends. In a background tool that means long after the turn that started it.

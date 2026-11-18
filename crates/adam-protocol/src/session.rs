@@ -79,6 +79,56 @@ pub struct SessionAuthContext {
     pub subject: Option<String>,
 }
 
+/// Public identity of an accepted responder, without private channel attributes or credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponderIdentity {
+    pub authenticator: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    pub principal_id: String,
+    pub principal_type: String,
+}
+
+impl From<&SessionAuthContext> for ResponderIdentity {
+    fn from(auth: &SessionAuthContext) -> Self {
+        Self {
+            authenticator: auth.authenticator.clone(),
+            issuer: auth.issuer.clone(),
+            principal_id: auth.principal_id.clone(),
+            principal_type: auth.principal_type.clone(),
+        }
+    }
+}
+
+/// Validates a forwarded public identity without accepting private channel fields.
+pub fn parse_responder_identity(value: &JsonValue) -> Result<ResponderIdentity, &'static str> {
+    let invalid = "Invalid workflow responder identity.";
+    let object = value.as_object().ok_or(invalid)?;
+    if object.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "authenticator" | "issuer" | "principalId" | "principalType"
+        )
+    }) {
+        return Err(invalid);
+    }
+    let identity: ResponderIdentity = serde_json::from_value(value.clone()).map_err(|_| invalid)?;
+    for field in [
+        &identity.authenticator,
+        &identity.principal_id,
+        &identity.principal_type,
+    ]
+    .into_iter()
+    .chain(identity.issuer.iter())
+    {
+        if field.trim().is_empty() || field.chars().any(char::is_control) {
+            return Err(invalid);
+        }
+    }
+    Ok(identity)
+}
+
 /// Auth metadata on the active session (`context/keys.ts` `SessionAuth`).
 ///
 /// `current` is the caller of the most recent request; `initiator` is the caller who originally
@@ -371,6 +421,10 @@ pub struct SendCommand {
         deserialize_with = "nullable::deserialize"
     )]
     pub auth: Option<Option<SessionAuthContext>>,
+    /// Runtime-only public answer attribution accepted by an authenticated remote answer route.
+    /// It never replaces the session's requester or authorizes an approval response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_responder: Option<ResponderIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<TurnCaller>,
     /// Initial workflow title when delivering to a prewarmed session.
@@ -539,6 +593,10 @@ pub struct DeliverHookPayload {
         deserialize_with = "nullable::deserialize"
     )]
     pub auth: Option<Option<SessionAuthContext>>,
+    /// Runtime-only public answer attribution accepted by an authenticated remote answer route.
+    /// It never replaces the session's requester or authorizes an approval response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_responder: Option<ResponderIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<TurnCaller>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -567,6 +625,7 @@ impl From<SendCommand> for DeliverHookPayload {
             delivery_id: command.delivery_id,
             title: command.title,
             auth: command.auth,
+            workflow_responder: command.workflow_responder,
             caller: command.caller,
             delivery_metadata: command.delivery.map(|metadata| {
                 vec![ChannelDeliveryMetadataEntry {

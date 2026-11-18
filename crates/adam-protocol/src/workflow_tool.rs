@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::action_types::SubagentChildResult;
 use crate::input::{InputDisplay, InputOption, InputRequest};
 use crate::json::{JsonObject, JsonValue};
-use crate::session::SubagentAuthorizationEventHookPayload;
+use crate::session::{ResponderIdentity, SubagentAuthorizationEventHookPayload};
 use crate::user_content::UserContent;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,10 +60,35 @@ pub struct ToolInputRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolInputResponse {
+    /// Accepted answerer, independent of the workflow run's requester authentication.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_responder"
+    )]
+    pub responder: Option<ResponderIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+fn deserialize_responder<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ResponderIdentity>, D::Error> {
+    use serde::de::Error;
+    Option::<JsonValue>::deserialize(d)?
+        .map(|value| crate::session::parse_responder_identity(&value).map_err(D::Error::custom))
+        .transpose()
+}
+
+/// Retained authored static remote destination used to re-resolve answer transport credentials.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteWorkflowAnswerTarget {
+    pub name: String,
+    pub url: String,
+    pub resolver_id: String,
 }
 
 /// One request a workflow tool run sends to its owner.
@@ -272,4 +297,36 @@ pub enum WorkflowToolRunControlMessage {
 pub fn is_workflow_tool_run_control_message(value: &JsonValue) -> bool {
     value.get("kind").and_then(JsonValue::as_str) == Some("cancel")
         && value.get("reason").is_some_and(JsonValue::is_string)
+}
+
+#[cfg(test)]
+mod responder_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn answers_preserve_old_wire_defaults_and_project_only_public_identity() {
+        let legacy = json!({"optionId":"yes", "text":"accepted"});
+        let answer: ToolInputResponse = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(answer.responder.is_none());
+        assert_eq!(serde_json::to_value(answer).unwrap(), legacy);
+        let auth: crate::SessionAuthContext = serde_json::from_value(json!({"attributes":{"token":"private-canary"},"authenticator":"verified","principalId":"bob","principalType":"user","issuer":"issuer","subject":"private-subject"})).unwrap();
+        let public = ResponderIdentity::from(&auth);
+        assert_eq!(
+            serde_json::to_value(public).unwrap(),
+            json!({"authenticator":"verified","principalId":"bob","principalType":"user","issuer":"issuer"})
+        );
+        for responder in [
+            json!({"principalId":"bob"}),
+            json!({"authenticator":"x","principalId":"bob","principalType":"user","attributes":{}}),
+            json!({"authenticator":"x","principalId":7,"principalType":"user"}),
+        ] {
+            assert!(
+                serde_json::from_value::<ToolInputResponse>(
+                    json!({"text":"answer","responder":responder})
+                )
+                .is_err()
+            );
+        }
+    }
 }

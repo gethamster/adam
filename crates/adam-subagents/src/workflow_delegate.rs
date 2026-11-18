@@ -109,16 +109,8 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
                     .next()
                     .await
                     .map_err(|error| ToolError::message(error.to_string()))?;
-                Ok(ToolInputResponse {
-                    option_id: answer
-                        .get("optionId")
-                        .and_then(JsonValue::as_str)
-                        .map(str::to_string),
-                    text: answer
-                        .get("text")
-                        .and_then(JsonValue::as_str)
-                        .map(str::to_string),
-                })
+                serde_json::from_value::<ToolInputResponse>(answer)
+                    .map_err(|_| ToolError::message("Invalid workflow answer response."))
             }
             .await;
             replies.dispose();

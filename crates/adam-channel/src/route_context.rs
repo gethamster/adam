@@ -308,3 +308,8 @@ mod keyed_route_tests {
         assert_eq!(run.continuation_token.as_deref(), Some("custom:thread"));
     }
 }
+
+/// Server-attached answer attribution after the route's authentication and forwarding checks.
+/// This metadata is never deserialized from an HTTP body or persisted as execution auth.
+#[derive(Clone, Debug)]
+pub struct AcceptedWorkflowResponder(pub Option<adam_protocol::ResponderIdentity>);

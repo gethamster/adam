@@ -195,6 +195,12 @@ pub struct TaskCommandHookPayload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInboundAnswerInput {
+    /// Public attribution already accepted by a trusted remote answer route; never execution auth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_responder: Option<crate::session::ResponderIdentity>,
+    /// Retained static destination metadata; contains resolver identity, never resolved headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_target: Option<crate::workflow_tool::RemoteWorkflowAnswerTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<JsonValue>,
     pub child_continuation_token: String,

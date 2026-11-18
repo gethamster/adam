@@ -320,6 +320,11 @@ impl SessionInputQueue {
                 || !is_steering_delivery(delivery, caller_call_id)
                 || (!same_principal && !has_answers)
                 || (!selected.is_empty() && (selected_foreign || !same_principal))
+                || selected
+                    .first()
+                    .is_some_and(|(prior, _): &(DeliverHookPayload, u64)| {
+                        prior.workflow_responder != delivery.workflow_responder
+                    })
             {
                 keep.push(entry.clone());
                 continue;
@@ -573,6 +578,7 @@ impl SessionInputQueue {
                         || next.task_delivery_id.is_some()
                         || !authenticated
                         || first.auth != next.auth
+                        || first.workflow_responder != next.workflow_responder
                         || (caller.is_some() && next.caller.is_some())
                     {
                         break;
@@ -1125,6 +1131,40 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(queue.pending_count(), 1);
+    }
+
+    #[test]
+    fn queued_workflow_answers_keep_distinct_public_responders_through_serialization() {
+        for steering in [false, true] {
+            let mut queue = SessionInputQueue::new();
+            for id in ["alice", "bob"] {
+                let delivery = DeliverHookPayload {
+                    auth: if steering { None } else { auth("router") },
+                    workflow_responder: Some(adam_protocol::ResponderIdentity::from(&slack_auth(
+                        id,
+                    ))),
+                    ..message(id)
+                };
+                let replayed =
+                    serde_json::from_value(serde_json::to_value(delivery).unwrap()).unwrap();
+                queue.enqueue_delivery(replayed);
+            }
+            let mut restored = queue;
+            for id in ["alice", "bob"] {
+                let turn = if steering {
+                    restored
+                        .take_steering(&BTreeSet::from([0, 1]), None, None)
+                        .unwrap()
+                        .unwrap()
+                        .delivery
+                } else {
+                    take_turn(&mut restored)
+                };
+                assert_eq!(turn.workflow_responder.unwrap().principal_id, id);
+                assert_eq!(turn.payloads.len(), 1);
+            }
+            assert_eq!(restored.pending_count(), 0);
+        }
     }
 
     /// eve `execution/session/next-input.test.ts`: "considers a sole pumped delivery an idle

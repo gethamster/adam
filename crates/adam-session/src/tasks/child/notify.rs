@@ -439,6 +439,17 @@ pub trait RemoteTaskInputDelivery: Send + Sync {
         url: &'a str,
         input_responses: &'a [InputResponse],
     ) -> BoxFuture<'a, Result<bool, String>>;
+    /// Preserves legacy transports while the built-in transport authenticates static forwarding.
+    fn post_input_responses_with_responder<'a>(
+        &'a self,
+        url: &'a str,
+        input_responses: &'a [InputResponse],
+        _responder: Option<&'a adam_protocol::ResponderIdentity>,
+        _child_token: &'a str,
+        _target: Option<&'a adam_protocol::RemoteWorkflowAnswerTarget>,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        self.post_input_responses(url, input_responses)
+    }
 }
 
 static REMOTE_TASK_INPUT_DELIVERY: std::sync::RwLock<
@@ -481,6 +492,17 @@ pub async fn deliver_task_input_responses_step(
     answer_hook_run_id: Option<&str>,
     request_ids: &[String],
 ) -> SessionResult<DeliverTaskInputOutcome> {
+    let responder = match &answer.auth {
+        None => answer.workflow_responder.clone(),
+        Some(JsonValue::Null) => None,
+        Some(value) => {
+            let auth =
+                serde_json::from_value::<SessionAuthContext>(value.clone()).map_err(|_| {
+                    SessionError::message("Invalid authenticated task-answer provenance.")
+                })?;
+            (auth.principal_type != "anonymous").then(|| (&auth).into())
+        }
+    };
     let answered: HashSet<&str> = request_ids.iter().map(String::as_str).collect();
     let responses: Vec<InputResponse> = answer
         .input_responses
@@ -492,12 +514,18 @@ pub async fn deliver_task_input_responses_step(
     // approval is a distinct delivery. The runtime supplied authentication and actual response
     // content determine the identity, rather than request IDs alone.
     use sha2::Digest;
-    let identity = serde_json::to_vec(&serde_json::json!({
+    let mut identity = serde_json::json!({
         "auth": answer.auth,
         "childContinuationToken": answer.child_continuation_token,
         "childSessionInbox": answer.child_session_inbox,
         "responses": responses,
-    }))?;
+    });
+    if answer.auth.is_none()
+        && let Some(responder) = &answer.workflow_responder
+    {
+        identity["workflowResponder"] = serde_json::to_value(responder)?;
+    }
+    let identity = serde_json::to_vec(&identity)?;
     let task_delivery_id = format!(
         "{}:answer:{}",
         answer.task_id,
@@ -510,7 +538,16 @@ pub async fn deliver_task_input_responses_step(
                 "Remote task input delivery has no configured transport.",
             ));
         };
-        return match remote.post_input_responses(url, &responses).await {
+        return match remote
+            .post_input_responses_with_responder(
+                url,
+                &responses,
+                responder.as_ref(),
+                &answer.child_continuation_token,
+                answer.remote_target.as_ref(),
+            )
+            .await
+        {
             Ok(true) => Ok(DeliverTaskInputOutcome::Delivered),
             Ok(false) => Ok(DeliverTaskInputOutcome::Unreachable),
             Err(error) => Err(SessionError::message(format!(
@@ -521,10 +558,13 @@ pub async fn deliver_task_input_responses_step(
 
     if answer_hook_run_id.is_some() {
         for response in &responses {
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "optionId": response.option_id,
                 "text": response.text,
             });
+            if let Some(responder) = &responder {
+                payload["responder"] = serde_json::to_value(responder)?;
+            }
             match engine
                 .resume_hook(&answer.child_continuation_token, payload)
                 .await
@@ -550,6 +590,7 @@ pub async fn deliver_task_input_responses_step(
     };
     let command = SendCommand {
         auth,
+        workflow_responder: answer.workflow_responder.clone(),
         payload: DeliverPayload {
             input_responses: Some(responses),
             ..Default::default()
