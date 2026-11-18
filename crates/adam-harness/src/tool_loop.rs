@@ -2055,6 +2055,18 @@ impl<'a> StepExecution<'a> {
             ..session.compaction.clone()
         };
         let compacted_ordinary = if needs_summary {
+            if let Some(journal) = &self.inline_completion_journal {
+                journal.check_admission().await?;
+            } else if config.tools.values().any(|tool| {
+                matches!(
+                    tool.behavior
+                        .as_ref()
+                        .and_then(|behavior| behavior.handling.as_ref()),
+                    Some(crate::execute_tool::PreparedToolHandling::Inline { .. })
+                )
+            }) {
+                return Err(crate::inline_completion::unavailable());
+            }
             compact_messages(
                 &ordinary,
                 &compaction.model,
@@ -4323,6 +4335,71 @@ mod tests {
             !types.contains(&"step.started"),
             "compact-only must not run a model turn: {types:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn pending_inline_journal_blocks_manual_compaction_after_context_reset() {
+        struct PendingJournal(Arc<std::sync::atomic::AtomicUsize>);
+        impl crate::inline_completion::InlineCompletionJournal for PendingJournal {
+            fn begin(
+                &self,
+                _: crate::inline_completion::InlineCompletionCall,
+            ) -> adam_definitions::BoxFuture<
+                '_,
+                HarnessResult<Arc<dyn adam_definitions::tool::ToolCompletionLease>>,
+            > {
+                Box::pin(async { Err(crate::inline_completion::unavailable()) })
+            }
+            fn check_admission(&self) -> adam_definitions::BoxFuture<'_, HarnessResult<()>> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Err(crate::inline_completion::unavailable()) })
+            }
+        }
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        let model = MockModel::respond(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            MockModelResponse::from("must not summarize pending credentials")
+        });
+        let collector = EventCollector::new();
+        let mut cfg = config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            model,
+            &collector,
+        );
+        cfg.compact_only = true;
+        let mut session = test_session();
+        session.history = vec![
+            ModelMessage::user_text("prior"),
+            ModelMessage::assistant_text("answer"),
+        ];
+        let admissions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let resets = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut context = adam_context::ContextContainer::new();
+        context.set_virtual_context(
+            &crate::inline_completion::INLINE_COMPLETION_JOURNAL_KEY,
+            Arc::new(PendingJournal(admissions.clone()))
+                as Arc<dyn crate::inline_completion::InlineCompletionJournal>,
+        );
+        let context = adam_context::share(context);
+        let reset = context.clone();
+        let observed_resets = resets.clone();
+        cfg.handle_event = Some(Arc::new(move |event, _| {
+            if matches!(event, StreamEventBody::CompactionRequested(_)) {
+                observed_resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reset.lock().clear_virtual_context();
+            }
+            Box::pin(async { Ok(()) })
+        }));
+        let result =
+            adam_context::scoped(context, ToolLoopHarness::new(cfg).run_step(session, None))
+                .await
+                .unwrap();
+        assert!(result.next.is_park());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(admissions.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
