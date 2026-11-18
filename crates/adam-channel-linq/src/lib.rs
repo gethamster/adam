@@ -119,7 +119,7 @@ pub fn default_linq_auth(message: &Message) -> SessionAuthContext {
 /// The default inbound webhook verifier when neither a signing secret nor an explicit verifier
 /// is configured (`vercelOidc()` in `linqChannel.ts`'s `normalizeCredentials`): a trusted-
 /// forwarder check for webhooks relayed by Vercel Connect, backed by `adam-channel-auth`'s
-/// bearer-JWT Vercel OIDC verifier.
+/// bearer-JWT Vercel OIDC verifier. Only the current environment's runtime may forward.
 struct VercelOidcWebhookVerifier {
     auth: AuthFn,
 }
@@ -136,7 +136,9 @@ impl VercelOidcWebhookVerifier {
 impl LinqWebhookVerifier for VercelOidcWebhookVerifier {
     async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
         match self.auth.call(request.clone()).await {
-            Ok(session_auth) => Ok(session_auth.is_some()),
+            Ok(session_auth) => {
+                Ok(session_auth.is_some_and(|auth| auth.principal_type == "runtime"))
+            }
             Err(error) => Err(Box::new(error) as crate::BoxError),
         }
     }

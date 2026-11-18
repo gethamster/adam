@@ -32,3 +32,4 @@ tokio.workspace = true
 pretty_assertions.workspace = true
 hmac = "0.12"
 p256 = { version = "0.14", features = ["ecdsa", "pem", "pkcs8"] }
+wiremock = "0.6"

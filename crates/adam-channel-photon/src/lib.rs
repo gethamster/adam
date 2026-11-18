@@ -205,7 +205,7 @@ pub fn default_photon_auth(message: &Message) -> SessionAuthContext {
 /// The default inbound webhook verifier when neither a webhook secret nor an explicit verifier
 /// is configured (`vercelOidc()` in `photonIMessageChannel.ts`): a trusted-forwarder check for
 /// webhooks relayed by Vercel Connect, backed by `adam-channel-auth`'s bearer-JWT Vercel OIDC
-/// verifier.
+/// verifier. Only the current environment's runtime may forward.
 struct VercelOidcWebhookVerifier {
     auth: AuthFn,
 }
@@ -222,7 +222,9 @@ impl VercelOidcWebhookVerifier {
 impl IMessageWebhookVerifier for VercelOidcWebhookVerifier {
     async fn verify(&self, request: &ChannelRequest) -> Result<bool, crate::BoxError> {
         match self.auth.call(request.clone()).await {
-            Ok(session_auth) => Ok(session_auth.is_some()),
+            Ok(session_auth) => {
+                Ok(session_auth.is_some_and(|auth| auth.principal_type == "runtime"))
+            }
             Err(error) => Err(Box::new(error) as crate::BoxError),
         }
     }
@@ -467,8 +469,8 @@ mod tests {
         assert_eq!(auth.principal_type, "service");
     }
 
-    #[test]
-    fn resolve_verifier_prefers_explicit_verifier_over_secret() {
+    #[tokio::test]
+    async fn resolve_verifier_prefers_explicit_verifier_over_secret() {
         struct Marker;
         #[async_trait::async_trait]
         impl IMessageWebhookVerifier for Marker {
@@ -480,9 +482,11 @@ mod tests {
             }
         }
         let verifier = resolve_verifier(Some(Arc::new(Marker)), Some("secret".into()));
-        // Just assert we got *a* verifier without panicking; behavioral coverage of the HMAC
-        // path lives in `adam-chat-adapter-imessage`.
-        let _ = verifier;
+        let unsigned_request = ChannelRequest::new(
+            http::Method::POST,
+            url::Url::parse("https://example.com/eve/v1/photon").unwrap(),
+        );
+        assert!(verifier.verify(&unsigned_request).await.unwrap());
     }
 
     #[tokio::test]

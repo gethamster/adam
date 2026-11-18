@@ -11,7 +11,9 @@ use parking_lot::Mutex;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::BoxError;
-use crate::jwt::{JwtKey, JwtVerifyOptions, decode_jwt_header, p521_from_jwk, verify_jwt};
+use crate::jwt::{
+    JwtKey, JwtVerifyOptions, decode_jwt_header, decode_jwt_payload, p521_from_jwk, verify_jwt,
+};
 use crate::token_claims::{
     JwtPayload, JwtPrincipalInput, are_token_claim_matchers_satisfied,
     create_jwt_authenticated_caller_principal,
@@ -240,6 +242,20 @@ pub async fn authenticate_oidc_strategy(
     token: &str,
     strategy: &ResolvedOidcAuthStrategy,
 ) -> RouteStrategyAuthenticationResult {
+    // Unverified claims can reject an unrelated token before discovery or key I/O, but
+    // cannot grant access: verify_jwt below still checks the signature, issuer and audience.
+    let Ok(unverified_payload) = decode_jwt_payload(token) else {
+        return RouteStrategyAuthenticationResult::NotAuthenticated;
+    };
+    if unverified_payload.get("iss").and_then(JsonValue::as_str) != Some(strategy.issuer.as_str()) {
+        return RouteStrategyAuthenticationResult::NotAuthenticated;
+    }
+    let Ok(header) = decode_jwt_header(token) else {
+        return RouteStrategyAuthenticationResult::NotAuthenticated;
+    };
+    let Some(alg) = header.alg.as_deref() else {
+        return RouteStrategyAuthenticationResult::NotAuthenticated;
+    };
     let remote_jwks = match get_oidc_remote_jwks(strategy).await {
         Ok(jwks) => jwks,
         Err(error) => {
@@ -247,12 +263,6 @@ pub async fn authenticate_oidc_strategy(
                 message: format!("Failed to load OIDC discovery metadata. {error}"),
             };
         }
-    };
-    let Ok(header) = decode_jwt_header(token) else {
-        return RouteStrategyAuthenticationResult::NotAuthenticated;
-    };
-    let Some(alg) = header.alg.as_deref() else {
-        return RouteStrategyAuthenticationResult::NotAuthenticated;
     };
     let Ok(key) = remote_jwks.key_for(alg, header.kid.as_deref()).await else {
         return RouteStrategyAuthenticationResult::NotAuthenticated;
@@ -530,6 +540,103 @@ mod tests {
             principal.principal_type,
             RuntimeSessionPrincipalType::Service
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_unrelated_issuers_before_discovery_or_key_requests() {
+        use crate::jwt::test_support::sign_hs256;
+
+        let server = wiremock::MockServer::start().await;
+        let mut strategy = strategy(false, None);
+        strategy.discovery_url = format!("{}/discovery", server.uri());
+        for claims in [
+            json!({"sub": "caller"}),
+            json!({"iss": null}),
+            json!({"iss": [strategy.issuer]}),
+            json!({"iss": 123}),
+            json!({"iss": "https://other-issuer.example"}),
+        ] {
+            let token = sign_hs256("test-secret", &claims);
+            assert_eq!(
+                authenticate_oidc_strategy(&token, &strategy).await,
+                RouteStrategyAuthenticationResult::NotAuthenticated,
+                "unexpected acceptance for claims {claims}",
+            );
+        }
+        assert_eq!(
+            authenticate_oidc_strategy("not.a.jwt", &strategy).await,
+            RouteStrategyAuthenticationResult::NotAuthenticated,
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn matching_issuer_still_requires_a_valid_signature_and_audience() {
+        use base64::Engine;
+        use p256::elliptic_curve::Generate;
+        use p256::pkcs8::EncodePrivateKey;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let signing = p256::ecdsa::SigningKey::generate();
+        let point = signing.verifying_key().to_sec1_point(false);
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+        let keys = json!({"keys": [{
+            "kty": "EC", "crv": "P-256", "kid": "test-key", "use": "sig",
+            "x": b64(point.x().unwrap()), "y": b64(point.y().unwrap()),
+        }]});
+        Mock::given(method("GET"))
+            .and(path("/discovery"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": server.uri(),
+                "jwks_uri": format!("{}/jwks", server.uri()),
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jwks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(keys))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut strategy = strategy(false, None);
+        strategy.issuer = server.uri();
+        strategy.discovery_url = format!("{}/discovery", server.uri());
+        strategy.matchers.subjects = None;
+        let sign = |key: &p256::ecdsa::SigningKey, audience: &str| {
+            let der = key.to_pkcs8_der().unwrap();
+            let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::ES256);
+            header.kid = Some("test-key".into());
+            jsonwebtoken::encode(
+                &header,
+                &json!({
+                    "iss": strategy.issuer,
+                    "sub": "caller",
+                    "aud": audience,
+                    "exp": crate::jwt::test_support::now() + 300,
+                }),
+                &jsonwebtoken::EncodingKey::from_ec_der(der.as_bytes()),
+            )
+            .unwrap()
+        };
+        let token = sign(&signing, &strategy.audiences[0]);
+        assert!(matches!(
+            authenticate_oidc_strategy(&token, &strategy).await,
+            RouteStrategyAuthenticationResult::Authenticated(_)
+        ));
+        let forged = sign(&p256::ecdsa::SigningKey::generate(), &strategy.audiences[0]);
+        assert_eq!(
+            authenticate_oidc_strategy(&forged, &strategy).await,
+            RouteStrategyAuthenticationResult::NotAuthenticated,
+        );
+        let wrong_audience = sign(&signing, "https://other-audience.example");
+        assert_eq!(
+            authenticate_oidc_strategy(&wrong_audience, &strategy).await,
+            RouteStrategyAuthenticationResult::NotAuthenticated,
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[test]
