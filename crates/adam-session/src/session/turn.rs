@@ -54,6 +54,49 @@ const NO_INPUT_CAPABILITY_ERROR_MESSAGE: &str = "This session cannot request hum
 /// The serialized-context slot of the session title (`SessionTitleKey`).
 const SESSION_TITLE_CONTEXT_KEY: &str = "eve.sessionTitle";
 
+/// Stable diagnostic for a turn step that failed before committing its checkpoint.
+const TURN_STEP_FAILURE_ID: &str = "session-turn-step-failed";
+
+fn turn_step_failure(
+    error: &SessionError,
+    step: &adam_workflow::StepCtx,
+) -> adam_workflow::StepError {
+    // These names come from native variants, never an untrusted error's message, serialized
+    // name, or source chain. Both retry records and the exhausted failure persist this copy.
+    let error_name = match error {
+        _ if error.is_boundary_hook() => "BoundaryHookError",
+        SessionError::TurnCancelled => "TurnCancelledError",
+        SessionError::UnsupportedCheckpoint => "UnsupportedCheckpoint",
+        SessionError::HookConflict { .. } => "HookConflictError",
+        SessionError::HookNotFound(_) => "HookNotFoundError",
+        SessionError::Other(inner)
+            if matches!(
+                inner.downcast_ref::<adam_harness::HarnessError>(),
+                Some(adam_harness::HarnessError::Type(_))
+            ) =>
+        {
+            "TypeError"
+        }
+        _ => "Error",
+    };
+    tracing::warn!(
+        error_name,
+        error_id = TURN_STEP_FAILURE_ID,
+        run_id = %step.run_id,
+        step_id = %step.step_id,
+        attempt = step.attempt,
+        "turn step attempt failed before durable checkpoint"
+    );
+    let message = format!("Turn step failed ({error_name}; errorId: {TURN_STEP_FAILURE_ID}).");
+    if error.is_boundary_hook() {
+        // A native cleanup failure that escaped settlement cannot safely rerun the durable
+        // step and its already-started tool effects.
+        adam_workflow::StepError::fatal(message)
+    } else {
+        adam_workflow::StepError::failed(message)
+    }
+}
+
 /// What an in-flight wait observed.
 enum RuntimeEvent {
     RuntimeActionResult(Vec<RuntimeActionResult>),
@@ -304,19 +347,7 @@ impl SessionExecution {
                         Some(runner) => runner(input).await,
                         None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
                     }
-                    .map_err(|error| {
-                        // A later retry can fail for a different reason (for example,
-                        // an external workspace awaiting reconciliation). Preserve the
-                        // original attempt's diagnostic in private runtime logs.
-                        tracing::warn!(%error, "turn step attempt failed before durable checkpoint");
-                        if error.is_boundary_hook() {
-                            // A native cleanup failure that escaped settlement cannot safely
-                            // rerun the durable step and its already-started tool effects.
-                            adam_workflow::StepError::fatal(error.to_string())
-                        } else {
-                            adam_workflow::StepError::failed(error.to_string())
-                        }
-                    })?;
+                    .map_err(|error| turn_step_failure(&error, &step))?;
                     // eve's turn step tags the run with the title it derived for a top-level
                     // session's first message (`setEveAttributes({ "$eve.title": title })`), which
                     // swallows a tag-write failure and only warns once per process rather than

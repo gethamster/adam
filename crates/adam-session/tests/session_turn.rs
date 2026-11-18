@@ -22,6 +22,9 @@
 
 mod support;
 
+#[path = "session_turn/recovery_diagnostics.rs"]
+mod recovery_diagnostics;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -222,6 +225,8 @@ type Script =
     Arc<dyn Fn(Call) -> BoxFuture<'static, SessionResult<DurableStepResult>> + Send + Sync>;
 
 struct TurnRun {
+    /// Durable retry/failure diagnostics, excluding intentional request-bearing step inputs.
+    diagnostics: Vec<adam_workflow::EventData>,
     outcome: JsonValue,
     calls: usize,
     cancelled_descendants: usize,
@@ -409,9 +414,27 @@ async fn run_turn_full(
         world.drive("owner-1", 200).await;
     }
     let result = handle.return_value().await;
+    // A completed owner replay must not reissue its already-settled turn step.
+    let settled_calls = calls.load(Ordering::SeqCst);
+    world.drive("owner-1", 200).await;
+    assert_eq!(calls.load(Ordering::SeqCst), settled_calls);
+    let diagnostics = world
+        .engine
+        .store()
+        .list_events("owner-1", 0, 1_000)
+        .await
+        .expect("durable turn diagnostics")
+        .into_iter()
+        .filter_map(|event| match event.data {
+            data @ (adam_workflow::EventData::StepRetrying { .. }
+            | adam_workflow::EventData::StepFailed { .. }) => Some(data),
+            _ => None,
+        })
+        .collect();
     let failures = failures.lock().clone();
     let result = result.unwrap_or_else(|error| panic!("owner failed: {error}; {failures:?}"));
     TurnRun {
+        diagnostics,
         outcome: result["outcome"].clone(),
         calls: calls.load(Ordering::SeqCst),
         cancelled_descendants: children.cancelled_descendants.load(Ordering::SeqCst),

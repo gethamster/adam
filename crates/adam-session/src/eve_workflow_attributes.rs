@@ -110,33 +110,48 @@ fn resolve_seed(state: &ForwardedTraceSeedState) -> ResolvedForwardedTraceState 
 
 /// Whether observability may read content-bearing workflow data (`isWorkflowTraceContentVisible`).
 pub fn is_workflow_trace_content_visible(serialized_context: &JsonObject) -> bool {
-    if let Some((_, state)) = read_trace_seed(serialized_context) {
-        let trace_state = resolve_seed(&state);
-        if trace_state.forwarded_trace_policy.is_some()
-            || read_parent_session_id(serialized_context).is_some()
-        {
-            return matches!(
-                trace_state.decision,
-                Some(InstrumentationDecision::Record {
-                    record_inputs: true,
-                    record_outputs: true,
-                })
-            );
-        }
+    let trace_state = read_trace_seed(serialized_context).map(|(_, state)| resolve_seed(&state));
+    if let Some(trace_state) = &trace_state
+        && (trace_state.forwarded_trace_policy.is_some()
+            || read_parent_session_id(serialized_context).is_some())
+    {
+        return matches!(
+            trace_state.decision,
+            Some(InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: true,
+            })
+        );
     }
     let conversation = serialized_context
         .get(CONVERSATION_SLOT)
         .and_then(normalize_conversation_context);
-    should_capture_instrumentation_content(InstrumentationContentContext {
-        audience: conversation
-            .as_ref()
-            .map(|c| c.audience)
-            .unwrap_or(ChannelAudience::Unknown),
-        environment: conversation
-            .as_ref()
-            .map(|c| c.environment)
-            .unwrap_or(ConversationEnvironment::Production),
-    })
+    let visible_by_default =
+        should_capture_instrumentation_content(InstrumentationContentContext {
+            audience: conversation
+                .as_ref()
+                .map(|c| c.audience)
+                .unwrap_or(ChannelAudience::Unknown),
+            environment: conversation
+                .as_ref()
+                .map(|c| c.environment)
+                .unwrap_or(ConversationEnvironment::Production),
+        });
+    // An OTEL-enabled root's own decision may withhold already-visible content. A serialized
+    // decision alone cannot grant visibility to an otherwise private conversation.
+    if !visible_by_default || !is_workflow_otel_trace_enabled(serialized_context) {
+        return visible_by_default;
+    }
+    match trace_state.and_then(|state| state.decision) {
+        None => visible_by_default,
+        Some(decision) => matches!(
+            decision,
+            InstrumentationDecision::Record {
+                record_inputs: true,
+                record_outputs: true,
+            }
+        ),
+    }
 }
 
 /// Whether hosted Agent Runs OTEL is enabled for the run (`isWorkflowOtelTraceEnabled`).
@@ -499,6 +514,64 @@ mod tests {
                 "traceId": "2".repeat(32),
             },
         }))));
+    }
+
+    #[test]
+    fn a_root_trace_policy_can_withhold_content_but_never_grant_visibility() {
+        let decisions = [
+            (json!({"action": "drop"}), false),
+            (
+                json!({"action": "record", "recordInputs": false, "recordOutputs": true}),
+                false,
+            ),
+            (
+                json!({"action": "record", "recordInputs": true, "recordOutputs": false}),
+                false,
+            ),
+            (
+                json!({"action": "record", "recordInputs": false, "recordOutputs": false}),
+                false,
+            ),
+            (
+                json!({"action": "record", "recordInputs": true, "recordOutputs": true}),
+                true,
+            ),
+            (
+                json!({"action": "record", "recordInputs": "true", "recordOutputs": true}),
+                false,
+            ),
+        ];
+        for audience in ["public", "private", "unknown"] {
+            for environment in ["production", "development"] {
+                for otel in [false, true] {
+                    for (decision, records_all) in &decisions {
+                        let mut conversation = public_conversation();
+                        conversation["audience"] = json!(audience);
+                        conversation["environment"] = json!(environment);
+                        let ctx = obj(json!({
+                            "eve.conversation": conversation,
+                            "eve.otelTraceEnabled": otel,
+                            "eve.sessionTraceSeed": {"decision": decision, "traceFlags": 1},
+                        }));
+                        let default_visible = audience == "public" || environment == "development";
+                        let expected = default_visible && (!otel || *records_all);
+                        assert_eq!(is_workflow_trace_content_visible(&ctx), expected, "{ctx:?}");
+                        assert_eq!(
+                            build_session_attributes(&ctx)["$eve.is_trace_content_visible"],
+                            EveAttributeValue::Bool(expected),
+                            "{ctx:?}"
+                        );
+                    }
+                }
+            }
+        }
+        for seed in [json!({}), json!({"traceFlags": 1})] {
+            assert!(is_workflow_trace_content_visible(&obj(json!({
+                "eve.conversation": public_conversation(),
+                "eve.otelTraceEnabled": true,
+                "eve.sessionTraceSeed": seed,
+            }))));
+        }
     }
 
     #[test]
