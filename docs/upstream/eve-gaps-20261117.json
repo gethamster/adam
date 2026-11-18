@@ -232,6 +232,12 @@
           "evidence": "docs/upstream/integration/eve-signed-git-consumer-20261118.json",
           "status": "partial_prerequisite_verified",
           "note": "Mounted existing-branch signed commits use private verified snapshots, exact caller/token authorization, per-call mutation marker, revocation, quiescence/CAS and recoverable private WAL.40 unit plus mounted negative and seven lower Docker cases pass; successful authenticated fixed-GitHub publication is not claimed. General gh/git commands and cross-SDK credential handoff remain incomplete."
+        },
+        {
+          "source_commit": "87b3fa91bb9c1007f16aa9ac8fc6c71cd032f9d5",
+          "evidence": "docs/upstream/integration/eve-explicit-pr-consumer-20261118.json",
+          "status": "partial_prerequisite_verified",
+          "note": "Explicit-repository PR list/view/create, exact caller/token authorization, actual cold approval requester binding and private once-only create dispatch are verified by43 unit and3 mounted native tests. Fixed-GitHub requests use synthetic invalid tokens; authenticated publication, broader Git commands and cross-SDK serialization remain open."
         }
       ]
     },
@@ -22152,15 +22158,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "bc0ae5aaa40701a765c9d17136295b8d2b8c7ffd",
+    "source_commit": "87b3fa91bb9c1007f16aa9ac8fc6c71cd032f9d5",
     "implemented_gap_entries": 69,
     "open_gap_entries": 579,
-    "evidence": "docs/upstream/integration/eve-mcp-bounded-validation-20261118.json",
+    "evidence": "docs/upstream/integration/eve-explicit-pr-consumer-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22573,6 +22579,12 @@
           "eve-6347-239"
         ],
         "evidence": "docs/upstream/integration/eve-mcp-bounded-validation-20261118.json"
+      },
+      {
+        "source_commit": "87b3fa91bb9c1007f16aa9ac8fc6c71cd032f9d5",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-explicit-pr-consumer-20261118.json"
       }
     ],
     "partial_batches": [

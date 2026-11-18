@@ -11,7 +11,16 @@
   "source_patch_sha256": "f4a34f680f74e126ac856265b6f554e852de06e3ff46b66741e2334ec82be3e6",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "a4566a3e8c94b389f65da0ac853beb113f412c62",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-runtime-repair/managed-adam-publication-proof.json",
+    "proof_sha256": "8595154263382a6a84ea19d5f7b05db77cbd8201d39557311413515456881599",
+    "observed_feed_generation": 6018,
+    "publication_receipt_generation": 6018,
+    "artifact_sha256": "fce7bfc412b85bf063a7e88c011215434d4608924d3b953672d04fcd9b128931",
+    "verified_at": "2026-11-18T23:46:35.148956+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1216.149,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Generic authored/remote restoration_scope remains unchanged: no live parent registry, sandbox, messages, grants or credential services are copied. Saved native phases select code shape, never consent; invocation retains exact connection/pin/policy/caller checks.",

@@ -1,0 +1,29 @@
+{
+  "source_commit": "87b3fa91bb9c1007f16aa9ac8fc6c71cd032f9d5",
+  "gap_keys": [],
+  "advances_gap_keys": [
+    "brokered-github-shell"
+  ],
+  "worker_commit": "b58d13383af6bd73c14cb55502d753e4a111fbd6",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/explicit-pr-consumer/explicit-pr-consumer-worker.json",
+  "worker_receipt_sha256": "2ea79b1e286cec38dc0dc9e98da8d87c533111799599e77a98da1a81de822968",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/explicit-pr-consumer/explicit-pr-consumer.patch",
+  "source_patch_sha256": "9b38063d96ce7ef7049b363db5ee8d8d46e898f897546a3912c4705be20c615d",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "This prerequisite closes zero original entries. General brokered Git commands and cross-SDK shared-sandbox credential serialization remain open; foreign SDK owner guard is unchanged.",
+    "No successful authenticated fixed-GitHub PR creation, push, fork, external publication or approval-responder credential delegation is claimed. Approval answer is server-attributed as the original requester.",
+    "Attachment and authored-tool-precedence candidates are excluded from this Git proof and remain under separate native qualification.",
+    "No runtime SDK consumer, Hamster, System or tenant deployment, real credential acquisition, GitHub push/PR/tag, endpoint override or independent target/cache."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "43 owning Git unit tests plus3 actual mounted Docker tests and strict owning library/test Clippy, formatting and diff checks pass. Explicit-repository PR list/view/create use validated canonical argv, current caller and actual token scope with per-command authorization. Agent-wide ask yields zero preapproval token/sandbox effects. Actual ToolLoopHarness parks and reloads approval with a changed ambient caller; the original requester still supplies TokenRequest principal and GitHub authorizer identity. Protected per-call create intent refuses repeated or changed-argv redispatch before token/auth/overlay/command, while clean sign-in/authorization denials remain retryable before dispatch. Trusted immutable Git preflight, hostile-source-helper positive control/nonexecution, exact source HEAD/index/worktree and close+journal ACK are verified. Fixed GitHub calls use synthetic invalid tokens and return401."
+}
