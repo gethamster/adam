@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
+  "status": "verified_prerequisite",
+  "closed_gap_entries": 0,
+  "gap_keys": [
+    "brokered-github-shell",
+    "eve-4869-127",
+    "eve-5172-148",
+    "github-sandbox-credential-serialization"
+  ],
+  "core_behavior": [
+    "Ordinary uncooperative tools still cancel promptly while selected calls hold cancellation to their validated deadline.",
+    "Selected native cleanup failure overrides cancellation; timeout leaves pending journal until exact acknowledgement.",
+    "Driver always checks captured journal before approved executors and every normal provider call, regardless current advertised tools.",
+    "The exact journal Arc is captured once at harness run_step entry and carried explicitly through model attempts, compaction, and native selected execution; temporary context resets cannot erase gate authority.",
+    "Manual and recovery compaction check captured journal after owning CompactionRequested hook and before summary generation."
+  ],
+  "compatibility_behavior": [
+    "Every frozen previous metadata reader shape (Current, SourceOffset, StepFunction) rejects execution:inline; each own ordinary control shape parses successfully.",
+    "Current ordinary dynamic metadata serializes unchanged; selected inline marker and required paired policy round-trip.",
+    "New dynamic replay rejects missing/mismatched policy, invalid deadline, and non-step/workflow-suspended shape as Type before callback lookup; valid selected policy with missing exact callback fails native Boundary before model.",
+    "Compiler/runtime preserve 1 and 60000 ms deadlines and reject 0/60001; compiler rejects selected workflow executor. No new public /eve/v1 tool execution mode."
+  ],
+  "core_checks": [
+    {
+      "command": "cargo test -p adam-definitions --lib inline_completion_uses_a_required_closed_handling_contract",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-context --test inline_completion_compatibility",
+      "passed": 2,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-compiler --test authored_definition preserves_selected_inline_completion_and_rejects_invalid_deadlines_or_workflows",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-runtime --test runtime_tool_registry preserves_closed_inline_completion_policy_and_rejects_invalid_loaded_deadlines",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-harness --test inline_completion",
+      "passed": 9,
+      "failed": 0
+    },
+    {
+      "command": "cargo clippy -p adam-harness --lib --test inline_completion -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy -p adam-context --test inline_completion_compatibility -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy -p adam-compiler --test authored_definition -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy -p adam-runtime --test runtime_tool_registry -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "rustfmt --check on changed Rust; git diff --check",
+      "exit_code": 0
+    }
+  ],
+  "journal_behavior": [
+    "The session always reads and validates its fixed private completion stream before context/bundle hydration, independently of Git presence or advertised tools.",
+    "Native begin is durably appended before the executor can run. Each fresh lease is sealed to actual workflow run/session, bundle node, actual static/dynamic tool source binding and tool/call identity.",
+    "Only the retained native lease object can append its full matching acknowledgement; no public acknowledge-by-ID API exists. Acknowledgement is idempotent for the exact capability, including replay of an already committed matching ack.",
+    "Journal records contain no credentials, resource IDs/capabilities, raw backend errors or public stream events. Handles use opaque Debug, and the context journal remains transient.",
+    "Provider-scope callbacks reinstall the actual workflow-bound journal after temporary-context clearing. Harness prereqs retain the exact Arc independently of ambient context, and block ordinary/compaction model paths while pending.",
+    "Failed hydration cannot hide pending native work. Already-settled failure/park may checkpoint while pending so exact same-SDK cleanup can acknowledge later; the next model remains guarded."
+  ],
+  "journal_checks": [
+    {
+      "command": "cargo test --locked --offline -p adam-session --lib inline_completion",
+      "result": "passed",
+      "passed": 6,
+      "ignored": 1,
+      "log": "inline-journal-native.log",
+      "note": "Ignored helper is explicitly launched4times in fresh subprocesses by durability fixture; not counted as a vacuous pass."
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-harness --test inline_completion",
+      "result": "passed",
+      "passed": 8,
+      "log": "inline-journal-harness.log"
+    },
+    {
+      "command": "cargo test --locked --offline -p adam-harness --lib pending_inline_journal_blocks_manual_compaction_after_context_reset",
+      "result": "passed",
+      "passed": 1,
+      "log": "inline-journal-compaction.log"
+    },
+    {
+      "command": "cargo clippy --locked --offline -p adam-session -p adam-workflow --lib -- -D warnings",
+      "result": "passed",
+      "log": "inline-journal-clippy.log"
+    },
+    {
+      "command": "cargo fmt --all -- --check; git diff --check",
+      "result": "passed"
+    }
+  ],
+  "native_cases": {
+    "sqlite_before_checkpoint": "Durable begin is visible to another process while no workflow step checkpoint exists.",
+    "cold_processes": 4,
+    "pending_ordinary_model_calls": 0,
+    "pending_compaction_model_calls": 0,
+    "matching_retained_ack": "Both ordinary and automatic-compaction paths admit model work after the exact original capability acknowledges. No cold capability reconstruction is used.",
+    "mismatched_ack_scopes": [
+      "run",
+      "session",
+      "node",
+      "source/mount",
+      "tool",
+      "tool-call",
+      "lease"
+    ],
+    "http_privacy": "Actual Eve GET session-stream route ignores forged namespace/stream/streamName selectors and serves only the default public stream; private lease/source/call markers absent.",
+    "model_and_checkpoint_privacy": "Private markers absent from model requests/public events; native journal key absent from serialized context.",
+    "hydration": "Real WorkflowCtx step with no Git registration, bundle or channel remains a typed pending boundary.",
+    "paged_fold": "139 records spanning two pages retain the final unacknowledged operation; a repeat exact ack is safe.",
+    "corruption": "Malformed/foreign records fail closed with static safe error text."
+  },
+  "limitations": [
+    "Lost cold native capabilities cannot be reconstructed or acknowledged by this journal. Unknown pending work remains failclosed; provider takeover/recovery is not implemented.",
+    "This verifies the framework-private journal/admission prerequisite. Full Git authorization/provider/cleanup integration and broader P1 acceptance remain owned by root and Git worker.",
+    "No Hamster deployment, GitHub writes, real credentials or provider calls were performed."
+  ],
+  "hamster_deployment": "excluded_by_user",
+  "cli_component_publication": {
+    "status": "pending_accepted_source_publication"
+  }
+}

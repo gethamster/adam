@@ -299,7 +299,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/cancelled-model-call-batch.ts#L28",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approved-calls.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
+        "verification": "Combined native applied-state acceptance passes 2/2 after the owned collector dependency was fixed. Core14 policy/compatibility tests, six real journal cases and four fresh-process probes, manual compaction and affected Clippy pass; unchanged lib/model-call evidence reused.",
+        "evidence": "docs/upstream/integration/eve-cancelled-approval-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "child-approval-remains-open-until-child-settles",
@@ -21776,15 +21785,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e8e6b25980789abe5c7aaddb790ed0e2ec641c62",
-    "implemented_gap_entries": 30,
-    "open_gap_entries": 618,
-    "evidence": "docs/upstream/integration/eve-steering-approvals-20261118.json",
+    "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
+    "implemented_gap_entries": 31,
+    "open_gap_entries": 617,
+    "evidence": "docs/upstream/integration/eve-cancelled-approval-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -21894,6 +21903,14 @@
           "steering-retires-unanswered-approvals"
         ],
         "evidence": "docs/upstream/integration/eve-steering-approvals-20261118.json"
+      },
+      {
+        "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
+        "gap_entries": 1,
+        "gap_keys": [
+          "cancelled-approval-applied-state"
+        ],
+        "evidence": "docs/upstream/integration/eve-cancelled-approval-20261118.json"
       }
     ],
     "partial_batches": [
@@ -21931,6 +21948,12 @@
         "source_commit": "c7e77fe2948eb54980f624d2dd1294c4b580425a",
         "evidence": "docs/upstream/integration/eve-credential-bootstrap-20261118.json",
         "status": "partial_prerequisite_verified",
+        "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
+        "evidence": "docs/upstream/integration/eve-inline-completion-20261118.json",
+        "status": "verified_prerequisite",
         "closed_gap_entries": 0
       }
     ]

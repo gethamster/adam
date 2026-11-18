@@ -1,0 +1,93 @@
+{
+  "source_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
+  "gap_keys": [
+    "cancelled-approval-applied-state"
+  ],
+  "behavior": [
+    "Capture only framework-applied pending resolution and prepared input in a transient per-invocation handle; a completed model checkpoint continues to win.",
+    "Synchronously register a started-call interruption placeholder before spawn; detached calls retain the old invocation handle.",
+    "Completed effects are projected with the existing model-output mapper exactly once and cached; raw outputs/auth signals are never blindly copied into cancellation history.",
+    "On cancellation before the first completed checkpoint, preserve consumed decision state, retired approved calls, completed sibling projections and one queued message. Remaining queued answers stay queued.",
+    "Preserve retained background executor changes in its two owned task/agent-handle slots, without a whole interrupted state/history merge."
+  ],
+  "checks": [
+    {
+      "command": "cargo test -p adam-session --test cancelled_approval_applied_state",
+      "passed": 2,
+      "result": "passed",
+      "evidence": "inline-completion-core-worker.json"
+    },
+    {
+      "command": "cargo test -p adam-definitions --lib inline_completion_uses_a_required_closed_handling_contract",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-context --test inline_completion_compatibility",
+      "passed": 2,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-compiler --test authored_definition preserves_selected_inline_completion_and_rejects_invalid_deadlines_or_workflows",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-runtime --test runtime_tool_registry preserves_closed_inline_completion_policy_and_rejects_invalid_loaded_deadlines",
+      "passed": 1,
+      "failed": 0
+    },
+    {
+      "command": "cargo test -p adam-harness --test inline_completion",
+      "passed": 9,
+      "failed": 0
+    },
+    {
+      "command": "cargo clippy -p adam-harness --lib --test inline_completion -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy -p adam-context --test inline_completion_compatibility -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy -p adam-compiler --test authored_definition -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "cargo clippy -p adam-runtime --test runtime_tool_registry -- -D warnings",
+      "exit_code": 0
+    },
+    {
+      "command": "rustfmt --check on changed Rust; git diff --check",
+      "exit_code": 0
+    }
+  ],
+  "reused_checks": [
+    {
+      "command": "cargo test --locked -p adam-session --lib cancelled_model_call_batch",
+      "passed": 2,
+      "log": "cancelled-approval-lib.log"
+    },
+    {
+      "command": "cargo test --locked -p adam-harness --lib model_call::tests",
+      "passed": 23,
+      "log": "cancelled-approval-model-call.log"
+    }
+  ],
+  "verification_notes": [
+    "The provisional ordinary approved-resume timeout was fixed by the combined collector policy; no red candidate was shipped.",
+    "The fixture mapper uses the existing tagged model-output contract; raw-private-output exclusion and exactly-once mapping assertions remain."
+  ],
+  "cli_component_publication": {
+    "status": "pending_accepted_source_publication",
+    "qualifies": "CLI packaging only; native source proof qualifies behavior"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Combined native applied-state acceptance passes 2/2 after the owned collector dependency was fixed. Core14 policy/compatibility tests, six real journal cases and four fresh-process probes, manual compaction and affected Clippy pass; unchanged lib/model-call evidence reused."
+}

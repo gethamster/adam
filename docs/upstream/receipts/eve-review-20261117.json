@@ -7249,16 +7249,17 @@
       "source_merge_commit": "20c1317b388febc95f160c777873e30ee968a055",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native cancellation keeps completed model-call checkpoints or retained background state, otherwise restores the initial session. It does not retain every last-applied approval transition or settle each already-started approved call with an interruption result. The source also removes a preserved deferred message from its queue to avoid duplication. Confirmed remaining behavior: When cancellation occurs before a completed model-call checkpoint, retain already-published denial/approval state, consumed answers, one copy of a deferred message, completed sibling results and interrupted started-call results.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-cancelled-approval-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-cancelled-approval-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/cancelled_model_call_batch.rs:73",
           "crates/adam-harness/src/tool_loop.rs:1654",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/cancelled-model-call-batch.ts#L28",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approved-calls.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "5cb41ef4e4df7456bb6eab39b96261b5044319b8",
         "release": null
       }
     },

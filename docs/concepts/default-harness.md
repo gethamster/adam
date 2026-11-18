@@ -24,6 +24,34 @@ them or bypass response authorization. This setting is not a client input field
 or an authored agent configuration property. Task-mode message deferral remains
 separate: a message queued behind an approval keeps waiting for its answer.
 
+## Cancellation and native cleanup
+
+Cancellation before a completed model checkpoint retains framework-applied
+approval decisions, consumed answers, safe completed sibling results and
+interrupted started calls. A deferred message is preserved once. It does not
+merge speculative provider output or let a late old call modify a newer turn.
+
+Framework integrations that must finish cleanup can select the closed
+`CompiledToolHandling::Inline` policy with `completion_on_abort_ms` from 1 to
+60,000. Ordinary tools keep prompt cancellation; only selected calls hold it
+until their completion or deadline. This is native behavior, not a new
+`/eve/v1` client execution mode. Older metadata readers reject the selected
+policy rather than silently discard it.
+
+Managed session execution writes a private completion record before a selected
+executor runs. Normal model calls and compaction summaries remain blocked while
+an operation lacks acknowledgement, including after restart or removal of its
+mounted tool. Only the exact retained native lease can acknowledge completion;
+there is no HTTP acknowledgement-by-ID API. Public streams, model requests and
+serialized context do not carry the private journal.
+
+A timeout or unconfirmed cleanup keeps the record pending. A safe failed or
+parked turn may checkpoint so an owning cleanup hook can retry and acknowledge
+later, but model admission stays blocked. Lost cold resource capabilities stay
+unsupported and fail closed; the journal does not transfer ownership or infer
+successful cleanup from an empty live registry. Standalone native harnesses
+must supply a session-owned journal for selected tools.
+
 ## Compaction
 
 The harness keeps a long session from overflowing the model's context window. Before comparing the conversation with `threshold_percent` (`0.9` by default), it adds the estimated fixed envelope of the checkpoint prompt used for compaction. It then summarizes the older turns and keeps going. The prompt asks the compaction model to distinguish completed progress and decisions from remaining work and to retain the constraints, preferences, data, and references needed to continue. When adam compacts again, it passes the previous checkpoint separately and without the transcript's per-message truncation, then replaces it with the updated checkpoint. The summary uses the active turn model unless you override it. Tune when and how it kicks in under [`compaction`](../agent-config#compaction) in `agent.rs`:
