@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+  "gap_keys": [
+    "child-approval-remains-open-until-child-settles",
+    "eve-5353-180",
+    "eve-5354-181",
+    "eve-5354-182",
+    "eve-5375-183",
+    "eve-5521-205",
+    "eve-5571-196",
+    "fixed-turn-principal-for-human-answers"
+  ],
+  "source_records": [
+    "vercel/eve#3850",
+    "vercel/eve#4428",
+    "vercel/eve#4855",
+    "vercel/eve#4925",
+    "vercel/eve#5353",
+    "vercel/eve#5354",
+    "vercel/eve#5375",
+    "vercel/eve#5521",
+    "vercel/eve#5570",
+    "vercel/eve#5571"
+  ],
+  "implementation_status": "implemented_and_locally_verified",
+  "delivery_scope": {
+    "status": "complete",
+    "endpoint": "accepted_source_and_local_behavioral_verification",
+    "hamster_deployment": "not_requested_by_user"
+  },
+  "checks": [
+    {
+      "command": "cargo test -p adam-protocol -p adam-channel-auth -p adam-runtime -p adam-self-modification --lib",
+      "result": "passed",
+      "crate_tests": {
+        "adam-protocol": 132,
+        "adam-channel-auth": 113,
+        "adam-runtime": 370,
+        "adam-self-modification": 200
+      }
+    },
+    {
+      "command": "cargo test --locked -p adam-cli --lib dev::proxy",
+      "result": "passed",
+      "tests": 4
+    },
+    {
+      "command": "cargo test --locked -p adam-harness -p adam-session -p adam-subagents --lib",
+      "result": "passed",
+      "crate_tests": {
+        "adam-harness": 972,
+        "adam-session": 336
+      },
+      "note": "Harness and session crate results passed in the combined run; the final subagents result is recorded separately after correcting fixtures."
+    },
+    {
+      "command": "cargo test --locked -p adam-subagents --lib",
+      "result": "passed",
+      "tests": 318
+    },
+    {
+      "command": "cargo test --locked -p adam-session --features test-seams --test session_turn --test session_turn_step --test session_next_input --test workflow_owner_background --test tasks_child_notify --test tasks_parent_hitl_proxy_steps",
+      "result": "passed",
+      "tests": 119
+    },
+    {
+      "command": "cargo test --locked -p adam-subagents --test workflow_agent_invocation --test local_subagent_hitl",
+      "result": "passed",
+      "tests": 27
+    },
+    {
+      "command": "cargo test --locked -p adam-session --test approval_caller_ingress --test approval_response_attribution --test approval_requester_sqlite",
+      "result": "passed",
+      "tests": 3
+    },
+    {
+      "command": "cargo test --locked -p adam-tools --lib connection_tools",
+      "result": "passed",
+      "tests": 25
+    },
+    {
+      "command": "cargo clippy --locked -p adam-protocol -p adam-channel-auth -p adam-runtime -p adam-cli -p adam-tools -p adam-self-modification -p adam-harness -p adam-session -p adam-subagents --lib -- -D warnings",
+      "result": "passed",
+      "note": "Run in credential, interaction, and connection groups."
+    }
+  ],
+  "runtime_sdk_consumer": {
+    "status": "not_requested",
+    "deployed": false
+  },
+  "cli_component_publication": {
+    "status": "in_progress",
+    "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+    "qualification": "CLI packaging is separate from SDK runtime fixes; no tenant delivery is claimed."
+  },
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "remaining_work": "Scoped approval consent memory is in progress. Other open contracts retain their own backlog status."
+}

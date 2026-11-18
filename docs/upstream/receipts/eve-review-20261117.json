@@ -2286,8 +2286,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Whole task-kernel change is reviewed across394paths. Native durable background tasks, old task controls, subagent claims/steering and cancelled-call history cover real precursors, but current persistent serve calls, wait/hold/result ownership and client projection remain missing. Independent mixed provider/local result ordering and principal-stable queue batching differences are explicitly evidenced. Confirmed remaining behavior: Provide persistent serve-workflow ownership: admit later calls by taskId into one run, deduplicate callId, receive queued calls and serialize replies to settle exactly the current waiting callers once. Preserve latest per-call auth/session/agent context, withdraw pending questions when replies settle their calls, distinguish current-stretch cancellation from final end, and preserve identity across cold continuation. The native run-centric registry lacks the new task table with ordered callId/turnId rows, held pre-start commands, one batched result per reply, active-task cap, bounded finished records and idle task reuse. Current source still enforces32 working tasks, retains100 finished records, and lists the latest10 idle tasks. Give each ask a run-scoped request identity and decide answer/withdrawal through the owner control order. Preserve an accepted answer even if a signal aborts later; report cancelled/unavailable statuses and withdraw on effective abort. Steering only the leftover model message interrupts unfinished execute calls once; tasks keep independent cancellation and genuine answers do not steer. Current uses execute abortSignal rather than the removed interruptSignal property. Native lacks task_wait with interrupt/timeout/settled behavior and current taskId receipt/result/continuation guidance across root versus final-reply delegates. Canonical task-wait control and root reply delivery before waiting.; Canonical task_wait with a default bounded wait and explicit timeout override.; No native framework task_wait tool lets the model deliberately withhold a reply until the first task result, new message or timeout while tasks continue.; Original runtime-turn.waiting publication is obsolete upstream, replaced by waiting derived from open work tables. The surviving behavior remains observable waiting on runtime calls, distinct from human interaction pauses. Native client summary derives status only from terminal/session waiting boundary and lacks a live runtime-call waiting projection; turn dispatch itself waits on native pending call registry. Thus the missing portable contract is current client work/wait status, not emission of an obsolete event.; Current upstream derives pending work and emits turn.paused when interaction sets change instead of re-emitting turn.waiting. Native proxy routing retains unretired questions and parks the owner after partial answers, preserving execution, but native TurnEventSummary accumulates InputRequested and does not fold resolution/current work into a remaining-interaction view. The current client pending/waiting projection is the residual; copying turn.waiting would be wrong. The native run-centric task controls have no resumable task wait call carrying its recorded start time and absolute host deadline. The reviewed change makes a resumed wait expire at the original deadline instead of waiting a fresh relative duration. Native provider history normalization flushes a local tool call in an earlier assistant split when a later provider-owned result arrives. Current normalization holds local calls and their approvals until the final assistant fragment so the local results that follow directly answer them. Native queued conversational batching requires full auth equality, refuses deliveries with deliveryId and stops when both carry caller metadata. Current batching compares stable principal and compatible delegated callId, uses the latest claims and retains every admitted delivery identity. Native resolve_message checks delegated/caller/task tags but not the active turn principal; its consumed-answer context only joins delivery IDs. Current source also gates typed answers by fixed turn identity, refreshes same-principal claims, preserves responder identity for structured answers, and drops foreign stale answers without changing caller/reply destination. These current ownership contracts are absent at the proxy boundary. Native stream versions21-25 decode one event per NDJSON record and advance an event-count cursor; current27 admits/settles delivery facts in complete multi-fact commit lines and advances durable source positions, including unrecognized lines. Extend the native one-shot WorkflowToolContext.agent/agent_id precursor with durable reusable child handles separating message acceptance from reply/result, ordered sends on one handle, per-send principal/call capture and accepted delivery attribution. The current migration relies on these handles for child.sent correlation and typed file URL messages. Native TUI models call-keyed subagent sections and older background receipts without the current shared task/call projection. SessionHooks settles subagents by call ID without failed/cancelled outcome.",
+        "reason": "Implementation update at d9ee239626ea81dff72d569b2567003616360b0f: closed Keep turn ownership fixed while routing answers. This source record remains blocked on 10 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/tool.rs:600",
           "crates/adam-tasks/src/workflow_tool_runs.rs:641",
@@ -7107,9 +7108,10 @@
       "source_merge_commit": "6ab30a50b446b71e18a2aa51fd2f4eae5b9f1392",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Current interaction/response relay keeps a child approval open while answers are forwarded and closes only from the child's definitive settlement; response refusal leaves it answerable. Native hitl_proxy puts every forwarded response in retire_request_ids, and proxied_deliver immediately retires those IDs after send. Questions may retire on forwarding, but approvals require the child-decision lifecycle. Current source relays/settlement projection confirms the same surviving contract despite obsolete input.resolved names. Confirmed remaining behavior: Current interaction/response relay keeps a child approval open while answers are forwarded and closes only from the child's definitive settlement; response refusal leaves it answerable. Native hitl_proxy puts every forwarded response in retire_request_ids, and proxied_deliver immediately retires those IDs after send. Questions may retire on forwarding, but approvals require the child-decision lifecycle. Current source relays/settlement projection confirms the same surviving contract despite obsolete input.resolved names.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Keep relayed approval open until child decision. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/hitl_proxy.rs:198",
           "crates/adam-subagents/src/proxied_deliver.rs:293",
@@ -7117,7 +7119,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/hitl-proxy.ts#L41",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/relays.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },
@@ -13708,16 +13710,17 @@
       "source_merge_commit": "200d2d856415905fa77fbe8d11b3748c7ee92a15",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native local_dev authenticator ignores the request entirely, checks deployment flag only. Host CORS adds response headers but does not enforce Origin before route execution. Eve current rejects foreign/opaque Origin and nonlocal request host. Full diff/tests read. Confirmed remaining behavior: Refuse cross-site browser and DNS-rebound requests in local_dev authentication.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Refuse cross-site browser and DNS-rebound requests in local_dev authentication. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-auth/src/auth.rs:701",
           "crates/adam-host/src/cors.rs:54",
           "https://github.com/vercel/eve/commit/200d2d856415905fa77fbe8d11b3748c7ee92a15.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/definitions.ts#L808"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },
@@ -13726,9 +13729,10 @@
       "source_merge_commit": "243a4a43046bd212e40b50e654dbaff094b60a20",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native dev proxy signs peer provenance, but local_dev ignores the request; provenance is used only as an interactive-client hint. It cannot deny a remote caller when explicitly bound to a LAN interface. Native default loopback already matches the safer documented default. Eve also allows own-machine LAN addresses for hint/access. Full diff/tests read. Confirmed remaining behavior: Deny verified remote peers in local_dev authentication. Recognize own-machine nonloopback addresses in trusted local-dev provenance.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Deny verified remote peers in local_dev authentication; Recognize own-machine nonloopback addresses in trusted local-dev provenance. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-cli/src/dev/proxy.rs:158",
           "crates/adam-channel-auth/src/auth.rs:701",
@@ -13737,7 +13741,7 @@
           "https://github.com/vercel/eve/commit/243a4a43046bd212e40b50e654dbaff094b60a20.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/definitions.ts#L816"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },
@@ -13779,8 +13783,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The canonical pre1.0 migration is fully reviewed by material contract and exact whole-inventory structural coverage. Native Rust-owned types, durable execution, fixed session identities, key dedup, provider/tool APIs, private-context handling and platform adaptations are credited; current committed facts/independent Delivery readers, dynamic frame/memo/cold child binding, current interaction/observer ownership and their client/channel consumers remain concrete gaps. The source is a genuine canonical migration, not a branch-sync exclusion. Missing behavior is enumerated as foundations plus dependencies, with current successors rather than obsolete API renames. Confirmed remaining behavior: Provide durable approval evaluation read/ask memory for custom keys/state, track pending decisions and rechecks, and scope consent to the intended caller/tool/resource rather than a bare tool-name set. Hold the active turn without its epilogue, match fresh typed Continue before deferred text is merged, queue other messages until grant and cancel the held budget question with the turn. Current interaction/response relay keeps a child approval open while answers are forwarded and closes only from the child's definitive settlement; response refusal leaves it answerable. Native hitl_proxy puts every forwarded response in retire_request_ids, and proxied_deliver immediately retires those IDs after send. Questions may retire on forwarding, but approvals require the child-decision lifecycle. Current source relays/settlement projection confirms the same surviving contract despite obsolete input.resolved names. Propagate parent human-input capability into remote children, preserve parent-owned remote/session/source coordinates for concurrent nested interactions, validate current callbacks and answer the authenticated child session in its agreed protocol with optional human forwarding. Expose trusted create operation identity only on delegated creates. Store the opening dynamic frame/used memos privately with each remote child, reconstruct credentials from that retained binding on send/answer/proxy and reject a resolver that now names another destination. Native registers live credential closures process-wide per callsite and continuation delivery overlays current dynamic configuration onto the recorded child URL. Static remote destination checks already exist and are credited. Recover durable published outcomes after retry exhaustion, emit fixed safe TURN_FAILED with a log-correlated ID, preserve input/history and treat a concurrent stop as cancellation. Native extension builds emit format2 capability epochs and discovery accepts formats1/2; it neither emits nor validates format3 builtWithEve minimum version and contractMajor before loading. Native resolve_message checks delegated/caller/task tags but not the active turn principal; its consumed-answer context only joins delivery IDs. Current source also gates typed answers by fixed turn identity, refreshes same-principal claims, preserves responder identity for structured answers, and drops foreign stale answers without changing caller/reply destination. These current ownership contracts are absent at the proxy boundary. Native remains on legacy event projection and lacks a v26-to-current translator or descendant route that verifies the parent's recorded child at one absolute position. Current source preserves valid turn trace, maps child-owned relayed interaction origin/task subject without clearing the serving parent call, and verifies a child from one stored line for either protocol generation. Native old-event readability does not implement these current interaction/descendant identity contracts; no exploit is asserted. Treat the documented404 CALLBACK_NOT_PENDING (and supported older exact message) as a terminal settled-turn notification after a short bounded registration-race retry window. Native post_turn_callback delegates to a helper that fails every non2xx. Native sends/responds return single-consumer MessageResponse with optional delivery ID, controls return immediate statuses, and summaries conflate waiting with session/request completion. Current Delivery has mandatory session/delivery IDs, independent reusable reads, one request outcome, reply/data/interactions/error and a separate sessionEnded flag. Native internal idempotency_key queue dedup and authenticated legacy deliveryId are credited; current HTTP idempotencyKey must return the same mandatory receipt and settlement across retries. Normalize repeated provider tool-call identifiers into stable unique session call identities and consistently rewrite streamed input/end/call/result/approval parts. Native emission deduplicates repeated IDs and coordination rejects duplicate IDs; neither preserves two genuinely distinct calls with the same provider identifier. Retain stopped call identity, arguments and its required sign-ins; run it directly once its own callbacks complete, report shared completion once with its real outcome and fail/cancel it on steering/cancellation. Record verified message/responding principal to Slack user mappings before first-turn delivery and target sign-in/candidate feedback from the event principal, without fallback to another current caller. Native TUI sends cancel with turn_id=None before turn.started and retries eight times, so an early key can target work that was not the turn the user intended. Native MessageResponse already has a guarded wait, but TUI bypasses it. Restrict authored delivery replacement to the public payload shape; no replacement preserves input, empty payload drops it and trusted private answer/client context survives a real replacement. Native stream versions21-25 decode one event per NDJSON record and advance an event-count cursor; current27 admits/settles delivery facts in complete multi-fact commit lines and advances durable source positions, including unrecognized lines. Track each announcement value, initial value and the digest of the actual history message; preserve declaration order, silently record undefined renders, and reannounce static/dynamic user instructions after clear/compaction removes that message or a deployment changes content. Retaining tool-result messages must not reannounce them. Identical dynamic user-instruction values must not be appended again; native dynamic_instruction_lifecycle.rs:172 queues each value unconditionally. Ignore metadata.audience; resolve missing/invalid/async/throwing audience projectors to unknown. Hooks/channels/instrumentation must observe written scoped facts with immutable snapshot/position of their complete commit and a channel committed callback once per change. Native typed event dispatch has older individual event data/SessionHandle context and working attempt instrumentation, but no current committed view/coordinates or once-per-commit observer boundary. Support authored endsTurn, evaluate every successful ending predicate in call order, retain the ending decision while siblings park, and end only after siblings settle unless new input requires a model turn. Native AutoOption only carries model/reasoning and AutoConfig only model/options. Current helper preserves modelContextWindowTokens/modelOptions and accepts explicit fallback, rebuilding the chosen selection from its durable turn memo. Native caches a turn-keyed choice but cannot express these settings/fallback. Native has only one-hop subagent URL construction/TUI pump, no committed descendant-hop route, server-established observation identity or shared bounded recursive scheduler. Native store exposes only caller data/events/status and root session, with no canonical session view, task/call/interaction tables or nested child observation state shared across framework clients. TUI alone owns a separate child pump. Expose stable authored/instrumentation channel identity to hooks/dynamic/schedules separately from durable internal adapter restoration keys. Record unambiguous verified caller-to-platform-user mappings and attempt owner-targeted ephemeral/DM delivery; never expose the challenge in shared status and handle unsupported adapters. Publish cumulative local and delegated session usage through current session facts/projection, including held, cancelled, failed and terminal paths, and derive eval totals without duplicate sessions/descendants or invented known cost. Native supported v25 protocol and client have no current turn follows/context selects conversation projection, transcript reducer or caller-supplied {id,role,text} history contract. Current source follows arbitrary predecessor/selection chains, hides cleared/rewound turns while preserving retained view, and rejects unknown history entry fields with bounded diagnostics. These are concrete absent public protocol/client foundations, not renamed helper functions. Native eval artifacts retain output/finalMessage and completed/failed/waiting; CLI invocation uses ready/running and separate authorization-required, while MCP invocation exposes separate InputRequired/AuthorizationRequired without sessionEnded. The migrated surfaces use request-status, separate reply/data/sessionEnded, combined pending interactions and delivery-scoped resume. The native route Runtime only provides session commands and streams, and MCP publishes durable agent invocation tools; there is no matching public direct invokeTool result contract with completed/failed/rejected outcomes, ErrorInfo and policy/sign-in rejection details. Native event handlers lack the current function-form evaluation before every model call and ctx.memo keyed JSON reuse/pruning/deployment invalidation. Offer files_with_matches(default), content and count modes with one bounded implementation shared by built-in and coding mounts, current limits and workspace restrictions. Catch each authored hook failure, discard commands requested by that failed handler, let remaining subscribers finish, then settle the active turn through a recorded failure intent. Native dispatch returns at the first error; it already propagates hook errors and wraps turn/step-start boundary errors, so failing the active turn itself is not missing. Native hooks cannot request controlled active-turn cancellation and maintain subscriber completion/boundary restrictions. Native protocol carries attempt_id but message projection, session summary and TUI authorization updates use connection name (or turn/step/name), omitting attempt identity. Supply accumulated scoped recalled messages as transient anchored model context instead of committing them into durable conversation history; retain original history through compaction/clear and replace repeated recalled IDs by scoped content/turn identity. Native dispatch stages recalled batches in PendingMemoryCommit.history and the harness adopts that as durable history. Native blocking pre-compaction capture and best-effort completed-turn capture are already implemented. Native reducer can replace an output-available tool with approval-responded when a late settlement/answer arrives; summary collects all input.requested rather than only unresolved requests, and browser canRespond disables every request while the session is busy. Native remote invocation exposes JSON resumable outcomes, without a connect --print-style one-prompt final assistant text mode. Native one-hop proxy preserves remote content-type/status and streams the body without validating the expected NDJSON/error media type or setting nosniff; source centralizes type/status validation and no-store response headers. Fail setup before changes when agent/subagents/self-modification exists, preserve authored files and give current packaged-mount guidance. Native recommends deletion and removes after consent; decline continues setup. Extend the native one-shot WorkflowToolContext.agent/agent_id precursor with durable reusable child handles separating message acceptance from reply/result, ordered sends on one handle, per-send principal/call capture and accepted delivery attribution. The current migration relies on these handles for child.sent correlation and typed file URL messages. Native core/tool APIs assume logical /workspace rather than accepting a validated absolute root from arbitrary provider connections. Native legacy stream/binary/text file write and raw stream/binary read methods have no per-call token and their abort-bound wrapper directly delegates without checking turn cancellation. Add the current commit-line serialization limit and dev/configurable semantic contract validation before durable writes. Native typed StreamEvent serialization prevents many invalid shapes, but emits one event at a time without the8MiB atomic-line limit or entity lifecycle/owner/attempt checker. Native transitions and turn-step result journal store complete serialized context/session snapshots, including growing history, rather than structural deltas applied to the exact prior state. Expose the current total/window usage predicate before each model call, inherit the root policy for children without their own, honor false as uncapped, and reset only the approved window on continuation while preserving raw lifetime/delegated totals. Render and privately deliver instruction-only challenges and optional user code without requiring a Connect URL. Native text/reasoning parts carry no content ID and TUI keys text by turn+step+epoch, drops later same-step text after completion, closes all open parts on any step completion and can retain streamed reasoning beside a differing final value. Eve preserves paused-turn delivery rows to maintain ctx.turn.input across approval/question/sign-in/budget pauses. Native DynamicResolveContext exposes messages/session/channel but no stable turn input view; deferred step-input storage does not provide that public dynamic contract. The concrete missing foundation is stable authored per-turn input rather than the obsolete projection-row pruning algorithm. Native publicly exports evaluate, EvaluateInput/Result and named EvaluationQuestion/Answer types through adam::model. It implements default Jev/Gateway auth, explicit language-model evaluation, JSON state, named choice/score/boolean/text questions, eager/in-flight cancellation, provider_options on the ordinary model branch and token usage. Remaining differences: instructions/choice descriptions are strings instead of structured/null rubric inputs; score uses min/max instead of an ordered rubric; boolean returns hard value instead of probability; choice/score probability distributions are absent. Gateway forwards arbitrary JSON state raw, but ordinary-model evaluation JSON-stringifies state into text rather than interpreting ordered text/file/JSON parts as multimodal input. No maxRetries/transient decision retry policy exists, and GatewayEvaluationModel omits input.provider_options. Public metadata isolation and the current Gateway endpoint are separate gaps. Current create/message/control HTTP parsers reject unknown top-level fields with bounded escaped diagnostics and accepted-field lists; native parsers validate selected legacy fields but ignore arbitrary extra top-level keys. Native TUI models call-keyed subagent sections and older background receipts without the current shared task/call projection. SessionHooks settles subagents by call ID without failed/cancelled outcome. Handle sign-in required/completed on private Twilio conversations, including instructions, device code, URL and friendly outcome. Question options, button answers and typed answers through signed platform routes under in-process and durable workflow hosts. Public native EvaluateResult exposes provider_metadata and full native ModelUsage. Source5000 adds an actual runtime result projection returning only answers and normalized inputTokens/outputTokens/totalTokens while metadata-bearing eval/judge access moves behind an internal adapter. Rust already owns the native types; the gap is this narrow public result boundary, not missing questions/auth/abort/usage or SDK type ownership.",
+        "reason": "Implementation update at d9ee239626ea81dff72d569b2567003616360b0f: closed Keep relayed approval open until child decision; Keep turn ownership fixed while routing answers. This source record remains blocked on 53 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-discover/src/extension_compatibility.rs:13",
           "crates/adam/src/lib.rs:12",
@@ -14265,15 +14270,16 @@
       "source_merge_commit": "caa9172ea5f29b58689c8a8ac7d59c6c8abd0c60",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native self-modification resolves local mode from ADAM_DEV and local_enabled and returns the editing subagent for every caller; only deployed mode checks a principal authorization policy. Current Eve additionally requires the local-developer or linked development OIDC principal. Thus an authenticated non-developer reaching a native dev server with this extension enabled still receives the editing subagent. Confirmed remaining behavior: Restrict local self-modification to the developer principal independently of host dev-mode capability.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Restrict local self-modification to the developer principal independently of host dev-mode capability. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-self-modification/src/extension/subagents/agent/agent.rs:108",
           "crates/adam-self-modification/src/mode.rs:27",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/self-modification/mode.ts#L16"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },
@@ -15444,9 +15450,10 @@
       "source_merge_commit": "c9b54c55cdd06d258b05473999599dbeb1faf318",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native resolve_message checks delegated/caller/task tags but not the active turn principal; its consumed-answer context only joins delivery IDs. Current source also gates typed answers by fixed turn identity, refreshes same-principal claims, preserves responder identity for structured answers, and drops foreign stale answers without changing caller/reply destination. These current ownership contracts are absent at the proxy boundary. Confirmed remaining behavior: Native resolve_message checks delegated/caller/task tags but not the active turn principal; its consumed-answer context only joins delivery IDs. Current source also gates typed answers by fixed turn identity, refreshes same-principal claims, preserves responder identity for structured answers, and drops foreign stale answers without changing caller/reply destination. These current ownership contracts are absent at the proxy boundary.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Keep turn ownership fixed while routing answers. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:148",
           "crates/adam-subagents/src/proxied_deliver.rs:294",
@@ -15455,7 +15462,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L368",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/principal.ts#L28"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },
@@ -16383,9 +16390,10 @@
       "source_merge_commit": "2ae0dacd5d6623fbcd19d4a3d294f56fe0f67fd0",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native connection execution consumes its approval pin before authorization may interrupt, and does not restore it; approval recheck treats the absent pin as changed. This retains the same post-sign-in failure the immutable changes fix for both automatic and human approval. Confirmed remaining behavior: Re-pin the approved connection instance when its execution returns a runtime authorization interruption, preserving changed-instance rejection.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Re-pin the approved connection instance when its execution returns a runtime authorization interruption, preserving changed-instance rejection. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/connection_tools_execute.rs:77",
           "crates/adam-tools/src/tools/connection_tools_execute.rs:52",
@@ -16395,7 +16403,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L124",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L127"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },
@@ -16646,9 +16654,10 @@
       "source_merge_commit": "7309f5470c9f1ad89fdfeed48a32bc63b915466a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native connection execution consumes its approval pin before authorization may interrupt, and does not restore it; approval recheck treats the absent pin as changed. This retains the same post-sign-in failure the immutable changes fix for both automatic and human approval. Confirmed remaining behavior: Re-pin the approved connection instance when its execution returns a runtime authorization interruption, preserving changed-instance rejection.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Re-pin the approved connection instance when its execution returns a runtime authorization interruption, preserving changed-instance rejection. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/connection_tools_execute.rs:77",
           "crates/adam-tools/src/tools/connection_tools_execute.rs:52",
@@ -16658,7 +16667,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L124",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L127"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },
@@ -17038,15 +17047,16 @@
       "source_merge_commit": "985a7d1687779b7e621ea2e73e78e44075feb2ac",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native HTTP Basic authentication returns immediately on ordinary username inequality before constant-time password comparison, preserving the fixed timing distinction. Confirmed remaining behavior: Compare both normalized username and password in constant time before deciding authentication.",
+        "status": "implemented",
+        "reason": "Implemented and verified the complete reviewed contract: Compare both normalized username and password in constant time before deciding authentication. Source accepted on Foundry main; Hamster deployment excluded by the user. CLI packaging does not establish SDK runtime deployment. See docs/upstream/integration/eve-caller-boundaries-20261117.json.",
         "evidence": [
+          "docs/upstream/integration/eve-caller-boundaries-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-auth/src/http_basic.rs:21",
           "https://github.com/vercel/eve/commit/985a7d1687779b7e621ea2e73e78e44075feb2ac",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/http-basic.ts#L20"
         ],
-        "adam_commit": null,
+        "adam_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
         "release": null
       }
     },

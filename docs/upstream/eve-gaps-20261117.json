@@ -145,7 +145,8 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tools/approval/policies.ts#L94",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/approval/evaluation.ts#L38",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approvals.ts#L265"
-      ]
+      ],
+      "status": "in_progress"
     },
     {
       "key": "brokered-github-shell",
@@ -295,7 +296,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/hitl-proxy.ts#L41",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/relays.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "client-default-redirect-rejection",
@@ -803,7 +813,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/definitions.ts#L808"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "eve-5354-181",
@@ -834,7 +853,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/definitions.ts#L816"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "eve-5354-182",
@@ -865,7 +893,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/definitions.ts#L816"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "eve-5375-183",
@@ -894,7 +931,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/self-modification/mode.ts#L16"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "eve-5450-191",
@@ -1006,7 +1052,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/auth/http-basic.ts#L20"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "eve-5522-206",
@@ -1105,7 +1160,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L124",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/catalog/connection-entry.ts#L127"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "eve-6508-245",
@@ -1176,7 +1240,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L17",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L368",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/principal.ts#L28"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "verification": "passed focused library, integration, SQLite continuation, and lint checks",
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "not_requested_by_user"
+      }
     },
     {
       "key": "operator-only-agent-inspection",
@@ -21561,13 +21634,26 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
-    "implemented_gap_entries": 7,
-    "open_gap_entries": 641,
-    "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json",
+    "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+    "implemented_gap_entries": 15,
+    "open_gap_entries": 633,
+    "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": true,
-    "hamster_deployment": "not_requested_by_user"
+    "hamster_deployment": "not_requested_by_user",
+    "in_progress_gap_entries": 1,
+    "batches": [
+      {
+        "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
+        "gap_entries": 7,
+        "evidence": "docs/upstream/integration/eve-auth-boundaries-20261117.json"
+      },
+      {
+        "source_commit": "d9ee239626ea81dff72d569b2567003616360b0f",
+        "gap_entries": 8,
+        "evidence": "docs/upstream/integration/eve-caller-boundaries-20261117.json"
+      }
+    ]
   }
 }
