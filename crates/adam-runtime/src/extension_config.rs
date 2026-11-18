@@ -8,10 +8,12 @@ use adam_compiler::manifest::{
     CompiledAgentManifest, CompiledExtensionMount, ROOT_COMPILED_AGENT_NODE_ID,
 };
 use adam_compiler::module_map::CompiledModuleMap;
+use adam_compiler::source_graph::{AgentSourceBacking, AgentSourceOwner, CompiledModuleBinding};
 use adam_definitions::Export;
 use adam_definitions::extension::{BoundExtensionConfig, ExtensionConfigError};
 use adam_definitions::extension_scope::ExtensionConfigScope;
 use adam_protocol::JsonValue;
+use std::collections::HashMap;
 
 use crate::error::ResolveAgentError;
 
@@ -22,21 +24,57 @@ pub fn bind_extension_mount_configs(
     module_map: &CompiledModuleMap,
 ) -> Result<CompiledModuleMap, ResolveAgentError> {
     let mut result = module_map.clone();
-    let nodes = std::iter::once((ROOT_COMPILED_AGENT_NODE_ID, &manifest.node.resources)).chain(
-        manifest
-            .subagents
-            .iter()
-            .map(|node| (node.node_id.as_str(), node.resources())),
-    );
-    for (node_id, resources) in nodes {
-        let Some(node) = module_map.nodes.get(node_id) else {
-            continue;
+    let mut scopes: HashMap<String, NodeConfigs> = HashMap::new();
+    let mut pending: Vec<_> =
+        std::iter::once((ROOT_COMPILED_AGENT_NODE_ID, &manifest.node.resources, None))
+            .chain(
+                manifest
+                    .subagents
+                    .iter()
+                    .map(|node| (node.node_id.as_str(), node.resources(), Some(node))),
+            )
+            .collect();
+    while !pending.is_empty() {
+        let Some(index) = pending.iter().position(|(_, _, child)| {
+            child.is_none_or(|child| scopes.contains_key(&child.parent_node_id))
+        }) else {
+            return Err(ResolveAgentError::new(
+                "Extension configuration requires an acyclic agent ancestry.",
+            ));
         };
+        let (node_id, resources, child) = pending.remove(index);
+        let inherited = child
+            .and_then(|child| {
+                let parent = scopes.get(&child.parent_node_id)?;
+                let namespace = parent
+                    .bindings
+                    .get(&child.source_id)
+                    .and_then(binding_namespace)
+                    .or_else(|| match &child.owner {
+                        AgentSourceOwner::Extension { namespace, .. } => Some(namespace.as_str()),
+                        _ => None,
+                    });
+                namespace.map(|namespace| {
+                    scope_for_namespace(parent.inherited.clone(), &parent.mounts, namespace)
+                })
+            })
+            .unwrap_or_default();
+        let node = module_map.nodes.get(node_id).ok_or_else(|| {
+            ResolveAgentError::new("Missing extension configuration node.").with_node(node_id)
+        })?;
         let mut mounts: Vec<_> = resources.extension_mounts.iter().collect();
         mounts.sort_by_key(|mount| mount.namespace.len());
         let mut configs = Vec::new();
         for mount in mounts {
-            let enclosing = scope_for_namespace(&configs, &mount.namespace, false);
+            let parent_namespace = resources
+                .bindings
+                .get(&mount.mount_source_id)
+                .and_then(binding_namespace)
+                .map(str::to_string);
+            let enclosing = parent_namespace
+                .as_deref()
+                .map(|namespace| scope_for_namespace(inherited.clone(), &configs, namespace))
+                .unwrap_or_else(|| inherited.clone());
             let Some(value) = node
                 .modules
                 .get(&mount.mount_source_id)
@@ -66,51 +104,94 @@ pub fn bind_extension_mount_configs(
             let config_json =
                 validate_extension_config(mounted.package.config_schema, &mounted.config_json)
                     .map_err(|error| at(error.to_string()))?;
-            configs.push((
-                mount.clone(),
-                BoundExtensionConfig {
+            configs.push(MountConfig {
+                mount: mount.clone(),
+                parent_namespace,
+                config: BoundExtensionConfig {
                     package_name: mount.package_name.clone(),
                     config_json,
                     config: mounted.config.clone(),
                 },
-            ));
+            });
         }
         let target = result.nodes.get_mut(node_id).expect("cloned node exists");
         for (source_id, namespace) in &mut target.modules {
             let scope = resources
                 .bindings
                 .get(source_id)
-                .and_then(|binding| match &binding.owner {
-                    adam_compiler::source_graph::AgentSourceOwner::Extension {
-                        namespace, ..
-                    } => Some(scope_for_namespace(&configs, namespace, true)),
-                    _ => None,
-                })
-                .unwrap_or_default();
+                .and_then(binding_namespace)
+                .map(|namespace| scope_for_namespace(inherited.clone(), &configs, namespace))
+                .unwrap_or_else(|| inherited.clone());
             *namespace = namespace.scoped(scope);
         }
+        scopes.insert(
+            node_id.to_string(),
+            NodeConfigs {
+                inherited,
+                mounts: configs,
+                bindings: resources.bindings.clone(),
+            },
+        );
     }
     Ok(result)
 }
 
+struct NodeConfigs {
+    inherited: ExtensionConfigScope,
+    mounts: Vec<MountConfig>,
+    bindings: indexmap::IndexMap<String, CompiledModuleBinding>,
+}
+
+fn binding_namespace(binding: &CompiledModuleBinding) -> Option<&str> {
+    if let AgentSourceBacking::Filesystem {
+        extension_scope: Some(scope),
+        ..
+    } = &binding.backing
+    {
+        return Some(&scope.namespace);
+    }
+    match &binding.owner {
+        AgentSourceOwner::Extension { namespace, .. } => Some(namespace),
+        _ => None,
+    }
+}
+
+struct MountConfig {
+    mount: CompiledExtensionMount,
+    parent_namespace: Option<String>,
+    config: BoundExtensionConfig,
+}
+
 fn scope_for_namespace(
-    configs: &[(CompiledExtensionMount, BoundExtensionConfig)],
+    inherited: ExtensionConfigScope,
+    configs: &[MountConfig],
     namespace: &str,
-    include_self: bool,
 ) -> ExtensionConfigScope {
-    configs
-        .iter()
-        .filter(|(mount, _)| {
-            (include_self && mount.namespace == namespace)
-                || namespace.starts_with(&format!("{}__", mount.namespace))
-        })
-        .fold(ExtensionConfigScope::default(), |scope, (mount, config)| {
-            scope.with_mount(
-                mount.namespace.clone(),
-                mount.package_namespace.clone(),
-                config.clone(),
-            )
-        })
+    // Namespace strings are public names, not ancestry: a root alias may itself contain `__`.
+    // Follow the declaring source's explicit scope instead of interpreting a name prefix.
+    let mut lineage = Vec::new();
+    let mut current = Some(namespace);
+    while let Some(namespace) = current {
+        let Some(config) = configs
+            .iter()
+            .find(|config| config.mount.namespace == namespace)
+        else {
+            break;
+        };
+        if lineage.len() == configs.len() {
+            // Compiler-owned source ancestry is acyclic. Never loop on malformed metadata.
+            return ExtensionConfigScope::default();
+        }
+        lineage.push(config);
+        current = config.parent_namespace.as_deref();
+    }
+    lineage.into_iter().rev().fold(inherited, |scope, config| {
+        scope.with_mount(
+            config.mount.namespace.clone(),
+            config.mount.package_namespace.clone(),
+            config.config.clone(),
+        )
+    })
 }
 
 /// Validates bound config values against an extension's declared JSON Schema, applying schema
@@ -192,6 +273,45 @@ fn apply_schema_defaults(schema: &JsonValue, value: &mut JsonValue) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn mount_alias_prefixes_do_not_grant_an_enclosing_packages_config() {
+        fn mounted(namespace: &str, package: &str, parent: Option<&str>) -> MountConfig {
+            MountConfig {
+                mount: CompiledExtensionMount {
+                    external_dependencies: vec![],
+                    mount_logical_path: format!("extensions/{namespace}.rs"),
+                    mount_source_id: namespace.into(),
+                    namespace: namespace.into(),
+                    package_name: package.into(),
+                    package_namespace: package.into(),
+                    source_root: format!("/packages/{package}"),
+                },
+                parent_namespace: parent.map(str::to_string),
+                config: BoundExtensionConfig {
+                    package_name: package.into(),
+                    config_json: json!({"value":namespace}),
+                    config: std::sync::Arc::new(()),
+                },
+            }
+        }
+        let siblings = [mounted("a", "outer", None), mounted("a__b", "inner", None)];
+        let scope = scope_for_namespace(ExtensionConfigScope::default(), &siblings, "a__b");
+        assert!(scope.for_package("outer").is_none());
+        assert_eq!(
+            scope.for_package("inner").unwrap().config_json["value"],
+            "a__b"
+        );
+        let nested = [
+            mounted("a", "outer", None),
+            mounted("a__b", "inner", Some("a")),
+        ];
+        let scope = scope_for_namespace(ExtensionConfigScope::default(), &nested, "a__b");
+        assert_eq!(
+            scope.for_package("outer").unwrap().config_json["value"],
+            "a"
+        );
+    }
 
     const TOOLKIT_SCHEMA: &str = r#"{
         "$schema": "https://json-schema.org/draft/2020-12/schema",
