@@ -237,6 +237,7 @@ async fn cleanup_keeps_an_independent_rule_and_a_known_successor_lease() {
     assert!(sandbox.network_policy_updates.lock().is_empty());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn fixed_probe_does_not_source_a_model_controlled_bash_env() {
     let root = tempfile::tempdir().unwrap();

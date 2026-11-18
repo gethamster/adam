@@ -27,12 +27,12 @@ struct LockSettings {
 
 impl LockSettings {
     fn for_control_path(control_path: &str) -> Result<Self, BoxError> {
-        let path = std::path::Path::new(control_path);
-        if !path.is_absolute()
-            || path.parent().is_none()
-            || path
-                .components()
-                .any(|part| matches!(part, std::path::Component::ParentDir))
+        // These are Unix paths inside the remote sandbox, even when the SDK runs on Windows.
+        let path = control_path.trim_end_matches('/');
+        if !path.starts_with('/')
+            || path.is_empty()
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|part| matches!(part, "." | ".."))
         {
             return Err(
                 "GitHub credentials require a provider-attested private control directory.".into(),
@@ -299,6 +299,6 @@ exit "$status"
     .into()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "credential_lock_tests.rs"]
 mod tests;

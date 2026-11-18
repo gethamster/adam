@@ -483,7 +483,13 @@ async fn cancelling_an_owned_operation_still_revokes_and_releases() {
 async fn public_lock_requires_the_provider_control_directory() {
     let root = tempfile::tempdir().unwrap();
     let session = ProcessSession::new(root.path());
-    for invalid in ["", "/", "relative", "/run/private/../workspace"] {
+    for invalid in [
+        "",
+        "/",
+        "relative",
+        "/run/private/../workspace",
+        "/run/private/./workspace",
+    ] {
         assert!(
             with_sandbox_lease_lock(
                 &session,
