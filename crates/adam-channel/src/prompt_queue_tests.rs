@@ -166,6 +166,10 @@ async fn an_inflight_attempt_is_suppressed_and_late_completion_cannot_replace_a_
         })
         .await
     });
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "native unit-test synchronization, outside workflow bodies"
+    )]
     tokio::time::timeout(std::time::Duration::from_secs(2), started_rx)
         .await
         .unwrap()
