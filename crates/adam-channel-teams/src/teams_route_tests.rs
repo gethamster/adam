@@ -1201,3 +1201,6 @@ async fn updates_a_posted_approval_card_after_a_durable_cancel_settlement() {
 
 #[path = "teams_pending_authorization_tests.rs"]
 mod teams_pending_authorization_tests;
+
+#[path = "inactive_prompt_tests.rs"]
+mod inactive_prompt_tests;

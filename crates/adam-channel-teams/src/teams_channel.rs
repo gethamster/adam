@@ -18,6 +18,7 @@ use adam_channel::define_channel::{
     ChannelContext, ChannelDefinition, ChannelEvents, try_define_channel,
 };
 use adam_channel::http::{ChannelRequest, ChannelResponse};
+use adam_channel::inactive_prompt::{INACTIVE_REQUEST_NOTICE, is_unanswerable_response_error};
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn, post};
 use adam_channel::session::{Session, SessionHandle};
 use adam_protocol::{ChannelAudience, DeliverPayload, JsonObject, SessionAuthContext, TurnPolicy};
@@ -44,7 +45,7 @@ use crate::defaults::{default_events, default_on_message, default_teams_auth};
 use crate::hitl::{
     derive_teams_input_responses, is_teams_input_response_activity,
     is_teams_tool_approval_response_activity, read_teams_input_reply_to_activity_id,
-    read_teams_tool_approval_prompt, teams_invoke_response,
+    read_teams_tool_approval_prompt, render_inactive_input_request_message, teams_invoke_response,
 };
 use crate::inbound::{
     TeamsActivity, TeamsInboundContext, TeamsInvokeActivity, TeamsMessageActivity,
@@ -838,13 +839,16 @@ async fn teams_route_handler(
                 let on_input_response = on_input_response.clone();
                 let from = args.from.clone();
                 args.wait_until(Box::pin(async move {
-                    dispatch_input_responses(
+                    if let Some(retirement) = dispatch_input_responses(
                         TeamsMessageOrInvokeActivity::Message(message),
                         config,
                         on_input_response,
                         from,
                     )
-                    .await;
+                    .await
+                    {
+                        retirement.await;
+                    }
                 }));
             } else {
                 let config = config.clone();
@@ -1015,15 +1019,20 @@ async fn handle_invoke(
     }
     let teams_activity = TeamsActivity::Invoke(activity.clone());
     if is_teams_input_response_activity(&teams_activity) {
-        wait_until(Box::pin(async move {
-            dispatch_input_responses(
-                TeamsMessageOrInvokeActivity::Invoke(activity),
-                config,
-                on_input_response,
-                from,
-            )
-            .await;
-        }));
+        let retirement = dispatch_input_responses(
+            TeamsMessageOrInvokeActivity::Invoke(activity),
+            config,
+            on_input_response,
+            from,
+        )
+        .await;
+        if let Some(retirement) = retirement {
+            wait_until(retirement);
+            return Ok(ChannelResponse::ok_json(&teams_invoke_response(
+                Some(INACTIVE_REQUEST_NOTICE),
+                None,
+            )));
+        }
         return Ok(ChannelResponse::ok_json(&teams_invoke_response(None, None)));
     }
 
@@ -1049,15 +1058,16 @@ async fn dispatch_input_responses(
     config: Arc<TeamsChannelConfig>,
     on_input_response: OnInputResponseFn,
     from: ChannelFrom,
-) {
+) -> Option<BoxFuture<'static, ()>> {
     let teams_activity = activity.as_teams_activity();
     let input_responses = derive_teams_input_responses(&teams_activity);
     if input_responses.is_empty() {
-        return;
+        return None;
     }
     let state = state_from_activity(&activity);
     let shared_state = new_state_handle(state.clone());
     let binding = build_teams_binding(&config, None, shared_state);
+    let retirement_thread = binding.thread.clone();
     let ctx = TeamsContext {
         teams: binding.teams,
         thread: binding.thread,
@@ -1066,17 +1076,17 @@ async fn dispatch_input_responses(
         Ok(result) => result,
         Err(error) => {
             tracing::error!(error = %error, "Teams input response authorization failed");
-            return;
+            return None;
         }
     };
-    let Some(result) = result else { return };
+    let result = result?;
 
     let token = resolve_input_continuation_token(&activity, &state);
     let source = match from(&token) {
         Ok(source) => source,
         Err(error) => {
             tracing::error!(error = %error, "Teams input response delivery failed");
-            return;
+            return None;
         }
     };
     let state_patch = approval_response_state_patch(&activity, result.auth.as_ref());
@@ -1091,8 +1101,21 @@ async fn dispatch_input_responses(
         )
         .await
     {
+        if is_unanswerable_response_error(error.as_ref()) {
+            let prompt = read_teams_tool_approval_prompt(&teams_activity);
+            let activity_id = activity.reply_to_id().map(str::to_string);
+            return Some(Box::pin(async move {
+                if let Some(activity_id) = activity_id {
+                    let body = render_inactive_input_request_message(prompt.as_deref());
+                    if let Err(error) = retirement_thread.update(&activity_id, body).await {
+                        tracing::error!(%error, "inactive Teams prompt edit failed");
+                    }
+                }
+            }));
+        }
         tracing::error!(error = %error, "Teams input response delivery failed");
     }
+    None
 }
 
 fn state_from_activity(activity: &TeamsMessageOrInvokeActivity) -> TeamsChannelState {

@@ -192,7 +192,7 @@ pub async fn update_answered_hitl_card(
         &hitl_action.user.id,
     );
     update_answered_card(
-        &answer_label,
+        &format!("Answered: {}", escape_slack_text(&answer_label)),
         blocks,
         &interaction.channel_id,
         deps,
@@ -217,7 +217,64 @@ pub async fn update_answered_freeform_card(
         user_id: user_id.map(str::to_string),
     });
     update_answered_card(
-        answer_label,
+        &format!("Answered: {}", escape_slack_text(answer_label)),
+        blocks,
+        channel_id,
+        deps,
+        installation_team_id,
+        message_ts,
+    )
+    .await
+}
+
+/// Retires only the clicked native HITL card, with no responder attribution.
+pub async fn retire_inactive_hitl_card(
+    interaction: &ParsedBlockActionsPayload,
+    deps: &InteractionHandlerDeps,
+) -> Result<(), BoxError> {
+    let Some(action) = interaction
+        .actions
+        .iter()
+        .find(|action| is_hitl_action(&action.action_id))
+    else {
+        return Ok(());
+    };
+    let Some(ts) = action.message_ts.as_deref().filter(|ts| !ts.is_empty()) else {
+        return Ok(());
+    };
+    let label = adam_channel::inactive_prompt::INACTIVE_PROMPT_LABEL;
+    let blocks = build_answered_hitl_message_blocks(
+        &action.action_id,
+        label,
+        &interaction.message_blocks,
+        "",
+    );
+    update_answered_card(
+        label,
+        blocks,
+        &interaction.channel_id,
+        deps,
+        interaction.installation_team_id.as_deref(),
+        ts,
+    )
+    .await
+}
+
+/// Retires a stale freeform prompt without presenting the attempted answer as delivered.
+pub async fn retire_inactive_freeform_card(
+    channel_id: &str,
+    message_ts: &str,
+    installation_team_id: Option<&str>,
+    deps: &InteractionHandlerDeps,
+) -> Result<(), BoxError> {
+    let label = adam_channel::inactive_prompt::INACTIVE_PROMPT_LABEL;
+    let blocks = build_answered_blocks(BuildAnsweredBlocksInput {
+        prompt_blocks: Vec::new(),
+        answer_label: label.into(),
+        user_id: None,
+    });
+    update_answered_card(
+        label,
         blocks,
         channel_id,
         deps,
@@ -228,7 +285,7 @@ pub async fn update_answered_freeform_card(
 }
 
 async fn update_answered_card(
-    answer_label: &str,
+    text: &str,
     blocks: Vec<JsonValue>,
     channel_id: &str,
     deps: &InteractionHandlerDeps,
@@ -249,7 +306,7 @@ async fn update_answered_card(
             "channel": channel_id,
             "ts": message_ts,
             "blocks": blocks,
-            "text": format!("Answered: {}", escape_slack_text(answer_label)),
+            "text": text,
         }),
     )
     .await?;

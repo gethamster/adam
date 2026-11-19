@@ -126,6 +126,34 @@ pub fn render_answered_input_request_message(
     result
 }
 
+/// Replaces an inactive prompt without attributing an answer to the presser.
+pub(crate) fn render_inactive_input_request_message(prompt: Option<&str>) -> TeamsMessageBody {
+    let label = adam_channel::inactive_prompt::INACTIVE_PROMPT_LABEL;
+    let mut body = Vec::new();
+    if let Some(prompt) = prompt {
+        body.push(literal_text(prompt, None, None));
+    }
+    body.push(literal_text(label, None, None));
+    TeamsMessageBody {
+        text: Some(label.into()),
+        text_format: Some("plain".into()),
+        attachments: Some(vec![TeamsAttachment {
+            content: json!({
+                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "body": body,
+                "type": "AdaptiveCard",
+                "version": "1.5",
+            })
+            .as_object()
+            .cloned(),
+            content_type: TEAMS_ADAPTIVE_CARD_CONTENT_TYPE.into(),
+            content_url: None,
+            name: None,
+        }]),
+        ..Default::default()
+    }
+}
+
 /// Returns true when a Teams activity carries an adam HITL submit payload.
 pub fn is_teams_input_response_activity(activity: &TeamsActivity) -> bool {
     !derive_teams_input_responses(activity).is_empty()

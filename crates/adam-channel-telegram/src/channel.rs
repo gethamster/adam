@@ -16,6 +16,9 @@ use adam_channel::define_channel::{
     ChannelContext, ChannelDefinition, ChannelEvents, try_define_channel,
 };
 use adam_channel::http::{ChannelRequest, ChannelResponse};
+use adam_channel::inactive_prompt::{
+    INACTIVE_PROMPT_LABEL, INACTIVE_REQUEST_NOTICE, is_unanswerable_response_error,
+};
 use adam_channel::routes::post;
 use adam_channel::send_input::SendPayload;
 use adam_channel::session::SessionHandle;
@@ -40,7 +43,9 @@ use crate::authorization::TELEGRAM_AUTHORIZATION_CALLBACK_PREFIX;
 use crate::authorization_callback::{
     DispatchTelegramAuthorizationCallbackInput, dispatch_telegram_authorization_callback,
 };
-use crate::defaults::{default_events, default_on_message, is_telegram_bot_mentioned};
+use crate::defaults::{
+    default_events, default_on_message, default_telegram_callback_auth, is_telegram_bot_mentioned,
+};
 use crate::hitl::{
     TELEGRAM_HITL_CALLBACK_PREFIX, is_telegram_synthetic_response,
     resolve_telegram_input_responses, telegram_callback_input_response,
@@ -881,34 +886,59 @@ async fn dispatch_callback_query(
         .filter(|data| data.starts_with(TELEGRAM_HITL_CALLBACK_PREFIX))
     {
         let data = data.to_string();
-        if let Err(error) = telegram_ctx
-            .telegram
-            .answer_callback_query(&query.id, None, Some("Answer received."))
-            .await
-        {
-            tracing::warn!(error = %error, "Telegram callback-query acknowledgement failed");
-        }
-
         let current = read_state(&shared_state);
-        if query.message.is_none() || current.chat_id.is_none() {
-            return;
-        }
-        let token = telegram_continuation_token_from_state(&current);
-        let source = match from(&token) {
-            Ok(source) => source,
-            Err(error) => {
-                tracing::error!(error = %error, "callback query delivery failed");
-                return;
+        let result = if query.message.is_some() && current.chat_id.is_some() {
+            let token = telegram_continuation_token_from_state(&current);
+            Some(match from(&token) {
+                Ok(source) => {
+                    source
+                        .respond(
+                            vec![telegram_callback_input_response(&data)],
+                            ChannelRespondOptions {
+                                auth: default_telegram_callback_auth(&query),
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                }
+                Err(error) => Err(error),
+            })
+        } else {
+            None
+        };
+        let inactive = result.as_ref().is_some_and(|result| {
+            result
+                .as_ref()
+                .is_err_and(|error| is_unanswerable_response_error(error.as_ref()))
+        });
+        let acknowledgement = telegram_ctx.telegram.answer_callback_query(
+            &query.id,
+            None,
+            Some(if inactive {
+                INACTIVE_REQUEST_NOTICE
+            } else {
+                "Answer received."
+            }),
+        );
+        let retirement = async {
+            if inactive {
+                retire_inactive_telegram_prompt(&telegram_ctx.telegram, &query).await
+            } else {
+                Ok(())
             }
         };
-        if let Err(error) = source
-            .respond(
-                vec![telegram_callback_input_response(&data)],
-                ChannelRespondOptions::default(),
-            )
-            .await
+        // A slow card edit must not delay the callback acknowledgement.
+        let (acknowledged, retired) = futures::join!(acknowledgement, retirement);
+        if let Err(error) = acknowledged {
+            tracing::warn!(%error, "Telegram callback-query acknowledgement failed");
+        }
+        if let Err(error) = retired {
+            tracing::warn!(%error, "inactive Telegram prompt edit failed");
+        }
+        if let Some(Err(error)) = result
+            && !inactive
         {
-            tracing::error!(error = %error, "callback query delivery failed");
+            tracing::error!(%error, "callback query delivery failed");
         }
         return;
     }
@@ -927,6 +957,37 @@ async fn dispatch_callback_query(
     {
         tracing::warn!(error = %error, "Telegram unsupported callback-query acknowledgement failed");
     }
+}
+
+async fn retire_inactive_telegram_prompt(
+    telegram: &TelegramHandle,
+    query: &TelegramCallbackQuery,
+) -> Result<(), BoxError> {
+    let Some(message) = &query.message else {
+        return Ok(());
+    };
+    let empty_markup = serde_json::json!({ "inline_keyboard": [] });
+    // Presentation text comes from the verified webhook; it does not decide inactivity.
+    if let Some(text) = query
+        .raw
+        .get("message")
+        .and_then(|message| message.get("text"))
+        .and_then(JsonValue::as_str)
+        .filter(|text| !text.is_empty())
+    {
+        telegram
+            .edit_message_text(
+                &message.message_id,
+                Some(&empty_markup),
+                &format!("{text}\n\n{INACTIVE_PROMPT_LABEL}"),
+            )
+            .await?;
+    } else {
+        telegram
+            .edit_message_reply_markup(&message.message_id, Some(&empty_markup))
+            .await?;
+    }
+    Ok(())
 }
 
 /// `{ ...defaultEvents, ...config.events }`: every field in `overrides` that is `Some` wins;

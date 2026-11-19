@@ -32,11 +32,14 @@ use crate::inbound::{TelegramUpdate, parse_telegram_update};
 
 const SECRET: &str = "telegram-secret";
 
+type SendOutcome = fn() -> Result<SessionSendCommandResult, BoxError>;
+
 #[derive(Default)]
 struct RecordingRuntime {
     sends: Mutex<Vec<(String, JsonValue)>>,
     /// When set, no session owns any address, so sends fall through to `create_session`.
     unowned: bool,
+    send_outcome: Option<SendOutcome>,
     created: Mutex<Vec<RunInput>>,
     /// When set, every continuation resolves to a live session whose durable stream holds these
     /// events (eve's `resolveSession` stub returning a `session` with `getEventStream`).
@@ -64,6 +67,9 @@ impl Runtime for RecordingRuntime {
             continuation_token.to_string(),
             serde_json::to_value(send).unwrap(),
         ));
+        if let Some(outcome) = self.send_outcome {
+            return outcome().map(SessionCommandResult::Send);
+        }
         if self.unowned {
             return Ok(SessionCommandResult::Send(
                 SessionSendCommandResult::SessionNotActive { retryable: None },
@@ -452,7 +458,8 @@ async fn delivers_telegram_callback_queries_as_compact_hitl_input_responses() {
     assert_eq!(fired.sends.len(), 1);
     let (token, send) = &fired.sends[0];
     assert_eq!(token, "telegram:-1001::55");
-    assert_eq!(send["auth"], JsonValue::Null);
+    assert_eq!(send["auth"]["principalId"], "telegram:-1001:42");
+    assert_eq!(send["auth"]["issuer"], "telegram:-1001");
     assert_eq!(
         send["payload"]["inputResponses"],
         json!([{ "optionId": "selected", "requestId": "telegram_callback:eve:0" }])
@@ -1183,3 +1190,6 @@ async fn requires_chatid_and_rejects_conversationid_plus_initialmessage() {
 
 #[path = "pending_authorization_route_tests.rs"]
 mod pending_authorization_route_tests;
+
+#[path = "inactive_prompt_tests.rs"]
+mod inactive_prompt_tests;

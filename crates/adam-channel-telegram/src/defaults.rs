@@ -20,37 +20,64 @@ use crate::authorization::{
 };
 use crate::channel::{TelegramChannelEvents, TelegramContext, TelegramInboundResult};
 use crate::hitl::{register_telegram_freeform_prompt, render_telegram_input_request};
-use crate::inbound::{TelegramChatType, TelegramMessage};
+use crate::inbound::{
+    TelegramCallbackQuery, TelegramChat, TelegramChatType, TelegramMessage, TelegramUser,
+};
 use crate::state::{read_state, write_state};
 
 /// Default auth projection for Telegram webhook actors.
 pub fn default_telegram_auth(message: &TelegramMessage) -> Option<SessionAuthContext> {
-    let user = message.from.as_ref()?;
+    Some(telegram_actor_auth(
+        &message.chat,
+        &message.message_id,
+        message.message_thread_id,
+        message.from.as_ref()?,
+    ))
+}
 
+/// Uses the verified callback's presser, rather than the bot that authored its message.
+pub(crate) fn default_telegram_callback_auth(
+    query: &TelegramCallbackQuery,
+) -> Option<SessionAuthContext> {
+    let message = query.message.as_ref()?;
+    Some(telegram_actor_auth(
+        &message.chat,
+        &message.message_id,
+        message.message_thread_id,
+        &query.from,
+    ))
+}
+
+fn telegram_actor_auth(
+    chat: &TelegramChat,
+    message_id: &str,
+    message_thread_id: Option<i64>,
+    user: &TelegramUser,
+) -> SessionAuthContext {
     let mut attributes: AuthAttributes = BTreeMap::new();
     attributes.insert(
         "chat_id".to_string(),
-        AuthAttributeValue::One(message.chat.id.clone()),
+        AuthAttributeValue::One(chat.id.clone()),
     );
     attributes.insert(
         "chat_type".to_string(),
-        AuthAttributeValue::One(message.chat.chat_type.as_str().to_string()),
+        AuthAttributeValue::One(chat.chat_type.as_str().to_string()),
     );
     attributes.insert(
         "message_id".to_string(),
-        AuthAttributeValue::One(message.message_id.clone()),
+        AuthAttributeValue::One(message_id.to_string()),
     );
     attributes.insert(
         "user_id".to_string(),
         AuthAttributeValue::One(user.id.clone()),
     );
-    if let Some(title) = &message.chat.title {
+    if let Some(title) = &chat.title {
         attributes.insert(
             "chat_title".to_string(),
             AuthAttributeValue::One(title.clone()),
         );
     }
-    if let Some(thread_id) = message.message_thread_id {
+    if let Some(thread_id) = message_thread_id {
         attributes.insert(
             "message_thread_id".to_string(),
             AuthAttributeValue::One(thread_id.to_string()),
@@ -64,27 +91,27 @@ pub fn default_telegram_auth(message: &TelegramMessage) -> Option<SessionAuthCon
     }
 
     let group_scoped = matches!(
-        message.chat.chat_type,
+        chat.chat_type,
         TelegramChatType::Group | TelegramChatType::Supergroup
     );
     let principal_id = if group_scoped {
-        format!("telegram:{}:{}", message.chat.id, user.id)
+        format!("telegram:{}:{}", chat.id, user.id)
     } else {
         format!("telegram:{}", user.id)
     };
 
-    Some(SessionAuthContext {
+    SessionAuthContext {
         attributes,
         authenticator: "telegram-webhook".to_string(),
         issuer: Some(if group_scoped {
-            format!("telegram:{}", message.chat.id)
+            format!("telegram:{}", chat.id)
         } else {
             "telegram".to_string()
         }),
         principal_id,
         principal_type: if user.is_bot { "service" } else { "user" }.to_string(),
         subject: None,
-    })
+    }
 }
 
 /// Default inbound message hook: dispatch allowed messages with Telegram user auth.

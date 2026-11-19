@@ -1140,3 +1140,6 @@ async fn authorizes_freeform_modal_answers_before_resuming() {
             .contains(&"/api/chat.update".to_string())
     );
 }
+
+#[path = "inactive_prompt_tests.rs"]
+mod inactive_prompt_tests;

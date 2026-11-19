@@ -23,7 +23,7 @@ use adam_protocol::{
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::attributes::EveAttributeValue;
 use adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle;
-use adam_workflow::{Engine, RunReadableOptions, RunStatus, StartOptions};
+use adam_workflow::{Engine, RunReadableOptions, RunStatus, StartOptions, WorldError};
 
 use crate::error::{SessionError, SessionResult};
 use crate::eve_workflow_attributes::{
@@ -534,14 +534,21 @@ impl SessionRuntime {
                 // A session whose run is still starting has no inbox yet; a send is retryable.
                 if let (SessionCommand::Send(_), Some(session_id)) =
                     (&command, address.session_id())
-                    && let Ok(status) = self.engine.get_run(session_id).status().await
-                    && matches!(status, RunStatus::Pending | RunStatus::Running)
                 {
-                    return Ok(SessionCommandResult::Send(
-                        SessionSendCommandResult::SessionNotActive {
-                            retryable: Some(true),
-                        },
-                    ));
+                    match self.engine.get_run(session_id).status().await {
+                        Ok(RunStatus::Pending | RunStatus::Running) => {
+                            return Ok(SessionCommandResult::Send(
+                                SessionSendCommandResult::SessionNotActive {
+                                    retryable: Some(true),
+                                },
+                            ));
+                        }
+                        Ok(RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled)
+                        | Err(WorldError::RunNotFound(_) | WorldError::RunExpired(_)) => {}
+                        // A missing inbox alone cannot make a failed status lookup terminal:
+                        // callers must be able to retry an unknown backing-store failure.
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 Ok(inactive_command_result(&command))
             }

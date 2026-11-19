@@ -186,18 +186,23 @@ impl ChannelAddress {
             .runtime
             .send_to_continuation(&self.namespaced_token, command.clone())
             .await?;
-        if let SessionSendCommandResult::Accepted { session_id, .. } = result {
-            return Ok(self.session(&session_id));
-        }
-        if payload
-            .input_responses
-            .as_ref()
-            .is_some_and(|responses| !responses.is_empty())
-        {
-            return Err(
-                "Cannot deliver inputResponses — the target session was not found via continuation token."
-                    .into(),
-            );
+        match result {
+            SessionSendCommandResult::Accepted { session_id, .. } => {
+                return Ok(self.session(&session_id));
+            }
+            SessionSendCommandResult::SessionNotActive { retryable }
+                if payload
+                    .input_responses
+                    .as_ref()
+                    .is_some_and(|responses| !responses.is_empty()) =>
+            {
+                // The native protocol treats only Some(true) as session_not_ready. Legacy
+                // None is the terminal inactive result, as used by WorkflowSessionRuntime.
+                return Err(Box::new(
+                    crate::inactive_prompt::SessionNotActiveError::new(retryable == Some(true)),
+                ));
+            }
+            SessionSendCommandResult::SessionNotActive { .. } => {}
         }
 
         let adapter = match &options.state {

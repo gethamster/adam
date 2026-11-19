@@ -2268,7 +2268,7 @@ async fn does_not_mark_a_hitl_card_answered_when_response_delivery_fails() {
     let server = ok_server().await;
     let channel = hitl_channel(&server);
 
-    // No session owns the thread, so the resume send is rejected ("target session not found").
+    // The native owner is inactive: retire its controls without claiming the answer arrived.
     let fired = fire_post_with(
         &channel,
         signed_interaction_request(&hitl_button_payload(
@@ -2282,10 +2282,30 @@ async fn does_not_mark_a_hitl_card_answered_when_response_delivery_fails() {
     .await;
 
     assert_eq!(resume_sends(&fired).len(), 1);
-    assert!(
-        !request_paths(&server)
-            .await
-            .contains(&"/api/chat.update".to_string())
+    assert!(fired.runtime.create_calls.lock().is_empty());
+    // This canonical update uses JSON, while requests_to decodes the form-encoded API calls.
+    let updates: Vec<JsonValue> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| request.url.path() == "/api/chat.update")
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(
+        updates[0]["text"],
+        adam_channel::inactive_prompt::INACTIVE_PROMPT_LABEL
+    );
+    let blocks = updates[0]["blocks"].to_string();
+    assert!(!blocks.contains("Answered"));
+    assert!(!blocks.contains("U_APPROVER"));
+    let notices = requests_to(&server, "chat.postEphemeral").await;
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["user"], "U_APPROVER");
+    assert_eq!(
+        notices[0]["markdown_text"],
+        adam_channel::inactive_prompt::INACTIVE_REQUEST_NOTICE
     );
 }
 

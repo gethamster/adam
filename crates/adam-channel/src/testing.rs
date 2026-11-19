@@ -31,6 +31,9 @@ use crate::routes::{RouteDefinition, RouteHandlerArgs, WaitUntilFn};
 use crate::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInput, Runtime};
 use crate::session::{Session, SessionHandleMetadata, create_attach_session_fn};
 
+/// Overrides a recorded send with an owning native admission outcome.
+pub type SendOutcome = fn() -> Result<SessionSendCommandResult, BoxError>;
+
 /// A [`Runtime`] that records what a channel dispatches.
 #[derive(Default)]
 pub struct RecordingRuntime {
@@ -50,6 +53,8 @@ pub struct RecordingRuntime {
     pub created: Mutex<Vec<RunInput>>,
     /// When set, no session owns any address, so sends fall through to `create_session`.
     pub unowned: bool,
+    /// A native admission result or failure, after the command has been recorded.
+    pub send_outcome: Option<SendOutcome>,
     /// When set, every continuation resolves to a live session whose durable stream holds these
     /// events (eve's `resolveSession` stub returning a session with `getEventStream`).
     pub session_events: Option<Vec<StreamEvent>>,
@@ -99,6 +104,9 @@ impl Runtime for RecordingRuntime {
                 self.sends
                     .lock()
                     .push((continuation_token.to_string(), serde_json::to_value(send)?));
+                if let Some(outcome) = self.send_outcome {
+                    return outcome().map(SessionCommandResult::Send);
+                }
                 if self.unowned {
                     return Ok(SessionCommandResult::Send(
                         SessionSendCommandResult::SessionNotActive { retryable: None },

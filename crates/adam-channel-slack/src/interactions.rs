@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use adam_channel::channel_operations::{ChannelFrom, ChannelResolveSession};
 use adam_channel::http::ChannelResponse;
+use adam_channel::inactive_prompt::{INACTIVE_REQUEST_NOTICE, is_unanswerable_response_error};
 use adam_protocol::{JsonObject, JsonValue, parse_input_response};
 use http::StatusCode;
 use serde_json::json;
@@ -28,7 +29,10 @@ use crate::hitl::{
 };
 use crate::inbound_content::read_slack_text_object;
 use crate::input_response::{authorize_input_response, slack_responder_state_patch};
-use crate::interaction_cards::{update_answered_freeform_card, update_answered_hitl_card};
+use crate::interaction_cards::{
+    retire_inactive_freeform_card, retire_inactive_hitl_card, update_answered_freeform_card,
+    update_answered_hitl_card,
+};
 use crate::session_operations::{BindSlackSessionOperationsInput, bind_slack_session_operations};
 use crate::slack_channel::{
     SlackChannelConfig, SlackInputResponseHandler, SlackInputResponseSubmission,
@@ -520,7 +524,23 @@ async fn dispatch_block_input_responses(
         )
         .await;
     if let Err(error) = responded {
-        tracing::error!(error = %error, "HITL interaction delivery failed");
+        if is_unanswerable_response_error(error.as_ref()) {
+            let retirement = retire_inactive_hitl_card(interaction, deps);
+            let notice = post_inactive_notice(
+                &interaction.channel_id,
+                &interaction.thread_ts,
+                &submission.user().id,
+                interaction.installation_team_id.clone(),
+                interaction.team_id.clone(),
+                deps,
+            );
+            let (retired, _) = futures::join!(retirement, notice);
+            if let Err(error) = retired {
+                tracing::error!(%error, "inactive Slack prompt edit failed");
+            }
+        } else {
+            tracing::error!(error = %error, "HITL interaction delivery failed");
+        }
         return;
     }
 
@@ -754,7 +774,7 @@ async fn dispatch_view_input_response(
         deps,
         installation_team_id.clone(),
         &submission,
-        team_id,
+        team_id.clone(),
         &metadata.thread_ts,
     )
     .await
@@ -783,7 +803,36 @@ async fn dispatch_view_input_response(
         )
         .await
     {
-        tracing::error!(error = %error, "freeform answer delivery failed");
+        if is_unanswerable_response_error(error.as_ref()) {
+            let card_channel = metadata
+                .message_channel_id
+                .as_deref()
+                .unwrap_or(&metadata.channel_id);
+            let retirement = retire_inactive_freeform_card(
+                card_channel,
+                &metadata.message_ts,
+                installation_team_id.as_deref(),
+                deps,
+            );
+            let notice = post_inactive_notice(
+                card_channel,
+                if card_channel == metadata.channel_id {
+                    &metadata.thread_ts
+                } else {
+                    ""
+                },
+                &submission.user().id,
+                installation_team_id.clone(),
+                team_id.clone(),
+                deps,
+            );
+            let (retired, _) = futures::join!(retirement, notice);
+            if let Err(error) = retired {
+                tracing::error!(%error, "inactive Slack freeform edit failed");
+            }
+        } else {
+            tracing::error!(error = %error, "freeform answer delivery failed");
+        }
         return;
     }
 
@@ -810,4 +859,30 @@ where
     F: Fn(BoxFuture<'static, ()>) + Send + Sync + 'static,
 {
     Arc::new(schedule)
+}
+
+async fn post_inactive_notice(
+    channel_id: &str,
+    thread_ts: &str,
+    user_id: &str,
+    installation_team_id: Option<String>,
+    team_id: Option<String>,
+    deps: &InteractionHandlerDeps,
+) {
+    let binding = build_slack_binding(crate::api::SlackBindingInput {
+        bot_token: deps.config.credentials.bot_token.clone(),
+        channel_id: channel_id.into(),
+        installation_team_id,
+        team_id,
+        thread_ts: thread_ts.into(),
+        transport: deps.config.transport.clone(),
+        ..Default::default()
+    });
+    if let Err(error) = binding
+        .thread
+        .post_ephemeral(user_id, INACTIVE_REQUEST_NOTICE.to_string())
+        .await
+    {
+        tracing::error!(%error, "inactive Slack prompt notice failed");
+    }
 }

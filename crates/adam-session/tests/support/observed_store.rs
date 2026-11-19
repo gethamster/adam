@@ -48,6 +48,7 @@ pub struct ObservedStore {
     rewrite: parking_lot::Mutex<Option<Arc<EventRewrite>>>,
     /// Fails every `get_hook_by_token` read with a storage error carrying this message.
     read_fault: parking_lot::Mutex<Option<String>>,
+    run_read_fault: parking_lot::Mutex<Option<String>>,
     stream_write_fault: parking_lot::Mutex<Option<String>>,
     stream_reads: parking_lot::Mutex<Option<Vec<(u64, usize)>>>,
 }
@@ -60,6 +61,7 @@ impl ObservedStore {
             fault: parking_lot::Mutex::new(None),
             rewrite: parking_lot::Mutex::new(None),
             read_fault: parking_lot::Mutex::new(None),
+            run_read_fault: parking_lot::Mutex::new(None),
             stream_write_fault: parking_lot::Mutex::new(None),
             stream_reads: parking_lot::Mutex::new(None),
         })
@@ -98,7 +100,14 @@ impl ObservedStore {
         *self.read_fault.lock() = Some(message.into());
     }
 
+    /// Fails run reads until disarmed, without changing hook lookup or native run state.
+    #[allow(dead_code)]
+    pub fn fail_run_reads(&self, message: impl Into<String>) {
+        *self.run_read_fault.lock() = Some(message.into());
+    }
+
     pub fn disarm(&self) {
+        *self.run_read_fault.lock() = None;
         *self.read_fault.lock() = None;
         *self.fault.lock() = None;
         *self.stream_write_fault.lock() = None;
@@ -212,7 +221,13 @@ impl WorldStore for ObservedStore {
         })
     }
     fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
-        self.inner.get_run(run_id)
+        let fault = self.run_read_fault.lock().clone();
+        Box::pin(async move {
+            if let Some(message) = fault {
+                return Err(WorldError::Storage(message));
+            }
+            self.inner.get_run(run_id).await
+        })
     }
     fn get_run_metadata<'a>(
         &'a self,

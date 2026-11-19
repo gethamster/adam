@@ -127,6 +127,8 @@ pub struct ObservedDelivery {
     pub command: SendCommand,
 }
 
+type SendOutcome = fn() -> Result<SessionSendCommandResult, BoxError>;
+
 /// A [`Runtime`] that records every session creation and continuation dispatch.
 #[derive(Default)]
 pub struct FakeRuntime {
@@ -138,6 +140,8 @@ pub struct FakeRuntime {
     pub dispatch_calls: Mutex<Vec<(String, SessionCommand)>>,
     /// Continuations that resolve to an existing session.
     pub resolved: Mutex<HashSet<String>>,
+    /// Overrides the native send admission after recording the exact caller and payload.
+    pub send_outcome: Option<SendOutcome>,
     next_id: AtomicU64,
 }
 
@@ -160,6 +164,9 @@ impl Runtime for FakeRuntime {
         self.dispatch_calls
             .lock()
             .push((continuation_token.to_string(), command.clone()));
+        if let Some(outcome) = self.send_outcome {
+            return outcome().map(SessionCommandResult::Send);
+        }
         if self.known.lock().contains(continuation_token) {
             return Ok(match command {
                 SessionCommand::Send(_) => {
@@ -215,6 +222,14 @@ impl Runtime for FakeRuntime {
 }
 
 impl FakeRuntime {
+    /// A native admission outcome for signed interaction tests.
+    pub fn with_send_outcome(outcome: SendOutcome) -> Self {
+        Self {
+            send_outcome: Some(outcome),
+            ..Self::default()
+        }
+    }
+
     /// Every `create_session` whose input carried a Slack adapter state, in call order.
     pub fn created_states(&self) -> Vec<JsonObject> {
         self.create_calls
@@ -257,6 +272,15 @@ pub async fn fire_post_with(
         runtime.known.lock().insert(format!("slack:{token}"));
         runtime.resolved.lock().insert(format!("slack:{token}"));
     }
+    fire_post_with_runtime(channel, request, runtime).await
+}
+
+/// Signed route with an explicit native admission fixture.
+pub async fn fire_post_with_runtime(
+    channel: &SlackChannel,
+    request: ChannelRequest,
+    runtime: Arc<FakeRuntime>,
+) -> FiredPost {
     let receive_ctx = create_channel_operations(ChannelAddressInput {
         task_delivery_policy: None,
         adapter: channel.adapter.clone(),

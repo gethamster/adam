@@ -307,6 +307,82 @@ async fn distinguishes_an_unclaimed_inbox_for_a_status_workflow() {
     }
 }
 
+/// A failed status lookup is not authority to retire a still-live session's prompt.
+#[tokio::test]
+async fn preserves_unknown_run_status_lookup_errors_without_retiring_the_session() {
+    let h = harness();
+    support::seed_running_run(&h.engine, "session-1").await;
+    h.store.fail_run_reads("transient status read failure");
+    let error = h
+        .runtime
+        .dispatch_session("session-1", send("answer"))
+        .await
+        .expect_err("unknown status lookup must remain a failure");
+    let Some(adam_session::SessionError::Other(cause)) =
+        error.downcast_ref::<adam_session::SessionError>()
+    else {
+        panic!("native session error must retain its cause: {error}");
+    };
+    assert!(matches!(cause.downcast_ref::<adam_workflow::WorldError>(),
+        Some(adam_workflow::WorldError::Storage(message)) if message == "transient status read failure"));
+    assert!(!adam_channel::inactive_prompt::is_unanswerable_response_error(error.as_ref()));
+    assert!(resumed(&h, &session_command_hook_token("session-1")).is_empty());
+
+    h.store.disarm();
+    let recovered = h
+        .runtime
+        .dispatch_session("session-1", send("answer"))
+        .await
+        .unwrap();
+    assert_eq!(
+        result_json(&recovered),
+        json!({"status":"session_not_active", "retryable":true})
+    );
+
+    // Actual out-of-band native cancellation remains authoritative terminal state.
+    h.engine.cancel_run("session-1", None).await.unwrap();
+    let cancelled = h
+        .runtime
+        .dispatch_session("session-1", send("answer"))
+        .await
+        .unwrap();
+    assert_eq!(
+        result_json(&cancelled),
+        json!({"status":"session_not_active"})
+    );
+
+    h.engine
+        .store()
+        .purge_run("session-1", h.engine.now())
+        .await
+        .unwrap();
+    let expired = h
+        .runtime
+        .dispatch_session("session-1", send("answer"))
+        .await
+        .unwrap();
+    assert_eq!(
+        result_json(&expired),
+        json!({"status":"session_not_active"})
+    );
+
+    let missing = h
+        .runtime
+        .dispatch_session("never-existed", send("answer"))
+        .await
+        .unwrap();
+    assert_eq!(
+        result_json(&missing),
+        json!({"status":"session_not_active"})
+    );
+    assert!(
+        h.store
+            .log()
+            .iter()
+            .all(|entry| entry.kind != "hook_received")
+    );
+}
+
 /// "dispatches commands through the stable session inbox"
 #[tokio::test]
 async fn dispatches_commands_through_the_stable_session_inbox() {
