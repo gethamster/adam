@@ -97,6 +97,8 @@ pub struct StartOptions {
     /// Client-minted run id (defaults to a fresh `wrun_` ULID).
     pub run_id: Option<String>,
     pub execution_context: Option<JsonValue>,
+    /// Optional address admitted atomically with this run.
+    pub start_hook: Option<StartHook>,
 }
 
 /// The hook `resume_hook` delivered to.
@@ -180,6 +182,12 @@ impl Engine {
         input: JsonValue,
         options: StartOptions,
     ) -> Result<RunHandle, WorkflowError> {
+        if options.start_hook.is_some() && !self.store.supports_atomic_start_hook() {
+            return Err(WorldError::InvalidRequest(
+                "The workflow store does not support atomic start hooks.".into(),
+            )
+            .into());
+        }
         let deployment_id = match options.deployment_id.as_deref() {
             None | Some("latest") => self.config.deployment_id.clone(),
             Some("") => {
@@ -222,6 +230,7 @@ impl Engine {
                 CreateEventParams {
                     event_count: None,
                     run_id: Some(run_id),
+                    start_hook: options.start_hook,
                 },
             )
             .await?;
@@ -317,6 +326,28 @@ impl Engine {
         }
         let purpose = hook.purpose;
         self.resume_resolved_hook(hook, payload, None, purpose)
+            .await
+    }
+
+    /// Delivers to an exact persisted hook, retaining its purpose and ownership checks.
+    pub async fn resume_hook_by_id_for_purpose(
+        &self,
+        run_id: &str,
+        hook_id: &str,
+        token: &str,
+        payload: JsonValue,
+        purpose: HookPurpose,
+    ) -> Result<ResumedHook, WorldError> {
+        let hook = self.store.get_hook(hook_id).await?;
+        if hook.run_id != run_id
+            || hook.token != token
+            || hook.purpose != Some(purpose)
+            || hook.is_webhook
+            || hook.is_system != (purpose == HookPurpose::SessionInbox)
+        {
+            return Err(WorldError::HookNotFound(hook_id.into()));
+        }
+        self.resume_resolved_hook(hook, payload, None, Some(purpose))
             .await
     }
 

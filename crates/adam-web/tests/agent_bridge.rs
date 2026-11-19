@@ -171,3 +171,144 @@ async fn initial_events_rehydrate_the_projection_without_any_network_call() {
             .any(|m| m.role == MessageRole::Assistant)
     );
 }
+
+#[tokio::test]
+async fn remote_controls_keep_the_bridge_session_and_local_reset_stays_local() {
+    let transport = Arc::new(ScriptedTransport::with_handler(|request| {
+        if request.url.ends_with("/clear") || request.url.ends_with("/compact") {
+            ScriptedResponse::json(
+                202,
+                serde_json::json!({"ok":true,"status":"accepted","sessionId":"s1"}),
+            )
+        } else if request.url.ends_with("/reset") {
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"ok":true,"status":"reset","previousSessionId":"s1"}),
+            )
+        } else if request.url.contains("/stream") {
+            ScriptedResponse::ndjson(
+                200,
+                vec![("x-eve-stream-version".into(), "25".into())],
+                vec![r#"{"type":"session.completed","meta":{"id":"terminal","at":"a"}}"#],
+            )
+        } else {
+            panic!("controls must not create a session: {}", request.url);
+        }
+    }));
+    let client = Client::with_transport(
+        ClientOptions::new("https://agent.example.com"),
+        transport.clone(),
+        Arc::new(FakeSleeper::new()),
+    );
+    let bridge = AgentBridge::new(
+        &client,
+        AgentBridgeOptions {
+            initial_session: Some(adam_client::types::ClientSessionState {
+                session_id: "s1".into(),
+                stream_index: 0,
+            }),
+            ..AgentBridgeOptions::new()
+        },
+    )
+    .unwrap();
+    let accepted = adam_protocol::command_results::SessionMaintenanceResult::Accepted {
+        session_id: "s1".into(),
+    };
+    assert_eq!(bridge.clear().await.unwrap(), accepted);
+    assert_eq!(bridge.compact().await.unwrap(), accepted);
+    assert_eq!(
+        bridge.end().await.unwrap(),
+        adam_protocol::command_results::ResetSessionResult::Reset {
+            previous_session_id: "s1".into()
+        }
+    );
+    assert_eq!(bridge.snapshot().await.session.unwrap().session_id, "s1");
+    let posts: Vec<_> = transport
+        .requests
+        .lock()
+        .await
+        .iter()
+        .filter(|request| request.method == adam_client::transport::Method::Post)
+        .map(|request| request.url.clone())
+        .collect();
+    assert_eq!(
+        posts,
+        [
+            "https://agent.example.com/eve/v1/session/s1/clear",
+            "https://agent.example.com/eve/v1/session/s1/compact",
+            "https://agent.example.com/eve/v1/session/s1/reset"
+        ]
+    );
+    bridge.reset().await;
+    assert!(bridge.snapshot().await.session.is_none());
+    assert_eq!(
+        transport
+            .requests
+            .lock()
+            .await
+            .iter()
+            .filter(|request| request.method == adam_client::transport::Method::Post)
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn bridge_remote_controls_preserve_server_identity_errors() {
+    let transport = ScriptedTransport::with_handler(|request| {
+        if request.url.contains("/stream") {
+            ScriptedResponse::ndjson(
+                200,
+                vec![("x-eve-stream-version".into(), "25".into())],
+                vec![r#"{"type":"session.completed"}"#],
+            )
+        } else if request.url.ends_with("/reset") {
+            ScriptedResponse::json(
+                200,
+                serde_json::json!({"ok":true,"status":"reset","previousSessionId":"foreign"}),
+            )
+        } else {
+            ScriptedResponse::json(
+                202,
+                serde_json::json!({"ok":true,"status":"accepted","sessionId":"foreign"}),
+            )
+        }
+    });
+    let bridge = AgentBridge::new(
+        &client(transport),
+        AgentBridgeOptions {
+            initial_session: Some(adam_client::types::ClientSessionState {
+                session_id: "s1".into(),
+                stream_index: 7,
+            }),
+            ..AgentBridgeOptions::new()
+        },
+    )
+    .unwrap();
+    assert!(
+        bridge
+            .clear()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("invalid response")
+    );
+    assert!(
+        bridge
+            .compact()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("invalid response")
+    );
+    assert!(
+        bridge
+            .end()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("invalid response")
+    );
+    assert_eq!(bridge.snapshot().await.session.unwrap().session_id, "s1");
+    bridge.reset().await;
+}

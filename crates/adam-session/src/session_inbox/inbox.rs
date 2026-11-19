@@ -163,6 +163,15 @@ impl SessionInbox {
 
     /// Claims one logical address. Claiming an address twice is a no-op.
     pub async fn claim_session_hook(&self, token: &str) -> SessionResult<()> {
+        self.claim_hook(token, false).await
+    }
+
+    /// Opens the address that admission already committed for this session.
+    pub async fn adopt_start_hook(&self, token: &str) -> SessionResult<()> {
+        self.claim_hook(token, true).await
+    }
+
+    async fn claim_hook(&self, token: &str, claimed_at_start: bool) -> SessionResult<()> {
         if token.is_empty() {
             return Err(SessionError::message(
                 "A session alias requires a nonempty continuation token.",
@@ -186,13 +195,18 @@ impl SessionInbox {
             crate::session_inbox::address::SESSION_INBOX_SESSION_ID_METADATA_KEY.into(),
             JsonValue::String(self.session_id.clone()),
         );
-        let hook = self.ctx.create_hook(HookOptions {
-            token: Some(session_inbox_hook_token(token)),
-            metadata: Some(JsonValue::Object(metadata)),
-            purpose: Some(HookPurpose::SessionInbox),
-            is_system: true,
-            ..Default::default()
-        });
+        let hook = if claimed_at_start {
+            self.ctx
+                .adopt_start_hook(&session_inbox_hook_token(token), HookPurpose::SessionInbox)?
+        } else {
+            self.ctx.create_hook(HookOptions {
+                token: Some(session_inbox_hook_token(token)),
+                metadata: Some(JsonValue::Object(metadata)),
+                purpose: Some(HookPurpose::SessionInbox),
+                is_system: true,
+                ..Default::default()
+            })
+        };
         // Reserve the slot before awaiting registration: parallel claims retain deterministic
         // order and a duplicate call cannot create another hook.
         self.sources.lock().push(Source {

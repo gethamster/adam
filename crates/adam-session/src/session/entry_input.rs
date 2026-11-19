@@ -38,10 +38,31 @@ fn default_session_timeout_ms() -> Option<i64> {
     Some(crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS)
 }
 
+/// The address already committed by session admission.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionStartClaim {
+    Inbox,
+    Continuation,
+}
+
+/// A pinned collector launch executed by the admitted session's durable boot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityCollectorStart {
+    pub run_id: String,
+    pub deployment_id: String,
+    pub input: crate::activity_collector::ActivityCollectorInput,
+}
+
 /// The input of the session entry workflow.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowEntryInput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_claim: Option<SessionStartClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_collector_start: Option<ActivityCollectorStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,6 +86,8 @@ pub struct WorkflowEntryInput {
 impl Default for WorkflowEntryInput {
     fn default() -> Self {
         Self {
+            start_claim: None,
+            activity_collector_start: None,
             idempotency_key: None,
             activity_collector_run_id: None,
             continuation_conflict_command: None,

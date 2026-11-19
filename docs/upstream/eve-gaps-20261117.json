@@ -1980,7 +1980,15 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/workflow/start-claim.ts#L3"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+        "verification": "377 distinct native tests, scoped strict Client/Web checks, actual locked/offline WASM compilation, formatting of nine changed Rust files, and 26 local documentation links pass. Root verified 64 artifacts, 11 source hashes, the exact full patch, all 377 raw passes, and the actual WASM command/output. Prior accepted core proof covers 95 native tests and 24 unchanged source paths. Together with the supported same-run lease/persistent-stream adaptation, this closes atomic-session-start-address-claim. Separate successor handoff remains open; no Hamster or SDK consumer deployment.",
+        "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "atomic-session-successor-handoff",
@@ -3349,7 +3357,8 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/testing/channel-conformance/contract.ts#L775",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/testing/channel-conformance/contract.ts#L857",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/testing/channel-conformance/contract.ts#L974"
-      ]
+      ],
+      "status": "in_progress"
     },
     {
       "key": "session-stream-availability-and-terminal-close",
@@ -22591,10 +22600,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
-    "implemented_gap_entries": 112,
-    "open_gap_entries": 536,
-    "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
+    "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+    "implemented_gap_entries": 113,
+    "open_gap_entries": 535,
+    "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23338,6 +23347,20 @@
           "eve-4790-114"
         ],
         "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
+      },
+      {
+        "source_commit": "65ded87c1984b1e0f5835b94baa2cc80a220fe1c",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-atomic-session-start-core-20261119.json"
+      },
+      {
+        "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+        "gap_entries": 1,
+        "gap_keys": [
+          "atomic-session-start-address-claim"
+        ],
+        "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23531,29 +23554,66 @@
         "publication_generation": 6493
       },
       "eve-4749-108": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-held-admission-native",
         "closure_credit": 1,
         "scope": "Qualified native owner-bound committed-position fence: earlier Queue text remains ordinary, later replies before step return use the existing Park/resume owner. Actual Runtime/SQLite, parent publication, policy/receipt and raw-proxy preservation passed within 499 distinct native tests.",
         "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
-        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
+        "publication_generation": 6499,
+        "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "eve-4790-114": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-held-admission-native",
         "closure_credit": 1,
         "scope": "Qualified native owner-bound committed-position fence: earlier Queue text remains ordinary, later replies before step return use the existing Park/resume owner. Actual Runtime/SQLite, parent publication, policy/receipt and raw-proxy preservation passed within 499 distinct native tests.",
         "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
-        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
+        "publication_generation": 6499,
+        "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "atomic-session-start-address-claim": {
-        "status": "source_implementation_in_progress_server_core",
-        "branch": "codex/p1-atomic-session-start",
-        "source_base": "ac2efc96a11744861675af157eff49b65a307506",
-        "closure_credit": 0,
-        "scope": "Native atomic run/address admission, replay-safe initial hook adoption and exact pre-boot dispatch in existing Memory/SQLite owners. Creation-time client controls and handoff requirements remain open.",
+        "status": "accepted_native_verified_publication_pending",
+        "branch": "codex/p1-creation-controls-native",
+        "source_base": "8386deea2a00b0717ba2a95a6cf03508aa47b265",
+        "closure_credit": 1,
+        "scope": "Atomic native run/address admission, exact pre-boot commands, and creation-aware store/bridge/WASM controls are verified. Supported startup handoff safety uses same-run compatible leases and persistent streams; the separate successor feature remains open.",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/plan.md",
-        "plan_sha256": "e9ecf5bf7b4144270cda416da24300046f897150cde2e1fbafe00a8b9b462ba8"
+        "plan_sha256": "e9ecf5bf7b4144270cda416da24300046f897150cde2e1fbafe00a8b9b462ba8",
+        "source_candidate": "af513797929902af787ad59578ba1ecb71dc5c37",
+        "native_status": "377 client native tests and actual WASM compilation pass with scoped strict checks, formatting, and doc links. Prior core proof of 95 tests and 24 unchanged source paths is reused separately.",
+        "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+        "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
+        "client_branch": "codex/p1-creation-controls",
+        "client_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-client-handoff-plan-b0d1d770/plan.md",
+        "client_status": "native_and_required_wasm_verified",
+        "handoff_scope": "Supported #5948 adaptation is same-run compatible lease takeover and persistent streams, supported by owning native proof; separate successor handoff remains open.",
+        "client_candidate": "af513797929902af787ad59578ba1ecb71dc5c37",
+        "server_core_source_commit": "65ded87c1984b1e0f5835b94baa2cc80a220fe1c",
+        "server_core_publication_generation": 6502,
+        "server_core_publication_source": "3d5ce795c1898448b609b5b49e2735765d76d2e2",
+        "server_core_source_base": "ac2efc96a11744861675af157eff49b65a307506",
+        "server_core_source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e"
+      },
+      "session-signin-callback-settlement-and-call-resume": {
+        "status": "source_implementation_in_progress",
+        "branch": "codex/p1-signin-resume",
+        "source_base": "741062ae595d1ba7cdbc3fc98c63990d7a2dfdb2",
+        "closure_credit": 0,
+        "scope": "Report actual sign-in callback completion outcome and resume the privately captured exact interrupted call through native executor rechecks before another provider choice. Shared settlement/cold/once-only and caller/source boundaries require real native proof. Slack5995 remains separate.",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-settlement-plan/plan.md",
+        "plan_sha256": "e1b0aa560998b89a140f92fe5f8dfe6cf559e9a72242bc3efd2de02bf028d2c2"
+      },
+      "brokered-github-shell": {
+        "status": "source_implementation_in_progress_explicit_ff_pull",
+        "branch": "codex/p1-git-pull",
+        "source_base": "d383c5ba2d3c887731a36ed9e017cdb0fc601fcf",
+        "closure_credit": 0,
+        "scope": "Bounded explicit clean-checkout fast-forward pull reuses existing qualified caller authorization and native mutation lease. One private files/index/ref/object WAL; broader Git/gh/push/new-branch remain open. No native execution yet.",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/brokered-github-shell-next-plan-07c67c79/plan.md",
+        "plan_sha256": "28c77164a605731a8055b4498728aabed552951fe3bbcbbf66be05be25ef2431",
+        "dependency_clarification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/brokered-github-shell-pull-lease-clarification-07c67c79/clarification.md"
       }
     },
     "scope_corrections": [

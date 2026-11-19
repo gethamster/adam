@@ -13,9 +13,11 @@ eve clients, fixtures, and goldens work against adam unchanged — see the proje
 The HTTP API and `adam-client` use one durable `sessionId` for messages, controls, and streams.
 Every operation targets that exact session; none follows or creates a replacement implicitly.
 
-The session ID currently identifies the original workflow run (`adam-workflow`) that owns the
-event stream. A deployment handoff changes the executing run, not the session ID or stream. Stream
-namespaces belong to a run; adam does not support caller-assigned session IDs or globally
+The session ID identifies the workflow run (`adam-workflow`) that owns its journal and event
+stream. After a process restart, an admitted compatible worker resumes that same run through its
+SQLite lease. The run, inbox ownership, stream identity, and absolute stream positions stay fixed.
+Production admits the current deployment and explicitly configured compatible prior deployments.
+Stream namespaces belong to a run; adam does not support caller-assigned session IDs or globally
 addressed streams.
 
 Authored channels also have channel-local continuation tokens. A token addresses whichever session
@@ -25,15 +27,21 @@ channel boundary and is never accepted or returned by the eve HTTP session API. 
 
 Sessions complete after 30 idle days by default; configure `limits.session_timeout_ms` in
 `agent.rs`, or set it to `false` to disable expiration. Settled turns restart the idle window;
-process restarts recover that activity through durable replay. A successful deployment handoff
-or legacy-session import starts a new window with the configured duration. Active turns and
+process restarts recover that activity and its stored idle deadline through durable replay.
+Active turns and
 pending human input can finish before expiration. At expiration, adam emits `session.completed`
 and releases the session's continuation addresses so the next qualifying channel message starts
 fresh. Stored session data is not deleted. See [Agents](../agent-config#runtime-limits).
 
-adam has no browser client hook (eve's `useEveAgent()`) yet — see [Frontend](../guides/frontend/overview).
-Drive these routes with [the Client SDK](../guides/client/overview) (`adam-client`), or call them
-directly as shown below.
+Drive these routes with [the Client SDK](../guides/client/overview) (`adam-client`), the Leptos
+`adam_web::use_agent::use_agent` binding, or direct HTTP calls. The store and Leptos helpers expose
+`clear()`, `compact()`, and `end()` while a session is being created: they wait for that creation
+attempt and target its accepted ID. A failed or abandoned attempt cannot redirect the control to
+a later session. `cancel()` keeps the submitted turn's exact cancellation guard.
+
+Store/helper `reset()` clears local state and transport. Their `end()` terminally retires the
+remote session through the existing fixed-session reset operation and retains its terminal
+stream output. See [Rust frontend client](../guides/frontend/rust-client).
 
 ## Start a session
 

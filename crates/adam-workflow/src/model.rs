@@ -584,6 +584,14 @@ impl CreateEvent {
     }
 }
 
+/// An address committed atomically with a new run, consumed by its workflow body.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartHook {
+    pub token: String,
+    pub purpose: HookPurpose,
+    pub metadata: Option<JsonValue>,
+}
+
 /// Parameters for one append.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CreateEventParams {
@@ -592,6 +600,8 @@ pub struct CreateEventParams {
     pub event_count: Option<u64>,
     /// Run id to mint for `run_created` when the caller has none (the store generates one).
     pub run_id: Option<String>,
+    /// Only valid for run creation, on stores advertising atomic start-hook support.
+    pub start_hook: Option<StartHook>,
 }
 
 /// Result of an append: the committed event, the events the writer's snapshot missed, and the

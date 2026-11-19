@@ -2335,3 +2335,381 @@ async fn hooks_and_attributes_inside_a_step_are_not_journaled_and_replay_after_p
         );
     }
 }
+
+async fn assert_no_start_artifacts(store: &dyn WorldStore, run_id: &str) {
+    assert!(matches!(
+        store.get_run(run_id).await,
+        Err(WorldError::RunNotFound(_))
+    ));
+    assert!(matches!(
+        store.list_events(run_id, 0, 100).await,
+        Err(WorldError::RunNotFound(_))
+    ));
+    match store.list_hooks(run_id).await {
+        Ok(hooks) => assert!(hooks.is_empty()),
+        Err(WorldError::RunNotFound(_)) => {}
+        Err(error) => panic!("unexpected hook read failure: {error}"),
+    }
+    assert!(store.list_streams(run_id).await.unwrap().is_empty());
+}
+
+fn atomic_start_options(run_id: &str, token: &str) -> StartOptions {
+    StartOptions {
+        run_id: Some(run_id.into()),
+        start_hook: Some(StartHook {
+            token: token.into(),
+            purpose: HookPurpose::SessionInbox,
+            metadata: Some(json!({"sessionId": run_id})),
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn atomic_start_contenders_leave_only_the_winning_run_and_address() {
+    for fixture in fixtures().await {
+        let engine = engine(fixture.store.clone(), WorkflowRegistry::new());
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let contender = |id: &'static str| {
+            let engine = engine.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                (
+                    id,
+                    engine
+                        .start(
+                            "atomic-start",
+                            json!(id),
+                            atomic_start_options(id, "one-address"),
+                        )
+                        .await,
+                )
+            })
+        };
+        let (left, right) = tokio::join!(contender("left"), contender("right"));
+        let (winner, loser) = match (left.unwrap(), right.unwrap()) {
+            ((id, Ok(run)), (other, Err(error))) | ((other, Err(error)), (id, Ok(run))) => {
+                assert!(
+                    matches!(error, WorkflowError::World(WorldError::StartHookConflict { conflicting_run_id }) if conflicting_run_id == id)
+                );
+                assert_eq!(run.run_id(), id);
+                (id, other)
+            }
+            _ => panic!("{} must admit exactly one primary run", fixture.name),
+        };
+        let runs = fixture
+            .store
+            .list_runs(ListRunsParams::default())
+            .await
+            .unwrap()
+            .data;
+        assert_eq!(runs.len(), 1, "{}", fixture.name);
+        assert_eq!(runs[0].run_id, winner);
+        assert_no_start_artifacts(fixture.store.as_ref(), loser).await;
+        let hooks = fixture.store.list_hooks(winner).await.unwrap();
+        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks[0].hook_id, start_hook_id(winner));
+        assert_eq!(hooks[0].metadata, Some(json!({"sessionId": winner})));
+        assert_eq!(
+            event_types(
+                &load_all_events(fixture.store.as_ref(), winner)
+                    .await
+                    .unwrap()
+            ),
+            vec!["run_created", "hook_created"]
+        );
+        let due = fixture
+            .store
+            .claim_due_runs("observer", None, engine.now(), 1000, 10)
+            .await
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].run_id, winner);
+    }
+}
+
+#[tokio::test]
+async fn invalid_atomic_claim_rolls_back_and_plain_starts_still_work() {
+    for fixture in fixtures().await {
+        let engine = engine(fixture.store.clone(), WorkflowRegistry::new());
+        assert!(
+            engine
+                .start(
+                    "atomic-start",
+                    json!(null),
+                    atomic_start_options("invalid", "")
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            fixture
+                .store
+                .list_runs(ListRunsParams::default())
+                .await
+                .unwrap()
+                .data
+                .is_empty()
+        );
+        assert_no_start_artifacts(fixture.store.as_ref(), "invalid").await;
+        let plain = engine
+            .start("plain-task", json!(null), Default::default())
+            .await
+            .unwrap();
+        assert!(
+            fixture
+                .store
+                .list_hooks(plain.run_id())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            load_all_events(fixture.store.as_ref(), plain.run_id())
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn atomic_start_failures_have_whole_pair_or_no_pair() {
+    for mode in [ChaosMode::BeforeCommit, ChaosMode::AfterCommit] {
+        for fixture in fixtures().await {
+            let chaos = Arc::new(ChaosStore::new(fixture.store.clone(), 1, mode));
+            let engine = engine(chaos.clone(), WorkflowRegistry::new());
+            assert!(
+                engine
+                    .start(
+                        "atomic-start",
+                        json!(null),
+                        atomic_start_options("pinned", "address")
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(chaos.failures(), 1);
+            let runs = fixture
+                .store
+                .list_runs(ListRunsParams::default())
+                .await
+                .unwrap()
+                .data;
+            match mode {
+                ChaosMode::BeforeCommit => {
+                    assert!(runs.is_empty());
+                    assert_no_start_artifacts(fixture.store.as_ref(), "pinned").await;
+                }
+                ChaosMode::AfterCommit => {
+                    assert_eq!(runs.len(), 1);
+                    assert_eq!(
+                        fixture
+                            .store
+                            .get_hook(&start_hook_id("pinned"))
+                            .await
+                            .unwrap()
+                            .run_id,
+                        "pinned"
+                    );
+                    assert_eq!(
+                        load_all_events(fixture.store.as_ref(), "pinned")
+                            .await
+                            .unwrap()
+                            .len(),
+                        2
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn atomic_start_serializes_independent_sqlite_stores_and_survives_reopen() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("independent.sqlite");
+    let left_store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let right_store = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let left = engine(left_store.clone(), WorkflowRegistry::new());
+    let right = engine(right_store.clone(), WorkflowRegistry::new());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let spawn = |engine: Arc<Engine>, id: &'static str| {
+        let barrier = barrier.clone();
+        tokio::spawn(async move {
+            barrier.wait().await;
+            engine
+                .start(
+                    "atomic-start",
+                    json!(id),
+                    atomic_start_options(id, "shared-address"),
+                )
+                .await
+        })
+    };
+    let (left, right) = tokio::join!(spawn(left, "sqlite-left"), spawn(right, "sqlite-right"));
+    let winner = match (left.unwrap(), right.unwrap()) {
+        (
+            Ok(run),
+            Err(WorkflowError::World(WorldError::StartHookConflict { conflicting_run_id })),
+        )
+        | (
+            Err(WorkflowError::World(WorldError::StartHookConflict { conflicting_run_id })),
+            Ok(run),
+        ) => {
+            assert_eq!(run.run_id(), conflicting_run_id);
+            run.run_id().to_string()
+        }
+        _ => panic!("independent SQLite writers must choose exactly one owner"),
+    };
+    left_store.pool().close().await;
+    right_store.pool().close().await;
+    let reopened = SqliteStore::open(&path).await.unwrap();
+    assert_eq!(
+        reopened
+            .list_runs(ListRunsParams::default())
+            .await
+            .unwrap()
+            .data
+            .len(),
+        1
+    );
+    let hook = reopened.get_hook_by_token("shared-address").await.unwrap();
+    assert_eq!(hook.run_id, winner);
+    assert_eq!(hook.hook_id, start_hook_id(&winner));
+    assert_eq!(reopened.list_events(&winner, 0, 10).await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn atomic_start_propagates_corrupt_sqlite_owner_reads_without_admitting_a_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteStore::open(directory.path().join("owner.sqlite"))
+            .await
+            .unwrap(),
+    );
+    let engine = engine(store.clone(), WorkflowRegistry::new());
+    engine
+        .start(
+            "atomic-start",
+            json!(null),
+            atomic_start_options("owner", "address"),
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE runs SET attributes = 'invalid-json' WHERE run_id = 'owner'")
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        engine
+            .start(
+                "atomic-start",
+                json!(null),
+                atomic_start_options("candidate", "address")
+            )
+            .await,
+        Err(WorkflowError::World(WorldError::Storage(_)))
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs")
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+    assert!(matches!(
+        store.get_run("candidate").await,
+        Err(WorldError::RunNotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn atomic_start_never_overwrites_a_foreign_reserved_hook_correlation() {
+    for fixture in fixtures().await {
+        let engine = engine(fixture.store.clone(), WorkflowRegistry::new());
+        let owner = engine
+            .start("plain-owner", json!(null), Default::default())
+            .await
+            .unwrap();
+        let id = start_hook_id("candidate");
+        fixture
+            .store
+            .create_event(
+                Some(owner.run_id()),
+                CreateEvent::new(
+                    Some(&id),
+                    EventData::HookCreated {
+                        token: "foreign-address".into(),
+                        purpose: Some(HookPurpose::SessionInbox),
+                        metadata: Some(json!({"owner":"foreign"})),
+                        token_retention_until: None,
+                        is_webhook: false,
+                        is_system: true,
+                    },
+                ),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let original = fixture.store.get_hook(&id).await.unwrap();
+        assert!(
+            engine
+                .start(
+                    "atomic-start",
+                    json!(null),
+                    atomic_start_options("candidate", "new-address")
+                )
+                .await
+                .is_err()
+        );
+        assert_no_start_artifacts(fixture.store.as_ref(), "candidate").await;
+        assert_eq!(fixture.store.get_hook(&id).await.unwrap(), original);
+        assert_eq!(
+            fixture
+                .store
+                .get_hook_by_token("foreign-address")
+                .await
+                .unwrap(),
+            original
+        );
+    }
+}
+
+#[tokio::test]
+async fn atomic_start_preserves_terminal_hook_retention_and_normal_body_conflicts() {
+    for fixture in fixtures().await {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn("retained-owner", |ctx, _| {
+            Box::pin(async move {
+                let hook = ctx.create_hook(HookOptions {
+                    token: Some("retained-address".into()),
+                    min_retention: Some(chrono::Duration::hours(1)),
+                    ..Default::default()
+                });
+                hook.get_conflict().await?;
+                Ok(json!("done"))
+            })
+        });
+        let engine = engine(fixture.store.clone(), registry);
+        let owner = engine
+            .start("retained-owner", json!(null), Default::default())
+            .await
+            .unwrap();
+        engine.drive(owner.run_id()).await.unwrap();
+        assert!(
+            matches!(engine.start("atomic-start", json!(null), atomic_start_options("candidate", "retained-address")).await,
+            Err(WorkflowError::World(WorldError::StartHookConflict { conflicting_run_id })) if conflicting_run_id == owner.run_id())
+        );
+        assert_no_start_artifacts(fixture.store.as_ref(), "candidate").await;
+        assert_eq!(
+            fixture
+                .store
+                .get_hook_by_token("retained-address")
+                .await
+                .unwrap()
+                .run_id,
+            owner.run_id()
+        );
+    }
+}

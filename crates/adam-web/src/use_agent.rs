@@ -7,7 +7,7 @@
 //! around the same framework-agnostic `EveAgentStore` — here that role is played by a Leptos
 //! `RwSignal<BridgeSnapshot>`, kept in sync by a subscriber that re-reads the snapshot on every
 //! store notification. `send`/`respond` are async (mirroring the hooks' Promise-returning
-//! commands); `cancel`/`reset` are also exposed async so a caller can `.await` and react to
+//! commands); `cancel`/`clear`/`compact`/`end`/`reset` are also exposed async so a caller can `.await` and react to
 //! failure the way eve's own chat template does for `agent.cancel()`.
 //!
 //! Scope note (inherited from [`crate::agent_bridge`]): `prewarm`/`resume` are not implemented.
@@ -22,7 +22,9 @@ use adam_client::message_reducer_types::EveMessageData;
 use adam_client::types::{
     ClientOptions, ClientSessionState, HeadersValue, RespondTurnOptions, SendTurnOptions,
 };
-use adam_protocol::command_results::CancelTurnResult;
+use adam_protocol::command_results::{
+    CancelTurnResult, ResetSessionResult, SessionMaintenanceResult,
+};
 use adam_protocol::input::InputResponse;
 use adam_protocol::message::StreamEvent;
 use adam_protocol::user_content::UserContent;
@@ -90,7 +92,7 @@ fn placeholder_snapshot(
 /// Creates (or attaches) an eve session and drives it from a Leptos component tree. Returns the
 /// current snapshot (readable through [`UseAgentHelpers`]'s accessors, which are ordinary
 /// reactive reads and so work directly inside a `view!` block) plus the `send`/`respond`/
-/// `cancel`/`reset` commands.
+/// `cancel`/`clear`/`compact`/`end`/`reset` commands.
 ///
 /// Like `useEveAgent`, call this once per component instance (typically at the top of the
 /// component function); the returned handle is `Copy` and can be passed into child components
@@ -238,6 +240,21 @@ impl UseAgentHelpers {
     /// Requests durable cancellation of the active turn while continuing to receive its events.
     pub async fn cancel(&self) -> Result<CancelTurnResult, StoreError> {
         self.bridge.get_value().cancel().await
+    }
+
+    /// Queues a context clear on the current or in-flight created session.
+    pub async fn clear(&self) -> Result<SessionMaintenanceResult, StoreError> {
+        self.bridge.get_value().clear().await
+    }
+
+    /// Queues context compaction without sending model input.
+    pub async fn compact(&self) -> Result<SessionMaintenanceResult, StoreError> {
+        self.bridge.get_value().compact().await
+    }
+
+    /// Ends the exact remote session while retaining its terminal stream output.
+    pub async fn end(&self) -> Result<ResetSessionResult, StoreError> {
+        self.bridge.get_value().end().await
     }
 
     /// Resets the session: detaches any local stream and clears events and projected data.

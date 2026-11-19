@@ -73,12 +73,20 @@ pub async fn clear_client_session(
     ctx: &SessionContext,
     session_id: &str,
 ) -> Result<SessionMaintenanceResult, SessionControlError> {
+    clear_client_session_with_signal(ctx, session_id, None).await
+}
+
+pub(crate) async fn clear_client_session_with_signal(
+    ctx: &SessionContext,
+    session_id: &str,
+    signal: Option<CancelSignal>,
+) -> Result<SessionMaintenanceResult, SessionControlError> {
     let payload = post_json(
         ctx,
         "Clear",
         &create_eve_session_clear_route_path(session_id),
         None,
-        None,
+        signal,
     )
     .await?;
     let response: SessionMaintenanceResponse = serde_json::from_value(payload).map_err(|_| {
@@ -92,12 +100,20 @@ pub async fn compact_client_session(
     ctx: &SessionContext,
     session_id: &str,
 ) -> Result<SessionMaintenanceResult, SessionControlError> {
+    compact_client_session_with_signal(ctx, session_id, None).await
+}
+
+pub(crate) async fn compact_client_session_with_signal(
+    ctx: &SessionContext,
+    session_id: &str,
+    signal: Option<CancelSignal>,
+) -> Result<SessionMaintenanceResult, SessionControlError> {
     let payload = post_json(
         ctx,
         "Compact",
         &create_eve_session_compact_route_path(session_id),
         None,
-        None,
+        signal,
     )
     .await?;
     let response: SessionMaintenanceResponse = serde_json::from_value(payload).map_err(|_| {
@@ -169,7 +185,13 @@ async fn post_json(
     body: Option<serde_json::Map<String, serde_json::Value>>,
     signal: Option<CancelSignal>,
 ) -> Result<serde_json::Value, SessionControlError> {
+    if signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
+        return Err(crate::transport::TransportError::Aborted.into());
+    }
     let mut headers = ctx.resolve_headers(None).await;
+    if signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
+        return Err(crate::transport::TransportError::Aborted.into());
+    }
     headers.push(("content-type".to_string(), "application/json".to_string()));
     let mut request = TransportRequest::post(crate::url::create_client_url(&ctx.host, path, None))
         .headers(headers)

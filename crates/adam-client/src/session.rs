@@ -249,11 +249,35 @@ impl ClientSession {
         clear_client_session(&self.context, &self.session_id).await
     }
 
+    pub(crate) async fn clear_with_signal(
+        &self,
+        signal: Option<CancelSignal>,
+    ) -> Result<adam_protocol::command_results::SessionMaintenanceResult, SessionControlError> {
+        crate::session_controls::clear_client_session_with_signal(
+            &self.context,
+            &self.session_id,
+            signal,
+        )
+        .await
+    }
+
     /// Queues context compaction without sending model input.
     pub async fn compact(
         &self,
     ) -> Result<adam_protocol::command_results::SessionMaintenanceResult, SessionControlError> {
         compact_client_session(&self.context, &self.session_id).await
+    }
+
+    pub(crate) async fn compact_with_signal(
+        &self,
+        signal: Option<CancelSignal>,
+    ) -> Result<adam_protocol::command_results::SessionMaintenanceResult, SessionControlError> {
+        crate::session_controls::compact_client_session_with_signal(
+            &self.context,
+            &self.session_id,
+            signal,
+        )
+        .await
     }
 
     /// Terminally retires this exact session ID. The handle remains pinned to it.

@@ -24,7 +24,9 @@ use adam_client::message_reducer::default_message_reducer;
 use adam_client::message_reducer_types::EveMessageData;
 use adam_client::session::SessionError;
 use adam_client::types::{ClientSessionState, RespondTurnOptions, SendTurnOptions};
-use adam_protocol::command_results::CancelTurnResult;
+use adam_protocol::command_results::{
+    CancelTurnResult, ResetSessionResult, SessionMaintenanceResult,
+};
 use adam_protocol::input::InputResponse;
 use adam_protocol::message::StreamEvent;
 use adam_protocol::user_content::UserContent;
@@ -136,6 +138,21 @@ impl AgentBridge {
     /// Requests durable cancellation of the active turn while continuing to receive its events.
     pub async fn cancel(&self) -> Result<CancelTurnResult, StoreError> {
         self.store.cancel().await
+    }
+
+    /// Queues a context clear on the session this bridge is creating or already owns.
+    pub async fn clear(&self) -> Result<SessionMaintenanceResult, StoreError> {
+        self.store.clear().await
+    }
+
+    /// Queues compaction without sending model input.
+    pub async fn compact(&self) -> Result<SessionMaintenanceResult, StoreError> {
+        self.store.compact().await
+    }
+
+    /// Ends the exact remote session while retaining its terminal stream output.
+    pub async fn end(&self) -> Result<ResetSessionResult, StoreError> {
+        self.store.end().await
     }
 
     /// Resets the session: detaches any local stream and clears events and projected data. The

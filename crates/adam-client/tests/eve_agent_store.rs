@@ -38,7 +38,9 @@ use adam_client::open_stream::{
 use adam_client::transport::{
     HttpTransport, Method, TransportError, TransportRequest, TransportResponse,
 };
-use adam_client::types::{ClientOptions, ClientSessionState, SendTurnOptions, TurnPolicy};
+use adam_client::types::{
+    ClientOptions, ClientSessionState, HeadersValue, SendTurnOptions, TurnPolicy,
+};
 use adam_protocol::command_results::CancelTurnResult;
 use adam_protocol::message::{StreamEvent, StreamEventBody, stamp_test_events};
 use adam_protocol::user_content::UserContent;
@@ -2297,4 +2299,539 @@ async fn keeps_following_background_completion_after_a_refused_approval_returns_
             .input_response
             .is_none()
     );
+}
+
+// Creation-aware controls use the existing deferred transport and live stream fixtures.
+#[derive(Clone, Copy, Debug)]
+enum CreationControl {
+    Clear,
+    Compact,
+    End,
+}
+impl CreationControl {
+    fn route(self) -> &'static str {
+        match self {
+            Self::Clear => "clear",
+            Self::Compact => "compact",
+            Self::End => "reset",
+        }
+    }
+    fn expected(self, session: &str) -> Value {
+        match self {
+            Self::End => json!({"status":"reset", "previousSessionId":session}),
+            _ => json!({"status":"accepted", "sessionId":session}),
+        }
+    }
+}
+
+fn queued_control(
+    store: &Store,
+    kind: CreationControl,
+) -> BoxFuture<'static, Result<Value, StoreError>> {
+    let store = store.clone();
+    async move {
+        match kind {
+            CreationControl::Clear => Ok(serde_json::to_value(store.clear().await?).unwrap()),
+            CreationControl::Compact => Ok(serde_json::to_value(store.compact().await?).unwrap()),
+            CreationControl::End => Ok(serde_json::to_value(store.end().await?).unwrap()),
+        }
+    }
+    .boxed()
+}
+
+fn creation_accepted(session: &str) -> Response {
+    let mut response = json_response(
+        202,
+        json!({"ok":true, "status":"accepted", "sessionId":session, "deliveryId":"delivery_1"}),
+    )?;
+    response
+        .headers
+        .retain(|(name, _)| name != "x-eve-session-id");
+    response
+        .headers
+        .push(("x-eve-session-id".into(), session.into()));
+    Ok(response)
+}
+
+fn answer_controls(mock: &Arc<MockFetch>) {
+    mock.fallback(Method::Post, |request| {
+        async move {
+            let route = path(&request);
+            let parts: Vec<_> = route.split('/').collect();
+            let session = parts.get(4).expect("control request has a session ID");
+            match parts.get(5).copied() {
+                Some("clear" | "compact" | "cancel") => json_response(
+                    202,
+                    json!({"ok":true,"status":"accepted","sessionId":session}),
+                ),
+                Some("reset") => json_response(
+                    200,
+                    json!({"ok":true,"status":"reset","previousSessionId":session}),
+                ),
+                _ => panic!("unexpected control request: {route}"),
+            }
+        }
+        .boxed()
+    });
+}
+
+async fn creation_controls_wait_for_one_existing_attempt(submitted: bool) {
+    let mock = MockFetch::new();
+    let accepted = mock.deferred(Method::Post);
+    let (stream, stream_response) = Controlled::new(None);
+    mock.resolve(Method::Get, stream_response);
+    answer_controls(&mock);
+    let store = create_store(&mock, EveAgentStoreInit::default());
+    let sending = submitted.then(|| send(&store, "Hello"));
+    let prewarm = (!submitted).then(|| store.prewarm());
+    wait_for("blocked creation", || mock.of(Method::Post).len() == 1).await;
+    let mut controls = [
+        CreationControl::Clear,
+        CreationControl::Compact,
+        CreationControl::End,
+    ]
+    .map(|kind| (kind, queued_control(&store, kind)));
+    for (_, control) in &mut controls {
+        assert!(futures::poll!(control.as_mut()).is_pending());
+    }
+    assert_eq!(
+        mock.of(Method::Post).len(),
+        1,
+        "controls do not create or dispatch before acceptance"
+    );
+    if !submitted {
+        assert_eq!(
+            store.cancel().await.unwrap(),
+            CancelTurnResult::NoActiveTurn
+        );
+    }
+    accepted.send(creation_accepted("session_1")).ok().unwrap();
+    for (kind, control) in controls {
+        assert_eq!(within(control).await.unwrap(), kind.expected("session_1"));
+    }
+    if let Some(prewarm) = prewarm {
+        within(prewarm).await.unwrap();
+    }
+    let posts = mock.of(Method::Post);
+    assert_eq!(posts.len(), 4);
+    for kind in [
+        CreationControl::Clear,
+        CreationControl::Compact,
+        CreationControl::End,
+    ] {
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|request| path(request)
+                    == format!("/eve/v1/session/session_1/{}", kind.route()))
+                .count(),
+            1
+        );
+    }
+    assert!(
+        store.snapshot().events.is_empty(),
+        "controls returned before model/turn output"
+    );
+    // Remote end retains the accepted session and its live stream until terminal output arrives.
+    for event in turn_events() {
+        stream.emit(&event);
+    }
+    let terminal = renamed(
+        &stamp_test_events(vec![body("session.completed", Value::Null)])[0],
+        "terminal",
+    );
+    stream.emit(&terminal);
+    stream.close();
+    if let Some(sending) = sending {
+        settle(sending).await.unwrap();
+    }
+    wait_for("terminal event remains observed", || {
+        store
+            .snapshot()
+            .events
+            .iter()
+            .any(|event| event.event_type() == "session.completed")
+    })
+    .await;
+    assert_eq!(store.snapshot().session.unwrap().session_id, "session_1");
+    assert!(
+        !store.snapshot().data.messages.is_empty(),
+        "remote end does not clear the projected view"
+    );
+    assert_eq!(
+        mock.of(Method::Post).len(),
+        4,
+        "end never prewarms a replacement"
+    );
+    detach_eve_agent_store(&store);
+}
+
+#[tokio::test]
+async fn controls_wait_for_submitted_creation_and_retain_terminal_output() {
+    creation_controls_wait_for_one_existing_attempt(true).await;
+}
+#[tokio::test]
+async fn controls_wait_for_prewarm_without_creating_a_turn() {
+    creation_controls_wait_for_one_existing_attempt(false).await;
+}
+
+async fn failed_creation_controls_never_adopt_a_retry(submitted: bool) {
+    let mock = MockFetch::new();
+    let accepted = mock.deferred(Method::Post);
+    let store = create_store(&mock, EveAgentStoreInit::default());
+    let errors = on_error_log(&store);
+    let sending = submitted.then(|| send(&store, "Hello"));
+    let prewarm = (!submitted).then(|| store.prewarm());
+    wait_for("attempt A creation", || mock.count() == 1).await;
+    let mut controls = [
+        CreationControl::Clear,
+        CreationControl::Compact,
+        CreationControl::End,
+    ]
+    .map(|kind| queued_control(&store, kind));
+    for control in &mut controls {
+        assert!(futures::poll!(control.as_mut()).is_pending());
+    }
+    let mut cancelled = submitted.then(|| Box::pin(store.cancel()));
+    if let Some(cancelled) = cancelled.as_mut() {
+        assert!(futures::poll!(cancelled.as_mut()).is_pending());
+    }
+    accepted
+        .send(Err(TransportError::Other("attempt A failed".into())))
+        .ok()
+        .unwrap();
+    if let Some(sending) = sending {
+        settle(sending).await.unwrap();
+    }
+    if let Some(prewarm) = prewarm {
+        assert_eq!(
+            within(prewarm).await.unwrap_err().to_string(),
+            "attempt A failed"
+        );
+    }
+    wait_for("A failure published", || {
+        store.snapshot().error.as_deref() == Some("attempt A failed")
+    })
+    .await;
+    // A new attempt in the same lifetime clears core.error and adopts B before A's controls poll again.
+    mock.resolve(Method::Post, creation_accepted("session_B"));
+    let (stream, stream_response) = Controlled::new(None);
+    mock.resolve(Method::Get, stream_response);
+    within(store.prewarm()).await.unwrap();
+    assert_eq!(store.snapshot().session.unwrap().session_id, "session_B");
+    for control in controls {
+        assert_eq!(
+            within(control).await.unwrap_err().to_string(),
+            "attempt A failed"
+        );
+    }
+    if let Some(cancelled) = cancelled {
+        assert_eq!(
+            within(cancelled).await.unwrap_err().to_string(),
+            "attempt A failed"
+        );
+    }
+    assert_eq!(
+        mock.of(Method::Post).len(),
+        2,
+        "only A/B creates; no old control retargets B"
+    );
+    assert_eq!(*errors.lock().unwrap(), ["attempt A failed"]);
+    assert_eq!(store.snapshot().error, None);
+    stream.close();
+    detach_eve_agent_store(&store);
+}
+#[tokio::test]
+async fn submitted_creation_failure_stays_bound_to_its_original_waiters() {
+    failed_creation_controls_never_adopt_a_retry(true).await;
+}
+#[tokio::test]
+async fn prewarm_failure_stays_bound_to_its_original_control_waiters() {
+    failed_creation_controls_never_adopt_a_retry(false).await;
+}
+
+#[tokio::test]
+async fn duplicate_controls_share_creation_but_preserve_each_explicit_action() {
+    let mock = MockFetch::new();
+    let accepted = mock.deferred(Method::Post);
+    let (stream, stream_response) = Controlled::new(None);
+    mock.resolve(Method::Get, stream_response);
+    answer_controls(&mock);
+    let store = create_store(&mock, EveAgentStoreInit::default());
+    let prewarm = store.prewarm();
+    wait_for("one shared create", || mock.count() == 1).await;
+    let mut controls: Vec<_> = [
+        CreationControl::Clear,
+        CreationControl::Compact,
+        CreationControl::End,
+    ]
+    .into_iter()
+    .flat_map(|kind| [kind, kind])
+    .map(|kind| (kind, queued_control(&store, kind)))
+    .collect();
+    for (_, control) in &mut controls {
+        assert!(futures::poll!(control.as_mut()).is_pending());
+    }
+    accepted.send(creation_accepted("session_1")).ok().unwrap();
+    for (kind, control) in controls {
+        assert_eq!(within(control).await.unwrap(), kind.expected("session_1"));
+    }
+    within(prewarm).await.unwrap();
+    for kind in [
+        CreationControl::Clear,
+        CreationControl::Compact,
+        CreationControl::End,
+    ] {
+        assert_eq!(
+            mock.of(Method::Post)
+                .iter()
+                .filter(|request| path(request).ends_with(kind.route()))
+                .count(),
+            2
+        );
+    }
+    assert_eq!(mock.of(Method::Post).len(), 7);
+    stream.close();
+    detach_eve_agent_store(&store);
+}
+
+#[tokio::test]
+async fn queued_controls_abort_when_reset_or_detach_replaces_their_lifetime() {
+    for submitted in [false, true] {
+        for reset in [false, true] {
+            let mock = MockFetch::new();
+            let accepted = mock.deferred(Method::Post);
+            let store = create_store(&mock, EveAgentStoreInit::default());
+            let sending = submitted.then(|| send(&store, "Hello"));
+            let prewarm = (!submitted).then(|| store.prewarm());
+            wait_for("old creation", || mock.count() == 1).await;
+            let mut controls = [
+                CreationControl::Clear,
+                CreationControl::Compact,
+                CreationControl::End,
+            ]
+            .map(|kind| queued_control(&store, kind));
+            for control in &mut controls {
+                assert!(futures::poll!(control.as_mut()).is_pending());
+            }
+            if reset {
+                store.reset();
+            } else {
+                detach_eve_agent_store(&store);
+            }
+            for control in controls {
+                assert!(within(control).await.unwrap_err().is_abort());
+            }
+            // The transport deliberately ignores abort and produces a late acceptance.
+            accepted
+                .send(creation_accepted("stale_session"))
+                .ok()
+                .unwrap();
+            if let Some(sending) = sending {
+                settle(sending).await.unwrap();
+            }
+            if let Some(prewarm) = prewarm {
+                let _ = within(prewarm).await;
+            }
+            assert!(store.snapshot().session.is_none());
+            assert!(store.snapshot().events.is_empty());
+            mock.resolve(Method::Post, creation_accepted("session_B"));
+            let (stream, response) = Controlled::new(None);
+            mock.resolve(Method::Get, response);
+            within(store.prewarm()).await.unwrap();
+            assert_eq!(store.snapshot().session.unwrap().session_id, "session_B");
+            assert_eq!(
+                mock.of(Method::Post).len(),
+                2,
+                "old controls post neither to A nor B"
+            );
+            stream.close();
+            detach_eve_agent_store(&store);
+        }
+    }
+}
+
+#[tokio::test]
+async fn idle_maintenance_controls_never_create_a_session() {
+    let mock = MockFetch::new();
+    let store = create_store(&mock, EveAgentStoreInit::default());
+    for kind in [
+        CreationControl::Clear,
+        CreationControl::Compact,
+        CreationControl::End,
+    ] {
+        assert_eq!(
+            within(queued_control(&store, kind)).await.unwrap(),
+            json!({"status":"no_active_session"})
+        );
+    }
+    assert_eq!(
+        store.cancel().await.unwrap(),
+        CancelTurnResult::NoActiveTurn
+    );
+    assert_eq!(mock.count(), 0);
+}
+
+#[tokio::test]
+async fn failed_submitted_cancellation_retries_and_successful_duplicates_share_one_post() {
+    let mock = MockFetch::new();
+    mock.resolve(Method::Post, started());
+    let (stream, response) = Controlled::new(None);
+    mock.resolve(Method::Get, response);
+    mock.resolve(
+        Method::Post,
+        Err(TransportError::Other("cancel failed".into())),
+    );
+    mock.resolve(Method::Post, accepted_cancellation_response());
+    let store = create_store(&mock, EveAgentStoreInit::default());
+    let sending = send(&store, "Hello");
+    wait_for("created turn stream", || mock.count() == 2).await;
+    let event = delivered(
+        &stamp_test_events(vec![turn_started(0, "turn_1")])[0],
+        "delivery_1",
+    );
+    stream.emit(&event);
+    assert_eq!(
+        within(store.cancel()).await.unwrap_err().to_string(),
+        "cancel failed"
+    );
+    assert_eq!(
+        within(store.cancel()).await.unwrap(),
+        CancelTurnResult::Accepted {
+            session_id: "session_1".into()
+        }
+    );
+    assert_eq!(
+        within(store.cancel()).await.unwrap(),
+        CancelTurnResult::Accepted {
+            session_id: "session_1".into()
+        }
+    );
+    let posts = mock.of(Method::Post);
+    assert_eq!(posts.len(), 3);
+    for request in &posts[1..] {
+        assert_eq!(request_body(request), json!({"turnId":"turn_1"}));
+    }
+    let finished = with_delivery(
+        stamp_test_events(vec![
+            body("turn.cancelled", json!({"sequence":1,"turnId":"turn_1"})),
+            waiting(),
+        ]),
+        "delivery_1",
+    );
+    for event in finished {
+        stream.emit(&renamed(&event, "finish"));
+    }
+    stream.close();
+    settle(sending).await.unwrap();
+    detach_eve_agent_store(&store);
+}
+
+#[tokio::test]
+async fn reset_during_control_headers_aborts_old_waiters_without_posting_or_retargeting() {
+    for kind in [
+        Some(CreationControl::Clear),
+        Some(CreationControl::Compact),
+        Some(CreationControl::End),
+        None,
+    ] {
+        let mock = MockFetch::new();
+        mock.resolve(Method::Post, started());
+        let (stream, response) = Controlled::new(None);
+        mock.resolve(Method::Get, response);
+        let block_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let header_calls = Arc::new(AtomicUsize::new(0));
+        let (entered_tx, entered_rx) = futures::channel::oneshot::channel();
+        let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
+        let (release_tx, release_rx) = futures::channel::oneshot::channel();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        let mut options = ClientOptions::new("https://eve.test");
+        options.headers = Some(HeadersValue::Resolver(Arc::new({
+            let block_next = block_next.clone();
+            let header_calls = header_calls.clone();
+            move || {
+                let n = header_calls.fetch_add(1, Ordering::SeqCst) + 1;
+                let gate = if block_next.swap(false, Ordering::SeqCst) {
+                    entered_tx.lock().unwrap().take().unwrap().send(()).ok();
+                    release_rx.lock().unwrap().take()
+                } else {
+                    None
+                };
+                async move {
+                    if let Some(gate) = gate {
+                        let _ = gate.await;
+                    }
+                    vec![("x-header-generation".into(), n.to_string())]
+                }
+                .boxed()
+            }
+        })));
+        let client = Client::with_transport(options, mock.clone(), Arc::new(TokioSleeper));
+        let store = AgentStore::new(
+            client.sessions.context(),
+            default_message_reducer(),
+            EveAgentStoreInit::default(),
+        );
+        let sending = send(&store, "Hello");
+        wait_for("old stream", || mock.count() == 2).await;
+        let turn = delivered(
+            &stamp_test_events(vec![turn_started(0, "turn_1")])[0],
+            "delivery_1",
+        );
+        stream.emit(&turn);
+        wait_for("turn selected", || {
+            status(&store) == EveAgentStoreStatus::Streaming
+        })
+        .await;
+        block_next.store(true, Ordering::SeqCst);
+        let control: BoxFuture<'static, Result<Value, StoreError>> = match kind {
+            Some(kind) => queued_control(&store, kind),
+            None => {
+                let store = store.clone();
+                async move { Ok(serde_json::to_value(store.cancel().await?).unwrap()) }.boxed()
+            }
+        };
+        let control = tokio::spawn(control);
+        within(entered_rx).await.unwrap();
+        let calls_at_reset = header_calls.load(Ordering::SeqCst);
+        assert_eq!(
+            mock.of(Method::Post).len(),
+            1,
+            "control is blocked before its POST"
+        );
+        store.reset();
+        let outcome = settle(control).await;
+        if kind.is_some() {
+            assert!(outcome.unwrap_err().is_abort());
+        } else {
+            assert_eq!(outcome.unwrap(), json!({"status":"no_active_turn"}));
+        }
+        release_tx.send(()).ok();
+        settle(sending).await.unwrap();
+        assert_eq!(
+            header_calls.load(Ordering::SeqCst),
+            calls_at_reset,
+            "no header retry after stale lifetime"
+        );
+        assert_eq!(
+            mock.of(Method::Post).len(),
+            1,
+            "no control POST after reset wins during headers"
+        );
+        mock.resolve(Method::Post, creation_accepted("session_B"));
+        let (new_stream, response) = Controlled::new(None);
+        mock.resolve(Method::Get, response);
+        within(store.prewarm()).await.unwrap();
+        assert_eq!(store.snapshot().session.unwrap().session_id, "session_B");
+        let posts = mock.of(Method::Post);
+        assert_eq!(posts.len(), 2);
+        assert!(
+            posts
+                .iter()
+                .all(|request| path(request) == "/eve/v1/session"),
+            "old waiter never targets B"
+        );
+        new_stream.close();
+        detach_eve_agent_store(&store);
+    }
 }

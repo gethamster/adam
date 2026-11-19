@@ -19740,9 +19740,11 @@
       "source_merge_commit": "31027ebb8c3bef0c57db97ff25159a5552a63031",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native Engine.start creates RunCreated, then session entry claims stable/continuation hooks. No atomic address/run admission exists. Current source mints/pins run ID and atomically claims start address; duplicate start creates no run and returns winner, immediate ID commands use start hook before boot, unavailable sends fail409 promptly, creation-time client controls queue onto created session, and handoff refuses startup addresses still establishing. SDK capability/version assertions implement this absent native admission contract, rather than requiring the JS backend package. Confirmed remaining behavior: Native Engine.start creates RunCreated, then session entry claims stable/continuation hooks. No atomic address/run admission exists. Current source mints/pins run ID and atomically claims start address; duplicate start creates no run and returns winner, immediate ID commands use start hook before boot, unavailable sends fail409 promptly, creation-time client controls queue onto created session, and handoff refuses startup addresses still establishing. SDK capability/version assertions implement this absent native admission contract, rather than requiring the JS backend package.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
+          "docs/upstream/integration/eve-atomic-session-start-core-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/entry.rs:88",
           "https://github.com/vercel/eve/commit/31027ebb8c3bef0c57db97ff25159a5552a63031.diff",
@@ -19750,7 +19752,7 @@
           "crates/adam-session/src/workflow_runtime.rs:202",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/workflow/start-claim.ts#L3"
         ],
-        "adam_commit": null,
+        "adam_commit": "b6453278ec017ff04b1330344365168a98c3114e",
         "release": null
       }
     },

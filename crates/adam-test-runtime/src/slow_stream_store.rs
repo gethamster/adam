@@ -45,6 +45,10 @@ impl SlowStreamStore {
 }
 
 impl WorldStore for SlowStreamStore {
+    fn supports_atomic_start_hook(&self) -> bool {
+        self.inner.supports_atomic_start_hook()
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,

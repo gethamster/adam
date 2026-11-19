@@ -23,7 +23,9 @@ use adam_protocol::{
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::attributes::EveAttributeValue;
 use adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle;
-use adam_workflow::{Engine, RunReadableOptions, RunStatus, StartOptions, WorldError};
+use adam_workflow::{
+    Engine, HookPurpose, RunReadableOptions, StartHook, StartOptions, WorkflowError, WorldError,
+};
 
 use crate::error::{SessionError, SessionResult};
 use crate::eve_workflow_attributes::{
@@ -32,12 +34,14 @@ use crate::eve_workflow_attributes::{
 };
 use crate::ndjson_stream::{parse_ndjson_event_stream, snapshot_ndjson_events};
 use crate::runtime_context::build_run_context;
-use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryMessage};
+use crate::session::entry_input::{
+    ActivityCollectorStart, SessionStartClaim, WorkflowEntryInput, WorkflowEntryMessage,
+};
 use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
 use crate::session_inbox::address::{session_command_hook_token, session_inbox_hook_token};
 use crate::session_inbox::resume::{
-    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_continuation_owner,
-    wait_for_hook_release, wait_for_run_settled,
+    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_hook_release,
+    wait_for_run_settled,
 };
 
 /// Captured only at creation, before on_message's dispatch identity can become session auth.
@@ -222,6 +226,31 @@ impl SessionRuntime {
         input: RunInput,
         diagnostic_capabilities: &mut Vec<String>,
     ) -> SessionResult<String> {
+        if !self.engine.store().supports_atomic_start_hook() {
+            return Err(WorldError::InvalidRequest(
+                "The workflow store does not support atomic start hooks.".into(),
+            )
+            .into());
+        }
+        const START_ATTEMPTS: usize = 3;
+        for _ in 0..START_ATTEMPTS {
+            if let Some(owner) = self
+                .start_session_attempt(input.clone(), diagnostic_capabilities)
+                .await?
+            {
+                return Ok(owner);
+            }
+        }
+        Err(SessionError::HookNotFound(
+            "Session start owner disappeared.".into(),
+        ))
+    }
+
+    async fn start_session_attempt(
+        &self,
+        input: RunInput,
+        diagnostic_capabilities: &mut Vec<String>,
+    ) -> SessionResult<Option<String>> {
         adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())
             .map_err(|error| SessionError::message(error.to_string()))?;
         let submission_id = crate::invocation_start::submission_run_id(&input);
@@ -229,7 +258,7 @@ impl SessionRuntime {
             && let Some(existing) =
                 crate::invocation_start::recover_submission(&self.engine, run_id, metadata).await?
         {
-            return Ok(existing);
+            return Ok(Some(existing));
         }
         let bundle = get_compiled_runtime_agent_bundle(
             &self.config.compiled_artifacts_source,
@@ -288,9 +317,9 @@ impl SessionRuntime {
                 } => None,
                 _ => Some(adam_workflow::RunRetention::Zero),
             });
-        let collector_run_id = self
-            .start_activity_collector(&input, &mut ctx, session_timeout_ms)
-            .await?;
+        let collector_start =
+            self.prepare_activity_collector(&input, &mut ctx, session_timeout_ms)?;
+        let collector_run_id = collector_start.as_ref().map(|launch| launch.run_id.clone());
         if let Some(observer) = ctx.get(&adam_context::keys::ACTIVITY_OBSERVER_KEY) {
             append_observer_capabilities(diagnostic_capabilities, observer);
         }
@@ -332,7 +361,30 @@ impl SessionRuntime {
             .task_id
             .clone()
             .or_else(|| input.callback.as_ref().and_then(|c| c.task_id.clone()));
+        let has_continuation = input
+            .continuation_token
+            .as_ref()
+            .is_some_and(|token| !token.is_empty());
+        let inbox_token = if has_continuation {
+            input
+                .continuation_token
+                .clone()
+                .expect("nonempty continuation")
+        } else {
+            session_command_hook_token(&run_id)
+        };
+        let claim = StartHook {
+            token: session_inbox_hook_token(&inbox_token),
+            purpose: HookPurpose::SessionInbox,
+            metadata: Some(serde_json::json!({ "sessionId": run_id })),
+        };
         let entry_input = WorkflowEntryInput {
+            start_claim: Some(if has_continuation {
+                SessionStartClaim::Continuation
+            } else {
+                SessionStartClaim::Inbox
+            }),
+            activity_collector_start: collector_start,
             idempotency_key: input.idempotency_key.clone(),
             activity_collector_run_id: collector_run_id.clone(),
             continuation_conflict_command: input.continuation_conflict_command.clone(),
@@ -350,33 +402,109 @@ impl SessionRuntime {
             serialized_context,
             task_id,
         };
+        let entry_json = serde_json::to_value(entry_input)?;
         let started = self
             .engine
             .start(
                 &workflow_entry_workflow_id(),
-                serde_json::to_value(entry_input)?,
+                entry_json.clone(),
                 StartOptions {
                     attributes,
                     allow_reserved_attributes: true,
                     retention,
-                    run_id: Some(run_id),
+                    run_id: Some(run_id.clone()),
+                    start_hook: Some(claim.clone()),
                     ..Default::default()
                 },
             )
             .await;
         match started {
-            Ok(handle) => Ok(handle.run_id().to_string()),
+            Ok(handle) => Ok(Some(handle.run_id().to_string())),
             Err(error) => {
-                self.cancel_activity_collector(collector_run_id.as_deref())
-                    .await;
-                // A concurrent request may have won the unique insert, or the store may
-                // have committed before the response was lost. Both recover the same run.
+                // A lost acknowledgement is not a clean conflict. Reconcile the pinned identity
+                // before joining another owner, and never cancel an adopted run's collector.
                 if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)
                     && let Some(existing) =
                         crate::invocation_start::recover_submission(&self.engine, run_id, metadata)
                             .await?
                 {
-                    return Ok(existing);
+                    return Ok(Some(existing));
+                }
+                match self.engine.store().get_run(&run_id).await {
+                    Ok(run) => {
+                        let hook = self
+                            .engine
+                            .store()
+                            .get_hook(&adam_workflow::start_hook_id(&run_id))
+                            .await?;
+                        if run.workflow_name == workflow_entry_workflow_id()
+                            && run.deployment_id == self.engine.deployment_id()
+                            && run.input == entry_json
+                            && hook.run_id == run_id
+                            && hook.token == claim.token
+                            && hook.purpose == Some(claim.purpose)
+                            && hook.metadata == claim.metadata
+                            && hook.is_system
+                            && !hook.is_webhook
+                        {
+                            return Ok(Some(run_id));
+                        }
+                        return Err(SessionError::message(
+                            "Session start identity conflicts with the committed run.",
+                        ));
+                    }
+                    Err(WorldError::RunNotFound(_)) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                if let WorkflowError::World(WorldError::StartHookConflict { .. }) = &error
+                    && has_continuation
+                {
+                    let token = input
+                        .continuation_token
+                        .as_deref()
+                        .expect("nonempty continuation");
+                    let owner = match resolve_session_inbox(&self.engine, token).await {
+                        Ok(owner) => owner,
+                        Err(error) if error.is_inactive_command_target() => return Ok(None),
+                        Err(error) => return Err(error),
+                    };
+                    if let Some(metadata) = &input.external_invocation
+                        && crate::invocation_start::recover_submission(
+                            &self.engine,
+                            &owner.session_id,
+                            metadata,
+                        )
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(None);
+                    }
+                    let run = self.engine.store().get_run(&owner.session_id).await?;
+                    if run.is_terminal()
+                        || !self.engine.config().claims_deployment(&run.deployment_id)
+                    {
+                        return Err(SessionError::HookNotFound(claim.token));
+                    }
+                    if let Some(command) = &input.continuation_conflict_command {
+                        match self
+                            .dispatch(
+                                if input.external_invocation.is_some() {
+                                    SessionAddress::session(&owner.session_id)
+                                } else {
+                                    SessionAddress::Token(token.into())
+                                },
+                                SessionCommand::Send(command.clone()),
+                            )
+                            .await?
+                        {
+                            SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+                                session_id,
+                                ..
+                            }) => return Ok(Some(session_id)),
+                            _ => return Ok(None),
+                        }
+                    }
+                    return Ok(Some(owner.session_id));
                 }
                 Err(error.into())
             }
@@ -386,12 +514,12 @@ impl SessionRuntime {
     /// Starts the activity collector of a root session whose channel renders activity, and
     /// points the session's activity observer at it (`createSession`'s collector launch). A
     /// collector that fails to start leaves the session without activity rather than failing it.
-    async fn start_activity_collector(
+    fn prepare_activity_collector(
         &self,
         input: &RunInput,
         ctx: &mut adam_context::ContextContainer,
         session_timeout_ms: Option<i64>,
-    ) -> SessionResult<Option<String>> {
+    ) -> SessionResult<Option<ActivityCollectorStart>> {
         let renders_activity = input
             .adapter
             .activity_presentation
@@ -407,32 +535,7 @@ impl SessionRuntime {
             serialized_context: serialize_context(ctx)?,
             token: token.clone(),
         };
-        let started = self
-            .engine
-            .start(
-                &adam_protocol::stable_workflow_names::activity_collector_workflow_id(),
-                serde_json::to_value(collector_input)?,
-                StartOptions::default(),
-            )
-            .await;
-        let collector_run_id = match started {
-            Ok(handle) => handle.run_id().to_string(),
-            Err(error) => {
-                let mut capabilities = run_input_capabilities(input);
-                capabilities.push(token.clone());
-                let diagnostic = adam_channel::capability_error::format_capability_error(
-                    &error,
-                    &capabilities.iter().map(String::as_str).collect::<Vec<_>>(),
-                );
-                tracing::warn!(
-                    error_id = %diagnostic.error_id,
-                    error = %diagnostic.message,
-                    error_detail = %diagnostic.detail,
-                    "failed to start activity collector"
-                );
-                return Ok(None);
-            }
-        };
+        let collector_run_id = adam_workflow::create_run_id();
         let base_url = crate::workflow_callback_url::callback_base_url().unwrap_or_else(|| {
             crate::workflow_callback_url::resolve_workflow_callback_base_url(
                 DEFAULT_ACTIVITY_SINK_ORIGIN,
@@ -449,22 +552,11 @@ impl SessionRuntime {
                 },
             }))?;
         ctx.set(&adam_context::keys::ACTIVITY_OBSERVER_KEY, observer);
-        Ok(Some(collector_run_id))
-    }
-
-    /// Cancels a collector whose root session never started (`cancelActivityCollector`).
-    async fn cancel_activity_collector(&self, run_id: Option<&str>) {
-        let Some(run_id) = run_id else { return };
-        if let Err(error) = self
-            .engine
-            .cancel_run(
-                run_id,
-                Some("Root session creation did not complete".to_string()),
-            )
-            .await
-        {
-            tracing::warn!(%error, "failed to cancel unowned activity collector");
-        }
+        Ok(Some(ActivityCollectorStart {
+            run_id: collector_run_id,
+            deployment_id: self.engine.deployment_id().into(),
+            input: collector_input,
+        }))
     }
 
     /// Whether this process's worker would run the session that owns `address`. A run pinned to
@@ -514,6 +606,11 @@ impl SessionRuntime {
                     if !tokens.contains(&addressed) {
                         tokens.push(addressed);
                     }
+                    if let Some(start_address) = &resumed.start_address
+                        && !tokens.contains(start_address)
+                    {
+                        tokens.push(start_address.clone());
+                    }
                     let physical: Vec<String> = tokens
                         .iter()
                         .map(|token| session_inbox_hook_token(token))
@@ -535,25 +632,6 @@ impl SessionRuntime {
                 ))
             }
             Err(error) if error.is_inactive_command_target() => {
-                // A session whose run is still starting has no inbox yet; a send is retryable.
-                if let (SessionCommand::Send(_), Some(session_id)) =
-                    (&command, address.session_id())
-                {
-                    match self.engine.get_run(session_id).status().await {
-                        Ok(RunStatus::Pending | RunStatus::Running) => {
-                            return Ok(SessionCommandResult::Send(
-                                SessionSendCommandResult::SessionNotActive {
-                                    retryable: Some(true),
-                                },
-                            ));
-                        }
-                        Ok(RunStatus::Completed | RunStatus::Failed | RunStatus::Cancelled)
-                        | Err(WorldError::RunNotFound(_) | WorldError::RunExpired(_)) => {}
-                        // A missing inbox alone cannot make a failed status lookup terminal:
-                        // callers must be able to retry an unknown backing-store failure.
-                        Err(error) => return Err(error.into()),
-                    }
-                }
                 Ok(inactive_command_result(&command))
             }
             Err(error) => Err(error),
@@ -691,10 +769,6 @@ impl Runtime for SessionRuntime {
 
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         let mut diagnostic_capabilities = run_input_capabilities(&input);
-        let keyed_continuation = input
-            .idempotency_key
-            .as_ref()
-            .and(input.continuation_token.clone());
         let session_id = self
             .start_session(input, &mut diagnostic_capabilities)
             .await
@@ -719,14 +793,6 @@ impl Runtime for SessionRuntime {
                     other => Box::new(other) as BoxError,
                 }
             })?;
-        let session_id = match keyed_continuation {
-            Some(token) => {
-                wait_for_continuation_owner(&self.engine, &token)
-                    .await?
-                    .session_id
-            }
-            None => session_id,
-        };
         let events = parse_ndjson_event_stream(
             self.engine
                 .readable(&session_id, RunReadableOptions::default()),

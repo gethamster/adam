@@ -121,6 +121,21 @@ impl MessageResponse {
     pub async fn cancel(
         &self,
     ) -> Result<CancelTurnResult, crate::session_controls::SessionControlError> {
+        self.cancel_with(|turn_id| (self.cancel_turn)(turn_id))
+            .await
+    }
+
+    /// Uses the same exact-turn wait and successful cancellation cache with a guarded request.
+    pub(crate) async fn cancel_with<F, Fut>(
+        &self,
+        cancel_turn: F,
+    ) -> Result<CancelTurnResult, crate::session_controls::SessionControlError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: std::future::Future<
+                Output = Result<CancelTurnResult, crate::session_controls::SessionControlError>,
+            >,
+    {
         if self.settled.load(Ordering::SeqCst) {
             return Ok(CancelTurnResult::NoActiveTurn);
         }
@@ -132,7 +147,7 @@ impl MessageResponse {
             return Ok(result.clone());
         }
         let result = match self.turn_id.wait().await {
-            Some(turn_id) => (self.cancel_turn)(turn_id).await?,
+            Some(turn_id) => cancel_turn(turn_id).await?,
             None => CancelTurnResult::NoActiveTurn,
         };
         *cancellation = Some(result.clone());
