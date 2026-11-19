@@ -176,7 +176,7 @@
       ],
       "requirements": [
         "Complete the remaining general Git/GitHub command surface and workspace-directory selection while preserving replay-safe per-command authentication and approval.",
-        "The mounted native extension now supports literal gh api, explicit gh pr list/view/create, signed publication to existing branches, and fixed-target git ls-remote with actual caller/token authorization and ephemeral shared leases. Remaining coverage includes general Git fetch/pull/push and local mutation, broader gh commands, workspace-directory selection, and mounted signed new-branch creation.",
+        "The mounted native extension supports literal gh api, explicit gh pr list/view/create, signed publication to existing branches, fixed-target git ls-remote, explicit authenticated fetch and conservative explicit fast-forward pull, with root or selected nested workspace paths. Broader Git/gh variants, push/clone, arbitrary local mutation and signed new-branch creation remain open.",
         "Expose general gh/Git operations with command validation, exact approval/authorization, brokered credentials, repository policy and signed commits; native GitHub channel checkout and selfmod PR publisher cover narrower fixed callers."
       ],
       "consequences": [
@@ -238,6 +238,12 @@
           "evidence": "docs/upstream/integration/eve-explicit-pr-consumer-20261118.json",
           "status": "partial_prerequisite_verified",
           "note": "Explicit-repository PR list/view/create, exact caller/token authorization, actual cold approval requester binding and private once-only create dispatch are verified by43 unit and3 mounted native tests. Fixed-GitHub requests use synthetic invalid tokens; authenticated publication, broader Git commands and cross-SDK serialization remain open."
+        },
+        {
+          "source_commit": "c9b32f583ba8d9c6fb1410f8ca64bfdf2205f58b",
+          "evidence": "docs/upstream/integration/eve-git-fast-forward-pull-20261119.json",
+          "status": "partial_native_verified",
+          "note": "Explicit clean regular-file SHA1 fast-forward pull binds target/path/original caller and existing native mutation lease. Private WAL preserves uncertain ownership and avoids fetch replay. 110 distinct tests; positive local-bundle apply, separate unchanged TLS transport and mounted fixed-GitHub synthetic401 proof remain separate. No combined authenticated mounted success or whole-gap closure."
         }
       ]
     },
@@ -22600,10 +22606,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+    "source_commit": "c9b32f583ba8d9c6fb1410f8ca64bfdf2205f58b",
     "implemented_gap_entries": 113,
     "open_gap_entries": 535,
-    "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
+    "evidence": "docs/upstream/integration/eve-git-fast-forward-pull-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23361,6 +23367,12 @@
           "atomic-session-start-address-claim"
         ],
         "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json"
+      },
+      {
+        "source_commit": "c9b32f583ba8d9c6fb1410f8ca64bfdf2205f58b",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-git-fast-forward-pull-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23574,7 +23586,7 @@
         "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "atomic-session-start-address-claim": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-creation-controls-native",
         "source_base": "8386deea2a00b0717ba2a95a6cf03508aa47b265",
         "closure_credit": 1,
@@ -23594,7 +23606,9 @@
         "server_core_publication_generation": 6502,
         "server_core_publication_source": "3d5ce795c1898448b609b5b49e2735765d76d2e2",
         "server_core_source_base": "ac2efc96a11744861675af157eff49b65a307506",
-        "server_core_source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e"
+        "server_core_source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e",
+        "publication_generation": 6531,
+        "publication_source": "efe0f468aec33a284590b2cf52876b2c2a40e5d5"
       },
       "session-signin-callback-settlement-and-call-resume": {
         "status": "source_implementation_in_progress",
@@ -23606,14 +23620,17 @@
         "plan_sha256": "e1b0aa560998b89a140f92fe5f8dfe6cf559e9a72242bc3efd2de02bf028d2c2"
       },
       "brokered-github-shell": {
-        "status": "source_implementation_in_progress_explicit_ff_pull",
-        "branch": "codex/p1-git-pull",
-        "source_base": "d383c5ba2d3c887731a36ed9e017cdb0fc601fcf",
+        "status": "partial_accepted_native_verified_publication_pending",
+        "branch": "codex/p1-git-pull-native",
+        "source_base": "d6c3bea720953bb6cf77221492a069dfb307e731",
         "closure_credit": 0,
-        "scope": "Bounded explicit clean-checkout fast-forward pull reuses existing qualified caller authorization and native mutation lease. One private files/index/ref/object WAL; broader Git/gh/push/new-branch remain open. No native execution yet.",
+        "scope": "Conservative explicit fast-forward pull with root/nested selection, original caller/approval, native exclusive mutation lease and private WAL. 110 distinct native checks and strict checks pass; broader Git/gh/push/clone/new-branch remains open, credit0.",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/brokered-github-shell-next-plan-07c67c79/plan.md",
         "plan_sha256": "28c77164a605731a8055b4498728aabed552951fe3bbcbbf66be05be25ef2431",
-        "dependency_clarification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/brokered-github-shell-pull-lease-clarification-07c67c79/clarification.md"
+        "dependency_clarification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/brokered-github-shell-pull-lease-clarification-07c67c79/clarification.md",
+        "source_candidate": "12e0abc041ed474c8dd5d98ebf1293b2d811c16e",
+        "source_commit": "c9b32f583ba8d9c6fb1410f8ca64bfdf2205f58b",
+        "evidence": "docs/upstream/integration/eve-git-fast-forward-pull-20261119.json"
       }
     },
     "scope_corrections": [

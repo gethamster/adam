@@ -198,6 +198,24 @@ async fn qualify(network: bool) {
     qualify_with_state(journey::Journey::default(), network).await;
 }
 
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; synthetic fixed-GitHub credential refusal only"]
+async fn native_mounted_pull_preserves_caller_source_and_pending_cleanup() {
+    let state = journey::Journey::default();
+    state.pull.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; actual cold approval with synthetic fixed-GitHub refusal"]
+async fn native_mounted_pull_cold_approval_preserves_original_requester_and_selection() {
+    let state = journey::Journey::default();
+    state.pull.store(true, Ordering::SeqCst);
+    state.pr_approval.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+#[path = "native_isolated_api/pull.rs"]
+mod pull;
+
 // Native qualification reads a task-owned environment before entering any workflow.
 #[allow(clippy::disallowed_methods)]
 async fn qualify_with_state(state: journey::Journey, network: bool) {
@@ -234,7 +252,8 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
         || state.pull_requests.load(Ordering::SeqCst)
         || state.pr_approval.load(Ordering::SeqCst)
         || state.remote_refs.load(Ordering::SeqCst)
-        || state.fetch.load(Ordering::SeqCst);
+        || state.fetch.load(Ordering::SeqCst)
+        || state.pull.load(Ordering::SeqCst);
     let before = if signed {
         use adam_definitions::sandbox::SandboxRunOptions;
         let source = handle.session();
@@ -243,6 +262,9 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
 /usr/bin/git -c user.name=Fixture -c user.email=fixture@example.invalid commit --allow-empty -qm initial
 printf 'staged fixture\n' > README
 /usr/bin/git add README
+if test "${ADAM_GIT_PULL_FIXTURE:-}" = 1; then
+ /usr/bin/git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial-files
+fi
 printf '#!/bin/sh\nprintf invoked > /workspace/source-helper-ran\n' > /workspace/source-helper
 chmod 755 /workspace/source-helper
 /usr/bin/git config core.fsmonitor /workspace/source-helper
@@ -250,7 +272,7 @@ chmod 755 /workspace/source-helper
 [ -f /workspace/source-helper-ran ]
 /bin/rm /workspace/source-helper-ran
 /usr/bin/git config core.hooksPath /workspace/source-helper
-"#.into()],cwd:Some(source.resolve_path("")),..Default::default()}).await.unwrap();
+"#.into()],cwd:Some(source.resolve_path("")),env:std::collections::BTreeMap::from([("ADAM_GIT_PULL_FIXTURE".into(), if state.pull.load(Ordering::SeqCst) {"1".into()} else {"0".into()})]),..Default::default()}).await.unwrap();
         assert_eq!(setup.exit_code, 0, "{}", setup.stderr);
         Some(source.run(SandboxRunOptions {cmd:"/usr/bin/python3".into(),args:vec!["-I".into(),"-c".into(),
             "import hashlib,json; print(json.dumps([open('/workspace/.git/refs/heads/main').read(),hashlib.sha256(open('/workspace/.git/index','rb').read()).hexdigest(),open('/workspace/README').read()]))".into()],..Default::default()}).await.unwrap().stdout)

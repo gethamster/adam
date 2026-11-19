@@ -45,6 +45,7 @@ pub(crate) struct Operation {
     cwd: Mutex<Option<String>>,
     signed: Mutex<Option<Arc<crate::signed_transaction::SignedTransaction>>>,
     fetch: Mutex<Option<Arc<crate::fetch_transaction::FetchTransaction>>>,
+    pull: Mutex<Option<Arc<crate::pull_transaction::PullTransaction>>>,
     close_gate: tokio::sync::Mutex<()>,
     attempted_close: AtomicBool,
     recovery_needed: AtomicBool,
@@ -74,6 +75,7 @@ impl Operation {
             cwd: Mutex::new(None),
             signed: Mutex::new(None),
             fetch: Mutex::new(None),
+            pull: Mutex::new(None),
             close_gate: Default::default(),
             attempted_close: AtomicBool::new(false),
             recovery_needed: AtomicBool::new(false),
@@ -96,7 +98,7 @@ impl Operation {
         transaction: Arc<crate::signed_transaction::SignedTransaction>,
     ) -> Result<(), BoxError> {
         let mut signed = self.signed.lock();
-        if signed.is_some() || self.fetch.lock().is_some() {
+        if signed.is_some() || self.fetch.lock().is_some() || self.pull.lock().is_some() {
             return Err(cleanup_error());
         }
         *signed = Some(transaction);
@@ -109,10 +111,24 @@ impl Operation {
     ) -> Result<(), BoxError> {
         let signed = self.signed.lock();
         let mut fetch = self.fetch.lock();
-        if signed.is_some() || fetch.is_some() {
+        if signed.is_some() || fetch.is_some() || self.pull.lock().is_some() {
             return Err(cleanup_error());
         }
         *fetch = Some(transaction);
+        Ok(())
+    }
+
+    pub fn set_pull(
+        &self,
+        transaction: Arc<crate::pull_transaction::PullTransaction>,
+    ) -> Result<(), BoxError> {
+        let signed = self.signed.lock();
+        let fetch = self.fetch.lock();
+        let mut pull = self.pull.lock();
+        if signed.is_some() || fetch.is_some() || pull.is_some() {
+            return Err(cleanup_error());
+        }
+        *pull = Some(transaction);
         Ok(())
     }
 
@@ -176,6 +192,15 @@ impl Operation {
         }
         let fetch = self.fetch.lock().clone();
         if let Some(transaction) = fetch
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(10), transaction.reconcile()).await,
+                Ok(Ok(()))
+            )
+        {
+            return Err(cleanup_error());
+        }
+        let pull = self.pull.lock().clone();
+        if let Some(transaction) = pull
             && !matches!(
                 tokio::time::timeout(Duration::from_secs(10), transaction.reconcile()).await,
                 Ok(Ok(()))
