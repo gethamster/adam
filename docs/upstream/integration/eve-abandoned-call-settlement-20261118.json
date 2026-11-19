@@ -11,7 +11,31 @@
   "source_patch_format": "git diff --binary --full-index",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified_through_descendant",
+    "accepted_source": "59afa82469c5080181d2e586e380c95fac7ddb78",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-abandoned-call-settlement/forward-publication-proof.json",
+    "proof_sha256": "9aab149eec5e6a7478e802e5dc8f87fadaa4b71d1caa6bdfe07002d358270038",
+    "observed_feed_generation": 6262,
+    "publication_receipt_generation": 6262,
+    "artifact_sha256": "50db524dedfe3a510007d68b9d17160e420abe60f6655dc23ea0c1114eea5e29",
+    "artifact_bytes": 23087841,
+    "verified_at": "2026-11-19T06:32:30.429526+00:00",
+    "runtime_sdk_deployed": false,
+    "qualified_source": "2eb56573edd0186115b92157ffdcb4c852d192b8",
+    "source_qualification_proof_sha256": "4fd5f35f49a508044e7fc6501a7ac1a982efd64b6f38b75f55eb128588682a65",
+    "qualification_through_descendant_at": "2026-11-19T06:35:06.980491+00:00",
+    "accepted_commit_to_forward_cli_packaging_smoke_seconds": 1163.43,
+    "source_revalidation": "12/13 original files unchanged; changed tool_loop matches qualified current1116 source. Client/Session crate trees unchanged retain original251/journal14 proof; native counts are separate and not added.",
+    "original_build_observation": {
+      "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-abandoned-call-settlement/original-own-build-outcome.json",
+      "proof_sha256": "ee298b787795ff896002b70576f621cbcc82ed7d5cc78e62a576a3c2eed4bbd1",
+      "state": "succeeded",
+      "finished_at": "2026-11-19T06:33:55Z",
+      "execution_seconds": 1229,
+      "matching_forward_artifact_metadata": true,
+      "independent_signed_point_observed": false,
+      "original_uri_smoke_claimed": false
+    }
   },
   "verification_limits": [
     "No event wire/protocol change; existing open action error code carries fixed uncertainty. No new retry budget, model/provider selection, execution framework or history synthetic tool results.",

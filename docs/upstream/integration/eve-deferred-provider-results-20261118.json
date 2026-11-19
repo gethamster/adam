@@ -11,7 +11,17 @@
   "source_patch_sha256": "e530507cf53bdebf50ce05385f575b55c0e26256aa341cb623ea7f5e308ea3e2",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "2eb56573edd0186115b92157ffdcb4c852d192b8",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-deferred-provider-results/managed-adam-publication-proof.json",
+    "proof_sha256": "10e97f3c39004f65b1566f801bee5f4a67adf759a204d27ebf5eff6062c82d2e",
+    "observed_feed_generation": 6262,
+    "publication_receipt_generation": 6262,
+    "artifact_sha256": "50db524dedfe3a510007d68b9d17160e420abe60f6655dc23ea0c1114eea5e29",
+    "artifact_bytes": 23087841,
+    "verified_at": "2026-11-19T06:32:30.429526+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 333.43,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "No new public protocol/config, persistent awaiting-provider flag, model/provider selection, retry budget, credential acquisition or real provider HTTP.",
