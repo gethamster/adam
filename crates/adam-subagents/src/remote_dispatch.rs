@@ -31,7 +31,7 @@ use adam_protocol::{
 use adam_runtime::subagent_registry::RuntimeSubagentRegistry;
 use adam_runtime::types::{ResolvedRuntimeDelegationNode, ResolvedRuntimeRemoteAgentNode};
 use adam_session::workflow_callback_url::create_workflow_callback_url;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::http::{HttpError, HttpRequest, HttpResponse, RemoteHttp};
 use crate::invocation::{
@@ -47,6 +47,70 @@ pub struct RemoteAgentSessionCoordinates {
     pub session_id: String,
 }
 
+/// The actual contract this native create sent; no version is advertised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteCreateRequestContract {
+    NativeUnversioned,
+}
+
+/// Bounded classification of a reported contract, never the peer's raw JSON value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum RemoteCreateReportedContract {
+    Unavailable,
+    Absent,
+    Version { version: i64 },
+    Malformed,
+}
+
+impl RemoteCreateReportedContract {
+    fn read(body: &JsonValue) -> Self {
+        match body.get("protocolVersion") {
+            None => Self::Absent,
+            Some(value) => match value.as_f64().filter(|version| {
+                version.fract() == 0.0 && version.abs() <= 9_007_199_254_740_991.0
+            }) {
+                // The finite safe-integer bound above makes this conversion exact, including
+                // JSON encodings such as 3.0 that report the integer contract version 3.
+                Some(version) => Self::Version {
+                    version: version as i64,
+                },
+                None => Self::Malformed,
+            },
+        }
+    }
+
+    pub(crate) fn is_bounded(self) -> bool {
+        match self {
+            Self::Version { version } => {
+                (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&version)
+            }
+            _ => true,
+        }
+    }
+}
+
+/// Why a dispatched create cannot safely become a usable child address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteCreateUnconfirmedReason {
+    Transport,
+    Http,
+    InvalidJson,
+    InvalidResponse,
+    MalformedContract,
+    UnimplementedContract,
+}
+
+/// Only safe child coordinates may enter an unconfirmed-outcome record or diagnostic field.
+pub(crate) fn is_safe_known_remote_session_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 1024
+        && id.encode_utf16().count() <= 256
+        && !id.chars().any(char::is_control)
+}
+
 /// A create request crossed the dispatch boundary, so admission is unconfirmed.
 /// This outcome never authorizes automatically creating another child.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -54,6 +118,9 @@ pub struct RemoteAgentSessionCoordinates {
 pub struct RemoteAgentStartRequestError {
     pub message: String,
     pub remote_session_id: Option<String>,
+    pub requested_contract: RemoteCreateRequestContract,
+    pub reported_contract: RemoteCreateReportedContract,
+    pub reason: RemoteCreateUnconfirmedReason,
 }
 
 /// Failure of a continue-session request, classified at the HTTP boundary.
@@ -101,18 +168,21 @@ pub fn is_ambiguous_remote_agent_start_error(error: &RemoteDispatchError) -> boo
     matches!(error, RemoteDispatchError::Start(_))
 }
 
-fn unconfirmed_start(message: String, remote_session_id: Option<&str>) -> RemoteDispatchError {
-    // A peer-controlled identifier is useful in a diagnostic only when it is safe to display.
+fn unconfirmed_start(
+    message: String,
+    remote_session_id: Option<&str>,
+    reported_contract: RemoteCreateReportedContract,
+    reason: RemoteCreateUnconfirmedReason,
+) -> RemoteDispatchError {
     let remote_session_id = remote_session_id
-        .filter(|id| id.len() <= 1024 && !id.chars().any(char::is_control))
+        .filter(|id| is_safe_known_remote_session_id(id))
         .map(str::to_string);
-    let coordinate = remote_session_id
-        .as_ref()
-        .map(|id| format!(" Remote session: {id}."))
-        .unwrap_or_default();
     RemoteAgentStartRequestError {
-        message: format!("{message} The request may have completed on the remote agent. Do not retry automatically; reconcile the remote outcome first.{coordinate}"),
+        message: format!("{message} The request may have completed on the remote agent. Do not retry automatically; reconcile the remote outcome first."),
         remote_session_id,
+        requested_contract: RemoteCreateRequestContract::NativeUnversioned,
+        reported_contract,
+        reason,
     }.into()
 }
 
@@ -339,15 +409,18 @@ pub async fn start_remote_agent_session(
         })?;
     }
     let response = http.send(request).await.map_err(|_| unconfirmed_start(
-        format!("Remote agent \"{remote_agent_name}\" create-session response could not be confirmed."), None,
+        format!("Remote agent \"{remote_agent_name}\" create-session response could not be confirmed."),
+        None, RemoteCreateReportedContract::Unavailable, RemoteCreateUnconfirmedReason::Transport,
     ))?;
     if !response.ok() {
         return Err(unconfirmed_start(
             format!(
                 "Remote agent \"{remote_agent_name}\" create-session request failed with HTTP {}.",
-                response.status
+                response.status,
             ),
             None,
+            RemoteCreateReportedContract::Unavailable,
+            RemoteCreateUnconfirmedReason::Http,
         ));
     }
     let Some(body) = response.json() else {
@@ -356,24 +429,45 @@ pub async fn start_remote_agent_session(
                 "Remote agent \"{remote_agent_name}\" create-session response was not valid JSON."
             ),
             None,
+            RemoteCreateReportedContract::Unavailable,
+            RemoteCreateUnconfirmedReason::InvalidJson,
         ));
     };
     let session_id = body
         .get("sessionId")
         .and_then(JsonValue::as_str)
         .filter(|value| !value.is_empty());
+    let reported = RemoteCreateReportedContract::read(&body);
     let accepted = body.get("ok") == Some(&JsonValue::Bool(true))
         && (body.get("status").and_then(JsonValue::as_str) == Some("accepted")
             || delivery_receipt_session_id(&body).is_some());
-    match (accepted, session_id) {
-        (true, Some(session_id)) => Ok(RemoteAgentSessionCoordinates {
-            session_id: session_id.to_string(),
-        }),
-        _ => Err(unconfirmed_start(
+    let Some(accepted_session_id) = session_id.filter(|_| accepted) else {
+        return Err(unconfirmed_start(
             format!("Remote agent \"{remote_agent_name}\" create-session response was invalid."),
             session_id,
-        )),
-    }
+            reported,
+            RemoteCreateUnconfirmedReason::InvalidResponse,
+        ));
+    };
+    // This sender still advertises no version. Parsing a modern number does not implement its
+    // callbacks, answers or stream. Preserve the accepted native absent-version contract only.
+    let reason = match reported {
+        RemoteCreateReportedContract::Absent => {
+            return Ok(RemoteAgentSessionCoordinates {
+                session_id: accepted_session_id.to_string(),
+            });
+        }
+        RemoteCreateReportedContract::Malformed => RemoteCreateUnconfirmedReason::MalformedContract,
+        _ => RemoteCreateUnconfirmedReason::UnimplementedContract,
+    };
+    Err(unconfirmed_start(
+        format!(
+            "Remote agent \"{remote_agent_name}\" create-session response reported an unusable contract."
+        ),
+        session_id,
+        reported,
+        reason,
+    ))
 }
 
 /// eve's `writeConversationBaggage` on the dispatch path: an overflow propagates (eve's

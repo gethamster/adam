@@ -347,6 +347,24 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             }
         }
         Err(error) => {
+            if let (crate::remote_dispatch::RemoteDispatchError::Start(error), Some(bindings)) =
+                (&error, &bindings)
+                && let Some(outcome) =
+                    crate::child_binding::NamedUnconfirmedStart::from_error(error)
+                && bindings
+                    .unconfirmed_start(operation.operation_id(), &outcome)
+                    .await
+                    .is_err()
+            {
+                // Requested remains sticky even if the named outcome append cannot be confirmed.
+                return ambiguous_start_failure(
+                    input.action,
+                    input.current_session,
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
             let unconfirmed = match &bindings {
                 Some(bindings) => !matches!(
                     bindings.start_state(operation.operation_id()).await,

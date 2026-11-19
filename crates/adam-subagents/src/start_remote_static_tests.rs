@@ -521,3 +521,6 @@ async fn accepted_static_child_survives_sqlite_reopen_and_lost_owner_confirmatio
         assert!(http.last_body().unwrap().get("protocolVersion").is_none());
     }
 }
+
+#[path = "start_remote_unconfirmed_tests.rs"]
+mod unconfirmed_cases;
