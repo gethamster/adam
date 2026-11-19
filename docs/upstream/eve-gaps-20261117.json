@@ -4797,7 +4797,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/instrumentation/dispatch.ts#L45"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "0ff7462ee2bea3e17922aeb6fa8fe84676086524",
+        "verification": "302 distinct native cases pass: Protocol1, Instrumentation142, Runtime/native/actual Harness68, OTel/contracts/background/install82 and session trace seed9; one pre-existing ignored case excluded. Strict three production libraries, Instrumentation tests, eight relevant Runtime native test targets, formatting and diff checks pass without exemptions. Root verified42 artifacts,19 exact source hashes and whole patch. Forwarded input/output capture ceilings monotonically AND every provider-local decision before projection, including already-bound dispatchers without policy re-evaluation. Runtime/channel/cold serde/inherited/no-OTel paths retain independently directional limits. Actual Harness eight configurations preserve real requests, tool arguments/results/history, effect once and usage while Action payloads obey the ceiling. Current native model lifecycle payload producers remain metadata-only; capture=true does not fabricate snapshots. Original diagnostics and fixture-only corrections retained. No provider HTTP, exported trace delivery, credentials, Docker or deployment.",
+        "evidence": "docs/upstream/integration/eve-forwarded-provider-capture-ceiling-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "model-stream-silence-watchdog",
@@ -22358,15 +22367,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "aad653175c8dd03931069d507c4b48ef092f830f",
-    "implemented_gap_entries": 91,
-    "open_gap_entries": 557,
-    "evidence": "docs/upstream/integration/eve-local-history-repair-20261118.json",
+    "source_commit": "0ff7462ee2bea3e17922aeb6fa8fe84676086524",
+    "implemented_gap_entries": 92,
+    "open_gap_entries": 556,
+    "evidence": "docs/upstream/integration/eve-forwarded-provider-capture-ceiling-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22924,6 +22933,14 @@
           "orphaned-tool-history-repair"
         ],
         "evidence": "docs/upstream/integration/eve-local-history-repair-20261118.json"
+      },
+      {
+        "source_commit": "0ff7462ee2bea3e17922aeb6fa8fe84676086524",
+        "gap_entries": 1,
+        "gap_keys": [
+          "forwarded-provider-capture-ceiling"
+        ],
+        "evidence": "docs/upstream/integration/eve-forwarded-provider-capture-ceiling-20261118.json"
       }
     ],
     "partial_batches": [

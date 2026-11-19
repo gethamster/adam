@@ -1,0 +1,26 @@
+{
+  "source_commit": "0ff7462ee2bea3e17922aeb6fa8fe84676086524",
+  "gap_keys": [
+    "forwarded-provider-capture-ceiling"
+  ],
+  "worker_commit": "c1e4b3b05205050111c593e1b9442c26f3c8f170",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/forwarded-provider-capture-ceiling-native/native-c1e4b3b0/worker-qualified.json",
+  "worker_receipt_sha256": "b27d81febe32a36e36c871e7e57efbd75da64eccd7cdf54ade6513c52ad9ea64",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/forwarded-provider-capture-ceiling-native/native-c1e4b3b0/source.patch",
+  "source_patch_sha256": "4474fea2b6733b58ec8a683b73d20b41a82b8985bae69f5421c0ece6bceb217a",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_original_accepted_source_build"
+  },
+  "verification_limits": [
+    "Source/native SDK proof is separate from CLI packaging and SDK consumer deployment.",
+    "No model/provider execution, pricing, retry policy or public wire migration. No Hamster deployment."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "302 distinct native cases pass: Protocol1, Instrumentation142, Runtime/native/actual Harness68, OTel/contracts/background/install82 and session trace seed9; one pre-existing ignored case excluded. Strict three production libraries, Instrumentation tests, eight relevant Runtime native test targets, formatting and diff checks pass without exemptions. Root verified42 artifacts,19 exact source hashes and whole patch. Forwarded input/output capture ceilings monotonically AND every provider-local decision before projection, including already-bound dispatchers without policy re-evaluation. Runtime/channel/cold serde/inherited/no-OTel paths retain independently directional limits. Actual Harness eight configurations preserve real requests, tool arguments/results/history, effect once and usage while Action payloads obey the ceiling. Current native model lifecycle payload producers remain metadata-only; capture=true does not fabricate snapshots. Original diagnostics and fixture-only corrections retained. No provider HTTP, exported trace delivery, credentials, Docker or deployment."
+}

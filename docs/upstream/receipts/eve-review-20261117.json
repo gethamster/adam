@@ -23904,15 +23904,16 @@
       "source_merge_commit": "0940c042a3761a7685e44fb08bfb585a6b569ed9",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native step content narrows an explicit OTel decision with forwarded policy, but bind_hooks passes only TraceCaptureContext and dispatch.for_trace accepts no ceiling. Authored instrumentation decisions thus lack the new per-provider intersection, and no-destination capture retains its separate default. Confirmed remaining behavior: bind_hooks passes trace metadata without the forwarded ceiling, and per-provider for_trace has no ceiling argument.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-forwarded-provider-capture-ceiling-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-forwarded-provider-capture-ceiling-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-instrumentation-runtime/src/runtime.rs:288",
           "coverage/diagnostics/6515-paths.json",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/instrumentation/dispatch.ts#L45"
         ],
-        "adam_commit": null,
+        "adam_commit": "0ff7462ee2bea3e17922aeb6fa8fe84676086524",
         "release": null
       }
     },
