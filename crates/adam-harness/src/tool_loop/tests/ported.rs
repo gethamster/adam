@@ -14,6 +14,7 @@ mod approval_resume;
 mod attachment_staging_integration;
 mod audit;
 mod background;
+mod budget_answer_order;
 mod compaction_accounting;
 mod compaction_context;
 mod compaction_failure_containment;

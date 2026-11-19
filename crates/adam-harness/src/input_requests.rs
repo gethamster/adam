@@ -518,6 +518,57 @@ fn resolve_text_message_input(
     })))
 }
 
+/// Preserve a fresh budget decision before its message joins queued follow-up text.
+/// The existing response coordinator still owns principal and request authorization.
+pub(crate) fn answer_session_limit_before_deferred_input(
+    policy: InputTextPolicy,
+    session: &HarnessSession,
+    input: Option<&StepInput>,
+) -> HarnessResult<Option<StepInput>> {
+    let Some(input) = input else { return Ok(None) };
+    if get_deferred_step_input(session).is_none() || !policy.allows_responses(Some(input)) {
+        return Ok(Some(input.clone()));
+    }
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    let PendingInputRoute::SessionLimit(batch) = route_pending_input(&batches)? else {
+        return Ok(Some(input.clone()));
+    };
+    // A structured answer already has its own precedence; its accompanying text is work.
+    let has_answer = input
+        .input_responses
+        .iter()
+        .flatten()
+        .any(|response| batch.request_ids().any(|id| id == response.request_id))
+        || input
+            .attributed_input_responses
+            .iter()
+            .flatten()
+            .any(|entry| {
+                batch
+                    .request_ids()
+                    .any(|id| id == entry.response.request_id)
+            });
+    if has_answer {
+        return Ok(Some(input.clone()));
+    }
+    let Some(mut answered) = promote_authenticated_typed_answers(policy, session, Some(input))?
+    else {
+        return Ok(None);
+    };
+    if let Some(resolved) = resolve_text_message_input(batch, Some(&answered))
+        && resolved.message_consumed
+    {
+        // Only the matched decision is consumed. Keep unrelated native receipts and
+        // attributed answers rather than applying the deferrable-input projection here.
+        answered.input_responses = resolved.input.input_responses;
+        answered.message = None;
+        answered.input_text = None;
+        answered.message_auth = None;
+        answered.message_source_delivery_id = None;
+    }
+    Ok(Some(answered))
+}
+
 /// Converts a separately carried typed answer into the existing authenticated response path.
 /// This runs before approval coordination; raw text never grants approval authority itself.
 pub(crate) fn promote_authenticated_typed_answers(
@@ -2383,3 +2434,7 @@ mod tests {
         assert_eq!(clear_pending_session_limit_prompt(&session), session);
     }
 }
+
+#[cfg(test)]
+#[path = "input_requests_budget_order_tests.rs"]
+mod budget_order_tests;

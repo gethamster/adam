@@ -1042,7 +1042,12 @@ impl<'a> StepExecution<'a> {
         {
             (input.clone(), session.clone())
         } else {
-            consume_deferred_step_input(&session, input.clone(), prefer_current)
+            let answered = crate::input_requests::answer_session_limit_before_deferred_input(
+                config.input_text_policy,
+                &session,
+                input.as_ref(),
+            )?;
+            consume_deferred_step_input(&session, answered, prefer_current)
         };
         session = next_session;
         let resolved_coordination = resolve_pending_coordination(
