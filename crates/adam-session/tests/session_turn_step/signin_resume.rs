@@ -362,7 +362,13 @@ async fn first_step(
         CALLBACK_BASE_URL_KEY.name().into(),
         json!("https://app.example"),
     );
-    let mut step = Step::new(context, durable_state(&stub_session()), runner.clone());
+    let mut initial = stub_session();
+    initial.session_id = context
+        .get(adam_context::keys::SESSION_ID_KEY.name())
+        .and_then(JsonValue::as_str)
+        .expect("the native context owns the session identity")
+        .to_owned();
+    let mut step = Step::new(context, durable_state(&initial), runner.clone());
     step.input = Some(deliver(
         json!({"auth":requester(),"payloads":[{"message":"Read the weather."}]}),
     ));
@@ -488,8 +494,18 @@ async fn signin_success_cold_resumes_the_original_call_before_the_next_model_req
     let (replayed, replay_events) = run(replay).await;
     assert_eq!(audit.completions.load(Ordering::SeqCst), 1);
     assert_eq!(audit.executions.lock().len(), 1);
-    assert_eq!(audit.model_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        audit.model_calls.load(Ordering::SeqCst),
+        3,
+        "an explicit new Session step can call the provider without replaying accepted work"
+    );
     assert!(sign_in_events(&replay_events, &attempt).is_empty());
+    assert!(
+        !replay_events
+            .iter()
+            .any(|event| event["type"] == "actions.requested")
+    );
+    assert!(get_pending_authorization(replayed.fields.session_state.session_state()).is_none());
     assert_private(&replay_events, &replayed);
 }
 
@@ -680,7 +696,16 @@ async fn signin_steering_retires_the_captured_call_so_a_late_callback_cannot_exe
     let (result, events) = run(late).await;
     assert_eq!(audit.completions.load(Ordering::SeqCst), 0);
     assert!(audit.executions.lock().is_empty());
-    assert_eq!(audit.model_calls.load(Ordering::SeqCst), models_after_steer);
+    assert_eq!(
+        audit.model_calls.load(Ordering::SeqCst),
+        models_after_steer + 1,
+        "an explicit new Session step can request the provider without replaying the retired call"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "authorization.completed")
+    );
     assert_private(&events, &result);
 }
 

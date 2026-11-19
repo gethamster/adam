@@ -3187,7 +3187,8 @@ fn authorization_resume_tool(
 async fn session_parked_for_tool_authorization(
     turn_id: &str,
     audit: Arc<AuthorizationResumeAudit>,
-) -> HarnessSession {
+    fixture_bundle: Option<CompiledBundle>,
+) -> (HarnessSession, JsonObject) {
     let mode = if turn_id.is_empty() {
         RunMode::Conversation
     } else {
@@ -3196,7 +3197,8 @@ async fn session_parked_for_tool_authorization(
     let initial = if turn_id.is_empty() {
         emission(3, true, 2, "turn_3")
     } else {
-        emission(4, true, 3, turn_id)
+        // The actual Session sink must establish the open turn's native lifecycle context.
+        emission(3, true, 0, "")
     };
     let mut session = set_harness_emission_state(
         &stub_session().with_history(vec![
@@ -3205,68 +3207,114 @@ async fn session_parked_for_tool_authorization(
         ]),
         &initial,
     );
-    let tool = authorization_resume_tool(audit);
-    session.agent.tools = vec![adam_harness::types::SessionToolDefinition {
-        name: tool.name.clone(),
-        description: tool.description.clone(),
-        input_schema: Some(tool.input_schema.clone()),
-        ..Default::default()
-    }];
-    session.agent.model_reference = Some(adam_context::keys::RuntimeModelReference {
-        model: support::bundle::model_reference("authorization/mock"),
-        reasoning: None,
-    });
-    session.compaction.threshold = 100_000;
-    let model: adam_model::SharedModel = Arc::new(adam_model::mock::MockModel::respond(|_| {
-        adam_model::mock::MockModelResponse {
-            tool_calls: vec![adam_model::mock::MockModelToolCall {
-                id: Some("authorization-preamble-call".into()),
-                ..adam_model::mock::MockModelToolCall::new("statuspage", json!({"project":"demo"}))
-            }],
-            ..Default::default()
+    let mut context = serialized_context(mode).await;
+    context.insert(
+        "eve.auth".into(),
+        serde_json::to_value(original_auth()).unwrap(),
+    );
+    context.insert(
+        adam_harness::authorization::CALLBACK_BASE_URL_KEY
+            .name()
+            .into(),
+        json!("https://app.example"),
+    );
+    session.session_id = context[SESSION_ID_KEY.name()].as_str().unwrap().to_owned();
+    let seed_audit = audit.clone();
+    let active_snapshot = Arc::new(Mutex::new(None));
+    let captured = active_snapshot.clone();
+    let runner = script_call(move |mut call| {
+        let audit = seed_audit.clone();
+        let captured = captured.clone();
+        async move {
+            let tool = authorization_resume_tool(audit);
+            call.session.agent.tools = vec![adam_harness::types::SessionToolDefinition {
+                name: tool.name.clone(),
+                description: tool.description.clone(),
+                input_schema: Some(tool.input_schema.clone()),
+                ..Default::default()
+            }];
+            call.session.agent.model_reference = Some(adam_context::keys::RuntimeModelReference {
+                model: support::bundle::model_reference("authorization/mock"),
+                reasoning: None,
+            });
+            call.session.compaction.threshold = 100_000;
+            let model: adam_model::SharedModel =
+                Arc::new(adam_model::mock::MockModel::respond(|_| {
+                    adam_model::mock::MockModelResponse {
+                        tool_calls: vec![adam_model::mock::MockModelToolCall {
+                            id: Some("authorization-preamble-call".into()),
+                            ..adam_model::mock::MockModelToolCall::new(
+                                "statuspage",
+                                json!({"project":"demo"}),
+                            )
+                        }],
+                        ..Default::default()
+                    }
+                }));
+            let mut config = adam_harness::ToolLoopHarnessConfig::new(
+                mode,
+                adam_harness::HarnessToolMap::from_iter([("statuspage".into(), tool)]),
+                adam_harness::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
+                    let model = model.clone();
+                    async move { Ok(model) }
+                }),
+            );
+            config.handle_event = Some(call.handle_event);
+            config.history_view = Some(call.history_view);
+            let result = Box::pin(
+                adam_harness::ToolLoopHarness::new(config).run_step(call.session, call.input),
+            )
+            .await
+            .map_err(|error| Box::new(error) as BoxError)?;
+            // Keep the actual native active boundary before Session's ordinary epilogue.
+            *captured.lock() = Some((
+                result.session.clone(),
+                live(|ctx| adam_context::serialize_context(ctx).expect("native active context")),
+            ));
+            Ok(result)
         }
-    }));
-    let mut config = adam_harness::ToolLoopHarnessConfig::new(
-        mode,
-        adam_harness::HarnessToolMap::from_iter([("statuspage".into(), tool)]),
-        adam_harness::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
-            let model = model.clone();
-            async move { Ok(model) }
-        }),
-    );
-    // The seed's real publication/capture path runs, but its setup events are not part of the
-    // callback step's assertions.
-    config.handle_event = Some(Arc::new(|_, _| Box::pin(async { Ok(()) })));
-    let mut context = adam_context::deserialize_context(serialized_context(mode).await)
-        .await
-        .unwrap();
-    context.set(&AUTH_KEY, Some(original_auth()));
-    context.set(
-        &adam_harness::authorization::CALLBACK_BASE_URL_KEY,
-        "https://app.example".into(),
-    );
-    adam_connections::install_tool_authorization_factory(&mut context);
-    let context = adam_context::share(context);
-    let projection =
-        adam_context::session_provider::derive_session(&context, session.state.as_ref()).unwrap();
-    context
-        .lock()
-        .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
-    let parked = adam_context::scoped(
-        context,
-        Box::pin(adam_harness::ToolLoopHarness::new(config).run_step(session, None)),
-    )
-    .await
-    .expect("a native model-selected call parks for sign-in")
-    .session;
+    });
+    let mut step = Step::new(context, durable_state(&session), runner);
+    step.bundle_override = fixture_bundle.clone();
+    if !turn_id.is_empty() {
+        step.input = Some(deliver(
+            json!({"auth":original_auth(), "payloads":[{"message":"Begin protected authorization."}]}),
+        ));
+    }
+    let (seed, _) = bounded_authorization_resume(step, &audit, &Mutex::new(Vec::new())).await;
+    let seed = seed.expect("the actual Session producer parks a model-selected call for sign-in");
+    let bundle = bundle().await;
+    let durable =
+        adam_session::durable_session_store::read_durable_session(&seed.fields.session_state)
+            .unwrap();
+    let final_parked =
+        adam_session::session::hydrate_durable_session(&durable, &bundle.node.turn_agent(), None)
+            .unwrap();
+    let (parked, serialized) = if turn_id.is_empty() {
+        (final_parked, seed.fields.serialized_context)
+    } else {
+        let (active, context) = active_snapshot
+            .lock()
+            .take()
+            .expect("native active snapshot");
+        let emission =
+            adam_harness::emission_state::get_harness_emission_state(active.state.as_ref());
+        assert!(!emission.turn_id.is_empty());
+        assert_eq!(
+            context["eve.internal.dynamicCommittedFrame"]["turn"]["id"],
+            emission.turn_id
+        );
+        (active, context)
+    };
     assert!(
         adam_harness::authorization::get_pending_authorization(parked.state.as_ref()).is_some()
     );
-    adam_harness::pending_input_batches::queue_deferred_step_input(
+    let parked = adam_harness::pending_input_batches::queue_deferred_step_input(
         &parked,
         &serde_json::from_value(json!({"message":"queued-original-input"}))
             .expect("deferred input"),
-    )
+    );
+    (parked, serialized)
 }
 
 fn completed_tool_authorization_payload(session: &HarnessSession) -> TurnStepPayload {
@@ -3326,6 +3374,7 @@ async fn authorization_resume_model_call(
     call: HarnessStepCall,
     audit: Arc<AuthorizationResumeAudit>,
     with_memory: bool,
+    expected_recalls: usize,
 ) -> Result<StepResult, BoxError> {
     let model_audit = audit.clone();
     let model: adam_model::SharedModel = Arc::new(adam_model::mock::MockModel::respond(
@@ -3342,7 +3391,7 @@ async fn authorization_resume_model_call(
             assert!(text.contains("queued-original-input"));
             assert!(text.contains("current-resume-input"));
             assert!(!text.contains("private-callback-code"));
-            assert_eq!(model_audit.recalls.lock().len(), usize::from(with_memory));
+            assert_eq!(model_audit.recalls.lock().len(), expected_recalls);
             assert!(
                 request
                     .tool_results
@@ -3365,7 +3414,7 @@ async fn authorization_resume_model_call(
     let tool = authorization_resume_tool(audit.clone());
     let tools = adam_harness::HarnessToolMap::from_iter([("statuspage".into(), tool)]);
     let mut config = adam_harness::types::ToolLoopHarnessConfig::new(
-        RunMode::Conversation,
+        live(|ctx| *ctx.get(&MODE_KEY).expect("native run mode")),
         tools.clone(),
         adam_harness::types::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
             let model = model.clone();
@@ -3422,23 +3471,25 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
         let audit = Arc::new(AuthorizationResumeAudit::default());
         let instruction_inputs = Arc::new(Mutex::new(Vec::new()));
         let call_audit = audit.clone();
-        let parked = session_parked_for_tool_authorization("", audit.clone()).await;
+        let (parked, context) =
+            session_parked_for_tool_authorization("", audit.clone(), None).await;
         let callback = completed_tool_authorization_payload(&parked);
         let mut step = Step::new(
-            serialized_context(RunMode::Conversation).await,
+            context,
             durable_state(&parked),
             script_call(move |call| {
                 let call_audit = call_audit.clone();
                 async move {
                     let session = &call.session;
                     let input = &call.input;
-                    call_audit.calls.fetch_add(1, Ordering::SeqCst);
+                    let entry = call_audit.calls.fetch_add(1, Ordering::SeqCst);
+                    assert!(entry < 2, "one accepted-work drain precedes one model step");
                     call_audit.milestones.lock().push("harness-entered");
                     let emission = adam_harness::emission_state::get_harness_emission_state(
                         session.state.as_ref(),
                     );
                     assert_eq!(emission.turn_id, "turn_4");
-                    assert_eq!(emission.step_index, 0);
+                    assert_eq!(emission.step_index, entry as u64);
                     let history = serde_json::to_string(&session.history).expect("history");
                     assert!(history.contains("earlier user intent"));
                     assert!(!history.contains("authorization-instruction"));
@@ -3446,17 +3497,30 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
                     assert!(!history.contains("private-callback-code"));
                     call_audit.milestones.lock().push("harness-session-checked");
                     let input = serde_json::to_string(&input).expect("model input");
-                    // This seam replaces the normal harness before it consumes deferred input.
-                    assert!(!input.contains("queued-original-input"));
-                    assert!(input.contains("current-resume-input"));
                     assert!(!input.contains("private-callback-code"));
-                    let deferred =
-                        adam_harness::pending_input_batches::get_deferred_step_input(session)
-                            .expect("the scripted seam has not consumed the deferred queue");
-                    let deferred = serde_json::to_string(&deferred).expect("deferred input");
-                    assert!(deferred.contains("queued-original-input"));
-                    assert!(!deferred.contains("current-resume-input"));
-                    assert!(!deferred.contains("private-callback-code"));
+                    if entry == 0 {
+                        // The accepted-work entry has not consumed the deferred queue yet.
+                        assert!(!input.contains("queued-original-input"));
+                        assert!(input.contains("current-resume-input"));
+                        let deferred =
+                            adam_harness::pending_input_batches::get_deferred_step_input(session)
+                                .expect(
+                                    "the accepted-work entry has not consumed the deferred queue",
+                                );
+                        let deferred = serde_json::to_string(&deferred).expect("deferred input");
+                        assert!(deferred.contains("queued-original-input"));
+                        assert!(!deferred.contains("current-resume-input"));
+                        assert!(!deferred.contains("private-callback-code"));
+                    } else {
+                        assert!(!input.contains("queued-original-input"));
+                        assert!(!input.contains("current-resume-input"));
+                        assert!(history.contains("queued-original-input"));
+                        assert!(history.contains("current-resume-input"));
+                        assert!(
+                            adam_harness::pending_input_batches::get_deferred_step_input(session)
+                                .is_none()
+                        );
+                    }
                     call_audit
                         .milestones
                         .lock()
@@ -3468,7 +3532,13 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
                             &adam_context::keys::PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY
                         ));
                     });
-                    authorization_resume_model_call(call, call_audit, with_memory).await
+                    authorization_resume_model_call(
+                        call,
+                        call_audit,
+                        with_memory,
+                        usize::from(with_memory),
+                    )
+                    .await
                 }
             }),
         );
@@ -3484,7 +3554,7 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
         let (result, events) =
             bounded_authorization_resume(step, &audit, &instruction_inputs).await;
         let result = result.expect("authorization resume succeeds");
-        assert_eq!(audit.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(audit.calls.load(Ordering::SeqCst), 2);
         let started: Vec<_> = events
             .iter()
             .enumerate()
@@ -3601,32 +3671,63 @@ async fn completed_tool_authorization_on_an_open_turn_keeps_its_existing_turn_wi
     let audit = Arc::new(AuthorizationResumeAudit::default());
     let instruction_inputs = Arc::new(Mutex::new(Vec::new()));
     let call_audit = audit.clone();
-    let parked = session_parked_for_tool_authorization("existing-turn", audit.clone()).await;
+    let authored_bundle =
+        authorization_resume_bundle(Some(audit.clone()), instruction_inputs.clone()).await;
+    let (parked, context) = session_parked_for_tool_authorization(
+        "existing-turn",
+        audit.clone(),
+        Some(authored_bundle.clone()),
+    )
+    .await;
+    audit.calls.store(0, Ordering::SeqCst);
+    audit.recalls.lock().clear();
+    audit.projections.lock().clear();
+    audit.model_requests.lock().clear();
+    audit.milestones.lock().clear();
+    instruction_inputs.lock().clear();
+    let parked_step_index =
+        adam_harness::emission_state::get_harness_emission_state(parked.state.as_ref()).step_index;
+    let parked_turn_id =
+        adam_harness::emission_state::get_harness_emission_state(parked.state.as_ref()).turn_id;
+    assert!(!parked_turn_id.is_empty());
+    let baseline_recalls = serde_json::to_string(&parked.history)
+        .unwrap()
+        .matches("authorization-recall:")
+        .count();
+    assert_eq!(
+        baseline_recalls, 1,
+        "initial native turn recalled its memory once"
+    );
+    let expected_turn = parked_turn_id.clone();
     let callback = completed_tool_authorization_payload(&parked);
     let mut step = Step::new(
-        serialized_context(RunMode::Conversation).await,
+        context,
         durable_state(&parked),
         script_call(move |call| {
             let call_audit = call_audit.clone();
+            let expected_turn = expected_turn.clone();
             async move {
-                call_audit.calls.fetch_add(1, Ordering::SeqCst);
+                let entry = call_audit.calls.fetch_add(1, Ordering::SeqCst);
+                assert!(entry < 2, "one accepted-work drain precedes one model step");
                 call_audit.milestones.lock().push("active-harness-entered");
                 let state = adam_harness::emission_state::get_harness_emission_state(
                     call.session.state.as_ref(),
                 );
-                assert_eq!(state.turn_id, "existing-turn");
-                assert_eq!(state.step_index, 3);
-                assert!(
-                    !serde_json::to_string(&call.session.history)
+                assert_eq!(state.turn_id, expected_turn);
+                assert_eq!(state.step_index, parked_step_index + entry as u64);
+                assert_eq!(
+                    serde_json::to_string(&call.session.history)
                         .expect("history")
-                        .contains("authorization-recall:")
+                        .matches("authorization-recall:")
+                        .count(),
+                    baseline_recalls,
+                    "callback preserves initial memory without adding recall",
                 );
-                authorization_resume_model_call(call, call_audit, false).await
+                authorization_resume_model_call(call, call_audit, true, 0).await
             }
         }),
     );
-    step.bundle_override =
-        Some(authorization_resume_bundle(Some(audit.clone()), instruction_inputs.clone()).await);
+    step.bundle_override = Some(authored_bundle);
     step.input = Some(callback);
     let (result, events) = bounded_authorization_resume(step, &audit, &instruction_inputs).await;
     let result = result.expect("open-turn authorization resumes");
@@ -3651,7 +3752,7 @@ async fn completed_tool_authorization_on_an_open_turn_keeps_its_existing_turn_wi
         1,
         "current per-model instructions still prepare at the actual request"
     );
-    assert_eq!(instruction_inputs.lock()[0]["turnId"], "existing-turn");
+    assert_eq!(instruction_inputs.lock()[0]["turnId"], parked_turn_id);
     assert_eq!(audit.model_requests.lock().len(), 1);
     assert!(!events.iter().any(|event| event["type"] == "turn.started"));
     let completed: Vec<_> = events
@@ -3660,7 +3761,7 @@ async fn completed_tool_authorization_on_an_open_turn_keeps_its_existing_turn_wi
         .collect();
     assert_eq!(completed.len(), 1);
     assert_eq!(completed[0]["data"]["outcome"], "authorized");
-    assert_eq!(completed[0]["data"]["turnId"], "existing-turn");
+    assert_eq!(completed[0]["data"]["turnId"], parked_turn_id);
     assert_eq!(
         audit
             .milestones

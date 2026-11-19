@@ -1,6 +1,5 @@
 //! A stored authorization event is not a full-handler acknowledgement.
 use super::*;
-use adam_session::session::event_sink::SessionEventSinkExtensions;
 
 const LOST_ACK: &str = "native sign-in authorization ACK lost";
 
@@ -9,31 +8,35 @@ struct LoseAuthorizedAck {
     abort: Option<adam_definitions::context::CancelToken>,
 }
 
-impl SessionEventSinkExtensions for LoseAuthorizedAck {
-    fn observe<'a>(
-        &'a self,
-        _ctx: &'a adam_context::SharedContext,
-        event: &'a adam_protocol::StreamEvent,
-        _messages: Option<&'a [adam_protocol::ModelMessage]>,
-    ) -> BoxFuture<'a, SessionResult<()>> {
+fn failing_authorization_registry(failure: Arc<LoseAuthorizedAck>) -> RuntimeHookRegistry {
+    let handler: HookHandler = Arc::new(move |event, _| {
+        let failure = failure.clone();
         Box::pin(async move {
             if matches!(&event.body, StreamEventBody::AuthorizationCompleted(data)
                 if data.outcome == adam_protocol::AuthorizationOutcome::Authorized)
-                && self.calls.fetch_add(1, Ordering::SeqCst) == 0
+                && failure.calls.fetch_add(1, Ordering::SeqCst) == 0
             {
                 assert!(event.id().is_some(), "the actual stored event is stamped");
-                if let Some(abort) = &self.abort {
+                if let Some(abort) = &failure.abort {
                     abort.cancel();
                 }
-                return Err(adam_session::error::SessionError::from(
-                    adam_harness::HarnessError::boundary_hook(adam_harness::HarnessError::message(
-                        LOST_ACK,
-                    )),
-                ));
+                return Err(Box::new(adam_harness::HarnessError::boundary_hook(
+                    adam_harness::HarnessError::message(LOST_ACK),
+                )) as BoxError);
             }
             Ok(())
         })
-    }
+    });
+    create_runtime_hook_registry(&[ResolvedHookDefinition {
+        slug: "signin-ack".into(),
+        definition: Arc::new(HookDefinition {
+            events: std::collections::BTreeMap::from([(
+                HookEventKey::Event("authorization.completed"),
+                handler,
+            )]),
+        }),
+        source: ModuleSourceRef::new("hooks/signin-ack.rs", "hooks/signin-ack.rs"),
+    }])
 }
 
 /// Runs callback publication and cancellation with the same real owner and sealed log scope.
@@ -54,10 +57,7 @@ async fn failed_publication_host(step: Step) -> (SessionResult<DurableStepResult
                     async move {
                         let mut deps = TurnStepDependencies::new(ctx.writable(None));
                         deps.harness_step = Some(step.harness_step.clone());
-                        deps.extensions = step
-                            .extensions
-                            .clone()
-                            .expect("actual sink observer installed");
+                        deps.bundle_override = step.bundle_override.clone();
                         let input = TurnStepInput {
                             abort: step.abort.clone(),
                             steering: None,
@@ -87,9 +87,30 @@ async fn failed_publication_host(step: Step) -> (SessionResult<DurableStepResult
             let before = ctx
                 .step("before-cancel-tail", JsonValue::Null, {
                     let writable = ctx.writable(None);
+                    let private = ctx.writable(Some("eve.internal.inline-completion.v1"));
+                    let context_session = serialized_context
+                        .get(adam_context::keys::SESSION_ID_KEY.name())
+                        .cloned();
+                    let emission_turn = session_state.emission_state.turn_id.clone();
                     move |_, _| {
                         let writable = writable.clone();
+                        let private = private.clone();
+                        let context_session = context_session.clone();
+                        let emission_turn = emission_turn.clone();
                         async move {
+                            let page = private.read_chunks(0, 128).await.map_err(|error| {
+                                adam_workflow::StepError::fatal(error.to_string())
+                            })?;
+                            let metadata = page.chunks.iter().map(|chunk| {
+                                let value: JsonValue = serde_json::from_slice(chunk).unwrap();
+                                json!({"record":value["record"], "run":value["binding"]["run_id"], "session":value["binding"]["session_id"], "turn":value["binding"]["current"]["turnId"]})
+                            }).collect::<Vec<_>>();
+                            assert!(emission_turn.is_empty(), "the ended turn cannot supply a cancellation owner");
+                            assert_eq!(metadata.len(), 1, "the complete handler failure leaves only authorization.begin");
+                            assert_eq!(metadata[0]["record"], "authorization.begin");
+                            assert_eq!(metadata[0]["run"], private.run_id());
+                            assert_eq!(metadata[0]["session"], context_session.unwrap());
+                            assert!(metadata[0]["turn"].as_str().is_some_and(|turn| !turn.is_empty()));
                             let tail = writable.tail_index().await.map_err(|error| {
                                 adam_workflow::StepError::fatal(error.to_string())
                             })?;
@@ -164,7 +185,8 @@ async fn signin_stored_authorized_without_full_handler_ack_never_executes_or_rep
             calls: AtomicUsize::new(0),
             abort: cancel_at_failure.then_some(abort),
         });
-        step.extensions = Some(observer.clone());
+        step.bundle_override =
+            Some(bundle_with_hook_registry(failing_authorization_registry(observer.clone())).await);
         let (result, events) = failed_publication_host(step).await;
         match &result {
             Err(error) => {

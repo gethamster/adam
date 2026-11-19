@@ -2950,6 +2950,7 @@ mod tests {
         let model = MockModel::text("must not run");
         let observed = model.clone();
         let mut settings = settings(model, ModelToolSet::new());
+        settings.approvals_enabled = true;
         settings
             .approval_resume_tools
             .insert("original".into(), tool);
