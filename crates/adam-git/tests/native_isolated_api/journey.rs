@@ -17,6 +17,7 @@ pub struct Journey {
     pub pr_approval: Arc<AtomicBool>,
     pub remote_refs: Arc<AtomicBool>,
     pub fetch: Arc<AtomicBool>,
+    pub pull: Arc<AtomicBool>,
     pub token_principals: Arc<parking_lot::Mutex<Vec<String>>>,
     pub require_sign_in: Arc<AtomicBool>,
     pub hold: Arc<AtomicBool>,
@@ -118,7 +119,13 @@ impl Journey {
         let state = self.clone();
         let result =
             std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
-                if state.fetch.load(Ordering::SeqCst) {
+                if state.pull.load(Ordering::SeqCst) {
+                    if state.pr_approval.load(Ordering::SeqCst) {
+                        state.run_pr_approval(context, bundle).await;
+                    } else {
+                        state.run_pull(context, bundle).await;
+                    }
+                } else if state.fetch.load(Ordering::SeqCst) {
                     if state.pr_approval.load(Ordering::SeqCst) {
                         state.run_fetch_approval(context, bundle).await;
                     } else {

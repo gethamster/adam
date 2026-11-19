@@ -14,7 +14,8 @@ use adam_runtime::runtime_context_keys::CompiledBundle;
 impl journey::Journey {
     pub async fn run_pr_approval(&self, context: SharedContext, bundle: CompiledBundle) {
         let signed = self.signed_commit.load(Ordering::SeqCst);
-        let source_before = if signed {
+        let pull = self.pull.load(Ordering::SeqCst);
+        let source_before = if signed || pull {
             let access = context.lock().get(&SANDBOX_KEY).unwrap().clone();
             let source = access.get().await.unwrap().unwrap();
             super::fetch::seed_nested_checkouts(source.as_ref()).await;
@@ -25,7 +26,9 @@ impl journey::Journey {
         };
         let baseline_gets = self.counts.gets.load(Ordering::SeqCst);
         journey::prepare_tools(&context, &bundle).await;
-        let input = if signed {
+        let input = if pull {
+            super::pull::input()
+        } else if signed {
             json!({"command":"gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged fixture'", "description":"Publish the approved selected checkout", "repository":"acme/widgets", "workingDirectory":"repos/selected"})
         } else if self.remote_refs.load(Ordering::SeqCst) {
             super::remote_refs::input()
@@ -161,7 +164,7 @@ impl journey::Journey {
         }
         assert!(result.next.is_park(), "{:?}", result.next);
         current_journal().unwrap().check_admission().await.unwrap();
-        if self.remote_refs.load(Ordering::SeqCst) || signed {
+        if self.remote_refs.load(Ordering::SeqCst) || signed || pull {
             let commands = self.counts.commands.load(Ordering::SeqCst);
             let tokens = self.tokens.load(Ordering::SeqCst);
             let authorizations = self.requests.lock().len();

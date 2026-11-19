@@ -8,7 +8,9 @@ mod credential_boundary;
 pub mod execution;
 mod fetch_transaction;
 mod git_fetch_input;
+mod git_pull_input;
 mod git_refs_input;
+mod pull_transaction;
 const PRIVATE_GIT_COMMON: &str = include_str!("private_git.py");
 #[path = "tool.rs"]
 mod native_tools;
