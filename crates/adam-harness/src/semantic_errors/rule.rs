@@ -19,6 +19,8 @@ pub enum SemanticErrorTag {
     Transient,
     /// The session remains useful after an external fix.
     Recoverable,
+    /// The provider refused this turn's input; remove only its owned request from history.
+    Refused,
 }
 
 /// A predicate over one extracted cause-chain link.

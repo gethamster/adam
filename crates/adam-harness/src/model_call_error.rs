@@ -387,6 +387,16 @@ pub fn describe_model_call_failure(error: &HarnessError) -> ModelCallFailure {
             Recovery::Stop,
         );
     }
+    if summarize_known_error(error)
+        .is_some_and(|summary| summary.has_tag(SemanticErrorTag::Refused))
+    {
+        return ModelCallFailure::new(
+            Code::ModelRequestRefused,
+            Effect::None,
+            false,
+            Recovery::Stop,
+        );
+    }
     if let Some((effect, retryable, retry_after_ms)) = stated_call_failure(error) {
         let (code, recovery) = match (effect, retryable) {
             (Effect::None, true) => (Code::ModelCallUnavailable, Recovery::Reissue),

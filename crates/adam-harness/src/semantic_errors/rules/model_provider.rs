@@ -1,7 +1,7 @@
 //! `harness/semantic-errors/rules/model-provider.ts`.
 
 use crate::semantic_errors::rule::{
-    RuleText, SemanticErrorRule, SemanticErrorTag, any_of, message_matches, name_is,
+    RuleText, SemanticErrorRule, SemanticErrorTag, any_of, code_is, message_matches, name_is,
     pass_through_message,
 };
 
@@ -34,11 +34,44 @@ pub fn model_provider_rules() -> Vec<SemanticErrorRule> {
             tags: vec![
                 SemanticErrorTag::ModelProvider,
                 SemanticErrorTag::Recoverable,
+                SemanticErrorTag::Refused,
             ],
             when: name_is(&["ContentFilteredModelResponseError"]),
             message: RuleText::Fixed("The model provider filtered this response."),
             hint: Some(RuleText::Fixed(
                 "Review the request and its context against your model provider's content policy.",
+            )),
+        },
+        SemanticErrorRule {
+            id: "model-request-cyber-policy-refused",
+            name: "Model request refused",
+            tags: vec![
+                SemanticErrorTag::ModelProvider,
+                SemanticErrorTag::Recoverable,
+                SemanticErrorTag::Refused,
+            ],
+            when: code_is(&["cyber_policy"]),
+            message: RuleText::Fixed(
+                "The model provider refused this request for possible cybersecurity risk.",
+            ),
+            hint: Some(RuleText::Fixed(
+                "Review the request against your model provider's usage policies.",
+            )),
+        },
+        SemanticErrorRule {
+            id: "model-request-bio-policy-refused",
+            name: "Model request refused",
+            tags: vec![
+                SemanticErrorTag::ModelProvider,
+                SemanticErrorTag::Recoverable,
+                SemanticErrorTag::Refused,
+            ],
+            when: code_is(&["bio_policy"]),
+            message: RuleText::Fixed(
+                "The model provider refused this request for possible biological risk.",
+            ),
+            hint: Some(RuleText::Fixed(
+                "Review the request against your model provider's usage policies.",
             )),
         },
         SemanticErrorRule {

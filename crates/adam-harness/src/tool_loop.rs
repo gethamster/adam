@@ -56,7 +56,7 @@ use crate::background_tools::{
     BackgroundToolCallBatch, create_background_tool_call_batch, current_background_tool_executor,
 };
 use crate::compaction::{
-    compact_messages, get_input_token_count, resolve_compaction_model, should_compact,
+    compact_messages_with_start, get_input_token_count, resolve_compaction_model, should_compact,
 };
 use crate::coordination::{
     CoordinationOutcome, CoordinationRequest, PendingCoordinationEventMetadata,
@@ -127,7 +127,7 @@ use crate::request_envelope::{
     estimate_request_envelope, get_request_envelope_tokens, set_request_envelope_tokens,
 };
 use crate::request_input_tool::ASK_QUESTION_TOOL_NAME;
-use crate::semantic_errors::{SemanticErrorSummary, summarize_known_error};
+use crate::semantic_errors::{SemanticErrorSummary, SemanticErrorTag, summarize_known_error};
 use crate::session_limit_enforcement::{
     apply_session_limit_continuation, enforce_session_usage_limit, request_allowance_top_up,
 };
@@ -1743,8 +1743,11 @@ impl<'a> StepExecution<'a> {
         if let Some(context) = &turn_client_context {
             session = set_turn_client_context_state(&session, context);
         }
+        session =
+            crate::turn_input::admit(&session, &turn_id, messages.len(), &prepared_turn_input);
         messages.extend(prepared_turn_input.iter().cloned());
-        crate::applied_session::record(session.with_history(messages.clone()), None);
+        session = session.with_history(messages.clone());
+        crate::applied_session::record(session.clone(), None);
 
         let create_model_messages = |durable: &[ModelMessage],
                                      context: Option<&TurnClientContextState>|
@@ -2350,27 +2353,52 @@ impl<'a> StepExecution<'a> {
         );
         let model_id =
             adam_model::format_gateway_id(compaction.model.provider(), compaction.model.model_id());
-        if let Some(emit) = input.emit {
-            if let Some(ctx) = current_context() {
-                prepare_memory_compaction(&mut ctx.lock(), messages.clone(), session.state.clone());
-            }
-            emit(
-                StreamEventBody::CompactionRequested(CompactionRequestedData {
-                    model_id: model_id.clone(),
-                    sequence: input.emission_state.sequence,
-                    session_id: session.session_id.clone(),
-                    turn_id: input.emission_state.turn_id.clone(),
-                    usage_input_tokens: Some(get_input_token_count(
-                        &projected_prompt,
-                        &session.compaction,
-                        envelope,
-                        previous_envelope,
-                    ) as u64),
-                }),
-                Some(projected_prompt.clone()),
-            )
-            .await?;
-        }
+        let owned_input = crate::turn_input::mark_compaction(&session, &mut messages);
+        let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let open: crate::compaction::CompactionStart = {
+            let opened = opened.clone();
+            let emit = input.emit.cloned();
+            let before = input.messages.clone();
+            let state = session.state.clone();
+            let projected = projected_prompt.clone();
+            let event = StreamEventBody::CompactionRequested(CompactionRequestedData {
+                model_id: model_id.clone(),
+                sequence: input.emission_state.sequence,
+                session_id: session.session_id.clone(),
+                turn_id: input.emission_state.turn_id.clone(),
+                usage_input_tokens: Some(get_input_token_count(
+                    &projected_prompt,
+                    &session.compaction,
+                    envelope,
+                    previous_envelope,
+                ) as u64),
+            });
+            let abort = config.abort.clone();
+            Arc::new(move || {
+                let (opened, emit, before, state, projected, event, abort) = (
+                    opened.clone(),
+                    emit.clone(),
+                    before.clone(),
+                    state.clone(),
+                    projected.clone(),
+                    event.clone(),
+                    abort.clone(),
+                );
+                Box::pin(async move {
+                    throw_if_turn_aborted(abort.as_ref())?;
+                    if opened.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    if let Some(emit) = emit {
+                        if let Some(ctx) = current_context() {
+                            prepare_memory_compaction(&mut ctx.lock(), before, state);
+                        }
+                        emit(event, Some(projected)).await?;
+                    }
+                    Ok(())
+                })
+            })
+        };
         let canonical = canonicalize_memory_records(&messages)?;
         let ordinary = validate_harness_model_messages(match &config.history_projector {
             Some(projector) => projector(&canonical.ordinary, session.state.as_ref()),
@@ -2397,7 +2425,7 @@ impl<'a> StepExecution<'a> {
             }) {
                 return Err(crate::inline_completion::unavailable());
             }
-            compact_messages(
+            compact_messages_with_start(
                 &ordinary,
                 &compaction.model,
                 &history_compaction,
@@ -2414,6 +2442,7 @@ impl<'a> StepExecution<'a> {
                     ) - envelope)
                         .max(0.0)
                 }),
+                Some(open.clone()),
             )
             .await?
         } else {
@@ -2422,6 +2451,17 @@ impl<'a> StepExecution<'a> {
         let mut next_messages = canonical.memory.clone();
         next_messages.extend(compacted_ordinary);
         messages = validate_harness_model_messages(next_messages)?;
+        session = crate::turn_input::finish_compaction(&session, &mut messages, owned_input);
+        if !opened.load(std::sync::atomic::Ordering::SeqCst) {
+            if messages == input.messages {
+                return Ok(CompactionOutcome {
+                    compacted: false,
+                    messages,
+                    session,
+                });
+            }
+            open().await?;
+        }
         if let Some(on_compaction) = &config.on_compaction {
             messages.extend(on_compaction()?);
         }
@@ -2849,6 +2889,18 @@ impl<'a> ModelCallState<'a> {
         self.model_messages_len = model_messages.len();
         self.current_history = current.history();
         self.current_history_state = Some(current.history_state());
+        self.session = crate::turn_input::inserted(&self.session, current.history_insertions())
+            .with_history(self.current_history.clone());
+        self.messages = self.current_history.clone();
+        self.projected_messages = validate_harness_model_messages(normalize_model_messages(
+            &self.project(&self.create_model_messages(&self.messages)),
+        ))?;
+        if let Some(store) = &self.store {
+            store
+                .lock()
+                .set(&HISTORY_STATE_KEY, current.history_state());
+        }
+        crate::applied_session::record(self.session.clone(), None);
         let mut call_messages =
             with_trailing_user_note(model_messages, opts.trailing_user_note.as_deref());
 
@@ -3346,6 +3398,13 @@ impl<'a> ModelCallState<'a> {
         )
         .await?;
         let mut session = self.session.clone();
+        if catalog_summary
+            .as_ref()
+            .is_some_and(|summary| summary.has_tag(SemanticErrorTag::Refused))
+        {
+            session =
+                crate::turn_input::without_refused_input(&session, &self.emission_state.turn_id);
+        }
         session.output_schema = None;
         Ok(
             StepResult::park(set_harness_emission_state(&session, &emission_state))
@@ -4695,13 +4754,12 @@ mod tests {
         let context = adam_context::share(context);
         let reset = context.clone();
         let observed_resets = resets.clone();
-        cfg.handle_event = Some(Arc::new(move |event, _| {
-            if matches!(event, StreamEventBody::CompactionRequested(_)) {
-                observed_resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                reset.lock().clear_virtual_context();
-            }
-            Box::pin(async { Ok(()) })
-        }));
+        let resolve = cfg.resolve_model.clone();
+        cfg.resolve_model = Arc::new(move |reference, instance| {
+            observed_resets.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            reset.lock().clear_virtual_context();
+            resolve(reference, instance)
+        });
         let result =
             adam_context::scoped(context, ToolLoopHarness::new(cfg).run_step(session, None))
                 .await

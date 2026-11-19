@@ -12,6 +12,9 @@ use adam_definitions::context::CancelToken;
 use adam_protocol::FailureEffect;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "failed_call_recovery/input_retention.rs"]
+mod input_retention;
+
 /// The provider may have received the call, and its reply did not arrive.
 fn lost_reply() -> ModelError {
     ModelError::call_failed(

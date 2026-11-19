@@ -1540,6 +1540,11 @@ async fn drive(
             message: "No output generated. The model stream ended before a finish part.".into(),
             ..Default::default()
         })),
+        (None, Some((FinishReason::ContentFilter, _, metadata))) if inline_work_ran => {
+            Some(HarnessError::ContentFiltered {
+                generation_id: adam_model::read_gateway_generation_id(metadata.as_ref()),
+            })
+        }
         (None, Some(_)) => None,
     };
     let (finish_reason, usage, provider_metadata, interrupted) = match (failure, finish) {
@@ -1550,7 +1555,18 @@ async fn drive(
         // The call failed after its inline tools ran. Returning the failure alone would lose
         // their results, and the next model call would ask for the same tools again. The step
         // keeps what the provider completed instead, and reports the failure beside it.
-        (Some(error), _) => {
+        (Some(error), finish) => {
+            if error.is_content_filtered() {
+                ordered_ids.clear();
+                text_blocks.clear();
+                reasoning_blocks.clear();
+                assistant_parts.retain(|part| {
+                    !matches!(
+                        part,
+                        AssistantContentPart::Text { .. } | AssistantContentPart::Reasoning { .. }
+                    )
+                });
+            }
             // Text or reasoning after the last tool part may be cut short.
             let complete = assistant_parts.len();
             ordered_ids.retain(|(_, _, position)| *position < complete);
@@ -1574,16 +1590,29 @@ async fn drive(
             content.retain(|part| {
                 !matches!(part, StepContentPart::ToolCall(call) if call.provider_executed && !answered.contains(&call.tool_call_id))
             });
+            let (usage, metadata) = finish
+                .map(|(_, usage, metadata)| (Some(usage), metadata))
+                .unwrap_or_default();
             (
                 FinishReason::ToolCalls,
-                None,
-                None,
+                usage,
+                metadata,
                 Some(crate::step_hooks::InterruptedModelCall(error)),
             )
         }
         (None, None) => unreachable!("a stream without a finish part is a failure"),
     };
-    let _ = part_tx.send(HarnessStreamPart::FinishStep { finish_reason });
+    let emitted_finish_reason = if interrupted
+        .as_ref()
+        .is_some_and(|failure| failure.0.is_content_filtered())
+    {
+        FinishReason::ContentFilter
+    } else {
+        finish_reason
+    };
+    let _ = part_tx.send(HarnessStreamPart::FinishStep {
+        finish_reason: emitted_finish_reason,
+    });
 
     // --- Projection ------------------------------------------------------------------------
     let mut positioned: Vec<(usize, AssistantContentPart)> = Vec::new();

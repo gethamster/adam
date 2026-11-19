@@ -328,7 +328,15 @@ fn model_error_link(error: &ModelError) -> ErrorLink {
         } => ErrorLink {
             name: Some("AI_APICallError".into()),
             message: message.clone(),
-            code: None,
+            code: data
+                .as_ref()
+                .and_then(read_provider_error_code)
+                .or_else(|| {
+                    serde_json::from_str::<JsonValue>(body)
+                        .ok()
+                        .as_ref()
+                        .and_then(read_provider_error_code)
+                }),
             status_code: Some(*status),
             error_type: read_gateway_type_from_body(data.as_ref()).or_else(|| {
                 serde_json::from_str::<JsonValue>(body)
@@ -363,6 +371,22 @@ fn model_error_link(error: &ModelError) -> ErrorLink {
             ..Default::default()
         },
     }
+}
+
+fn read_provider_error_code(value: &JsonValue) -> Option<String> {
+    let error = value
+        .get("error")
+        .or_else(|| {
+            value
+                .get("response")
+                .and_then(|response| response.get("error"))
+        })
+        .unwrap_or(value);
+    error
+        .get("code")
+        .and_then(JsonValue::as_str)
+        .filter(|code| !code.is_empty())
+        .map(str::to_string)
 }
 
 /// Reads the gateway error `type` discriminator from a parsed response body.

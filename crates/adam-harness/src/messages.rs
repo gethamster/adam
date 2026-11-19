@@ -700,20 +700,34 @@ mod tests {
 
             assert_eq!(
                 result,
-                delivery(
-                    Some(caller("call-1")),
-                    vec![
-                        DeliverPayload {
-                            approval_response_source_id: Some("0".into()),
-                            ..context_payload
+                DeliverHookPayload {
+                    original_delivery_auth: Some(vec![
+                        adam_protocol::OriginalDeliveryAuth {
+                            payload_index: 0,
+                            auth: None,
+                            source_delivery_id: None
                         },
-                        DeliverPayload {
-                            approval_response_source_id: Some("1".into()),
-                            ..message_payload
+                        adam_protocol::OriginalDeliveryAuth {
+                            payload_index: 1,
+                            auth: None,
+                            source_delivery_id: None
                         },
-                    ],
-                    None
-                )
+                    ]),
+                    ..delivery(
+                        Some(caller("call-1")),
+                        vec![
+                            DeliverPayload {
+                                approval_response_source_id: Some("0".into()),
+                                ..context_payload
+                            },
+                            DeliverPayload {
+                                approval_response_source_id: Some("1".into()),
+                                ..message_payload
+                            },
+                        ],
+                        None
+                    )
+                }
             );
         }
 

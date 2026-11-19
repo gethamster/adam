@@ -226,7 +226,7 @@ impl Fixture {
     }
 
     async fn drive(&mut self, input: Option<StepInput>) -> StepResult {
-        self.drive_as(input, None).await
+        Box::pin(self.drive_as(input, None)).await
     }
 
     async fn drive_as(
@@ -234,12 +234,12 @@ impl Fixture {
         input: Option<StepInput>,
         responder: Option<SessionAuthContext>,
     ) -> StepResult {
-        let mut result = self.step_as(input, responder).await;
+        let mut result = Box::pin(self.step_as(input, responder)).await;
         for _ in 0..10 {
             if !result.next.is_continue() {
                 return result;
             }
-            result = self.step(None).await;
+            result = Box::pin(self.step(None)).await;
         }
         panic!("Continuation did not settle within ten steps");
     }

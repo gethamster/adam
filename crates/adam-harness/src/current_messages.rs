@@ -16,6 +16,7 @@ pub struct CurrentMessages {
     user_insertion_index: usize,
     history_insertion_index: usize,
     can_append_user_messages: bool,
+    history_insertions: Vec<usize>,
 }
 
 impl CurrentMessages {
@@ -64,6 +65,7 @@ impl CurrentMessages {
             user_insertion_index,
             history_insertion_index,
             can_append_user_messages,
+            history_insertions: Vec::new(),
         }
     }
 
@@ -75,6 +77,7 @@ impl CurrentMessages {
                 .insert(self.user_insertion_index, entry.clone());
             self.durable_messages
                 .insert(self.history_insertion_index, entry);
+            self.history_insertions.push(self.history_insertion_index);
             self.user_insertion_index += 1;
             self.history_insertion_index += 1;
             return true;
@@ -158,6 +161,10 @@ impl CurrentMessages {
     }
     pub fn history(&self) -> Vec<ModelMessage> {
         self.durable_messages.clone()
+    }
+
+    pub(crate) fn history_insertions(&self) -> &[usize] {
+        &self.history_insertions
     }
     pub fn history_state(&self) -> HistoryState {
         self.history_state.clone()

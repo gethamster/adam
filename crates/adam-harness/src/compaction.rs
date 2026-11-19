@@ -160,6 +160,35 @@ pub async fn compact_messages(
     force_summary: bool,
     history_input_token_count: Option<f64>,
 ) -> HarnessResult<Vec<ModelMessage>> {
+    compact_messages_with_start(
+        messages,
+        model,
+        config,
+        provider_options,
+        headers,
+        abort,
+        force_summary,
+        history_input_token_count,
+        None,
+    )
+    .await
+}
+
+pub(crate) type CompactionStart = std::sync::Arc<
+    dyn Fn() -> adam_definitions::BoxFuture<'static, HarnessResult<()>> + Send + Sync,
+>;
+
+pub(crate) async fn compact_messages_with_start(
+    messages: &[ModelMessage],
+    model: &SharedModel,
+    config: &CompactionConfig,
+    provider_options: Option<&JsonObject>,
+    headers: BTreeMap<String, String>,
+    abort: Option<&CancelToken>,
+    force_summary: bool,
+    history_input_token_count: Option<f64>,
+    start: Option<CompactionStart>,
+) -> HarnessResult<Vec<ModelMessage>> {
     let (conversation, previous_checkpoint) = extract_previous_checkpoint(messages);
     let recent_config = if force_summary {
         CompactionConfig {
@@ -209,6 +238,9 @@ pub async fn compact_messages(
         request.headers = headers.clone();
         request.temperature = Some(0.0);
         request.abort = abort.cloned();
+        if let Some(start) = &start {
+            start().await?;
+        }
         let result = model.generate(request).await?;
         let text = result.text();
         if text.trim().is_empty() {

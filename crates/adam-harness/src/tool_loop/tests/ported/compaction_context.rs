@@ -85,8 +85,14 @@ async fn retains_completed_compaction_when_the_next_model_call_fails() {
         "{:#}",
         history_json(&failed.session)
     );
-    assert_eq!(count_content(&failed.session, SKILLS_ANNOUNCEMENT), 0);
-    assert_eq!(history_state(&ctx), None);
+    assert_eq!(count_content(&failed.session, SKILLS_ANNOUNCEMENT), 1);
+    assert_eq!(
+        history_state(&ctx),
+        Some(HistoryState {
+            available_skills: Some(SKILLS_ANNOUNCEMENT.into()),
+            ..Default::default()
+        })
+    );
     assert_eq!(failed.session.compaction.last_known_input_tokens, None);
     assert_eq!(
         failed.session.compaction.last_known_prompt_message_count,

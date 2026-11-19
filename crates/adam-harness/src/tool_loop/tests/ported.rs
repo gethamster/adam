@@ -3234,9 +3234,43 @@ async fn keeps_client_context_at_a_stable_prompt_position_through_every_step_of_
 }
 
 #[tokio::test]
-async fn does_not_advance_history_state_when_the_model_call_fails() {
+async fn commits_history_state_before_a_model_call_fails() {
     let ctx = skills_context(SKILLS_ANNOUNCEMENT);
-    let model = ScriptedModel::new(|_, index| {
+    let provider_context = ctx.clone();
+    let model = ScriptedModel::new(move |request, index| {
+        assert_eq!(
+            history_state(&provider_context),
+            Some(adam_context::keys::HistoryState {
+                available_skills: Some(SKILLS_ANNOUNCEMENT.into()),
+                ..Default::default()
+            })
+        );
+        assert_eq!(
+            request
+                .messages
+                .iter()
+                .filter(|message| **message
+                    == create_framework_user_message(
+                        UserMessageKind::ContextState,
+                        SKILLS_ANNOUNCEMENT
+                    ))
+                .count(),
+            1
+        );
+        let (admitted, _) = crate::applied_session::read(&provider_context)
+            .expect("history adopted before provider");
+        assert_eq!(
+            admitted
+                .history
+                .iter()
+                .filter(|message| **message
+                    == create_framework_user_message(
+                        UserMessageKind::ContextState,
+                        SKILLS_ANNOUNCEMENT
+                    ))
+                .count(),
+            1
+        );
         if index == 0 {
             // A refused request is not reissued, so the turn stops on this call.
             Err(api_error(400, "Model unavailable"))
@@ -3252,7 +3286,32 @@ async fn does_not_advance_history_state_when_the_model_call_fails() {
     )
     .await
     .unwrap();
-    assert_eq!(history_state(&ctx), None);
+    assert_eq!(
+        history_state(&ctx),
+        Some(adam_context::keys::HistoryState {
+            available_skills: Some(SKILLS_ANNOUNCEMENT.into()),
+            ..Default::default()
+        })
+    );
+    assert_eq!(
+        failed
+            .session
+            .history
+            .iter()
+            .filter(|message| **message
+                == create_framework_user_message(
+                    UserMessageKind::ContextState,
+                    SKILLS_ANNOUNCEMENT
+                ))
+            .count(),
+        1
+    );
+    assert!(
+        history_json(&failed.session)
+            .as_array()
+            .unwrap()
+            .contains(&user_message("Check progress."))
+    );
     assert!(
         !history_json(&failed.session)
             .as_array()
@@ -3282,7 +3341,7 @@ async fn does_not_advance_history_state_when_the_model_call_fails() {
 }
 
 #[tokio::test]
-async fn does_not_advance_history_state_when_recording_the_step_result_fails() {
+async fn commits_history_state_before_step_result_recording_fails() {
     let ctx = skills_context(SKILLS_ANNOUNCEMENT);
     let model = ok_model();
     let collector = EventCollector::new();
@@ -3310,7 +3369,27 @@ async fn does_not_advance_history_state_when_recording_the_step_result_fails() {
         "{error:?}"
     );
     assert!(prompt_json(&model).contains(&framework_message("context.state", SKILLS_ANNOUNCEMENT)));
-    assert_eq!(history_state(&ctx), None);
+    assert_eq!(
+        history_state(&ctx),
+        Some(adam_context::keys::HistoryState {
+            available_skills: Some(SKILLS_ANNOUNCEMENT.into()),
+            ..Default::default()
+        })
+    );
+    let (applied, _) =
+        crate::applied_session::read(&ctx).expect("admitted input before result publication");
+    assert!(
+        history_json(&applied)
+            .as_array()
+            .unwrap()
+            .contains(&user_message("Check progress."))
+    );
+    assert!(
+        history_json(&applied)
+            .as_array()
+            .unwrap()
+            .contains(&framework_message("context.state", SKILLS_ANNOUNCEMENT))
+    );
 }
 
 #[tokio::test]

@@ -204,6 +204,12 @@ A task run has nobody to ask: it fails with the failure as its output, and `sess
 closes the run. A decision that only a person can make (a spent budget, a refused admission)
 is never reissued.
 
+Accepted turn input and model-facing announcements join the authoritative session history before
+provider work. If recovery is exhausted or a call is declined without starting, the failed turn
+retains that input once; the next message can continue from it after the workflow checkpoint is
+reopened. The existing durable step journals its input before executing its body and checkpoints
+the returned session afterward; each prompt does not create a separate storage flush.
+
 `turn.failed` carries the typed failure as `data.failure`, beside `code`, `message` and
 `details`, which are unchanged:
 
@@ -230,6 +236,11 @@ is asked, and inline tools run while the reply streams. When the call fails afte
 ran, the step keeps what the provider completed (the tool calls and their results), and the
 failure counts against the turn's budget. The next model call reads the results, so no tool runs
 a second time.
+
+Known `cyber_policy`, `bio_policy`, and content-filter refusals replace only the refused turn's
+framework-owned input with one explanatory history note. Prior messages and completed tool calls
+and results remain. Caller-supplied turn tags alone never authorize history removal. A filtered
+reply after an inline tool finishes preserves that result, so continuing does not repeat the tool.
 
 A provider response ending with `content-filter` fails with `MODEL_CALL_FAILED`,
 `details.semanticErrorId: "model-response-content-filtered"`, and
@@ -448,6 +459,8 @@ recalled again after the checkpoint. If a turn is active, adam queues the reques
 settles. A successful compaction emits `compaction.requested` and `compaction.completed`, followed
 by `session.waiting`; if summarization fails before a checkpoint, the session returns to waiting
 with its previous history.
+Compaction opens only when a summary can start or a concrete history change is ready. A blocked
+summary admission does not fabricate a compaction opening or a summary call.
 
 Clear removes model-message history in place, including static and dynamic user-role instructions
 and recalled memory records, while preserving the session identity, system-role instructions,
