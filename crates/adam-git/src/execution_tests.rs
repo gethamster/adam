@@ -177,6 +177,7 @@ fn working_directory_is_source_command_only_and_root_preserves_existing_commands
         "git ls-remote https://github.com/acme/widgets.git",
         "gh-signed-commit --repo acme/widgets --branch main -m headline",
         "git fetch https://github.com/acme/widgets.git refs/heads/main",
+        "git pull --ff-only https://github.com/acme/widgets.git refs/heads/main",
     ] {
         let mut input = GitHubShellInput {
             command: command.into(),
@@ -185,7 +186,8 @@ fn working_directory_is_source_command_only_and_root_preserves_existing_commands
             working_directory: None,
         };
         let command = validate_command(&input).unwrap();
-        let uses_source = command.fetch.is_some() || command.signed.is_some();
+        let uses_source =
+            command.fetch.is_some() || command.pull.is_some() || command.signed.is_some();
         for root in [None, Some("."), Some("/workspace/")] {
             input.working_directory = root.map(str::to_owned);
             assert_eq!(
@@ -199,4 +201,24 @@ fn working_directory_is_source_command_only_and_root_preserves_existing_commands
             uses_source
         );
     }
+}
+
+#[test]
+fn mounted_pull_binds_target_and_preserves_original_argv() {
+    let mut input = GitHubShellInput {
+        command: "git pull --ff-only https://github.com/acme/widgets.git refs/heads/main".into(),
+        description: "Fast-forward the selected clean checkout".into(),
+        repository: Some("acme/widgets".into()),
+        working_directory: Some("repos/selected".into()),
+    };
+    let command = validate_command(&input).unwrap();
+    assert!(command.pull.is_some());
+    assert!(command.fetch.is_none());
+    assert_eq!(command.argv, crate::parse_command(&input.command).unwrap());
+    assert_eq!(
+        selected_source(&input, true, "/workspace").unwrap(),
+        "repos/selected"
+    );
+    input.repository = Some("acme/other".into());
+    assert!(validate_command(&input).is_err());
 }

@@ -181,6 +181,7 @@ pub(crate) struct ValidatedCommand {
     target: crate::GitHubTarget,
     signed: Option<crate::signed_commit::SignedCommitInput>,
     fetch: Option<crate::git_fetch_input::GitFetchCommand>,
+    pull: Option<crate::git_pull_input::GitPullCommand>,
     pull_request: bool,
     creates_pull_request: bool,
 }
@@ -192,6 +193,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
     let mut pull_request = false;
     let mut creates_pull_request = false;
     let mut fetch = None;
+    let mut pull = None;
     let signed_input = if argv
         .first()
         .is_some_and(|command| command == "gh-signed-commit")
@@ -224,6 +226,11 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
             let command = crate::git_fetch_input::validate(&argv)?;
             let values = (command.repository.clone(), command.argv.clone());
             fetch = Some(command);
+            values
+        } else if argv.get(1).is_some_and(|value| value == "pull") {
+            let command = crate::git_pull_input::validate(&argv)?;
+            let values = (command.repository.clone(), command.argv.clone());
+            pull = Some(command);
             values
         } else {
             let command = crate::git_refs_input::validate(&argv)?;
@@ -268,6 +275,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         target,
         signed: signed_input,
         fetch,
+        pull,
         pull_request,
         creates_pull_request,
     })
@@ -281,7 +289,7 @@ fn selected_source(
     let relative = crate::input::source_relative(input.working_directory.as_deref(), root)?;
     if !relative.is_empty() && !uses_source {
         return Err(
-            "workingDirectory selects a source checkout only for explicit git fetch or gh-signed-commit.".into(),
+            "workingDirectory selects a source checkout only for explicit git fetch, git pull --ff-only or gh-signed-commit.".into(),
         );
     }
     Ok(relative)
@@ -300,6 +308,7 @@ pub async fn execute(
         target,
         signed: signed_input,
         fetch,
+        pull,
         pull_request,
         creates_pull_request,
     } = validate_command(&input).map_err(ToolError::Other)?;
@@ -316,7 +325,7 @@ pub async fn execute(
     let sandbox = ctx.get_sandbox().await.map_err(ToolError::Other)?;
     let source_relative = selected_source(
         &input,
-        fetch.is_some() || signed_input.is_some(),
+        fetch.is_some() || pull.is_some() || signed_input.is_some(),
         &sandbox.resolve_path(""),
     )
     .map_err(ToolError::Other)?;
@@ -399,6 +408,32 @@ pub async fn execute(
                 ctx.call_id(),
             )?;
             operation.set_fetch(transaction.clone())?;
+            transaction.snapshot(ctx.abort()).await?;
+            Ok::<_, BoxError>(transaction)
+        }
+        .await;
+        match result {
+            Ok(transaction) => Some(transaction),
+            Err(error) => {
+                operation.clone().close().await.map_err(ToolError::Other)?;
+                return Err(ToolError::Other(error));
+            }
+        }
+    } else {
+        None
+    };
+    let pull = if let Some(command) = pull {
+        let result = async {
+            let transaction = crate::pull_transaction::PullTransaction::new(
+                operation.handle.clone(),
+                &prepared.cwd,
+                &source_relative,
+                command,
+                &ctx.session().id,
+                ctx.tool_name(),
+                ctx.call_id(),
+            )?;
+            operation.set_pull(transaction.clone())?;
             transaction.snapshot(ctx.abort()).await?;
             Ok::<_, BoxError>(transaction)
         }
@@ -504,6 +539,7 @@ pub async fn execute(
                     credential,
                     signed,
                     fetch,
+                    pull,
                     pr_dispatch,
                 },
                 &session_id,
@@ -642,6 +678,7 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 #[allow(clippy::disallowed_methods)]
 struct AuthorizedCommand {
     fetch: Option<Arc<crate::fetch_transaction::FetchTransaction>>,
+    pull: Option<Arc<crate::pull_transaction::PullTransaction>>,
     pr_dispatch: Option<crate::pr_dispatch::PullRequestDispatch>,
     executable: Executable,
     sandbox: Arc<dyn SandboxSession>,
@@ -670,6 +707,7 @@ async fn run_authorized(
         credential,
         signed,
         fetch,
+        pull,
         pr_dispatch,
     } = command;
     let _queue = tokio::select! {biased;_=abort.cancelled()=>return Err("GitHub command was cancelled before acquiring its credential lease.".into()),guard=tokio::time::timeout(Duration::from_secs(60),queue(session).lock_owned())=>guard.map_err(|_|"Another GitHub command is still using its credentials. Try again shortly.")?};
@@ -775,6 +813,13 @@ async fn run_authorized(
             crate::signed_commit::fetch_private_publication(sandbox.as_ref(),options,&sha).await?;
             return Ok(adam_definitions::sandbox::SandboxCommandResult {exit_code:0,stdout:format!("Published signed commit {sha}.\n"),stderr:String::new()});
         }
+        if let Some(transaction) = &pull {
+            let result=transaction.fetch(env.clone(),abort).await;
+            if result.as_ref().is_ok_and(|result| credential_rejected(result) || git_credential_rejected(result)) {
+                rejected.store(true,Ordering::SeqCst);
+            }
+            return result;
+        }
         if let Some(transaction) = &fetch {
             let result=transaction.fetch(env.clone(),abort).await;
             if result.as_ref().is_ok_and(|result|credential_rejected(result) || git_credential_rejected(result)) {
@@ -821,6 +866,11 @@ async fn run_authorized(
     }
     if result.exit_code == 0
         && let Some(transaction) = &fetch
+    {
+        transaction.apply().await?;
+    }
+    if result.exit_code == 0
+        && let Some(transaction) = &pull
     {
         transaction.apply().await?;
     }
