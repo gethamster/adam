@@ -27,7 +27,7 @@ const ZERO_TOKEN_USAGE: TokenUsage = TokenUsage {
 pub struct SettledTurnNotification {
     pub output: JsonValue,
     pub is_error: bool,
-    /// Usage this turn added; omitted (zero) on crash and expiry paths.
+    /// Usage since the previous caller settlement, including any intervening yielded turns.
     pub usage: Option<TokenUsage>,
 }
 

@@ -25,6 +25,25 @@ conversational report waits for the cohort. Child lifecycle events are processed
 delivery so usage accounting and handle cleanup stay ordered. To follow work in progress,
 subscribe to the child session streams.
 
+### Delegated replies that start background work
+
+A delegated conversation keeps its original caller waiting when a successful turn starts
+background work that has not finished. A task receipt can start another turn, and work launched
+by that turn belongs to the same unanswered reply. Under automatic delivery, an individual
+sibling's result does not complete that reply while another owned task is still working.
+Older tasks from an unrelated turn do not hold a fresh reply. Task-mode runs also wait for their
+background work without requiring a schedule.
+
+While that reply is held, a different delegated caller waits in the existing input queue.
+Authorization resumes, answers to pending requests, controls and the held caller's recorded
+task receipts remain actionable. Completion or cancellation releases the held caller before the
+next delegated caller starts. A failure settles the held caller immediately.
+
+Usage stays unreported across these yielded turns. The final reply reports the usage since the
+previous caller settlement once. If the session ends before the held reply completes, it returns
+an error instead of an empty successful answer, with that remaining usage delta. This does not
+recover a caller that has already settled or change the supported remote-session protocol.
+
 ## The built-in `agent` tool
 
 The root session receives `agent` by default. The model calls it to delegate a task to a new copy

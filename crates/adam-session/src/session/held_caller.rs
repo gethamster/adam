@@ -10,6 +10,10 @@ use crate::error::{SessionError, SessionResult};
 
 const KEY: &str = "adam.heldDelegatedCaller";
 
+#[cfg(test)]
+#[path = "held_caller_tests.rs"]
+mod tests;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct HeldCaller {

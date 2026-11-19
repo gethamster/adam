@@ -196,6 +196,43 @@ fn background(task_id: &str, turn_id: &str) -> BackgroundWorkflowToolRun {
 }
 
 #[test]
+fn pending_background_predicate_filters_exact_origin_and_ignores_blocking_runs() {
+    let recorded = register_workflow_tool_run(None, record()).unwrap();
+    assert!(!has_pending_background_workflow_tool_runs(recorded.as_ref(), None).unwrap());
+    let recorded =
+        register_workflow_tool_run(recorded.as_ref(), background("old", "old").into()).unwrap();
+    assert!(has_pending_background_workflow_tool_runs(recorded.as_ref(), None).unwrap());
+    assert!(!has_pending_background_workflow_tool_runs(recorded.as_ref(), Some("fresh")).unwrap());
+    assert!(!has_pending_background_workflow_tool_runs(None, None).unwrap());
+    for status in ["completed", "failed", "cancelled"] {
+        let mut run = background("owned", "fresh");
+        run.task.outcome = Some(if status == "cancelled" {
+            json!({"status":status})
+        } else {
+            json!({"status":status,"lastOutput":{"type":if status=="completed" {"result"} else {"error"},"data":"done"}})
+        });
+        let recorded = register_workflow_tool_run(recorded.as_ref(), run.into()).unwrap();
+        assert!(
+            !has_pending_background_workflow_tool_runs(recorded.as_ref(), Some("fresh")).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_working_entry_does_not_hide_a_later_corrupt_applicable_outcome() {
+    let recorded = register_workflow_tool_run(None, background("working", "turn").into()).unwrap();
+    let mut corrupt = background("corrupt", "turn");
+    corrupt.task.outcome = Some(json!({"status":"completed"}));
+    let recorded = register_workflow_tool_run(recorded.as_ref(), corrupt.into()).unwrap();
+    assert!(has_pending_background_workflow_tool_runs(recorded.as_ref(), Some("turn")).is_err());
+    assert!(
+        !has_pending_background_workflow_tool_runs(recorded.as_ref(), Some("unrelated")).unwrap()
+    );
+    let invalid = state(json!({"eve.workflowTool":{"version":3,"runs":"invalid"}}));
+    assert!(has_pending_background_workflow_tool_runs(Some(&invalid), None).is_err());
+}
+
+#[test]
 fn creator_dynamic_observations_survive_replay_without_entering_public_task_context() {
     let mut opening = background("task_private", "turn-1");
     let observations = json!({"privateObservation":"opening-tenant-observation"});
