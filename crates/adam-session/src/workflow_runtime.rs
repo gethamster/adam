@@ -365,15 +365,16 @@ impl SessionRuntime {
             .continuation_token
             .as_ref()
             .is_some_and(|token| !token.is_empty());
+        let inbox_token = if has_continuation {
+            input
+                .continuation_token
+                .clone()
+                .expect("nonempty continuation")
+        } else {
+            session_command_hook_token(&run_id)
+        };
         let claim = StartHook {
-            token: session_inbox_hook_token(if has_continuation {
-                input
-                    .continuation_token
-                    .as_deref()
-                    .expect("nonempty continuation")
-            } else {
-                &session_command_hook_token(&run_id)
-            }),
+            token: session_inbox_hook_token(&inbox_token),
             purpose: HookPurpose::SessionInbox,
             metadata: Some(serde_json::json!({ "sessionId": run_id })),
         };
@@ -467,17 +468,16 @@ impl SessionRuntime {
                         Err(error) if error.is_inactive_command_target() => return Ok(None),
                         Err(error) => return Err(error),
                     };
-                    if let Some(metadata) = &input.external_invocation {
-                        if crate::invocation_start::recover_submission(
+                    if let Some(metadata) = &input.external_invocation
+                        && crate::invocation_start::recover_submission(
                             &self.engine,
                             &owner.session_id,
                             metadata,
                         )
                         .await?
                         .is_none()
-                        {
-                            return Ok(None);
-                        }
+                    {
+                        return Ok(None);
                     }
                     let run = self.engine.store().get_run(&owner.session_id).await?;
                     if run.is_terminal()

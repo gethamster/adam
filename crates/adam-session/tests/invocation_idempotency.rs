@@ -11,7 +11,7 @@ use adam_channel::route_context::RouteSessionInput;
 use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
 use adam_protocol::{RunMode, SessionAuthContext, UserContent};
 use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
-use adam_workflow::{Engine, EngineConfig, MemoryStore, SqliteStore, WorkflowRegistry};
+use adam_workflow::{Engine, EngineConfig, MemoryStore, SqliteStore, WorkflowRegistry, WorldStore};
 use serde_json::json;
 use support::bundle::install_bundle;
 
@@ -49,6 +49,49 @@ fn runtime(store: adam_workflow::store::SharedStore) -> Arc<SessionRuntime> {
     SessionRuntime::new(engine, SessionRuntimeConfig::default())
 }
 
+async fn assert_atomic_starts(store: &MemoryStore, expected_runs: usize) {
+    let runs = store.list_runs(Default::default()).await.unwrap().data;
+    assert_eq!(runs.len(), expected_runs);
+    for run in runs {
+        let events = store.list_events(&run.run_id, 0, 100).await.unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.event_type())
+                .collect::<Vec<_>>(),
+            vec![
+                adam_workflow::EventType::RunCreated,
+                adam_workflow::EventType::HookCreated
+            ]
+        );
+        assert_eq!(
+            events.iter().map(|event| event.slot).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        assert!(events.iter().all(|event| event.run_id == run.run_id));
+        let hooks = store.list_hooks(&run.run_id).await.unwrap();
+        assert_eq!(hooks.len(), 1);
+        let hook = &hooks[0];
+        assert_eq!(hook.hook_id, adam_workflow::start_hook_id(&run.run_id));
+        assert_eq!(
+            events[1].correlation_id.as_deref(),
+            Some(hook.hook_id.as_str())
+        );
+        assert_eq!(hook.run_id, run.run_id);
+        assert_eq!(hook.purpose, Some(adam_workflow::HookPurpose::SessionInbox));
+        assert!(hook.is_system && !hook.is_webhook && !hook.disposed);
+        let continuation = run.input["serializedContext"]["eve.continuationToken"]
+            .as_str()
+            .unwrap();
+        assert!(!continuation.is_empty());
+        assert_eq!(
+            hook.token,
+            adam_session::session_inbox::session_inbox_hook_token(continuation)
+        );
+        assert_eq!(hook.metadata, Some(json!({"sessionId": run.run_id})));
+    }
+}
+
 #[tokio::test]
 async fn concurrent_starts_commit_one_run_and_recover_the_same_handle() {
     install_bundle().await;
@@ -61,7 +104,7 @@ async fn concurrent_starts_commit_one_run_and_recover_the_same_handle() {
         second.create_session(request)
     );
     assert_eq!(a.unwrap().session_id, b.unwrap().session_id);
-    assert_eq!(store.event_count(), 1);
+    assert_atomic_starts(&store, 1).await;
 }
 
 #[tokio::test]
@@ -84,7 +127,7 @@ async fn changed_arguments_conflict_without_creating_another_run() {
             .is_some(),
         "MCP must receive a typed conflict rather than a sanitized internal error"
     );
-    assert_eq!(store.event_count(), 1);
+    assert_atomic_starts(&store, 1).await;
 }
 
 #[tokio::test]
@@ -109,7 +152,7 @@ async fn keys_are_scoped_to_principal_and_channel_and_unkeyed_calls_remain_disti
         );
     }
     assert_eq!(ids.len(), 5);
-    assert_eq!(store.event_count(), 5);
+    assert_atomic_starts(&store, 5).await;
 }
 
 #[tokio::test]

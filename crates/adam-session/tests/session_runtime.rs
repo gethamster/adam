@@ -375,6 +375,15 @@ async fn recorded_events(runtime: &Arc<SessionRuntime>, session_id: &str) -> Vec
 }
 
 fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
+    for event in events
+        .iter()
+        .filter(|event| event.event_type() == "session.failed")
+    {
+        eprintln!(
+            "NATIVE_SESSION_FAILED={}",
+            serde_json::to_value(event).unwrap()["data"]
+        );
+    }
     events.iter().map(StreamEvent::event_type).collect()
 }
 
@@ -996,15 +1005,9 @@ async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
     let registry = WorkflowRegistry::new();
     register_session_workflows(&registry);
     let inner = Arc::new(MemoryStore::new());
-    // Fail one store write partway through the first turn: the worker dies exactly the way a
-    // process kill does, and the run is picked up again from its journal.
-    let chaos = Arc::new(adam_workflow::testing::ChaosStore::new(
-        inner,
-        12,
-        adam_workflow::testing::ChaosMode::BeforeCommit,
-    ));
+    let observed = atomic_observed_store::ObservedStore::new(inner);
     let engine = Engine::new(
-        chaos.clone(),
+        observed.clone(),
         registry,
         EngineConfig {
             park_after: std::time::Duration::from_millis(50),
@@ -1017,13 +1020,39 @@ async fn a_worker_crash_inside_the_turn_step_recovers_on_replay() {
         .create_session(run_input("hi"))
         .await
         .expect("create session");
+    // Fail the actual turn's start append before provider admission. Boot writes and timer
+    // creation are separate operations and must not accidentally become the crash target.
+    let expected_run = handle.session_id.clone();
+    let fault_selected = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let selected = fault_selected.clone();
+    observed.fail_when("turn-start append failed before commit", move |event| {
+        event.kind == "step_started"
+            && event.run_id.as_deref() == Some(expected_run.as_str())
+            && event
+                .payload
+                .as_ref()
+                .is_some_and(|payload| payload["stepName"] == "turnStep")
+            && !selected.swap(true, std::sync::atomic::Ordering::SeqCst)
+    });
     // The first drive hits the injected failure.
     let crashed = engine.drive(&handle.session_id).await;
     assert!(
-        crashed.is_err() || chaos.failures() > 0,
-        "the chaos store never failed"
+        crashed.is_err() || fault_selected.load(std::sync::atomic::Ordering::SeqCst),
+        "the exact turn-start append never failed"
     );
-    chaos.disarm();
+    let faulted: Vec<_> = observed
+        .log()
+        .into_iter()
+        .filter(|event| event.faulted)
+        .collect();
+    assert_eq!(faulted.len(), 1);
+    assert_eq!(faulted[0].kind, "step_started");
+    assert_eq!(
+        faulted[0].run_id.as_deref(),
+        Some(handle.session_id.as_str())
+    );
+    assert_eq!(faulted[0].payload.as_ref().unwrap()["stepName"], "turnStep");
+    observed.disarm();
     // Replay: the run resumes from its journal and finishes the turn.
     for _ in 0..4 {
         let _ = engine.drive(&handle.session_id).await;
@@ -1973,8 +2002,11 @@ async fn session_start_reconciles_lost_ack_without_starting_loser_collectors() {
                     adam_workflow::testing::ChaosMode::BeforeCommit
                 },
             ));
-            let harness =
-                harness_with_store(MockModel::respond(|_| "ok".into()), None, chaos.clone());
+            let harness = harness_with_store(
+                MockModel::respond(|_| "ok".to_string()),
+                None,
+                chaos.clone(),
+            );
             let started = harness
                 .runtime
                 .create_session(cold_activity_input("hello"))
@@ -2042,6 +2074,10 @@ async fn session_start_reconciles_lost_ack_without_starting_loser_collectors() {
                 !collector_run.is_terminal(),
                 "adopted collector was not cancelled on lost ACK"
             );
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "native ingress host bounds original stream polling outside workflow bodies"
+            )]
             let first_event =
                 tokio::time::timeout(std::time::Duration::from_secs(3), original_stream.next())
                     .await
@@ -2074,8 +2110,11 @@ async fn claimed_session_commands_are_durable_before_boot_for_both_address_choic
                     Arc::new(MemoryStore::new())
                 };
                 let observed = atomic_observed_store::ObservedStore::new(inner.clone());
-                let harness =
-                    harness_with_store(MockModel::respond(|_| "ok".into()), None, observed.clone());
+                let harness = harness_with_store(
+                    MockModel::respond(|_| "ok".to_string()),
+                    None,
+                    observed.clone(),
+                );
                 let mut input = run_input("first");
                 if !continuation {
                     input.continuation_token = None;
@@ -2110,6 +2149,10 @@ async fn claimed_session_commands_are_durable_before_boot_for_both_address_choic
                     let session_id = session_id.clone();
                     async move { runtime.dispatch_session(&session_id, command).await }
                 });
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "native ingress host bounds committed inbox ACK observation outside workflow bodies"
+                )]
                 tokio::time::timeout(
                     std::time::Duration::from_secs(3),
                     observed.wait_for_resumes(&hook.token, 1),
@@ -2138,6 +2181,10 @@ async fn claimed_session_commands_are_durable_before_boot_for_both_address_choic
                     );
                 }
                 drive(&harness.engine, &session_id).await;
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "native ingress host bounds command dispatch join outside workflow bodies"
+                )]
                 let result = tokio::time::timeout(std::time::Duration::from_secs(3), dispatch)
                     .await
                     .unwrap()
@@ -2185,6 +2232,10 @@ async fn claimed_session_commands_are_durable_before_boot_for_both_address_choic
                         "selected start claim released"
                     );
                     let mut original_stream = handle.events;
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "native ingress host bounds terminal stream polling outside workflow bodies"
+                    )]
                     let terminal = tokio::time::timeout(std::time::Duration::from_secs(3), async {
                         while let Some(event) = original_stream.next().await {
                             if event.unwrap().event_type() == "session.completed" {
@@ -2229,7 +2280,11 @@ async fn unsupported_atomic_world_and_unknown_owner_errors_do_not_admit_or_accep
     let _process_globals = install_bundle().await;
     let store = atomic_observed_store::ObservedStore::new(Arc::new(MemoryStore::new()));
     store.disable_atomic_start_hooks();
-    let harness = harness_with_store(MockModel::respond(|_| "unused".into()), None, store.clone());
+    let harness = harness_with_store(
+        MockModel::respond(|_| "unused".to_string()),
+        None,
+        store.clone(),
+    );
     assert!(
         harness
             .runtime
@@ -2242,7 +2297,11 @@ async fn unsupported_atomic_world_and_unknown_owner_errors_do_not_admit_or_accep
         "unsupported store rejected before any primary/collector admission"
     );
     let store = atomic_observed_store::ObservedStore::new(Arc::new(MemoryStore::new()));
-    let harness = harness_with_store(MockModel::respond(|_| "unused".into()), None, store.clone());
+    let harness = harness_with_store(
+        MockModel::respond(|_| "unused".to_string()),
+        None,
+        store.clone(),
+    );
     let handle = harness
         .runtime
         .create_session(run_input("first"))
@@ -2267,7 +2326,7 @@ async fn cold_sqlite_restart_preserves_commands_and_reconciles_collector_ack_on_
     let first_store = Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap());
     let (session_id, launch) = {
         let harness = harness_with_engine_config(
-            MockModel::respond(|_| "ok".into()),
+            MockModel::respond(|_| "ok".to_string()),
             None,
             first_store.clone(),
             EngineConfig::for_deployment("build:a"),
@@ -2283,6 +2342,7 @@ async fn cold_sqlite_restart_preserves_commands_and_reconciles_collector_ack_on_
                 &handle.session_id,
                 SessionCommand::Send(SendCommand {
                     idempotency_key: Some("cold-followup".into()),
+                    turn_policy: Some(adam_protocol::TurnPolicy::Queue),
                     payload: DeliverPayload {
                         message: Some(UserContent::text("second")),
                         ..Default::default()
@@ -2310,7 +2370,7 @@ async fn cold_sqlite_restart_preserves_commands_and_reconciles_collector_ack_on_
     let reopened = Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap());
     // A foreign worker must refuse an ID fallback without appending to its start hook.
     let foreign = harness_with_engine_config(
-        MockModel::respond(|_| "unused".into()),
+        MockModel::respond(|_| "unused".to_string()),
         None,
         reopened.clone(),
         EngineConfig::for_deployment("build:b"),
@@ -2330,15 +2390,20 @@ async fn cold_sqlite_restart_preserves_commands_and_reconciles_collector_ack_on_
     );
     drop(foreign);
     let observed = atomic_observed_store::ObservedStore::new(reopened.clone());
-    observed.fail_after_when("collector acknowledgement lost", |event| {
+    let collector_id = launch["runId"].as_str().unwrap().to_string();
+    let expected_collector = collector_id.clone();
+    let faults = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let selected_faults = faults.clone();
+    observed.fail_after_when("collector acknowledgement lost", move |event| {
         event.kind == "run_created"
-            && event
-                .payload
-                .as_ref()
-                .is_some_and(|input| input.get("token").is_some())
+            && event.run_id.as_deref() == Some(expected_collector.as_str())
+            && {
+                selected_faults.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                true
+            }
     });
     let harness = harness_with_engine_config(
-        MockModel::respond(|_| "ok".into()),
+        MockModel::respond(|_| "ok".to_string()),
         None,
         observed.clone(),
         EngineConfig {
@@ -2347,8 +2412,8 @@ async fn cold_sqlite_restart_preserves_commands_and_reconciles_collector_ack_on_
         },
     );
     drive(&harness.engine, &session_id).await;
-    let collector_id = launch["runId"].as_str().unwrap();
-    let collector = reopened.get_run(collector_id).await.unwrap();
+    assert_eq!(faults.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let collector = reopened.get_run(&collector_id).await.unwrap();
     assert_eq!(
         collector.deployment_id, "build:a",
         "the primary's launch deployment survives compatible-worker takeover"
@@ -2360,11 +2425,11 @@ async fn cold_sqlite_restart_preserves_commands_and_reconciles_collector_ack_on_
             .log()
             .iter()
             .filter(|event| event.kind == "run_created"
-                && event.run_id.as_deref() == Some(collector_id))
+                && event.run_id.as_deref() == Some(collector_id.as_str()))
             .count(),
         1
     );
-    assert!(observed.cancellations_of(collector_id).is_empty());
+    assert!(observed.cancellations_of(&collector_id).is_empty());
     let types = event_types(&recorded_events(&harness.runtime, &session_id).await);
     assert_eq!(
         types
@@ -2407,7 +2472,7 @@ async fn id_fallback_requires_a_session_workflow_and_its_committed_typed_identit
             json!({"sessionId":"candidate"}),
         ),
     ] {
-        let harness = harness(MockModel::respond(|_| "unused".into()));
+        let harness = harness(MockModel::respond(|_| "unused".to_string()));
         harness
             .engine
             .start(
@@ -2446,12 +2511,16 @@ async fn id_fallback_requires_a_session_workflow_and_its_committed_typed_identit
             2
         );
     }
-    let harness = harness(MockModel::respond(|_| "unused".into()));
+    let harness = harness(MockModel::respond(|_| "unused".to_string()));
     let pending = harness
         .engine
         .start("ordinary-task", json!(null), Default::default())
         .await
         .unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "native ingress host bounds refused command response outside workflow bodies"
+    )]
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(1),
         harness

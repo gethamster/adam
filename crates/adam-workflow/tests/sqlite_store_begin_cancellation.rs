@@ -462,6 +462,10 @@ async fn sqlite_atomic_start_survives_cancelled_custom_begin() {
             .expect("Root-owned counted scratch directory"),
     );
     assert!(root.is_absolute() && root.is_dir());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "native Store test host bounds this proof outside durable workflow bodies"
+    )]
     tokio::time::timeout(Duration::from_secs(60), async {
         for boundary in [
             Boundary::BeforeAcknowledgement,
