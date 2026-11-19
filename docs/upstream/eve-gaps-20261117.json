@@ -2274,7 +2274,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/response.ts#L124",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/response.ts#L139"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "3756bd474f5dc81dc87c01a5b5c3a435620f4e59",
+        "verification": "Actual RED proves premature dispatch before the fix. All1053 Harness tests and9 native inline-completion tests pass (1062 distinct; six new tests included,22 scenarios). Length/Other and provider interruption settle withheld workflow/background/deferred/local-subagent calls as not-run before registration, approval admission or dispatch; direct private batch remains empty. Complete Stop/ToolCalls register the whole batch before unchanged per-call authorization. Existing completed ordinary inline effects remain in interrupted-step history. Strict owning library/test Clippy, five-file formatting and diff checks pass. Parent verified17 raw artifacts and all five source hashes.",
+        "evidence": "docs/upstream/integration/eve-early-finish-workflow-admission-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-3647-4",
@@ -22221,15 +22230,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e360ab0aaf86a3b157c1f3d675ed85a65749ef9a",
-    "implemented_gap_entries": 76,
-    "open_gap_entries": 572,
-    "evidence": "docs/upstream/integration/eve-inactive-approval-controls-20261118.json",
+    "source_commit": "3756bd474f5dc81dc87c01a5b5c3a435620f4e59",
+    "implemented_gap_entries": 77,
+    "open_gap_entries": 571,
+    "evidence": "docs/upstream/integration/eve-early-finish-workflow-admission-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22683,6 +22692,14 @@
           "eve-4838-131"
         ],
         "evidence": "docs/upstream/integration/eve-inactive-approval-controls-20261118.json"
+      },
+      {
+        "source_commit": "3756bd474f5dc81dc87c01a5b5c3a435620f4e59",
+        "gap_entries": 1,
+        "gap_keys": [
+          "early-finish-workflow-admission"
+        ],
+        "evidence": "docs/upstream/integration/eve-early-finish-workflow-admission-20261118.json"
       }
     ],
     "partial_batches": [

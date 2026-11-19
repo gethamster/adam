@@ -20152,9 +20152,10 @@
       "source_merge_commit": "e65fe9c7b8712628f70de18b4d3ceba2a0c38867",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "A length/other finish must settle workflow calls as not run before background registration/dispatch. Native observe_call_end registers them regardless of finish reason; native per-call approval exists, so the source v27 approval-bypass mechanism is not asserted. Remaining implementation is bounded by the gap below. Confirmed remaining behavior: A length/other finish must settle workflow calls as not run before background registration/dispatch. Native observe_call_end registers them regardless of finish reason; native per-call approval exists, so the source v27 approval-bypass mechanism is not asserted.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-early-finish-workflow-admission-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-early-finish-workflow-admission-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:2548",
           "crates/adam-harness/src/tool_loop.rs:2643",
@@ -20163,7 +20164,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/response.ts#L124",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/response.ts#L139"
         ],
-        "adam_commit": null,
+        "adam_commit": "3756bd474f5dc81dc87c01a5b5c3a435620f4e59",
         "release": null
       }
     },
