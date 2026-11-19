@@ -2430,9 +2430,10 @@
       "source_merge_commit": "a6cbf2f3a924ff0c2e4dae2586235cc7381d3759",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native still commits whole recalled history built from pending.messages, then appends user instructions after that transcript. model_call::find_approval_resumes only reads the final Tool message, so a successful instruction after the response hides the approved resume; on preamble failure the whole memory commit can also persist the pending response. Current Eve keeps approval decisions in its machine and executes explicit ApprovedCall entries independently of the prompt tail. The original successful/failed preamble contracts remain missing. Confirmed remaining behavior: Keep recalled/instruction messages separate from the pending approval transcript; failed preambles must not commit the response and successful ones must retain executable approval context.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-workflow-admission-preamble-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:1326",
           "crates/adam-harness/src/tool_loop.rs:1356",
@@ -2443,7 +2444,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approved-calls.ts#L88",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L80"
         ],
-        "adam_commit": null,
+        "adam_commit": "f138eb143d177521f38a4ee6bcd272b8d93a7c27",
         "release": null
       }
     },
@@ -2488,9 +2489,10 @@
       "source_merge_commit": "66f295eb68a991fb8066a973d0b3a79cded86ea1",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source preserves pending approval transcript entries by appending only newly recalled memory before dynamic instructions and the pending transcript. Native PendingMemoryCommit still stores whole history, and tool_loop substitutes that history and drops the pending.messages suffix whenever a memory commit exists; the approved-call resume can lose its approval tail. Confirmed remaining behavior: Keep newly recalled memory separate from pending transcript when composing approval-resume prompts.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-workflow-admission-preamble-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-context/src/keys.rs:339",
           "crates/adam-harness/src/tool_loop.rs:1392",
@@ -2498,7 +2500,7 @@
           "https://github.com/vercel/eve/commit/66f295eb68a991fb8066a973d0b3a79cded86ea1.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L74"
         ],
-        "adam_commit": null,
+        "adam_commit": "f138eb143d177521f38a4ee6bcd272b8d93a7c27",
         "release": null
       }
     },
@@ -22229,8 +22231,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The shared host/agent migrations are fully reconciled, including serialized bundle compatibility, channel/remote routing extractions, test host lifecycle and run-owner loop extraction. Three definite remaining capabilities are independent session hosting, exact durable workflow-call admission, and replay-stable task wait deadlines. Confirmed remaining behavior: The harness is workflow-free, but the complete session loop, owner boot, inbox/stream and workflow-tool dispatch require the concrete native Engine/WorkflowCtx. There is no in-process host running the same session loop with host-supplied steps, delivery, storage and timers independently of the durable engine. WorkflowTaskRequest carries no gate admission bound to call identity, target and arguments. The owner starts every persisted pending task; it cannot fail closed on an older/unadmitted request or a request changed after approval. Native approval resolution exists, but it does not supply this durable integrity record. The native run-centric task controls have no resumable task wait call carrying its recorded start time and absolute host deadline. The reviewed change makes a resumed wait expire at the original deadline instead of waiting a fresh relative duration.",
+        "reason": "Partial implementation update: workflow-call-admission-integrity, approval-resume-preamble-isolation shipped at f138eb143d177521f38a4ee6bcd272b8d93a7c27, with focused behavior verification in docs/upstream/integration/eve-workflow-admission-preamble-20261118.json. This source still contributes open gaps: durable-task-wait-deadline, host-independent-session-execution. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/workflow_runtime.rs:93",
           "crates/adam-session/src/session/program.rs:62",

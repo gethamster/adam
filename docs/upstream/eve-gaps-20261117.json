@@ -3629,7 +3629,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/workflow-admission.ts#L6",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/coordination.ts#L118",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/coordination-dispatch-step.ts#L90"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "f138eb143d177521f38a4ee6bcd272b8d93a7c27",
+        "verification": "1093 distinct tests pass: fullHarness1057 includes4new admission tests, Protocol2, realEngine/Session integrity3 with9 malformed/mutated refusal variants and admitted siblings, actualRuntime preamble3/14branches, Memory10, Context9+2, actualSession preamble1 andcoordination6. Gate-owned canonical request binding survives cold approval and refuses missing/changed requests before any start, releases exact capacity and settles not_run once. Memory commits only own recall/state; approved originalA executes once despite currentB, cancellation/denial/failure never executes, failed preamble retains recalls without committing pending response. Current instructions use per-model preparation. Strict six owning libraries and selected test targets,25file formatting/diff pass. Root verified38raw artifacts andall25 exact integrated source hashes.",
+        "evidence": "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "workflow-ordered-ask-withdrawal-and-steering",
@@ -4101,7 +4110,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/intake.ts#L145",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approved-calls.ts#L88",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L80"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "f138eb143d177521f38a4ee6bcd272b8d93a7c27",
+        "verification": "1093 distinct tests pass: fullHarness1057 includes4new admission tests, Protocol2, realEngine/Session integrity3 with9 malformed/mutated refusal variants and admitted siblings, actualRuntime preamble3/14branches, Memory10, Context9+2, actualSession preamble1 andcoordination6. Gate-owned canonical request binding survives cold approval and refuses missing/changed requests before any start, releases exact capacity and settles not_run once. Memory commits only own recall/state; approved originalA executes once despite currentB, cancellation/denial/failure never executes, failed preamble retains recalls without committing pending response. Current instructions use per-model preparation. Strict six owning libraries and selected test targets,25file formatting/diff pass. Root verified38raw artifacts andall25 exact integrated source hashes.",
+        "evidence": "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "bounded-compaction-fixed-part-and-tail",
@@ -22232,15 +22250,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "3756bd474f5dc81dc87c01a5b5c3a435620f4e59",
-    "implemented_gap_entries": 77,
-    "open_gap_entries": 571,
-    "evidence": "docs/upstream/integration/eve-early-finish-workflow-admission-20261118.json",
+    "source_commit": "f138eb143d177521f38a4ee6bcd272b8d93a7c27",
+    "implemented_gap_entries": 79,
+    "open_gap_entries": 569,
+    "evidence": "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22702,6 +22720,15 @@
           "early-finish-workflow-admission"
         ],
         "evidence": "docs/upstream/integration/eve-early-finish-workflow-admission-20261118.json"
+      },
+      {
+        "source_commit": "f138eb143d177521f38a4ee6bcd272b8d93a7c27",
+        "gap_entries": 2,
+        "gap_keys": [
+          "workflow-call-admission-integrity",
+          "approval-resume-preamble-isolation"
+        ],
+        "evidence": "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json"
       }
     ],
     "partial_batches": [
