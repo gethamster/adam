@@ -968,6 +968,27 @@ fn approval_input_request() -> Value {
     })
 }
 
+fn bind_prompts(harness: &EventHarness, requests: Vec<adam_protocol::InputRequest>) {
+    adam_channel::next_prompt::bind_prompt_view(
+        &mut harness.channel.ctx.lock(),
+        requests
+            .into_iter()
+            .map(|request| adam_channel::next_prompt::PromptViewEntry {
+                owner_key: format!("native-owner:{}", request.request_id),
+                request,
+                event: Some(adam_channel::next_prompt::PromptEventCoordinates {
+                    sequence: 0,
+                    step_index: 0,
+                    turn_id: "t1".into(),
+                }),
+            })
+            .collect(),
+        Default::default(),
+        Default::default(),
+    )
+    .unwrap();
+}
+
 async fn input_request_body(bot_name: Option<GitHubBotName>) -> Value {
     let server = comment_server(77).await;
     let harness = event_harness(
@@ -979,6 +1000,8 @@ async fn input_request_body(bot_name: Option<GitHubBotName>) -> Value {
         },
         issue_state(),
     );
+    let data: adam_protocol::InputRequestedData = event(approval_input_request());
+    bind_prompts(&harness, data.requests);
     (harness.events.input_requested.clone().unwrap())(
         event(approval_input_request()),
         harness.context(),
@@ -1065,6 +1088,7 @@ async fn does_not_post_an_empty_input_request_comment() {
         },
         issue_state(),
     );
+    bind_prompts(&harness, Vec::new());
     (harness.events.input_requested.clone().unwrap())(
         event(json!({ "requests": [], "sequence": 0, "stepIndex": 0, "turnId": "t1" })),
         harness.context(),
@@ -1302,4 +1326,236 @@ async fn turn_started_stops_before_model_when_checkout_credential_authority_is_u
         "critical denial must precede provider restore/start"
     );
     assert!(sandbox.command_log.lock().is_empty());
+}
+
+fn queued_request(
+    id: &str,
+    prompt: &str,
+    kind: adam_protocol::InputRequestKind,
+) -> adam_protocol::InputRequest {
+    event(
+        json!({"requestId":id,"kind":kind,"prompt":prompt,"allowFreeform":false,
+        "action":{"callId":id,"kind":"tool-call","toolName":"ask","input":{}}}),
+    )
+}
+
+async fn refresh_queued_prompt(harness: &EventHarness) -> Result<(), crate::BoxError> {
+    (harness.events.input_resolved.clone().unwrap())(
+        event(json!({"resolutions":[],"sequence":0,"stepIndex":0,"turnId":"t1"})),
+        harness.context(),
+        harness.session.clone(),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn ordered_github_prompts_show_one_and_resume_after_budget_without_losing_state() {
+    let server = comment_server(77).await;
+    let harness = event_harness(
+        GitHubChannelConfig {
+            api: Some(empty_env_api(Some(&server))),
+            credentials: Some(app_credentials()),
+            ..Default::default()
+        },
+        issue_state(),
+    );
+    let a = queued_request(
+        "a",
+        "First question",
+        adam_protocol::InputRequestKind::Question,
+    );
+    let b = queued_request(
+        "b",
+        "Second approval",
+        adam_protocol::InputRequestKind::ToolApproval,
+    );
+    bind_prompts(&harness, vec![a.clone(), b.clone()]);
+    refresh_queued_prompt(&harness).await.unwrap();
+    // A successful acknowledgement survives the same typed state serialization used by defaults.
+    let typed: crate::state::GitHubChannelState =
+        serde_json::from_value(json!(harness.channel.state.lock().clone())).unwrap();
+    *harness.channel.state.lock() = serde_json::to_value(typed)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .clone();
+    refresh_queued_prompt(&harness).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let budget = queued_request(
+        "budget",
+        "Budget permission",
+        adam_protocol::InputRequestKind::SessionLimit,
+    );
+    bind_prompts(&harness, vec![a.clone(), b.clone(), budget]);
+    refresh_queued_prompt(&harness).await.unwrap();
+    bind_prompts(&harness, vec![a, b.clone()]);
+    refresh_queued_prompt(&harness).await.unwrap();
+    bind_prompts(&harness, vec![b]);
+    refresh_queued_prompt(&harness).await.unwrap();
+    let bodies: Vec<String> = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            r.body_json::<Value>().unwrap()["body"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        bodies,
+        [
+            "First question",
+            "Budget permission",
+            "First question",
+            "Second approval"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ordered_github_chunk_retry_never_repeats_an_acknowledged_comment() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for definite_rejection in [true, false] {
+        let server = MockServer::start().await;
+        let count = Arc::new(AtomicUsize::new(0));
+        let sent = count.clone();
+        Mock::given(any())
+            .respond_with(
+                move |_: &wiremock::Request| match sent.fetch_add(1, Ordering::SeqCst) {
+                    1 => ResponseTemplate::new(if definite_rejection { 422 } else { 500 })
+                        .set_body_json(json!({"message":"Validation Failed"})),
+                    index => ResponseTemplate::new(201).set_body_json(json!({"id":index+1})),
+                },
+            )
+            .mount(&server)
+            .await;
+        let harness = event_harness(
+            GitHubChannelConfig {
+                api: Some(empty_env_api(Some(&server))),
+                credentials: Some(app_credentials()),
+                ..Default::default()
+            },
+            issue_state(),
+        );
+        let body = format!(
+            "{}b",
+            "a".repeat(crate::limits::GITHUB_COMMENT_BODY_MAX_LENGTH)
+        );
+        bind_prompts(
+            &harness,
+            vec![queued_request(
+                "long",
+                &body,
+                adam_protocol::InputRequestKind::Question,
+            )],
+        );
+        assert_eq!(
+            refresh_queued_prompt(&harness).await.is_ok(),
+            definite_rejection
+        );
+        refresh_queued_prompt(&harness).await.unwrap();
+        refresh_queued_prompt(&harness).await.unwrap();
+        let bodies: Vec<String> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.body_json::<Value>().unwrap()["body"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(bodies.len(), if definite_rejection { 3 } else { 2 });
+        assert_eq!(
+            bodies[0],
+            "a".repeat(crate::limits::GITHUB_COMMENT_BODY_MAX_LENGTH)
+        );
+        assert_eq!(bodies[1], "b");
+        if definite_rejection {
+            assert_eq!(bodies[2], "b");
+        }
+    }
+}
+
+#[tokio::test]
+async fn ordered_github_unknown_or_missing_ack_stays_held_across_budget_preemption() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for missing_id in [false, true] {
+        let server = MockServer::start().await;
+        let count = Arc::new(AtomicUsize::new(0));
+        let sent = count.clone();
+        Mock::given(any())
+            .respond_with(move |_: &wiremock::Request| {
+                if sent.fetch_add(1, Ordering::SeqCst) == 0 {
+                    if missing_id {
+                        ResponseTemplate::new(201).set_body_json(json!({}))
+                    } else {
+                        ResponseTemplate::new(500).set_body_json(json!({"message":"uncertain"}))
+                    }
+                } else {
+                    ResponseTemplate::new(201).set_body_json(json!({"id":9}))
+                }
+            })
+            .mount(&server)
+            .await;
+        let harness = event_harness(
+            GitHubChannelConfig {
+                api: Some(empty_env_api(Some(&server))),
+                credentials: Some(app_credentials()),
+                ..Default::default()
+            },
+            issue_state(),
+        );
+        let a = queued_request(
+            "a",
+            "Possibly posted",
+            adam_protocol::InputRequestKind::Question,
+        );
+        bind_prompts(&harness, vec![a.clone()]);
+        assert!(refresh_queued_prompt(&harness).await.is_err());
+        refresh_queued_prompt(&harness).await.unwrap();
+        bind_prompts(
+            &harness,
+            vec![
+                a.clone(),
+                queued_request(
+                    "budget",
+                    "Budget",
+                    adam_protocol::InputRequestKind::SessionLimit,
+                ),
+            ],
+        );
+        refresh_queued_prompt(&harness).await.unwrap();
+        bind_prompts(&harness, vec![a]);
+        refresh_queued_prompt(&harness).await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[tokio::test]
+async fn ordered_github_missing_target_can_retry_after_local_configuration_repair() {
+    let server = comment_server(77).await;
+    let config = || GitHubChannelConfig {
+        api: Some(empty_env_api(Some(&server))),
+        credentials: Some(app_credentials()),
+        ..Default::default()
+    };
+    let mut missing = issue_state();
+    missing.as_object_mut().unwrap().remove("issueNumber");
+    let harness = event_harness(config(), missing);
+    let request = queued_request("a", "Prompt", adam_protocol::InputRequestKind::Question);
+    bind_prompts(&harness, vec![request.clone()]);
+    refresh_queued_prompt(&harness).await.unwrap();
+    assert!(server.received_requests().await.unwrap().is_empty());
+    let mut repaired = json!(harness.channel.state.lock().clone());
+    repaired["issueNumber"] = json!(5);
+    let harness = event_harness(config(), repaired);
+    bind_prompts(&harness, vec![request]);
+    refresh_queued_prompt(&harness).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }

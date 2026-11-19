@@ -28,6 +28,8 @@ use crate::inbound_types::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitHubChannelState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_queue: Option<adam_channel::prompt_queue::PromptQueueState>,
     pub base_ref: Option<String>,
     pub base_sha: Option<String>,
     pub checkout_path: Option<String>,
@@ -58,6 +60,7 @@ pub struct GitHubReceiveStateTarget {
 /// Initial empty GitHub channel state.
 pub fn initial_github_state() -> GitHubChannelState {
     GitHubChannelState {
+        prompt_queue: None,
         base_ref: None,
         base_sha: None,
         checkout_path: None,

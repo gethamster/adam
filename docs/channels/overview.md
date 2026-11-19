@@ -53,6 +53,23 @@ Cross-channel sends and pure `inputResponses`-style deliveries also accept a per
 override. Pure input-response deliveries answer their pending request without steering. Explicit
 cancellation remains the stop-without-replacement operation.
 
+## Pending prompts
+
+The GitHub, Linear, Chat SDK, and Twilio defaults display the same pending prompt selected for a
+typed answer. They show one prompt at a time, preserve concurrent sign-in attempts, and advance
+after an answer settles. A prompt parked beside workflow tasks becomes visible after those tasks
+finish; unrelated runtime controls may still be pending. Answer authorization and tool execution
+continue to wait for the complete native coordination result.
+
+Only an acknowledged send marks a prompt as shown. A definite rejection can be retried on a later
+refresh; an uncertain send stays held to avoid duplicate messages. Chunked sends retain positive
+acknowledgements and resume at the rejected chunk. This bookkeeping survives channel-state
+roundtrips but does not claim exactly-once delivery across a process crash and remote send.
+
+A typed answer preserves sign-ins. A steering message withdraws only sign-ins bound to the exact
+turn it ends; older attempts remain available. Custom event handlers retain their existing
+precedence over these defaults.
+
 Events rejected before dispatch, such as invalid signatures or filtered mentions, never reach the
 active turn. A delivery already sent to the session can interrupt pending generation before the
 channel's deliver hook processes it. If that hook ignores the correction, adam resumes the

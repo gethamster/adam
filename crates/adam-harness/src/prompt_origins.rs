@@ -142,6 +142,9 @@ fn insert_locals(
     batches: &[PendingInputBatch],
 ) -> HarnessResult<()> {
     for batch in batches {
+        if crate::task_prompt_publication::is_hidden(session, batch)? {
+            continue;
+        }
         // Legacy local owners retain their native vector order, but cannot establish
         // a relative publication order with a child without captured coordinates.
         let Some(event) = batch.event.clone() else {
@@ -228,6 +231,9 @@ pub(crate) fn rows(
     }
     let mut result = Vec::new();
     for batch in batches {
+        if crate::task_prompt_publication::is_hidden(session, batch)? {
+            continue;
+        }
         for request in &batch.requests {
             let owner = local_owner(session, batch, request)?;
             match data.rows.get(&owner) {

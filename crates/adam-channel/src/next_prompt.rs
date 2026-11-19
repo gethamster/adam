@@ -102,18 +102,44 @@ fn validate_entries(entries: &[PromptViewEntry]) -> Result<(), BoxError> {
 /// The request a typed reply addresses now, as observed by a native channel callback.
 /// Missing view metadata is an error, not evidence that no requests are open.
 pub fn next_prompt(context: &dyn ContextReader) -> Result<Option<InputRequest>, BoxError> {
+    Ok(next_prompt_entry(context)?.map(|entry| entry.request))
+}
+
+/// Display-only current native row; its opaque owner key is never an answer capability.
+#[doc(hidden)]
+pub fn next_prompt_entry(context: &dyn ContextReader) -> Result<Option<PromptViewEntry>, BoxError> {
     let PromptView::Bound(view) = context.require(&PROMPT_VIEW)? else {
         return Err("The native pending prompt view is unavailable.".into());
     };
     validate_entries(&view.entries)?;
-    Ok(select_next_prompt(
+    let selected = select_next_prompt(
         view.entries
             .iter()
             .filter(|entry| !view.closed_owners.contains(&entry.owner_key))
             .map(|entry| &entry.request),
         |id| view.waiting.contains(id) || view.candidates.values().any(|request| request == id),
-    )
-    .cloned())
+    );
+    Ok(selected
+        .and_then(|request| {
+            view.entries
+                .iter()
+                .find(|entry| entry.request.request_id == request.request_id)
+        })
+        .cloned())
+}
+/// Includes waiting owners so an unknown send remains held across temporary head changes.
+#[doc(hidden)]
+pub fn live_prompt_entries(context: &dyn ContextReader) -> Result<Vec<PromptViewEntry>, BoxError> {
+    let PromptView::Bound(view) = context.require(&PROMPT_VIEW)? else {
+        return Err("The native pending prompt view is unavailable.".into());
+    };
+    validate_entries(&view.entries)?;
+    Ok(view
+        .entries
+        .iter()
+        .filter(|entry| !view.closed_owners.contains(&entry.owner_key))
+        .cloned()
+        .collect())
 }
 
 /// Installs the combined local and child read view from owning native pending-input state.

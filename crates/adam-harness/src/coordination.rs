@@ -265,6 +265,24 @@ fn resolve_results_for_coordination_batch(
     resolve_runtime_action_results_for_call_ids(&pending_call_ids, &bound)
 }
 
+/// Existing native result binding, restricted to one actual task in this exact batch.
+pub(crate) fn has_bound_task_result(
+    session: &HarnessSession,
+    batch: &PendingCoordinationBatch,
+    id: &str,
+    results: &[RuntimeActionResult],
+) -> bool {
+    if !batch.tasks.iter().any(|task| task.call_id == id) {
+        return false;
+    }
+    let bound = results
+        .iter()
+        .filter(|result| is_result_bound_to_running_handle(session.state.as_ref(), result))
+        .cloned()
+        .collect::<Vec<_>>();
+    resolve_runtime_action_results_for_call_ids(&[id.to_string()], &bound).is_some()
+}
+
 fn background_task_receipt(result: &SubagentResult) -> bool {
     matches!(result, SubagentResult::Child(child) if child.background_task.is_some())
 }
@@ -288,18 +306,21 @@ pub async fn resolve_pending_coordination(
     let results: Vec<RuntimeActionResult> = step_input
         .and_then(|input| input.runtime_action_results.clone())
         .unwrap_or_default();
+    let observed = crate::task_prompt_publication::observe_results(session, &batch, &results)?;
     let Some(ready_results) =
         resolve_results_for_coordination_batch(&batch, &results, session.state.as_ref())
     else {
+        let published =
+            crate::task_prompt_publication::publish_ready(&observed, &batch, emit).await?;
         return Ok(ResolvePendingCoordinationResult {
             messages: session.history.clone(),
             outcome: CoordinationOutcome::Unresolved,
-            session: session.clone(),
+            session: published,
         });
     };
 
     // Settle each bound child result against its running handle.
-    let mut next_session = session.clone();
+    let mut next_session = observed;
     for result in &ready_results {
         let RuntimeActionResult::SubagentResult(SubagentResult::Child(child)) = result else {
             continue;
@@ -459,6 +480,8 @@ pub async fn resolve_pending_coordination(
             }),
         }
     }
+    let next_session =
+        crate::task_prompt_publication::publish_ready(&next_session, &batch, emit).await?;
     Ok(ResolvePendingCoordinationResult {
         messages,
         outcome: CoordinationOutcome::Resolved,
