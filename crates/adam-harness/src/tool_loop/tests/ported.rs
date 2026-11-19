@@ -21,6 +21,7 @@ mod dynamic_model;
 mod early_finish_workflow;
 mod failed_call_recovery;
 mod historical_approval_continuation;
+mod local_history_repair;
 mod logging;
 mod manual_compaction;
 mod model_call_options;

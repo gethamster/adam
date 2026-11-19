@@ -207,7 +207,7 @@ pub(crate) fn awaits_provider_tool_result(messages: &[ModelMessage]) -> bool {
     !awaited_provider_tool_call_ids(messages).is_empty()
 }
 
-pub(crate) struct RepairedProviderHistory {
+pub(crate) struct RepairedToolHistory {
     pub messages: Vec<ModelMessage>,
     /// Actual message insertions; owners use these to retain their existing input positions.
     pub insertions: Vec<usize>,
@@ -219,7 +219,7 @@ pub(crate) struct RepairedProviderHistory {
 pub(crate) fn repair_deferred_provider_calls(
     messages: &[ModelMessage],
     ends_request: bool,
-) -> RepairedProviderHistory {
+) -> RepairedToolHistory {
     let answered = crate::tool_loop::extract_tool_result_call_ids(messages);
     let awaited = if ends_request {
         awaited_provider_tool_call_ids(messages)
@@ -328,7 +328,7 @@ pub(crate) fn repair_deferred_provider_calls(
         }
         index += 1;
     }
-    RepairedProviderHistory {
+    RepairedToolHistory {
         messages: repaired,
         insertions,
     }

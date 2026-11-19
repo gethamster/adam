@@ -86,6 +86,7 @@ pub mod token_estimate;
 pub mod tool_auth;
 pub mod tool_call_action;
 pub mod tool_call_input_errors;
+mod tool_history_repair;
 pub mod tool_interrupts;
 pub mod tool_loop;
 pub mod tool_model_output;

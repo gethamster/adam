@@ -121,9 +121,7 @@ use crate::pending_input_batches::{
     queue_deferred_step_input,
 };
 use crate::provider_safety::{merge_provider_safety_identifier, reference_provider_options};
-use crate::provider_tool_history::{
-    awaits_provider_tool_result, normalize_provider_tool_history, repair_deferred_provider_calls,
-};
+use crate::provider_tool_history::{awaits_provider_tool_result, normalize_provider_tool_history};
 use crate::provider_tools::resolve_framework_tool_from_upstream_type;
 use crate::request_envelope::{
     estimate_request_envelope, get_request_envelope_tokens, set_request_envelope_tokens,
@@ -140,6 +138,7 @@ use crate::stale_input_responses::{
 use crate::step_hooks::{HarnessStepResult, StepContentPart, StepToolCall, emit_step_actions};
 use crate::token_estimate::estimate_tokens;
 use crate::tool_call_input_errors::{get_invalid_tool_call_input_error, is_invalid_tool_call};
+use crate::tool_history_repair::repair_tool_history;
 use crate::tools::{BuildToolSetInput, build_tool_set_with_provider_tools, tool_specs};
 use crate::turn_cancellation::{is_turn_cancellation, throw_if_turn_aborted};
 use crate::turn_client_context::{
@@ -1797,7 +1796,12 @@ impl<'a> StepExecution<'a> {
             Ok(next) => session = next,
         }
 
-        let repaired = repair_deferred_provider_calls(&messages, prepared_turn_input.is_empty());
+        let repaired = repair_tool_history(
+            &messages,
+            prepared_turn_input.is_empty(),
+            &session,
+            &pending.resolved_inputs,
+        )?;
         session = crate::turn_input::inserted(&session, &repaired.insertions);
         if let Some(context) = &mut stored_client_context {
             for position in &repaired.insertions {
