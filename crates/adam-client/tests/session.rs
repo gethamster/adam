@@ -9,6 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use adam_client::cancel::CancelSignal;
 use adam_client::clock::{FakeSleeper, Sleeper, TokioSleeper};
@@ -1562,6 +1563,10 @@ async fn a_control_aborted_during_headers_does_not_send_after_headers_resolve() 
         assert!(futures::poll!(control.as_mut()).is_pending());
         signal.cancel();
         release_tx.send(()).unwrap();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "native client test host bounds a blocked header callback outside workflow bodies"
+        )]
         let error = tokio::time::timeout(Duration::from_secs(5), control)
             .await
             .unwrap()
