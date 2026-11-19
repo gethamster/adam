@@ -41,6 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let definition = McpClientConnectionDefinition {
         url: address,
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Pinned reference server".into(),
         auth: Some(ConnectionAuthDefinition::Provider(Arc::new(authorization))),
         instance_key: None,

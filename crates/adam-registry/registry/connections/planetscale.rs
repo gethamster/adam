@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.pscale.dev/mcp/planetscale".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "PlanetScale: query Postgres and MySQL databases.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("planetscale"),

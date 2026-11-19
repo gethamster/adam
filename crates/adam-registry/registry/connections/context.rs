@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.context.dev/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "context.dev: search the live web, scrape and crawl sites, extract structured data, parse files, retrieve brand intelligence, monitor changes, and run batch jobs.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("context"),

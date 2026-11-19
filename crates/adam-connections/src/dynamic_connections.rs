@@ -135,6 +135,7 @@ mod tests {
         ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: url.into(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "Dynamic".into(),
             auth,
             instance_key: instance_key.map(str::to_string),

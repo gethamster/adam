@@ -43,6 +43,7 @@ async fn connection_bundle(state: Arc<ResolverState>) -> CompiledBundle {
                                 url: "https://no-network.invalid/mcp".into(),
                                 description: "Caller-owned production account".into(),
                                 protocol_version_discovery: None,
+                                forward_principal: None,
                                 auth: None,
                                 instance_key: None,
                                 approval: None,

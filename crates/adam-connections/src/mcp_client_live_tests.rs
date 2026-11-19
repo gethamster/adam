@@ -9,6 +9,8 @@
 
 #[path = "mcp_client_live_tests/approver.rs"]
 mod approver;
+#[path = "mcp_client_live_tests/forwarded.rs"]
+mod forwarded;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -359,6 +361,7 @@ struct Overrides {
     headers: Option<HeadersDefinition>,
     tool_call: Option<ConnectionToolCallDefinition>,
     protocol_version_discovery: Option<bool>,
+    forward_principal: Option<bool>,
 }
 
 fn make_connection(url: &str, overrides: Overrides) -> ResolvedConnection {
@@ -368,6 +371,7 @@ fn make_connection(url: &str, overrides: Overrides) -> ResolvedConnection {
         Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: url.into(),
             protocol_version_discovery: overrides.protocol_version_discovery,
+            forward_principal: overrides.forward_principal,
             description: "test connection".into(),
             auth: overrides.auth,
             instance_key: None,
@@ -684,6 +688,7 @@ async fn preserves_protocol_discovery_when_switching_to_sse() {
             Overrides {
                 auth: Some(static_token("test-token", CredentialOwner::App)),
                 protocol_version_discovery: Some(discovery),
+                forward_principal: None,
                 ..Default::default()
             },
         ));
@@ -908,6 +913,7 @@ fn plain_connection(url: &str, discovery: Option<bool>) -> ResolvedConnection {
                 ),
             ]))),
             protocol_version_discovery: discovery,
+            forward_principal: None,
             ..Default::default()
         },
     )
@@ -1095,6 +1101,7 @@ fn named(
         Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: "https://mcp.example.com".into(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "test connection".into(),
             auth,
             instance_key: None,

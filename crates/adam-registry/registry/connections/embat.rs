@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://tellme.embat.io/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Embat: cash, debt, payments, and accounting.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("embat"),

@@ -264,6 +264,7 @@ pub(super) async fn install_bundle(scenario: Scenario, phase: Phase, endpoint: &
                 };
                 let definition = ConnectionDefinition::Mcp(McpClientConnectionDefinition {
                     url:endpoint, protocol_version_discovery:None,
+                    forward_principal: None,
                     description:"Whole 3763 private notes fixture".into(), auth:None,
                     instance_key:Some(connection.into()), approval:Some(approval),
                     headers:None,tool_call:None,tools:None,

@@ -186,6 +186,7 @@ fn add_callbacks(mut app: App, prefix: &str, read: fn() -> String) -> App {
     let connection = ConnectionDefinition::Mcp(McpClientConnectionDefinition {
         url: "https://example.test/mcp".into(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Scope fixture".into(),
         instance_key: None,
         approval: None,

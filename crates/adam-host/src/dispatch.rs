@@ -507,6 +507,28 @@ fn build_route_handler_args(
         }
     }));
 
+    if let Some(owner) = adam_channel::invoke_tool::AuthoredToolRouteOwner::from_route(channel) {
+        let describe_runtime = state.config.runtime.clone();
+        let invoke_runtime = state.config.runtime.clone();
+        let describe_owner = owner.clone();
+        extensions.insert(adam_channel::route_context::RouteAuthoredTools::new(
+            move || {
+                let runtime = describe_runtime.clone();
+                let owner = describe_owner.clone();
+                async move { runtime.describe_authored_tools(owner).await }
+            },
+            move |name, input, options| {
+                let runtime = invoke_runtime.clone();
+                let owner = owner.clone();
+                async move {
+                    runtime
+                        .invoke_authored_tool(owner, name, input, options)
+                        .await
+                }
+            },
+        ));
+    }
+
     let tracker = state.wait_until_tracker.clone();
     let wait_until: WaitUntilFn = Arc::new(move |task| {
         tracker.spawn(task);

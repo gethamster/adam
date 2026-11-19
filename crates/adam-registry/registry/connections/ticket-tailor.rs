@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.tickettailor.ai/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Ticket Tailor: events, tickets, and orders.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("ticket-tailor"),

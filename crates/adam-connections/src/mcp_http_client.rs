@@ -253,12 +253,21 @@ impl CredentialHttpClient {
                 .as_ref()
                 .map(|call| call.callback.clone())
                 .unwrap_or_else(crate::session_context::connection_callback_context);
-            crate::mcp_client::resolve_request_headers_with_context(
+            let mut headers = match crate::mcp_client::resolve_request_headers_with_context(
                 &self.connection,
                 true,
                 callback,
             )
             .await
+            {
+                Ok(headers) => headers,
+                // Metadata/public tools may be available without a grant (Eve #4415).
+                // Principal forwarding still belongs to this actual request's caller.
+                Err(ConnectionAuthError::Required(_)) => Default::default(),
+                Err(error) => return Err(error),
+            };
+            crate::mcp_client::apply_forwarded_principal_header(&self.connection, &mut headers)?;
+            Ok(headers)
         };
         let result = match &self.context {
             Some(ctx) => scoped(ctx.clone(), future).await,
@@ -267,13 +276,7 @@ impl CredentialHttpClient {
         if let Some(call) = &self.call_context {
             call.ensure_active().map_err(McpHttpError::auth)?;
         }
-        let mut headers = match result {
-            Ok(headers) => headers,
-            // Metadata and public tools may be available without a grant. Authorization starts
-            // only when the server actually challenges the request (Eve #4415).
-            Err(ConnectionAuthError::Required(_)) => Default::default(),
-            Err(error) => return Err(McpHttpError::auth(error)),
-        };
+        let mut headers = result.map_err(McpHttpError::auth)?;
         let key = headers
             .keys()
             .find(|name| name.eq_ignore_ascii_case("authorization"))

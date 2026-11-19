@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp-server.zomato.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Zomato: food ordering and delivery.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("zomato"),

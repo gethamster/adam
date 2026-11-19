@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://asset-management.mcp.cloudinary.com/sse".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Cloudinary: manage, transform, and deliver image and video assets.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("cloudinary"),

@@ -52,6 +52,7 @@ adam::dynamic!(connections |ctx| async move {
                         instance_key: Some(account.id.clone()),
                         auth: account.auth.clone(),
                         protocol_version_discovery: None,
+                        forward_principal: None,
                         approval: None,
                         headers: None,
                         tool_call: None,
@@ -96,6 +97,7 @@ adam::export!(
         auth: None, // build a `ConnectionAuthDefinition::Provider(Arc::new(MyAuth))` here,
                     // implementing `Authorization::get_token` to read `LINEAR_API_TOKEN`.
         protocol_version_discovery: None,
+        forward_principal: None,
         instance_key: None,
         approval: None,
         headers: None,
@@ -156,6 +158,7 @@ adam::export!(
         description: "Local dev server.".to_string(),
         auth: None,
         protocol_version_discovery: None,
+        forward_principal: None,
         instance_key: None,
         approval: None,
         headers: None,

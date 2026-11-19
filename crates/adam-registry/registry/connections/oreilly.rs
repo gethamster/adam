@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://api.oreilly.com/api/content-discovery/v1/mcp/".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "O'Reilly: search books, courses, and learning content.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("oreilly"),

@@ -106,6 +106,7 @@ async fn mcp_discards_hidden_values_before_strict_validation_and_injects_applica
             Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
                 url: format!("{}/mcp", server.uri()),
                 protocol_version_discovery: None,
+                forward_principal: None,
                 description: "MCP".into(),
                 auth: None,
                 instance_key: None,

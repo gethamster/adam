@@ -202,6 +202,7 @@ pub(super) async fn install_bundle(case: Case, phase: &str, endpoint: &str, log:
                 Ok(DynamicConnectionResult::Single(ConnectionDefinition::Mcp(
                     McpClientConnectionDefinition {
                         url:endpoint, protocol_version_discovery:None,
+                        forward_principal: None,
                         description:"Process-cold notes fixture".into(), auth:None,
                         instance_key:Some(instance_key.into()),
                         approval:Some(approval), headers:None, tool_call:None, tools:None,

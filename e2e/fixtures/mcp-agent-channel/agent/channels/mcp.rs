@@ -28,6 +28,9 @@ adam::export!(
         route: None,
         agent_name: "mcp-agent-channel".to_string(),
         agent_description: Some("Exercises the durable MCP invocation lifecycle.".to_string()),
+        agent: None,
+        tools: None,
+        trusted_forwarders: None,
         server_version: "0.0.0".to_string(),
     })
     .expect("the MCP channel definition is valid")

@@ -12,6 +12,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.datadoghq.com/api/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Datadog: query metrics, monitors, logs, and incidents.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("datadog"),

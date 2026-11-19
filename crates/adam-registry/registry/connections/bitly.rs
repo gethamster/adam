@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://api-ssl.bitly.com/v4/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Bitly: shorten links, generate QR Codes, and track link performance.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("bitly"),

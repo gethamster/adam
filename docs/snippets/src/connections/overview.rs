@@ -34,6 +34,7 @@ pub fn linear_connection() -> Arc<ConnectionDefinition> {
     define_mcp_client_connection(McpClientConnectionDefinition {
         url: "https://mcp.linear.app/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Linear workspace.".to_string(),
         auth: None, // see the doc comment above; a real app supplies a `Provider(..)` here.
         instance_key: None,
@@ -49,6 +50,7 @@ pub fn local_dev_connection() -> Arc<ConnectionDefinition> {
     define_mcp_client_connection(McpClientConnectionDefinition {
         url: "http://localhost:3001/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Local dev server.".to_string(),
         auth: None,
         instance_key: None,
@@ -64,6 +66,7 @@ pub fn linear_connection_with_approval() -> Arc<ConnectionDefinition> {
     define_mcp_client_connection(McpClientConnectionDefinition {
         url: "https://mcp.linear.app/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Linear workspace.".to_string(),
         auth: None,
         instance_key: None,

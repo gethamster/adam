@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.wix.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Wix: manage and build sites and apps.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("wix"),

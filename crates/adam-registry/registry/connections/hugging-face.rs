@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://huggingface.co/mcp?login&gradio=none".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Hugging Face: models, datasets, Spaces, and Gradio apps on the Hub.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("hugging-face"),

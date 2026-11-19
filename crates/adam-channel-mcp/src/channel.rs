@@ -1,4 +1,4 @@
-//! `mcp_channel`: publishes the agent as a stateless MCP Streamable-HTTP server
+//! `mcp_channel`: publishes durable agent invocations and optional compiled authored tools
 //! (`public/channels/mcp.ts`).
 
 use std::sync::{Arc, LazyLock};
@@ -52,6 +52,12 @@ pub struct McpChannelInput {
     pub auth: AuthList,
     /// Override the default MCP route path (`/eve/v1/mcp`).
     pub route: Option<String>,
+    /// Publish durable `agent_*` tools (absent defaults to true).
+    pub agent: Option<bool>,
+    /// Publish eligible compiled authored tools (absent defaults to false).
+    pub tools: Option<bool>,
+    /// Allows this exact verified router to assert the current user and initiator.
+    pub trusted_forwarders: Option<adam_channel::forwarded_principal::TrustedForwarders>,
     /// Compiled agent name and description, normally read from the compiled manifest at
     /// runtime (`resolveInstalledPackageInfo`/agent-info route in eve); the channel definition
     /// itself has no access to that context, so the caller supplies it directly.
@@ -75,13 +81,20 @@ pub fn mcp_channel_with_ui(
     mcp_channel_with_tools(input, ui_resource, Vec::new())
 }
 
-/// Publish owner-service capabilities beside the four durable invocation tools.
+/// Publish owner-service capabilities beside the selected durable/authored tools.
 /// Additional tools receive the same verified authentication context on every request.
 pub fn mcp_channel_with_tools(
     input: McpChannelInput,
     ui_resource: Option<crate::McpUiResource>,
     additional_tools: Vec<crate::McpServerTool>,
 ) -> Result<Channel, crate::BoxError> {
+    let publish_agent = input.agent.unwrap_or(true);
+    let publish_tools = input.tools.unwrap_or(false);
+    if !publish_agent && !publish_tools {
+        return Err(
+            "mcpChannel publishes nothing with agent and tools both false. Enable one.".into(),
+        );
+    }
     let mut names = std::collections::HashSet::new();
     for tool in &additional_tools {
         let name = tool.name();
@@ -99,6 +112,7 @@ pub fn mcp_channel_with_tools(
     if input.auth.is_empty() {
         return Err("mcpChannel requires auth. Use none() for explicit public access.".into());
     }
+    let trusted_forwarders = input.trusted_forwarders;
     let path = input
         .route
         .clone()
@@ -129,6 +143,7 @@ pub fn mcp_channel_with_tools(
         let oauth = oauth.clone();
         let ui_resource = ui_resource.clone();
         let additional_tools = additional_tools.clone();
+        let trusted_forwarders = trusted_forwarders.clone();
         routes.push(method_route(
             path.clone(),
             move |request: ChannelRequest, args: RouteHandlerArgs| {
@@ -139,6 +154,7 @@ pub fn mcp_channel_with_tools(
                 let oauth = oauth.clone();
                 let ui_resource = ui_resource.clone();
                 let additional_tools = additional_tools.clone();
+                let trusted_forwarders = trusted_forwarders.clone();
                 async move {
                     Ok(authenticate_mcp_request(
                         request,
@@ -150,6 +166,9 @@ pub fn mcp_channel_with_tools(
                         &server_version,
                         ui_resource,
                         additional_tools,
+                        publish_agent,
+                        publish_tools,
+                        trusted_forwarders.as_ref(),
                     )
                     .await)
                 }
@@ -171,6 +190,9 @@ async fn authenticate_mcp_request(
     server_version: &str,
     ui_resource: Option<crate::McpUiResource>,
     additional_tools: Vec<crate::McpServerTool>,
+    publish_agent: bool,
+    publish_tools: bool,
+    trusted_forwarders: Option<&adam_channel::forwarded_principal::TrustedForwarders>,
 ) -> ChannelResponse {
     if let Some(failure) = validate_mcp_http_request(&request) {
         return failure;
@@ -190,16 +212,17 @@ async fn authenticate_mcp_request(
             );
         }
     };
-    let Some(respond_with_agent_info) = args.extensions.get::<AgentInfoRouteResponse>() else {
-        return ChannelResponse::json(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            &serde_json::json!({ "error": "MCP requires agent route context." }),
-        );
+    let principals = match crate::forwarded_principal::resolve_mcp_request_principals(
+        &request,
+        &auth,
+        trusted_forwarders,
+    )
+    .await
+    {
+        Ok(principals) => principals,
+        Err(response) => return response,
     };
-    let (Some(create_session), Some(runs)) = (
-        args.extensions.get_arc::<RouteSessionCreator>(),
-        args.extensions.get::<RouteInvocationRuns>(),
-    ) else {
+    let Some(respond_with_agent_info) = args.extensions.get::<AgentInfoRouteResponse>() else {
         return ChannelResponse::json(
             StatusCode::INTERNAL_SERVER_ERROR,
             &serde_json::json!({ "error": "MCP requires agent route context." }),
@@ -218,18 +241,66 @@ async fn authenticate_mcp_request(
         return agent_info_response;
     }
 
-    let execution = WorkflowAgentInvocationExecution::new(WorkflowAgentInvocationExecutionInput {
-        create_session,
-        from: args.from.clone(),
-        runs: runs.0.clone(),
-    });
-    let public_access = auth.authenticator == "none" && auth.principal_type == "anonymous";
-    let mut tools = invocation_server_tools(&execution, agent_description, public_access);
+    let mut tools = if publish_agent {
+        let (Some(create_session), Some(runs)) = (
+            args.extensions.get_arc::<RouteSessionCreator>(),
+            args.extensions.get::<RouteInvocationRuns>(),
+        ) else {
+            return ChannelResponse::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &serde_json::json!({"error":"MCP requires agent route context."}),
+            );
+        };
+        let execution =
+            WorkflowAgentInvocationExecution::new(WorkflowAgentInvocationExecutionInput {
+                create_session,
+                from: args.from.clone(),
+                runs: runs.0.clone(),
+            });
+        let public_access = auth.authenticator == "none" && auth.principal_type == "anonymous";
+        invocation_server_tools(&execution, agent_description, public_access)
+    } else {
+        Vec::new()
+    };
+    if publish_tools {
+        let Some(service) = args
+            .extensions
+            .get::<adam_channel::invoke_tool::RouteAuthoredTools>()
+            .cloned()
+        else {
+            return ChannelResponse::json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &serde_json::json!({"error":"MCP requires authored tool route context."}),
+            );
+        };
+        let descriptions = match service.describe().await {
+            Ok(descriptions) => descriptions,
+            Err(error) => {
+                let error_id = uuid::Uuid::new_v4().to_string();
+                tracing::error!(%error,error_id,"MCP authored tool description failed");
+                return ChannelResponse::json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &serde_json::json!({"error":"MCP could not describe authored tools.","errorId":error_id}),
+                );
+            }
+        };
+        let reserved = tools
+            .iter()
+            .chain(additional_tools.iter())
+            .map(|tool| tool.name().to_string())
+            .collect();
+        tools.extend(crate::published_tools::create_published_tools(
+            service,
+            descriptions,
+            principals,
+            &reserved,
+        ));
+    }
     tools.extend(additional_tools);
     let server = create_mcp_streamable_http_server(McpStreamableHttpServerOptions {
         name: agent_name.to_string(),
         version: server_version.to_string(),
-        instructions: Some(MCP_SERVER_INSTRUCTIONS.to_string()),
+        instructions: publish_agent.then(|| MCP_SERVER_INSTRUCTIONS.to_string()),
         tools,
         authenticate: Arc::new(move |_request| {
             let auth = auth.clone();

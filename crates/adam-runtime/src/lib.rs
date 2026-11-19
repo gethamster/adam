@@ -89,3 +89,6 @@ pub use workflow_reference::*;
 pub use workspace::*;
 
 pub type BoxError = adam_definitions::BoxError;
+
+/// Compiled static tool eligibility for native direct routes.
+pub mod authored_tools;

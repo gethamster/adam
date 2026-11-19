@@ -27,6 +27,7 @@ adam::export!(
         description: "Linear workspace: issues, projects, cycles, and comments.".to_string(),
         auth: None, // see Interactive OAuth on the connections overview
         protocol_version_discovery: None,
+        forward_principal: None,
         instance_key: None,
         approval: None,
         headers: None,
@@ -48,6 +49,7 @@ handshake, disable discovery for that connection:
 ```rust
 {
     protocol_version_discovery: Some(false),
+    forward_principal: None,
     description: "Search support cases".to_string(),
     // ...
 }
@@ -56,6 +58,7 @@ handshake, disable discovery for that connection:
 (Compiled version: `docs/snippets/src/connections/mcp.rs`, function `example_without_discovery`.)
 
 With `protocol_version_discovery: Some(false)`, the client skips the discovery round-trip and
+forward_principal: None,
 starts with `initialize`, proposing the newest handshake version and negotiating downward. This is
 a per-connection setting; omitting it or setting `Some(true)` keeps discovery enabled. The setting
 also applies to connections returned by dynamic resolvers. HTTP discovery waits for the server's
@@ -104,6 +107,7 @@ adam::export!(
         tool_call: Some(ConnectionToolCallDefinition { provided_arguments: Some(provided) }),
         // ...
         auth: None, protocol_version_discovery: None, instance_key: None,
+        forward_principal: None,
         approval: None, headers: None, tools: None,
     })
     .into_export()
@@ -202,3 +206,49 @@ operation through [tool filters](#tool-filters) so the model does not see duplic
 - [OpenAPI connections](./openapi): generate tools from OpenAPI operations.
 - [Authentication](../guides/auth-and-route-protection): establish the caller identity required by user-scoped auth.
 - [Security model](../concepts/security-model): how connection credentials stay out of the model's reach.
+
+## Forward the caller to a trusting receiver
+
+Set `forward_principal: Some(true)` when another Adam MCP channel explicitly trusts this
+connection's verified service identity. The receiver's `trusted_forwarders` policy decides
+whether that service may assert both the current user and an optional distinct initiator.
+Its published authored tools then run as those accepted principals; its durable `agent_*`
+operations still belong to the route-authenticated service.
+
+```rust
+use std::sync::Arc;
+use adam_connections::definitions::mcp::define_mcp_client_connection;
+use adam_definitions::connection::{ConnectionAuthDefinition, ConnectionDefinition, McpClientConnectionDefinition};
+
+fn receiver(service_auth: ConnectionAuthDefinition) -> Arc<ConnectionDefinition> {
+    define_mcp_client_connection(McpClientConnectionDefinition {
+        url: "https://receiver.example.com/eve/v1/mcp".into(),
+        protocol_version_discovery: None,
+        forward_principal: Some(true),
+        description: "Receiver's published authored tools".into(),
+        auth: Some(service_auth),
+        instance_key: None,
+        approval: None,
+        headers: None,
+        tool_call: None,
+        tools: None,
+    })
+}
+```
+
+The compile-checked example is `receiver_with_forwarded_caller` in
+`docs/snippets/src/connections/mcp.rs`. Existing Rust definition literals must supply the new
+optional `forward_principal` field; use `None` to retain the default behavior.
+
+Each actual request reads its retained native requester scope. An identified caller generates
+`eve-forwarded-principal`: unpadded base64url of UTF-8 JSON `{ current, initiator? }`, bounded to
+16 KiB after encoding. Explicit null or anonymous identity does not restore an older user from
+session context; only an absent key can use that context's existing session projection. With no
+identified caller, no principal header is generated and ordinary authored headers retain their
+established behavior. A generated assertion replaces an authored copy of that header.
+
+Authenticate this connection as the trusted forwarding service. The forwarded header names
+the user independently of that service credential; it never carries native approval capability
+or the credential itself. MCP redirects remain refused, and oversized generated assertions fail
+before an HTTP request is sent. The receiver rejects unsupported, malformed, or untrusted
+assertions rather than silently running the tool with the service's access.

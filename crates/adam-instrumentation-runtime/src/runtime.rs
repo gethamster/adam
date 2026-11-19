@@ -136,6 +136,7 @@ pub struct InstrumentationRuntime {
     pub prepare_session_trace: Option<PrepareSessionTraceFn>,
     pub prepare_turn_trace: Option<PrepareTurnTraceFn>,
     otel_settings: RwLock<Option<OtelHarnessSettings>>,
+    standalone_tool_tracer: Option<opentelemetry_sdk::trace::SdkTracer>,
     pub runtime_context_resolvers: Vec<RuntimeContextResolver>,
     pub run_in_context: Arc<dyn InstrumentationContextRunner>,
     /// Whether the installed OTel sampler would record a trace with this id.
@@ -144,6 +145,18 @@ pub struct InstrumentationRuntime {
 }
 
 impl InstrumentationRuntime {
+    pub(crate) fn with_standalone_tool_tracer(
+        mut self,
+        tracer: Option<opentelemetry_sdk::trace::SdkTracer>,
+    ) -> Self {
+        self.standalone_tool_tracer = tracer;
+        self
+    }
+
+    pub(crate) fn standalone_tool_tracer(&self) -> Option<opentelemetry_sdk::trace::SdkTracer> {
+        self.standalone_tool_tracer.clone()
+    }
+
     pub fn otel_settings(&self) -> Option<OtelHarnessSettings> {
         self.otel_settings.read().clone()
     }
@@ -177,6 +190,7 @@ impl InstrumentationRuntime {
             prepare_session_trace,
             prepare_turn_trace,
             otel_settings: RwLock::new(otel_settings),
+            standalone_tool_tracer: None,
             runtime_context_resolvers,
             run_in_context,
             samples_trace,

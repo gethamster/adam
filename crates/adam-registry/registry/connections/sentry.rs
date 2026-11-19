@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.sentry.dev/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Sentry: search, query, and debug errors and issues.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("sentry"),

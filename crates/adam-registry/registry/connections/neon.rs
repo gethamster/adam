@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.neon.tech/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Neon: manage projects, run queries, and make schema changes.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::app_broker_authorization("neon"),

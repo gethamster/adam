@@ -13,6 +13,7 @@ pub fn linear_read_only() -> Arc<ConnectionDefinition> {
     define_mcp_client_connection(McpClientConnectionDefinition {
         url: "https://mcp.linear.app/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Linear: read issue and project data.".to_string(),
         auth: None,
         instance_key: None,
@@ -32,6 +33,7 @@ pub fn example_without_discovery() -> Arc<ConnectionDefinition> {
     define_mcp_client_connection(McpClientConnectionDefinition {
         url: "https://mcp.example.com/mcp".to_string(),
         protocol_version_discovery: Some(false),
+        forward_principal: None,
         description: "Search support cases".to_string(),
         auth: None,
         instance_key: None,
@@ -62,6 +64,7 @@ pub fn storefront_with_provided_argument() -> Arc<ConnectionDefinition> {
     define_mcp_client_connection(McpClientConnectionDefinition {
         url: "https://store.example.com/api/ucp/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Storefront catalog, carts, checkouts, and orders.".to_string(),
         auth: None,
         instance_key: None,
@@ -90,4 +93,22 @@ mod tests {
             ConnectionDefinition::Mcp(_)
         ));
     }
+}
+
+/// A receiver that explicitly trusts this deployment to assert the caller's identity.
+pub fn receiver_with_forwarded_caller(
+    service_auth: adam_definitions::connection::ConnectionAuthDefinition,
+) -> Arc<ConnectionDefinition> {
+    define_mcp_client_connection(McpClientConnectionDefinition {
+        url: "https://receiver.example.com/eve/v1/mcp".into(),
+        protocol_version_discovery: None,
+        forward_principal: Some(true),
+        description: "Receiver's published authored tools".into(),
+        auth: Some(service_auth),
+        instance_key: None,
+        approval: None,
+        headers: None,
+        tool_call: None,
+        tools: None,
+    })
 }

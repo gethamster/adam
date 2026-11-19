@@ -217,6 +217,18 @@ pub fn validate_tool_input_schema(
     Some(invalid_tool_input_message(tool_name, input, &cause))
 }
 
+/// Standalone calls reject an invalid compiled schema before invoking an executor. Ordinary
+/// model-call schema behavior stays unchanged.
+pub fn validate_standalone_tool_input_schema(
+    tool_name: &str,
+    schema: &JsonObject,
+    input: &JsonValue,
+) -> Result<Option<String>, crate::HarnessError> {
+    jsonschema::validator_for(&JsonValue::Object(schema.clone()))
+        .map_err(|_| crate::HarnessError::message("The compiled tool input schema is invalid."))?;
+    Ok(validate_tool_input_schema(tool_name, schema, input))
+}
+
 /// The text of the `tool-error` the AI SDK synthesizes for a schema-invalid tool call, which is
 /// what eve's model sees as the `error-text` tool result on its next step:
 /// `getErrorMessage(new InvalidToolInputError({ toolName, cause: TypeValidationError }))`, i.e.

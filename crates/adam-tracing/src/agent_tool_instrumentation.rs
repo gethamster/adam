@@ -226,6 +226,41 @@ impl AgentToolInstrumentation {
         opentelemetry::trace::Span::end(span);
     }
 
+    /// Starts a real standalone tool execution under its native caller context, without
+    /// requiring a synthetic action or model attempt. The caller owns this invocation's state.
+    pub fn on_started_with_parent(
+        &self,
+        event: InstrumentationToolCallStartedEvent,
+        parent: Context,
+    ) -> Option<Context> {
+        let attempt_id = event.scope.attempt_id.clone();
+        let key = event.idempotency_key.clone();
+        let action_key = action_idempotency_key(
+            &event.scope.session_id,
+            &event.scope.turn_id,
+            &event.call_id,
+        );
+        self.reserve(
+            event,
+            action_key,
+            (parent.clone(), parent.span().span_context().clone()),
+        );
+        let mut state = self.state.lock().expect("not poisoned");
+        let tool = state.by_attempt.get_mut(&attempt_id)?.get_mut(&key)?;
+        self.start_span_locked(tool, &parent);
+        // For a root invocation the SDK, rather than reserve(), allocated the trace id.
+        // Preserve the caller's native context values as well as the actual SDK span identity.
+        let span = tool.span.as_ref()?;
+        tool.context = with_channel_audience(
+            parent.with_remote_span_context(span.span_context().clone()),
+            tool.event
+                .scope
+                .channel_audience
+                .unwrap_or(adam_protocol::ChannelAudience::Unknown),
+        );
+        Some(tool.context.clone())
+    }
+
     pub async fn on_started(&self, event: InstrumentationToolCallStartedEvent) {
         let action_key = action_idempotency_key(
             &event.scope.session_id,

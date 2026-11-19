@@ -46,6 +46,9 @@ fn input(auth: Vec<AuthFn>) -> McpChannelInput {
         route: None,
         agent_name: "compiled-agent".to_string(),
         agent_description: Some("Investigates tasks.".to_string()),
+        agent: None,
+        tools: None,
+        trusted_forwarders: None,
         server_version: "0.0.0".to_string(),
     }
 }
@@ -834,3 +837,6 @@ fn additional_tools_cannot_shadow_invocations_or_each_other() {
         .is_err()
     );
 }
+
+#[path = "mcp_channel_tests/publication.rs"]
+mod publication;

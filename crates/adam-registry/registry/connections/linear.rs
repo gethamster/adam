@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.linear.app/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Linear workspace: issues, projects, cycles, and comments.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("linear"),

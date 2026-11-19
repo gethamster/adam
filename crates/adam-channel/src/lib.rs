@@ -41,6 +41,7 @@ pub mod inactive_prompt;
 pub mod input_text;
 pub mod instrumentation;
 pub mod invocation;
+pub mod invoke_tool;
 pub mod ip_allow_list;
 pub mod next_prompt;
 pub mod pending_authorization;
@@ -117,3 +118,5 @@ mod final_upload_policy_tests;
 
 // Display-only current pending prompt; matching and authorization remain native-owned.
 pub use next_prompt::next_prompt;
+/// Bounded MCP principal transport encoding; parsing never grants trust.
+pub mod mcp_forwarded_principal;

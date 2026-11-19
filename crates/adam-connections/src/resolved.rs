@@ -106,6 +106,10 @@ impl ResolvedConnection {
         }
     }
 
+    pub fn forward_principal(&self) -> bool {
+        self.definition.forward_principal()
+    }
+
     pub fn protocol_version_discovery(&self) -> Option<bool> {
         match &*self.definition {
             ConnectionDefinition::Mcp(connection) => connection.protocol_version_discovery,

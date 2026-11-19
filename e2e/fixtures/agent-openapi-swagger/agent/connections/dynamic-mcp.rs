@@ -12,6 +12,7 @@ async fn resolve_dynamic_mcp(
         adam_connections::define_mcp_client_connection(adam::McpClientConnectionDefinition {
             url: "https://dynamic-mcp.example.invalid/mcp".to_string(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "Caller-specific dynamic MCP service.".to_string(),
             auth: None,
             instance_key: None,

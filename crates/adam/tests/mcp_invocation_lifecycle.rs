@@ -273,6 +273,9 @@ fn mcp_routes() -> Vec<ResolvedChannelDefinition> {
         route: None,
         agent_name: "mcp-agent".to_string(),
         agent_description: Some("Exercises the durable MCP invocation lifecycle.".to_string()),
+        agent: None,
+        tools: None,
+        trusted_forwarders: None,
         server_version: "0.0.0".to_string(),
     })
     .expect("mcp channel");

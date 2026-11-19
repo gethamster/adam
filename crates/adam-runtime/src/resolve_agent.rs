@@ -394,6 +394,7 @@ mod tests {
         let connection = Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: "https://warehouse.example.com/mcp".into(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "Tenant warehouse".into(),
             auth: Some(auth),
             instance_key: None,

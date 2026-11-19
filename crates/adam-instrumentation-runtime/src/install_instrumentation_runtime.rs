@@ -166,24 +166,30 @@ pub fn install_instrumentation_runtime(
             ) as adam_tracing::agent_span_contract::SamplesTraceFn
         });
 
-    register_instrumentation_runtime(Arc::new(InstrumentationRuntime::new(
-        flush_settled_invocations,
-        force_flush,
-        hooks,
-        Some(id_generator.unwrap_or_else(|| Arc::new(AgentSpanIdGenerator::new()))),
-        memory_operations,
-        otel_runtime.is_some(),
-        prepare_session_trace,
-        prepare_turn_trace,
-        input
-            .collected
-            .declared
-            .then(|| input.collected.settings.clone()),
-        input.runtime_context_resolvers,
-        run_in_context,
-        samples_trace,
-        shutdown,
-    )))
+    let standalone_tool_tracer = otel_runtime
+        .as_ref()
+        .map(|pipeline| pipeline.tracer("eve.agent", &input.framework_version));
+    register_instrumentation_runtime(Arc::new(
+        InstrumentationRuntime::new(
+            flush_settled_invocations,
+            force_flush,
+            hooks,
+            Some(id_generator.unwrap_or_else(|| Arc::new(AgentSpanIdGenerator::new()))),
+            memory_operations,
+            otel_runtime.is_some(),
+            prepare_session_trace,
+            prepare_turn_trace,
+            input
+                .collected
+                .declared
+                .then(|| input.collected.settings.clone()),
+            input.runtime_context_resolvers,
+            run_in_context,
+            samples_trace,
+            shutdown,
+        )
+        .with_standalone_tool_tracer(standalone_tool_tracer),
+    ))
 }
 
 fn has_memory_operation_handler(provider: &InstrumentationProviderDefinition) -> bool {

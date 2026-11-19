@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.airtable.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Airtable: bases, tables, and records.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("airtable"),

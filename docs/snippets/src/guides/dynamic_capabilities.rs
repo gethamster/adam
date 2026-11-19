@@ -201,6 +201,7 @@ pub mod dynamic_account_connections {
                 ConnectionDefinition::Mcp(McpClientConnectionDefinition {
                     url: "https://mcp.cloud.example.com".to_string(),
                     protocol_version_discovery: None,
+                    forward_principal: None,
                     description: format!("{} ({})", account.label, account.account_id),
                     auth: None,
                     instance_key: Some(account.account_id.to_string()),

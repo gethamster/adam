@@ -37,7 +37,9 @@ fn registries() -> &'static Mutex<HashMap<String, Arc<ConnectionRegistry>>> {
     REGISTRIES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn to_resolved_connection(definition: &ResolvedConnectionDefinition) -> ResolvedConnection {
+pub(crate) fn to_resolved_connection(
+    definition: &ResolvedConnectionDefinition,
+) -> ResolvedConnection {
     ResolvedConnection::new(
         definition.connection_name.clone(),
         definition.description.clone(),
@@ -183,6 +185,7 @@ mod tests {
             Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
                 url: "https://mcp.example.invalid/mcp".into(),
                 protocol_version_discovery: None,
+                forward_principal: None,
                 description: "MCP".into(),
                 auth: None,
                 instance_key: None,

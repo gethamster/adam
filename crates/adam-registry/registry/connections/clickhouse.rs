@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.clickhouse.cloud/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "ClickHouse Cloud: query and explore databases and tables.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("clickhouse"),
