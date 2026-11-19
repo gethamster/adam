@@ -1,0 +1,40 @@
+{
+  "source_commit": "760e828442f978b19ce60a71855e1b95ac320719",
+  "gap_keys": [],
+  "partial_gap_keys": [
+    "brokered-github-shell"
+  ],
+  "worker_commit": "ac6e8f77251280658bf89c48d60b001ef99d64a4",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-signed-working-directory-native/native-ac6e8f77/worker-qualified.json",
+  "worker_receipt_sha256": "15232b30be29076ffa50570fb2cbb7f08876b11a7f87b368a1c10fb1c62fdfbd",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-signed-working-directory-native/native-ac6e8f77/source.patch",
+  "source_patch_sha256": "741604b29b0b7010708b1d333eabcca9733e6bd178696043d6955e6541f68bbd",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_original_accepted_source_build"
+  },
+  "verification_limits": [
+    "Broad brokered-github-shell gap remains OPEN; zero closure credit.",
+    "Private signed publication success uses local synthetic GraphQL plus file bundle; mounted GitHub control uses synthetic credential fixed401 refusal. No successful authenticated fixed-GitHub publication or real credentials claimed.",
+    "No new provider/kernel/filesystem/public protocol or general arbitrary shell support; only current signed transaction selection.",
+    "Unqualified dead-writer accounting checkpoint/probes remain preserved on separate branches, excluded from this15-file patch.",
+    "No changes to provider/model choice, credentials acquisition, external messaging, GitHub push/PR/tag, VM/global Docker context, or deployment."
+  ],
+  "observed_corrections": [
+    {
+      "log": "mounted-all-first.log",
+      "cause": "3 source-only fixture compile errors: Journey missing ContextReaderExt; captured input Value compared to Object at2 exact-equality assertions.",
+      "fix": "Import existing trait; capture exact input.as_object().unwrap().clone() before model closure. Both before/after cold serde field-equality assertions preserved.",
+      "production_changes": "none beyond original source candidate"
+    }
+  ],
+  "scope_complete": false,
+  "gap_closure": "Zero: general Git/gh commands, pull/push/new-branch and remaining broad contracts stay open.",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "87 distinct functions pass: Git host72, actual private signed1 covering12 root/nested branches, private fetch1 covering8 branches, exact physical worker cleanup1 and all mounted12 including new nested signed cold approval. Strict Git library/all tests, formatting, diff and five Python AST checks pass. Root verified24 immutable artifacts,15 exact source hashes and whole patch. Existing signed publication now selects an ordinary nested checkout with native root, selected source and private credentialed cwd kept separate. Unchanged shared source-open helpers are requalified through actual signed/fetch paths. Stagev2 and exact native dispatch bind root/selection/ancestor/source/.git chain, parsed input and owner before credentials; old/missing/mismatch refuses and the existing durable once-only marker precedes POST. Existing source/index/HEAD/refs CAS, remote expectedHeadOid, token/authorization/revocation and PR dispatch remain. Prior WAL forces reconciliation; foreign ancestor/source replacements cannot be repaired or republished/refetched, unknown repair retains pause/admission. Actual local synthetic GraphQL/filebundle proves once publication and selected branch/object update while root/sibling/index/worktree are preserved. Mounted fixed-host synthetic401/denial and cold original requester/captured directory/serde/no replay remain distinct from positive local publication. Final all-container/volume inventory is zero; shared networks/image/VM preserved; exact worker CID removed before positive close. Three fixture compile diagnostics corrected by missing trait import and equivalent captured JSON representation, no production correction."
+}

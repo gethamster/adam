@@ -22427,10 +22427,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "b86ef85bcf582893d0ef21417d8b81d96dbaff38",
+    "source_commit": "760e828442f978b19ce60a71855e1b95ac320719",
     "implemented_gap_entries": 98,
     "open_gap_entries": 550,
-    "evidence": "docs/upstream/integration/eve-git-working-directory-20261118.json",
+    "evidence": "docs/upstream/integration/eve-git-signed-working-directory-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23054,6 +23054,12 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-git-working-directory-20261118.json"
+      },
+      {
+        "source_commit": "760e828442f978b19ce60a71855e1b95ac320719",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-git-signed-working-directory-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23185,7 +23191,10 @@
       "source_candidate": "737271d6397128628fa51e058dafa0e8be27a523",
       "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-signed-working-directory-source/worker-source-only-receipt.json",
       "worker_receipt_sha256": "022a5b554013eb05ef37193350ca6fbd7c419ccf0c8b808c749c9e3918cefd4f",
-      "status": "source_verified15_files_native_qualification_underway_partial0closures"
+      "status": "partial_accepted_source_native87_verified_publication_pending",
+      "source_commit": "760e828442f978b19ce60a71855e1b95ac320719",
+      "evidence": "docs/upstream/integration/eve-git-signed-working-directory-20261118.json",
+      "gap_closures": 0
     }
   }
 }
