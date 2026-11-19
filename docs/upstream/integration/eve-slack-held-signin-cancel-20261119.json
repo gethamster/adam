@@ -37,7 +37,44 @@
     "narrative": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-native/native-23c903c8/acceptance-and-limits.md"
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "40ca1852ae8300fa28791a849e2f2d9ea5508e13",
+    "product_source": "23c903c8d449379ca26830996ed62402911894f8",
+    "build_id": "062cdef0eaace435ec5d9c0e930acc67cf5660a4ea3f6196145f477f734656aa",
+    "publication_generation": 6605,
+    "artifact": {
+      "bytes": 23088119,
+      "sha256": "af764fd1cc7dc879fe891085f3b382f7495b4cc7d4880dd39bd02b79da8ce8a7",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/40ca1852ae8300fa28791a849e2f2d9ea5508e13/af764fd1cc7dc879fe891085f3b382f7495b4cc7d4880dd39bd02b79da8ce8a7/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "dc573e19380ae34ac949640eeadc9d2107f3b17a4809d56de2ef9627abbf7caf",
+      "signature_verified": true,
+      "preview_generation": 6605,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "40ca1852ae8300fa28791a849e2f2d9ea5508e13",
+        "version": "40ca1852ae8300fa28791a849e2f2d9ea5508e13"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "2f77e3eea2783d77511114107e0589772be460ec14026f4c0e2d00bcc7c37fa8",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/40ca1852ae8300fa28791a849e2f2d9ea5508e13/af764fd1cc7dc879fe891085f3b382f7495b4cc7d4880dd39bd02b79da8ce8a7.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-slack-held-signin-cancel/managed-adam-publication-proof.json",
+    "proof_sha256": "cccf0e0ed32e25f374235b9a8eafa2abd3367a7cb9483d8bbab8022584d590da",
+    "fresh_packaging_smoke_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-slack-held-signin-cancel/managed-adam-packaging-smoke.json",
+    "fresh_packaging_smoke_proof_sha256": "315c579ce41ed145559ea1b716dd0566f290c2a4673c398009628a2bdd33ebda",
+    "packaging_smoke_completed_at": "2026-11-19T22:34:28.156032+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1779.156032,
+    "queue_wait_seconds": 13,
+    "build_execution_seconds": 1699,
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-slack-held-signin-cancel/root-verification-40ca1852.json",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
