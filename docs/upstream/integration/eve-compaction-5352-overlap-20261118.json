@@ -13,8 +13,17 @@
     "Reuses existing actual SQLite completed-summary proof; no new process-cold summary429 reproduction."
   ],
   "cli_component_publication": {
-    "status": "pending_existing_accepted_source",
-    "accepted_source": "ad14fac7a7a36a5c0384a32435295508dc88fe0d"
+    "status": "qualified",
+    "accepted_source": "ad14fac7a7a36a5c0384a32435295508dc88fe0d",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-dead-session-writer-paid/managed-adam-publication-proof.json",
+    "proof_sha256": "8bc9debc7b61282180f416ae897e2d7a9380ab426f66cc7bf6563d8ef16979a6",
+    "observed_feed_generation": 6371,
+    "publication_receipt_generation": 6371,
+    "artifact_sha256": "41a27cea8d5ad5ebe81f97d192a893e0d8a11bfae227511a0698089a0a10812b",
+    "artifact_bytes": 23087423,
+    "verified_at": "2026-11-19T11:21:59.411775+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1253.412,
+    "runtime_sdk_deployed": false
   },
   "scope_complete": true,
   "schema_version": 1,
