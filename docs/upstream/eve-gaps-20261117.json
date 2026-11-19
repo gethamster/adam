@@ -22471,7 +22471,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23276,11 +23276,34 @@
     },
     "active_source_batches": {
       "custom-channel-raw-typed-answer": {
-        "status": "source_in_progress_native_pending",
+        "status": "source127bfa59_root_verified_native_qualification_in_progress",
         "base": "043ba080cc59fa2ba26263a83e0f3080bc7e6127",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/custom-channel-raw-typed-answer-plan/plan.md",
         "plan_sha256": "bdc0767437f4ee97ffa274b64219a01d599838bc58a7fea87a2b6104189f422f",
-        "gap_closures": 0
+        "gap_closures": 0,
+        "source_candidate": "127bfa593204a7fc2267338e3a3627cd0e6a89fc",
+        "source_receipt_sha256": "284ce1804b716023b8358590d30b30c75a7365795e7286f6d3276e0f7f18b65f"
+      },
+      "standalone-authored-tool-invocation": {
+        "status": "coherent_mcp_candidate_source_only_native_pending",
+        "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
+        "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
+        "closure_credit": 0
+      },
+      "mcp-authored-tool-publication": {
+        "status": "coherent_mcp_candidate_source_only_native_pending",
+        "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
+        "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
+        "closure_credit": 0
+      },
+      "mcp-forwarded-user-tools": {
+        "status": "coherent_mcp_candidate_source_only_native_pending",
+        "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
+        "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
+        "closure_credit": 0
       }
     }
   }
