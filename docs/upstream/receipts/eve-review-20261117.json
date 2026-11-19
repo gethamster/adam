@@ -22399,9 +22399,10 @@
       "source_merge_commit": "a9a5e9a464097c4a97395c98a0b35053982b4aff",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Reopened: published local raw-answer/head behavior is verified, but supported native proxy/global-head restore and raw proxy matching remain missing. See docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json. Existing2054 native passes and signed6433 publication remain valid partial evidence.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-raw-proxy-prompt-head-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-raw-proxy-prompt-head-20261119.json",
           "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
           "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
           "docs/upstream/eve-review-20261117.json",
@@ -22414,7 +22415,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/channel.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L1"
         ],
-        "adam_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
+        "adam_commit": "39a7e528f92d30bf27e110a42f5d851881a830be",
         "release": null
       }
     },

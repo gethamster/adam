@@ -1144,7 +1144,7 @@ impl AdapterBehavior for ObservesNativeHead {
                 .expect("actual pending native child head");
             let mut state = ctx.state.lock();
             state
-                .entry("heads".into())
+                .entry("heads")
                 .or_insert_with(|| json!([]))
                 .as_array_mut()
                 .unwrap()

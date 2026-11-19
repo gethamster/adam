@@ -145,7 +145,11 @@ fn insert_locals(
         if crate::task_prompt_publication::is_hidden(session, batch)? {
             continue;
         }
-        let event = batch.event.clone().ok_or_else(unavailable)?;
+        // Legacy local owners retain their native vector order, but cannot establish
+        // a relative publication order with a child without captured coordinates.
+        let Some(event) = batch.event.clone() else {
+            continue;
+        };
         for request in &batch.requests {
             insert(
                 data,
@@ -238,9 +242,13 @@ pub(crate) fn rows(
                         && row.request == *request
                         && batch.event == row.event =>
                 {
-                    result.push(row.clone())
+                    let mut row = row.clone();
+                    if routes.is_empty() {
+                        row.ordinal = result.len() as u64;
+                    }
+                    result.push(row)
                 }
-                None if routes.is_empty() && data.rows.is_empty() => {
+                None if routes.is_empty() => {
                     // Legacy all-local queues already have an authoritative vector order.
                     result.push(Publication {
                         owner,

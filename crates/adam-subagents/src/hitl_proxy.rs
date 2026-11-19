@@ -19,6 +19,18 @@ use adam_protocol::{
 };
 use indexmap::IndexMap;
 
+/// Reads the carrier under the existing text-only precedence rule. Explicit empty or
+/// malformed carriers suppress display-text fallback and confer no routing authority.
+pub(crate) fn typed_message_text(payload: &DeliverPayload) -> Option<&str> {
+    let UserContent::Text(message) = payload.message.as_ref()? else {
+        return None;
+    };
+    match payload.extra.get(adam_protocol::INPUT_TEXT_KEY) {
+        Some(value) => value.as_str(),
+        None => Some(message.as_str()),
+    }
+}
+
 /// The `input.requested` event a proxied child batch re-emits on the parent stream.
 pub fn create_proxied_input_requested_event(
     payload: &SubagentInputRequestHookPayload,
@@ -323,14 +335,7 @@ fn resolve_message_against_head(
     if !routable(&request.request_id, route) {
         return none();
     }
-    let Some(UserContent::Text(message)) = payload.message.as_ref() else {
-        return none();
-    };
-    let text = match payload.extra.get(adam_protocol::INPUT_TEXT_KEY) {
-        Some(value) => value.as_str(),
-        None => Some(message.as_str()),
-    };
-    let Some(text) = text else {
+    let Some(text) = typed_message_text(payload) else {
         return none();
     };
     let Some(response) = resolve_text_to_response(text, request) else {

@@ -6288,22 +6288,17 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/channel.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L1"
       ],
-      "status": "in_progress",
-      "partial_implementation": {
-        "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
-        "verification": "2054 distinct functional tests: full Harness1169,Channel285,Slack544,SessionTurnStep53,normal production deciding-child1 and downstream task/ACK race2;17 new functions included once. Root verified25 exact source files,69 artifacts,whole patch and raw2054 count. Public answer_text omission/override/empty/drop and shared budget-first/oldest-unanswered native matching preserve actual caller/receipts; partial typed questions retain owner-bound provenance through native serde reopen with no interim model/false settlement. Actual Session callbacks observe updated head before InputRequested/Resolved/Waiting and Clear reset, with authored yes-to-no override, original requester and no model. Signed Slack preserves exact mentions/edit/config guards; filtered-all original attachments send explicit empty raw carrier and block fallback. Strict five production libraries,Harness/Channel tests,selected Session native target,fmt/diff pass. Baseline-confirmed default-stack regression fixed by one-line boxing of owning StepExecution future; unchanged connection fixture passes with no stack-limit/API/policy change.",
-        "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "39a7e528f92d30bf27e110a42f5d851881a830be",
+        "verification": "Passed1848 distinct current native cases: Harness1177,Channel295,Subagents362,Session owned-stream/receipt5,actualchild8,actualSession1. Strict4 production, Harness/Channel lib/tests, selected actual native target lint,29-file rustfmt/diff pass. Root verified30 source hashes,101 artifacts,exact full patch and raw1848 unique PASS results. Original signed/raw Slack proof reused across four exact source-equal files; owning544 includes focused5 and is not added to1848.",
+        "evidence": "docs/upstream/integration/eve-raw-proxy-prompt-head-20261119.json",
         "runtime_sdk_deployed": false,
-        "requested_scope_complete": false,
+        "requested_scope_complete": true,
         "hamster_deployment": "excluded_by_user",
-        "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
-        "scope": "Verified published local answer/head implementation; global proxy head and raw proxy matching remain required."
-      },
-      "remaining_implementation": [
-        "Compose authoritative global local/proxy head using native owner-bound publication order and liveness.",
-        "Use private raw answer carrier for the selected native proxy while preserving unrelated questions, sign-ins, caller and route authority.",
-        "Restore and retire the same global public head without reading mutable public view as authority."
-      ]
+        "completed_prior_partial": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
+        "resolved_scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json"
+      }
     },
     {
       "key": "discord-hitl-responder-authentication",
@@ -22507,10 +22502,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
-    "implemented_gap_entries": 105,
-    "open_gap_entries": 543,
-    "evidence": "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
+    "source_commit": "39a7e528f92d30bf27e110a42f5d851881a830be",
+    "implemented_gap_entries": 106,
+    "open_gap_entries": 542,
+    "evidence": "docs/upstream/integration/eve-raw-proxy-prompt-head-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23199,6 +23194,14 @@
           "mcp-forwarded-user-tools"
         ],
         "evidence": "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json"
+      },
+      {
+        "source_commit": "39a7e528f92d30bf27e110a42f5d851881a830be",
+        "gap_entries": 1,
+        "gap_keys": [
+          "custom-channel-raw-typed-answer"
+        ],
+        "evidence": "docs/upstream/integration/eve-raw-proxy-prompt-head-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23340,13 +23343,6 @@
       "gap_closures": 0
     },
     "active_source_batches": {
-      "custom-channel-raw-typed-answer": {
-        "status": "proxy_global_head_source_repair_in_progress",
-        "published_partial_source": "9297c085c593cf12554837a13a40a8946cbc1ee9",
-        "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
-        "closure_credit": 0,
-        "plan_sha256": "34151ad51717250846a108760ead0d9a83380851823cf1af8373995ec860bd35"
-      },
       "eve-4463-86": {
         "status": "batch_A_source_in_progress",
         "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
@@ -23367,6 +23363,14 @@
         "branch": "codex/p1-remote-start-disposition",
         "closure_credit": 0,
         "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
+      },
+      "ordered-typed-prompt-queue": {
+        "status": "source_implementation_in_progress_stacked_on_unqualified_proxy_prerequisite",
+        "branch": "codex/p1-ordered-prompts",
+        "prerequisite_commit": "2bd705ab27fcf3a6eab82244b64249a33ece8781",
+        "plan_sha256": "94b5bed97a0dbdc952be8c6823ec4fbd45adc156bd432ec3b5686dcb082f00ce",
+        "source_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ordered-typed-prompt-queue-plan-432f7cc6/plan.md",
+        "closure_credit": 0
       }
     },
     "scope_corrections": [

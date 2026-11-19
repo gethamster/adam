@@ -364,6 +364,117 @@ fn proxy_order_regression_legacy_local_owner_without_event_keeps_matching_and_di
 }
 
 #[test]
+fn legacy_local_queue_after_retired_publication_keeps_native_head() {
+    let recorded = record_local_requests(&pending()).unwrap();
+    let retired = set_pending_input_batches(&recorded, Vec::new());
+    let current =
+        append_pending_input_batch(&retired, None, None, vec![request("c")], None, Vec::new());
+    assert_eq!(next_request(&current).unwrap().unwrap().request_id, "c");
+    let context = adam_context::share(adam_context::ContextContainer::new());
+    publish_prompt_view_in(&context, &current).unwrap();
+    assert_eq!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .unwrap()
+            .request_id,
+        "c"
+    );
+}
+
+#[test]
+fn legacy_local_queue_accepts_new_native_publication_without_inventing_coordinates() {
+    let legacy = append_pending_input_batch(
+        &HarnessSession {
+            session_id: "legacy-then-current".into(),
+            ..Default::default()
+        },
+        None,
+        None,
+        vec![request("a")],
+        None,
+        Vec::new(),
+    );
+    let current = append_pending_input_batch(
+        &legacy,
+        Some(crate::pending_input_batches::PendingInputBatchEvent {
+            sequence: 7,
+            step_index: 8,
+            turn_id: "native-turn".into(),
+        }),
+        None,
+        vec![request("b")],
+        None,
+        Vec::new(),
+    );
+    let recorded = record_local_requests(&current).unwrap();
+    assert_eq!(next_request(&recorded).unwrap().unwrap().request_id, "a");
+    let rows = crate::prompt_origins::rows(&recorded, &batches(&recorded).unwrap()).unwrap();
+    assert!(rows[0].event.is_none());
+    assert_eq!(rows[1].event.as_ref().unwrap().turn_id, "native-turn");
+    let context = adam_context::share(adam_context::ContextContainer::new());
+    publish_prompt_view_in(&context, &recorded).unwrap();
+    assert_eq!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .unwrap()
+            .request_id,
+        "a"
+    );
+    let remaining = set_pending_input_batches(&recorded, batches(&recorded).unwrap()[1..].to_vec());
+    assert_eq!(next_request(&remaining).unwrap().unwrap().request_id, "b");
+    publish_prompt_view_in(&context, &remaining).unwrap();
+    assert_eq!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .unwrap()
+            .request_id,
+        "b"
+    );
+    let resolved = observe_proxy_prompt_event(
+        &remaining,
+        &adam_protocol::StreamEventBody::InputResolved(
+            serde_json::from_value(json!({
+                "sequence":7,"stepIndex":8,"turnId":"native-turn",
+                "resolutions":[{"requestId":"b","kind":"question","outcome":"answered"}]
+            }))
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+    assert!(
+        next_request(&record_local_requests(&resolved).unwrap())
+            .unwrap()
+            .is_none()
+    );
+
+    let route = serde_json::from_value(json!({
+        "kind":"question","childContinuationToken":"child-token",
+        "requestOwner":{"callId":"child-call","childSessionId":"child","turnId":"child-turn"}
+    }))
+    .unwrap();
+    let mut mixed = crate::proxy_input_requests::upsert_proxy_input_requests(
+        &recorded,
+        &[("child-question".into(), route)],
+        "child-token",
+    );
+    let event = crate::pending_input_batches::PendingInputBatchEvent {
+        sequence: 9,
+        step_index: 10,
+        turn_id: "child-turn".into(),
+    };
+    mixed.state = crate::clear_context::remember_proxy_coordinates(
+        mixed.state.as_ref(),
+        &["child-question".into()],
+        event.clone(),
+    )
+    .unwrap();
+    let mixed = record_proxy_requests(&mixed, &[request("child-question")], event).unwrap();
+    assert!(next_prompt_head(&mixed, &BTreeSet::new()).is_err());
+    publish_prompt_view_in(&context, &mixed).unwrap();
+    assert!(adam_channel::next_prompt(&*context.lock()).is_err());
+}
+
+#[test]
 fn proxy_order_regression_unknown_publication_does_not_block_explicit_or_no_text_input() {
     use crate::proxy_input_requests::{get_proxy_input_requests, upsert_proxy_input_requests};
     let route = serde_json::from_value(json!({

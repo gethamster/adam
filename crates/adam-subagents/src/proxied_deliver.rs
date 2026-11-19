@@ -359,6 +359,14 @@ pub async fn route_proxied_deliver(
         )?;
     let pending_request_ids =
         adam_harness::input_requests::get_pending_input_request_ids(owned_state.as_ref());
+    let has_native_explicit_response = delivery
+        .payloads
+        .iter()
+        .flat_map(|payload| payload.input_responses.iter().flatten())
+        .any(|response| {
+            proxy_routes.contains_key(&response.request_id)
+                || pending_request_ids.contains(&response.request_id)
+        });
     // One envelope cannot answer the same native head twice. Later payloads may advance to
     // the next global head, while approval routes stay live until actual child settlement.
     let mut taken = BTreeSet::new();
@@ -393,11 +401,20 @@ pub async fn route_proxied_deliver(
     for (source_payload_index, payload) in delivery.payloads.iter().enumerate() {
         let head = if resolve_message
             && payload.input_responses.as_ref().is_none_or(Vec::is_empty)
-            && matches!(
-                payload.message.as_ref(),
-                Some(adam_protocol::UserContent::Text(_))
-            ) {
-            adam_harness::prompt_selection::next_prompt_head(&session, &taken)?
+            && crate::hitl_proxy::typed_message_text(payload)
+                .is_some_and(|text| !text.trim().is_empty())
+        {
+            match adam_harness::prompt_selection::next_prompt_head(&session, &taken) {
+                Ok(head) => head,
+                Err(_) if has_native_explicit_response => {
+                    // This payload cannot be interpreted without a native typed owner. Keep
+                    // it untouched for the parent while independently owned explicit shares
+                    // still traverse their existing child policy/receipt path.
+                    parent_payloads.insert(source_payload_index, payload.clone());
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
         } else {
             None
         };
@@ -2120,6 +2137,44 @@ mod tests {
             .is_err()
         );
         assert!(recorder.calls().is_empty());
+        for raw in [json!(""), JsonValue::Null, json!(17)] {
+            let mut suppressed = deliver(json!({"payloads":[{"message":"answer"}]}));
+            suppressed.payloads[0]
+                .extra
+                .insert(adam_protocol::INPUT_TEXT_KEY.into(), raw);
+            let original = serde_json::to_value(&suppressed.payloads).unwrap();
+            let routed =
+                route_proxied_deliver(&recorder, &JsonObject::new(), &state, suppressed, &[])
+                    .await
+                    .unwrap();
+            assert_eq!(remainder(&routed).unwrap()["payloads"], original);
+            assert!(
+                recorder.calls().is_empty(),
+                "a suppressed carrier is not typed input"
+            );
+        }
+        for foreign_id in ["unowned", "foreign-child-request"] {
+            let public_view = json!({
+                "eve.internal.channelPromptView":{"requests":[{"requestId":foreign_id}]}
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            assert!(route_proxied_deliver(
+                &recorder,
+                &public_view,
+                &state,
+                deliver(json!({"payloads":[
+                    {"inputResponses":[{"requestId":foreign_id,"text":"claimed explicit answer"}]},
+                    {"message":"answer"}
+                ]})),
+                &[],
+            ).await.is_err());
+            assert!(
+                recorder.calls().is_empty(),
+                "unowned JSON must not open a route"
+            );
+        }
         let routed = route_proxied_deliver(&recorder,&JsonObject::new(),&state,
             deliver(json!({"payloads":[{"inputResponses":[{"requestId":"question","text":"explicit"}]}]})),&[]).await.unwrap();
         assert!(remainder(&routed).is_none());
