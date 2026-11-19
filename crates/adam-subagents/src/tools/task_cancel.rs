@@ -312,27 +312,44 @@ mod tests {
             &BUNDLE_KEY,
             crate::test_support::bundle_with(None, None, registry).await,
         );
-        let http = FakeRemoteHttp::constant(
-            200,
-            json!({ "ok": true, "sessionId": "remote", "status": "accepted" }).to_string(),
-        );
-        let runtimes = RecordingRuntimes::new("unused", None);
-        cancel_agent_invocation_owner(
-            &ctx,
-            "owner",
-            Some(&state),
-            runtimes.runtime.clone(),
-            &http,
-            None,
-        )
-        .await
-        .expect("remote cancellation succeeds");
-        let request = http.last_request().expect("cancel request");
-        assert!(
-            request.url.starts_with("https://original.example/"),
-            "{}",
-            request.url
-        );
-        assert!(dispatched(&runtimes).is_empty());
+        for (body, succeeds) in [
+            (
+                json!({"ok":true,"sessionId":"remote","status":"accepted"}),
+                true,
+            ),
+            (
+                json!({"ok":true,"sessionId":"remote","deliveryId":"control-1"}),
+                true,
+            ),
+            (
+                json!({"ok":true,"sessionId":"other","deliveryId":"control-1"}),
+                false,
+            ),
+            (
+                json!({"ok":true,"sessionId":"remote","deliveryId":""}),
+                false,
+            ),
+        ] {
+            let http = FakeRemoteHttp::constant(200, body.to_string());
+            let runtimes = RecordingRuntimes::new("unused", None);
+            let result = cancel_agent_invocation_owner(
+                &ctx,
+                "owner",
+                Some(&state),
+                runtimes.runtime.clone(),
+                &http,
+                None,
+            )
+            .await;
+            assert_eq!(result.is_ok(), succeeds);
+            assert_eq!(http.requests().len(), 1);
+            let request = http.last_request().expect("cancel request");
+            assert!(
+                request.url.starts_with("https://original.example/"),
+                "{}",
+                request.url
+            );
+            assert!(dispatched(&runtimes).is_empty());
+        }
     }
 }

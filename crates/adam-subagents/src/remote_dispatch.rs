@@ -47,6 +47,15 @@ pub struct RemoteAgentSessionCoordinates {
     pub session_id: String,
 }
 
+/// A create request crossed the dispatch boundary, so admission is unconfirmed.
+/// This outcome never authorizes automatically creating another child.
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct RemoteAgentStartRequestError {
+    pub message: String,
+    pub remote_session_id: Option<String>,
+}
+
 /// Failure of a continue-session request, classified at the HTTP boundary.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("{message}")]
@@ -70,6 +79,8 @@ pub enum RemoteDispatchError {
     #[error("{0}")]
     Message(String),
     #[error(transparent)]
+    Start(#[from] RemoteAgentStartRequestError),
+    #[error(transparent)]
     Continue(#[from] RemoteAgentContinueRequestError),
     #[error(transparent)]
     Cancel(#[from] RemoteAgentCancelRequestError),
@@ -84,6 +95,37 @@ impl RemoteDispatchError {
 }
 
 pub type RemoteDispatchResult<T> = Result<T, RemoteDispatchError>;
+
+/// Whether a create request may have committed on the peer.
+pub fn is_ambiguous_remote_agent_start_error(error: &RemoteDispatchError) -> bool {
+    matches!(error, RemoteDispatchError::Start(_))
+}
+
+fn unconfirmed_start(message: String, remote_session_id: Option<&str>) -> RemoteDispatchError {
+    // A peer-controlled identifier is useful in a diagnostic only when it is safe to display.
+    let remote_session_id = remote_session_id
+        .filter(|id| id.len() <= 1024 && !id.chars().any(char::is_control))
+        .map(str::to_string);
+    let coordinate = remote_session_id
+        .as_ref()
+        .map(|id| format!(" Remote session: {id}."))
+        .unwrap_or_default();
+    RemoteAgentStartRequestError {
+        message: format!("{message} The request may have completed on the remote agent. Do not retry automatically; reconcile the remote outcome first.{coordinate}"),
+        remote_session_id,
+    }.into()
+}
+
+/// Modern admission receipts do not imply a committed decision-attribution receipt.
+fn delivery_receipt_session_id(body: &JsonValue) -> Option<&str> {
+    if body.get("ok") != Some(&JsonValue::Bool(true)) {
+        return None;
+    }
+    body.get("deliveryId")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    body.get("sessionId")?.as_str().filter(|id| !id.is_empty())
+}
 
 /// Returns true when a failed continue request may be retried.
 ///
@@ -296,31 +338,41 @@ pub async fn start_remote_agent_session(
             )
         })?;
     }
-    let response = http.send(request).await?;
+    let response = http.send(request).await.map_err(|_| unconfirmed_start(
+        format!("Remote agent \"{remote_agent_name}\" create-session response could not be confirmed."), None,
+    ))?;
     if !response.ok() {
-        return Err(RemoteDispatchError::message(format!(
-            "Remote agent \"{remote_agent_name}\" create-session request failed with HTTP {}.",
-            response.status
-        )));
+        return Err(unconfirmed_start(
+            format!(
+                "Remote agent \"{remote_agent_name}\" create-session request failed with HTTP {}.",
+                response.status
+            ),
+            None,
+        ));
     }
     let Some(body) = response.json() else {
-        return Err(RemoteDispatchError::message(format!(
-            "Remote agent \"{remote_agent_name}\" create-session response was not valid JSON."
-        )));
+        return Err(unconfirmed_start(
+            format!(
+                "Remote agent \"{remote_agent_name}\" create-session response was not valid JSON."
+            ),
+            None,
+        ));
     };
     let session_id = body
         .get("sessionId")
         .and_then(JsonValue::as_str)
         .filter(|value| !value.is_empty());
     let accepted = body.get("ok") == Some(&JsonValue::Bool(true))
-        && body.get("status").and_then(JsonValue::as_str) == Some("accepted");
+        && (body.get("status").and_then(JsonValue::as_str) == Some("accepted")
+            || delivery_receipt_session_id(&body).is_some());
     match (accepted, session_id) {
         (true, Some(session_id)) => Ok(RemoteAgentSessionCoordinates {
             session_id: session_id.to_string(),
         }),
-        _ => Err(RemoteDispatchError::message(format!(
-            "Remote agent \"{remote_agent_name}\" create-session response was invalid."
-        ))),
+        _ => Err(unconfirmed_start(
+            format!("Remote agent \"{remote_agent_name}\" create-session response was invalid."),
+            session_id,
+        )),
     }
 }
 
@@ -551,6 +603,22 @@ pub async fn cancel_remote_agent_turn(
         }
         .into());
     };
+    if let Some(accepted) = delivery_receipt_session_id(&body) {
+        return if accepted == session_id {
+            Ok(CancelTurnResult::Accepted {
+                session_id: accepted.into(),
+            })
+        } else {
+            Err(RemoteAgentCancelRequestError {
+                message: format!(
+                    "Remote agent \"{}\" cancel-turn receipt named a different session.",
+                    remote.name
+                ),
+                retryable: false,
+            }
+            .into())
+        };
+    }
     let parsed: Option<CancelTurnResponse> = serde_json::from_value(body).ok();
     match parsed.map(|response| response.result) {
         Some(CancelTurnResult::Accepted {
@@ -603,8 +671,20 @@ pub async fn reset_remote_agent_session(
             remote.name, response.status
         )));
     }
-    let parsed: Option<ResetResponse> =
-        response.json().and_then(|v| serde_json::from_value(v).ok());
+    let body = response.json();
+    if let Some(previous_session_id) = body.as_ref().and_then(delivery_receipt_session_id) {
+        return if previous_session_id == session_id {
+            Ok(ResetSessionResult::Reset {
+                previous_session_id: previous_session_id.into(),
+            })
+        } else {
+            Err(RemoteDispatchError::message(format!(
+                "Remote agent \"{}\" reset-session receipt named a different session; the reset may have completed. Do not retry to obtain another receipt.",
+                remote.name,
+            )))
+        };
+    }
+    let parsed: Option<ResetResponse> = body.and_then(|v| serde_json::from_value(v).ok());
     match parsed.map(|response| response.result) {
         Some(ResetSessionResult::Reset {
             previous_session_id,
@@ -613,7 +693,7 @@ pub async fn reset_remote_agent_session(
         }),
         Some(ResetSessionResult::NoActiveSession) => Ok(ResetSessionResult::NoActiveSession),
         _ => Err(RemoteDispatchError::message(format!(
-            "Remote agent \"{}\" reset-session response was invalid.",
+            "Remote agent \"{}\" reset-session response was invalid; the reset may have completed. Do not retry to obtain another receipt.",
             remote.name
         ))),
     }
@@ -1687,5 +1767,6 @@ mod tests {
     /// The trace-header, forwarded-principal and continue cases
     /// (`src/remote_dispatch/tests/eve_cases.rs`).
     mod eve_cases;
+    mod receipt_cases;
     mod redirect_cases;
 }

@@ -790,6 +790,67 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn modern_receipts_stop_ordinary_cancel_but_preserve_strict_quiescence_probes() {
+        let context = context_with_registry(remote_registry(), None).await;
+        let remote = remote_cancel_context(&context);
+        let handle = remote_running_handle();
+        for (body, succeeds) in [
+            (
+                json!({"ok":true,"sessionId":"remote-child","deliveryId":"cancel-1"}),
+                true,
+            ),
+            (
+                json!({"ok":true,"sessionId":"other","deliveryId":"cancel-1"}),
+                false,
+            ),
+            (
+                json!({"ok":true,"sessionId":"remote-child","deliveryId":""}),
+                false,
+            ),
+        ] {
+            let http = FakeRemoteHttp::constant(200, body.to_string());
+            let result = cancel_remote_descendant(
+                &handle,
+                handle.address().unwrap(),
+                &http,
+                Some(&remote),
+                false,
+            )
+            .await;
+            assert_eq!(result.is_ok(), succeeds);
+            assert_eq!(
+                http.requests().len(),
+                1,
+                "receipt parsing never triggers a repeat"
+            );
+        }
+        let http = FakeRemoteHttp::responding({
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            move |_| {
+                let body = if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    json!({"ok":true,"sessionId":"remote-child","deliveryId":"cancel-1"})
+                } else {
+                    json!({"ok":true,"status":"no_active_turn"})
+                };
+                Ok(crate::http::HttpResponse {
+                    status: 200,
+                    body: body.to_string(),
+                })
+            }
+        });
+        cancel_remote_descendant(
+            &handle,
+            handle.address().unwrap(),
+            &http,
+            Some(&remote),
+            true,
+        )
+        .await
+        .expect("strict cancellation still requires no-active proof");
+        assert_eq!(http.requests().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn retries_no_active_turn_responses_during_the_child_adoption_window() {
         let runtimes = RecordingRuntimes::new("unused", None);
         runtimes

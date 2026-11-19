@@ -69,6 +69,15 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
     // Preflight resolution failures happen before ownership exists, so they reject without
     // touching the handle store.
     let Some(callback_base_url) = input.callback_base_url else {
+        if input.start_operation.is_some() {
+            return ambiguous_start_failure(
+                input.action,
+                input.current_session,
+                remote_agent_name,
+                node_id,
+                call_id,
+            );
+        }
         return remote_start_failure(
             input.action,
             input.current_session,
@@ -194,17 +203,69 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             match resolve_remote_agent_for_action(input.registry, node_id, remote_agent_name) {
                 Ok(remote) => remote,
                 Err(_) => {
-                    return remote_start_failure(
+                    return ambiguous_start_failure(
                         input.action,
                         input.current_session,
-                        "The authored remote start destination could not be verified.",
                         remote_agent_name,
                         node_id,
                         call_id,
                     );
                 }
             };
-        (remote, None)
+        let Some(bindings) = input.bindings else {
+            return ambiguous_start_failure(
+                input.action,
+                input.current_session,
+                remote_agent_name,
+                node_id,
+                call_id,
+            );
+        };
+        let handles =
+            adam_harness::handles::query::read_agent_handles(input.current_session.state.as_ref());
+        let owner = handles.iter().find_map(|handle| match handle {
+            adam_harness::handles::store::AgentHandle::Reserved {
+                identity,
+                operation_id,
+                call_id: recorded_call,
+                owner_id,
+            } if identity == &operation.identity
+                && operation_id == operation.operation_id()
+                && recorded_call.as_deref() == Some(call_id) =>
+            {
+                Some(owner_id.as_str())
+            }
+            _ => None,
+        });
+        let Some(owner) =
+            owner.filter(|_| input.current_session.session_id == input.session.session_id)
+        else {
+            return ambiguous_start_failure(
+                input.action,
+                input.current_session,
+                remote_agent_name,
+                node_id,
+                call_id,
+            );
+        };
+        // Never prepare here: a retained reservation without a record may already have dispatched.
+        match bindings
+            .static_start_state(&operation, owner, &remote, callback_base_url)
+            .await
+        {
+            Ok(StartState::Prepared) => {}
+            Ok(StartState::Started(child)) => known_child = Some(child),
+            _ => {
+                return ambiguous_start_failure(
+                    input.action,
+                    input.current_session,
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
+        }
+        (remote, Some(bindings))
     };
     let credential_resolver = CredentialResolverRef {
         resolver_id: match input.dynamic_remote_agent {
@@ -286,11 +347,14 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             }
         }
         Err(error) => {
-            if let Some(bindings) = &bindings
-                && !matches!(
+            let unconfirmed = match &bindings {
+                Some(bindings) => !matches!(
                     bindings.start_state(operation.operation_id()).await,
                     Ok(StartState::Prepared)
-                )
+                ),
+                None => false,
+            };
+            if unconfirmed || crate::remote_dispatch::is_ambiguous_remote_agent_start_error(&error)
             {
                 return ambiguous_start_failure(
                     input.action,
@@ -371,6 +435,10 @@ fn remote_start_failure(
 #[cfg(test)]
 #[path = "start_remote_binding_tests.rs"]
 mod binding_tests;
+
+#[cfg(test)]
+#[path = "start_remote_static_tests.rs"]
+mod static_tests;
 
 #[cfg(test)]
 mod tests {
@@ -460,6 +528,51 @@ mod tests {
             ..Default::default()
         };
         let registry = registry();
+        let workflows = adam_workflow::WorkflowRegistry::new();
+        workflows.register_fn("observer-parent", |_, _| {
+            Box::pin(async { Ok(json!(null)) })
+        });
+        let engine = adam_workflow::Engine::new(
+            std::sync::Arc::new(adam_workflow::MemoryStore::new()),
+            workflows,
+            Default::default(),
+        );
+        engine
+            .start(
+                "observer-parent",
+                json!(null),
+                adam_workflow::StartOptions {
+                    run_id: Some(session.session_id.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let bindings = ChildBindingLog::for_parent(&engine, &session.session_id).unwrap();
+        let mint = mint_start_operation(
+            "call-remote",
+            "research",
+            "remoteAgents/research",
+            &session.session_id,
+            "parent-turn",
+        );
+        let remote =
+            resolve_remote_agent_for_action(&registry, "remoteAgents/research", "research")
+                .unwrap();
+        bindings
+            .prepare_static(&mint, "observer-owner", &remote, "https://parent.example")
+            .await
+            .unwrap();
+        let (_, session) = adam_harness::handles::transitions::apply_task_agent_handle_command(
+            &session,
+            &adam_harness::handles::store::AgentHandleStoreCommand::Reserve {
+                identity: mint.identity.clone(),
+                operation_id: mint.operation_id().into(),
+                call_id: Some("call-remote".into()),
+                owner_id: "observer-owner".into(),
+            },
+        )
+        .unwrap();
         let http = FakeRemoteHttp::constant(
             200,
             json!({"ok": true, "sessionId": "remote-session", "status": "accepted"}).to_string(),
@@ -474,8 +587,8 @@ mod tests {
             dynamic_remote_agent: None,
             opening: None,
             bundle: None,
-            start_operation: None,
-            bindings: None,
+            start_operation: Some(mint),
+            bindings: Some(bindings),
             initiator_auth: None,
             parent: &parent,
             activity_observer: Some(&task_observer),

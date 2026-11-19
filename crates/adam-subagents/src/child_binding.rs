@@ -1,4 +1,4 @@
-//! Private parent-run records for the evaluation that opened a dynamic remote child.
+//! Private parent-run records for remote child opening and dispatch attempts.
 //!
 //! Public handle coordinates locate these records; they never substitute for their authority.
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,9 +43,27 @@ struct Opening {
     binding: DynamicRemoteOpeningBinding,
 }
 
+// Authored starts have no dynamic evaluation. Retain only their exact dispatch coordinates.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StaticOpening {
+    operation_id: String,
+    owner_id: String,
+    call_id: String,
+    parent_turn_id: String,
+    name: String,
+    node_id: String,
+    url: String,
+    path: String,
+    callback_base_url: String,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Record {
+    StaticPrepare {
+        opening: StaticOpening,
+    },
     Prepare {
         opening: Opening,
     },
@@ -65,23 +83,102 @@ enum Record {
 
 struct Entry {
     opening: Opening,
-    requested: bool,
-    child_session_id: Option<String>,
+    attempt: Attempt,
     calls: BTreeSet<String>,
+}
+
+#[derive(Default)]
+struct Attempt {
+    requested: bool,
+    requested_index: Option<u64>,
+    child_session_id: Option<String>,
+}
+
+struct StaticEntry {
+    opening: StaticOpening,
+    attempt: Attempt,
 }
 
 #[derive(Default)]
 struct Entries {
     operations: BTreeMap<String, Entry>,
+    static_operations: BTreeMap<String, StaticEntry>,
     bytes: usize,
     records: u64,
 }
 
 impl Entries {
+    fn attempt(&self, id: &str) -> Option<&Attempt> {
+        self.operations
+            .get(id)
+            .map(|entry| &entry.attempt)
+            .or_else(|| self.static_operations.get(id).map(|entry| &entry.attempt))
+    }
+
+    fn attempt_mut(&mut self, id: &str) -> Option<&mut Attempt> {
+        if let Some(entry) = self.operations.get_mut(id) {
+            Some(&mut entry.attempt)
+        } else {
+            self.static_operations
+                .get_mut(id)
+                .map(|entry| &mut entry.attempt)
+        }
+    }
+
+    fn child_belongs_elsewhere(&self, operation_id: &str, child: &str) -> bool {
+        // Dynamic credential lookup addresses a child by ID and retains its existing uniqueness
+        // rule. Static attempts are addressed by owner/operation; independent peers may reuse IDs.
+        self.operations.contains_key(operation_id)
+            && self.operations.iter().any(|(id, entry)| {
+                id != operation_id && entry.attempt.child_session_id.as_deref() == Some(child)
+            })
+    }
+
     fn apply(&mut self, parent: &str, record: Record) -> Result<(), BoxError> {
         match record {
+            Record::StaticPrepare { opening } => {
+                if opening.operation_id.is_empty()
+                    || opening.owner_id.is_empty()
+                    || opening.call_id.is_empty()
+                    || opening.parent_turn_id.is_empty()
+                    || opening.name.is_empty()
+                    || opening.node_id.is_empty()
+                    || opening.url.is_empty()
+                    || opening.path.is_empty()
+                    || opening.callback_base_url.is_empty()
+                    || opening.operation_id
+                        != adam_harness::handles::operation_id::derive_agent_operation_id(
+                            &opening.call_id,
+                            parent,
+                            &opening.parent_turn_id,
+                        )
+                    || self.operations.contains_key(&opening.operation_id)
+                    || self.static_operations.iter().any(|(id, entry)| {
+                        id != &opening.operation_id
+                            && entry.opening.owner_id == opening.owner_id
+                            && entry.opening.call_id == opening.call_id
+                    })
+                {
+                    return Err(invalid());
+                }
+                if let Some(prior) = self.static_operations.get(&opening.operation_id) {
+                    if prior.opening != opening {
+                        return Err(invalid());
+                    }
+                } else {
+                    self.static_operations.insert(
+                        opening.operation_id.clone(),
+                        StaticEntry {
+                            opening,
+                            attempt: Attempt::default(),
+                        },
+                    );
+                }
+            }
+
             Record::Prepare { opening } => {
-                if opening.binding.parent_session_id() != parent
+                if self.static_operations.contains_key(&opening.operation_id)
+                    || opening.binding.parent_session_id() != parent
                     || opening.operation_id.is_empty()
                     || opening.call_id.is_empty()
                     || opening.parent_turn_id.is_empty()
@@ -104,31 +201,27 @@ impl Entries {
                         Entry {
                             calls: BTreeSet::from([opening.call_id.clone()]),
                             opening,
-                            requested: false,
-                            child_session_id: None,
+                            attempt: Attempt::default(),
                         },
                     );
                 }
             }
             Record::StartRequested { operation_id } => {
-                self.operations
-                    .get_mut(&operation_id)
-                    .ok_or_else(invalid)?
-                    .requested = true;
+                let index = self.records;
+                let attempt = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
+                attempt.requested = true;
+                attempt.requested_index.get_or_insert(index);
             }
             Record::Started {
                 operation_id,
                 child_session_id,
             } => {
                 if child_session_id.is_empty()
-                    || self.operations.iter().any(|(id, entry)| {
-                        id != &operation_id
-                            && entry.child_session_id.as_deref() == Some(&child_session_id)
-                    })
+                    || self.child_belongs_elsewhere(&operation_id, &child_session_id)
                 {
                     return Err(invalid());
                 }
-                let entry = self.operations.get_mut(&operation_id).ok_or_else(invalid)?;
+                let entry = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
                 if !entry.requested {
                     return Err(invalid());
                 }
@@ -150,7 +243,7 @@ impl Entries {
                     return Err(invalid());
                 }
                 let entry = self.operations.get_mut(&operation_id).ok_or_else(invalid)?;
-                if entry.child_session_id.as_deref() != Some(&child_session_id) {
+                if entry.attempt.child_session_id.as_deref() != Some(&child_session_id) {
                     return Err(invalid());
                 }
                 entry.calls.insert(call_id);
@@ -221,6 +314,10 @@ impl ChildBindingLog {
     }
 
     async fn append(&self, entries: &Entries, record: Record) -> Result<(), BoxError> {
+        self.append_at(entries, record).await.map(|_| ())
+    }
+
+    async fn append_at(&self, entries: &Entries, record: Record) -> Result<u64, BoxError> {
         let bytes = serde_json::to_vec(&record).map_err(|_| invalid())?;
         if bytes.len() > MAX_RECORD_BYTES
             || entries
@@ -232,9 +329,9 @@ impl ChildBindingLog {
             return Err(invalid());
         }
         // An uncertain append never permits an effect. A retry may reconcile the exact record.
-        self.writable.write(bytes).await.map_err(|_| invalid())?;
+        let index = self.writable.write(bytes).await.map_err(|_| invalid())?;
         self.entries().await?;
-        Ok(())
+        Ok(index)
     }
 
     pub(crate) async fn prepare(
@@ -257,6 +354,12 @@ impl ChildBindingLog {
             return Err(invalid());
         }
         let entries = self.entries().await?;
+        if entries
+            .static_operations
+            .contains_key(operation.operation_id())
+        {
+            return Err(invalid());
+        }
         if let Some(prior) = entries.operations.get(operation.operation_id()) {
             if prior.opening.binding != *binding
                 || prior.opening.call_id != opening.call_id
@@ -295,6 +398,112 @@ impl ChildBindingLog {
         Ok(operation.clone())
     }
 
+    fn static_opening(
+        operation: &StartOperationMint,
+        owner_id: &str,
+        remote: &adam_runtime::types::ResolvedRuntimeRemoteAgentNode,
+        callback_base_url: &str,
+    ) -> Result<StaticOpening, BoxError> {
+        if operation.identity.name != remote.name
+            || operation.identity.node_id != remote.node_id
+            || operation.identity.id
+                != adam_harness::handles::store::derive_agent_id(
+                    &remote.name,
+                    operation.operation_id(),
+                )
+        {
+            return Err(invalid());
+        }
+        Ok(StaticOpening {
+            operation_id: operation.operation_id().into(),
+            owner_id: owner_id.into(),
+            call_id: operation.operation.call_id().into(),
+            parent_turn_id: operation.operation.parent_turn_id().into(),
+            name: remote.name.clone(),
+            node_id: remote.node_id.clone(),
+            url: remote.url.clone(),
+            path: remote.path.clone(),
+            callback_base_url: callback_base_url.into(),
+        })
+    }
+
+    /// The owner writes this before creating a fresh reservation, never for an old reservation.
+    pub(crate) async fn prepare_static(
+        &self,
+        operation: &StartOperationMint,
+        owner_id: &str,
+        remote: &adam_runtime::types::ResolvedRuntimeRemoteAgentNode,
+        callback_base_url: &str,
+    ) -> Result<StartOperationMint, BoxError> {
+        let mut opening = Self::static_opening(operation, owner_id, remote, callback_base_url)?;
+        let entries = self.entries().await?;
+        if entries.operations.contains_key(operation.operation_id()) {
+            return Err(invalid());
+        }
+        if let Some(prior) = entries.static_operations.values().find(|entry| {
+            entry.opening.owner_id == owner_id && entry.opening.call_id == opening.call_id
+        }) {
+            // A parent journal replay may have lost the reservation/return acknowledgment.
+            // The private owner/call record, not a new turn, retains the original operation.
+            opening.operation_id.clone_from(&prior.opening.operation_id);
+            opening
+                .parent_turn_id
+                .clone_from(&prior.opening.parent_turn_id);
+            if prior.opening != opening {
+                return Err(invalid());
+            }
+            return Ok(crate::tools::receipt_identity::mint_start_operation(
+                &opening.call_id,
+                &opening.name,
+                &opening.node_id,
+                self.parent_session_id(),
+                &opening.parent_turn_id,
+            ));
+        }
+        if entries
+            .static_operations
+            .contains_key(operation.operation_id())
+        {
+            return Err(invalid());
+        }
+        let mut validation = Entries::default();
+        validation.apply(
+            self.parent_session_id(),
+            Record::StaticPrepare {
+                opening: opening.clone(),
+            },
+        )?;
+        self.append(&entries, Record::StaticPrepare { opening })
+            .await?;
+        Ok(operation.clone())
+    }
+
+    pub(crate) async fn static_start_state(
+        &self,
+        operation: &StartOperationMint,
+        owner_id: &str,
+        remote: &adam_runtime::types::ResolvedRuntimeRemoteAgentNode,
+        callback_base_url: &str,
+    ) -> Result<StartState, BoxError> {
+        let mut opening = Self::static_opening(operation, owner_id, remote, callback_base_url)?;
+        let entries = self.entries().await?;
+        let entry = entries
+            .static_operations
+            .get(operation.operation_id())
+            .ok_or_else(invalid)?;
+        opening
+            .parent_turn_id
+            .clone_from(&entry.opening.parent_turn_id);
+        if entry.opening != opening {
+            return Err(invalid());
+        }
+        Ok(match &entry.attempt.child_session_id {
+            Some(child) => StartState::Started(child.clone()),
+            None if entry.attempt.requested => StartState::Requested,
+            None => StartState::Prepared,
+        })
+    }
+
     pub(crate) async fn started(
         &self,
         operation_id: &str,
@@ -302,13 +511,11 @@ impl ChildBindingLog {
     ) -> Result<(), BoxError> {
         let entries = self.entries().await?;
         if child_session_id.is_empty()
-            || entries.operations.iter().any(|(id, entry)| {
-                id != operation_id && entry.child_session_id.as_deref() == Some(child_session_id)
-            })
+            || entries.child_belongs_elsewhere(operation_id, child_session_id)
         {
             return Err(invalid());
         }
-        let entry = entries.operations.get(operation_id).ok_or_else(invalid)?;
+        let entry = entries.attempt(operation_id).ok_or_else(invalid)?;
         if !entry.requested {
             return Err(invalid());
         }
@@ -331,7 +538,7 @@ impl ChildBindingLog {
 
     pub(crate) async fn start_state(&self, operation_id: &str) -> Result<StartState, BoxError> {
         let entries = self.entries().await?;
-        let entry = entries.operations.get(operation_id).ok_or_else(invalid)?;
+        let entry = entries.attempt(operation_id).ok_or_else(invalid)?;
         Ok(match &entry.child_session_id {
             Some(child) => StartState::Started(child.clone()),
             None if entry.requested => StartState::Requested,
@@ -342,17 +549,29 @@ impl ChildBindingLog {
     /// Called after credentials resolve, immediately before the HTTP transport can dispatch.
     pub(crate) async fn request_start(&self, operation_id: &str) -> Result<(), BoxError> {
         let entries = self.entries().await?;
-        let entry = entries.operations.get(operation_id).ok_or_else(invalid)?;
+        let entry = entries.attempt(operation_id).ok_or_else(invalid)?;
         if entry.requested || entry.child_session_id.is_some() {
             return Err(invalid());
         }
-        self.append(
-            &entries,
-            Record::StartRequested {
-                operation_id: operation_id.into(),
-            },
-        )
-        .await
+        let index = self
+            .append_at(
+                &entries,
+                Record::StartRequested {
+                    operation_id: operation_id.into(),
+                },
+            )
+            .await?;
+        // stream_write returns a unique atomic append index. If overlapping dispatchers both
+        // observed Prepared, only the first Requested record authorizes its own physical send.
+        let committed = self.entries().await?;
+        if committed
+            .attempt(operation_id)
+            .and_then(|attempt| attempt.requested_index)
+            != Some(index)
+        {
+            return Err(invalid());
+        }
+        Ok(())
     }
 
     pub(crate) async fn associate_call(
@@ -367,7 +586,7 @@ impl ChildBindingLog {
         let entry = entries
             .operations
             .values()
-            .find(|entry| entry.child_session_id.as_deref() == Some(child_session_id))
+            .find(|entry| entry.attempt.child_session_id.as_deref() == Some(child_session_id))
             .ok_or_else(invalid)?;
         if entry.calls.contains(call_id) {
             return Ok(());
@@ -392,7 +611,7 @@ impl ChildBindingLog {
         let Some(entry) = entries
             .operations
             .values()
-            .find(|entry| entry.child_session_id.as_deref() == Some(child_session_id))
+            .find(|entry| entry.attempt.child_session_id.as_deref() == Some(child_session_id))
         else {
             return Ok(None);
         };

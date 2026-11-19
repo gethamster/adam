@@ -12,9 +12,8 @@
 //! (`reduceActivityBatch` / `projectSessionActivity`, now available from
 //! `adam_session::session_activity` / `adam_session::session_activity_projection`), and the
 //! observer + snapshot a continuation rebinds the child to, for both a completed and a cancelled
-//! task A. The remote start path is driven directly through [`start_remote_subagent`] rather than
-//! the full task-dispatch engine the local path uses (matching the level `start_remote.rs`'s own
-//! tests already exercise it at); the remote rebind path is driven directly through
+//! task A. Remote starts use the actual Engine task-owner dispatch and private attempt log;
+//! the remote rebind path is driven directly through
 //! [`dispatch_to_claimed_agent_address`], eve's own `dispatchToClaimedAgentAddress`.
 
 #![allow(clippy::result_large_err)]
@@ -39,14 +38,15 @@ use adam_protocol::activity::{
 };
 use adam_protocol::{
     ActivityObserverConfig, GetEventStreamOptions, InternalAgentInput, JsonObject,
-    RuntimeAgentDispatchRequest, SessionCommand, SessionCommandResult, SessionParent,
-    SessionSendCommandResult, SessionTurn, StreamEvent, TaskAgentRequestDelivery, TaskMetadata,
-    TaskView, TurnCaller, TurnReplyTo, UserContent, WorkflowToolAgentRequest,
+    RuntimeAgentDispatchRequest, SessionCommand, SessionCommandResult, SessionSendCommandResult,
+    StreamEvent, TaskAgentRequestDelivery, TaskMetadata, TaskView, TurnCaller, TurnReplyTo,
+    UserContent, WorkflowToolAgentRequest,
 };
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::BundledCompiledArtifacts;
 use adam_runtime::subagent_registry::{RuntimeRegisteredSubagent, RuntimeSubagentRegistry};
 use adam_runtime::types::{ResolvedRuntimeDelegationNode, ResolvedRuntimeRemoteAgentNode};
+use adam_session::child_session_runtime::ChildSessionRuntime;
 use adam_session::durable_session_store::{DurableSessionState, create_durable_session_state};
 use adam_session::session_activity::{create_activity_snapshot, reduce_activity_batch};
 use adam_session::session_activity_projection::{
@@ -60,10 +60,8 @@ use adam_subagents::handle_dispatch::{
     dispatch_to_claimed_agent_address,
 };
 use adam_subagents::http::{HttpRequest, HttpResponse, HttpResult, RemoteHttp};
-use adam_subagents::invocation::SubagentParentContext;
 use adam_subagents::parent_notification::bind_turn_caller_context;
 use adam_subagents::runtime::install_subagent_runtime;
-use adam_subagents::start_remote::{StartRemoteSubagent, start_remote_subagent};
 use adam_subagents::tools::invoke_preparation::OwnerAgentDispatchPlanEntry;
 use adam_subagents::tools::invoke_step::{
     AgentInvocationDispatchResult, DispatchAgentInvocation, dispatch_agent_invocation,
@@ -521,11 +519,37 @@ fn install_bundle() {
         let mut bindings = indexmap::IndexMap::new();
         bindings.insert("agent".to_string(), binding("agent.rs", false));
         bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+        bindings.insert(
+            "remote-research".to_string(),
+            binding("remote-agents/research.rs", true),
+        );
         let manifest = create_compiled_agent_manifest(
             CreateCompiledAgentResourcesInput {
                 agent_root: "/app/agent".into(),
                 app_root: "/app".into(),
                 bindings,
+                remote_agents: vec![adam_compiler::manifest::CompiledRemoteAgentNode {
+                    backing: adam_compiler::manifest::ResourceBacking {
+                        kind: adam_compiler::manifest::ResourceBackingKind,
+                        source_path: "remote-agents/research.rs".into(),
+                    },
+                    binding: binding("remote-agents/research.rs", true),
+                    description: "a research agent".into(),
+                    entry_path: "remote-agents/research.rs".into(),
+                    logical_path: "remote-agents/research.rs".into(),
+                    name: "research".into(),
+                    node_id: "remoteAgents/research".into(),
+                    owner: adam_compiler::source_graph::AgentSourceOwner::Application,
+                    parent_node_id: adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.into(),
+                    path: "/eve/v1/session".into(),
+                    root_path: "/app/agent".into(),
+                    source_id: "remote-research".into(),
+                    source_kind: Default::default(),
+                    export_name: None,
+                    output_schema: None,
+                    tool: None,
+                    url: Some("https://remote.example/eve/v1".into()),
+                }],
                 sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
                     backend_name: None,
                     description: None,
@@ -558,6 +582,22 @@ fn install_bundle() {
                         },
                     ),
                 )),
+            ),
+        );
+        modules.insert(
+            "remote-research".into(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Subagent(
+                    adam_definitions::subagent::SubagentExport::Remote(Arc::new(
+                        adam_definitions::subagent::define_remote_agent(
+                            adam_definitions::subagent::RemoteAgentInput {
+                                description: "a research agent".into(),
+                                url: Some("https://remote.example/eve/v1".into()),
+                                ..Default::default()
+                            },
+                        ),
+                    )),
+                ),
             ),
         );
         let mut nodes = indexmap::IndexMap::new();
@@ -853,10 +893,8 @@ impl RemoteHttp for RecordingHttp {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Remote start: same observer/snapshot assertions, driven directly through
-// `start_remote_subagent` at the level `start_remote.rs`'s own tests already exercise it (eve's
-// own test mocks `startRemoteAgentSession`/`continueRemoteAgentSession` rather than dispatching
-// through a real engine either).
+// Remote start: same observer/snapshot assertions, through the actual Engine task owner and
+// private dispatch attempt. A direct static start without that ownership must fail closed.
 // ---------------------------------------------------------------------------------------------
 
 fn remote_registry() -> RuntimeSubagentRegistry {
@@ -884,75 +922,74 @@ fn remote_registry() -> RuntimeSubagentRegistry {
 }
 
 /// Dispatches one task-owned remote start and returns the `activityObserver` the request body
-/// carries, mirroring [`start_local`] at the boundary `start_remote_subagent` actually owns.
+/// carries, mirroring [`start_local`] through the actual task-owner dispatch.
 async fn start_remote(
     call_id: &str,
     task: Option<&ActivityObserverConfig>,
 ) -> Option<ActivityObserverConfig> {
-    let action = RuntimeAgentDispatchRequest::RemoteAgentCall {
-        call_id: call_id.into(),
-        description: "Research".into(),
-        input: {
-            let mut input = JsonObject::new();
-            input.insert("message".into(), json!("Find it"));
-            input
-        },
-        name: "research".into(),
-        node_id: "remoteAgents/research".into(),
-        remote_agent_name: "research".into(),
-    };
-    let parent = SubagentParentContext {
-        conversation_id: Some(PARENT_SESSION_ID.into()),
-        lineage: Some(SessionParent {
-            call_id: call_id.into(),
-            root_session_id: PARENT_SESSION_ID.into(),
-            session_id: PARENT_SESSION_ID.into(),
-            turn: SessionTurn {
-                id: PARENT_TURN_ID.into(),
-                sequence: 0,
+    install_bundle();
+    let registry = WorkflowRegistry::new();
+    registry.register_fn("remote-activity-parent", |_, _| {
+        Box::pin(async { Ok(json!(null)) })
+    });
+    let engine = Engine::new(Arc::new(MemoryStore::new()), registry, Default::default());
+    engine
+        .start(
+            "remote-activity-parent",
+            json!(null),
+            adam_workflow::StartOptions {
+                run_id: Some(PARENT_SESSION_ID.into()),
+                ..Default::default()
             },
-        }),
-        continuation_token: Some(PARENT_TOKEN.into()),
-        trace_context: None,
-        origin_audience: None,
-    };
-    let session = HarnessSession {
-        session_id: PARENT_SESSION_ID.into(),
-        continuation_token: PARENT_TOKEN.into(),
-        ..Default::default()
-    };
-    let registry = remote_registry();
-    let http = RecordingHttp::constant(
+        )
+        .await
+        .expect("parent run");
+    let http = Arc::new(RecordingHttp::constant(
         200,
-        json!({ "ok": true, "sessionId": "remote-session", "status": "accepted" }).to_string(),
-    );
-    // `startSubagent({ taskId })`: `activityObserver: task === undefined ? undefined :
-    // parentObserver`.
+        json!({"ok":true,"sessionId":"remote-session","status":"accepted"}).to_string(),
+    ));
+    let mut config =
+        SubagentTierConfig::new(engine.clone(), RuntimeCompiledArtifactsSource::bundled())
+            .with_callback_base_url("https://parent.example");
+    config.http = http.clone();
+    let children = adam_subagents::runtime::SubagentChildRuntime::new(config);
     let parent_observer = task.map(|_| parent_observer());
-    let outcome = start_remote_subagent(StartRemoteSubagent {
-        action: &action,
-        auth: None,
-        registry: &registry,
-        callback_base_url: Some("https://parent.example"),
-        current_session: session.clone(),
-        dynamic_remote_agent: None,
-        opening: None,
-        bundle: None,
-        start_operation: None,
-        bindings: None,
-        initiator_auth: None,
-        parent: &parent,
-        activity_observer: parent_observer.as_ref(),
-        task_activity_observer: task,
-        session: &session,
-        task_id: Some(call_id.into()),
-        http: &http,
-    })
-    .await;
-    assert!(
-        matches!(outcome, DispatchOutcome::Called { .. }),
-        "{outcome:?}"
+    let session = parent_session(
+        vec![task_entry(
+            call_id,
+            task.and_then(|task| task.work_identity.clone()),
+        )],
+        Vec::new(),
     );
+    let transition = children
+        .apply_task_agent_request(
+            &parent_context(parent_observer.as_ref()),
+            &parent_state(&session),
+            &engine.writable(PARENT_SESSION_ID, None),
+            &TaskAgentRequestDelivery {
+                reply_to: format!("{call_id}-reply"),
+                request: WorkflowToolAgentRequest::AgentInvoke {
+                    input: InternalAgentInput {
+                        model: None,
+                        agent_id: None,
+                        message: UserContent::Text("Find it".into()),
+                        output_schema: None,
+                        target: "research".into(),
+                    },
+                    invocation_id: call_id.into(),
+                },
+                task_id: call_id.into(),
+            },
+            PARENT_TURN_ID,
+            0,
+        )
+        .await
+        .expect("real task-owner remote dispatch");
+    assert!(
+        transition.session_state.is_some(),
+        "the owner retains the child handle"
+    );
+    assert_eq!(http.requests.lock().unwrap().len(), 1);
     http.last_body()
         .and_then(|body| body.get("activityObserver").cloned())
         .filter(|value| !value.is_null())
