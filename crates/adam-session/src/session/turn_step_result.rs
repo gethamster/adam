@@ -113,10 +113,18 @@ pub(super) fn resolve_session_step_result_for_turn(
                     origins.extend(opening_turn_id.map(str::to_owned));
                     let mut pending_owned = false;
                     if settled.is_error != Some(true) {
-                        for origin in origins {
-                            pending_owned |= adam_tasks::workflow_tool_runs::has_pending_background_workflow_tool_runs(
-                                step_result.session.state.as_ref(), Some(&origin),
+                        if mode == RunMode::Task {
+                            // Task workflow/MCP results have no parked conversation caller. Match
+                            // the Task harness gate and retain usage until its actual completion.
+                            pending_owned = adam_tasks::workflow_tool_runs::has_pending_background_workflow_tool_runs(
+                                step_result.session.state.as_ref(), None,
                             ).map_err(|error| SessionError::message(error.to_string()))?;
+                        } else {
+                            for origin in origins {
+                                pending_owned |= adam_tasks::workflow_tool_runs::has_pending_background_workflow_tool_runs(
+                                    step_result.session.state.as_ref(), Some(&origin),
+                                ).map_err(|error| SessionError::message(error.to_string()))?;
+                            }
                         }
                     }
                     if pending_owned {
