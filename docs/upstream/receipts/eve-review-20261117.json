@@ -5503,9 +5503,10 @@
       "source_merge_commit": "77874cd4c51cec475d67dc213dcdc5c314c82f11",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial implementation update: budget-answer-before-deferred-message-coalescing shipped at 877756b227d8d540be8df1c6f51d33acc19bdbef, with focused behavior verification in docs/upstream/integration/eve-budget-answer-order-20261118.json. This source still contributes open gaps: session-signin-callback-settlement-and-call-resume. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-signin-exact-call-resume-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-signin-exact-call-resume-20261119.json",
           "docs/upstream/integration/eve-budget-answer-order-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/hitl/session_limit_input_requests.rs:44",
@@ -5522,7 +5523,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/testing/channel-conformance/contract.ts#L974",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/delivery.ts#L28"
         ],
-        "adam_commit": null,
+        "adam_commit": "0776a3f58302b152bea45f23392feb1fb55d6f9b",
         "release": null
       }
     },
@@ -10496,9 +10497,10 @@
       "source_merge_commit": "bd26a3f160aabd857cc806cf3d0daa2449909d04",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Test-only source establishes two real surviving contracts. Native emit_authorization_completions emits Authorized when matching a callback before the parked tool consumes completeAuthorization, and pending callback results resume through model selection. Workflow-body step_auth has better settlement but does not close this session-owned path. The regression is therefore supported by native execution order, not merely its it.fails marker. Confirmed remaining behavior: Settle the sign-in only after the authorization completion callback succeeds or fails, and directly resume its suspended exact call without an intervening model decision. Native callback-match publishes Authorized before its result is consumed and lacks this current suspended-call resume path.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-signin-exact-call-resume-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-signin-exact-call-resume-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/authorization.rs:1",
           "crates/adam-harness/src/tool_loop.rs:863",
@@ -10514,7 +10516,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/entry-sign-in.integration.test.ts#L56",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/entry-sign-in-failure.integration.test.ts#L150"
         ],
-        "adam_commit": null,
+        "adam_commit": "0776a3f58302b152bea45f23392feb1fb55d6f9b",
         "release": null
       }
     },

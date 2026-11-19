@@ -1,0 +1,51 @@
+{
+  "source_commit": "0776a3f58302b152bea45f23392feb1fb55d6f9b",
+  "gap_keys": [
+    "session-signin-callback-settlement-and-call-resume"
+  ],
+  "whole_gap_credit": 1,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-resume-native/native-0776a3f5/worker-native-receipt.json",
+  "worker_receipt_sha256": "a54c5af45857bc9fa061a5ed3ec5c7ce5a41977ccb7a2f56e9981d6cec07af7a",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-resume-native/native-0776a3f5/qualified.patch",
+  "source_patch_sha256": "627867e5bdc9d7fca760e10e3fcab90d7dd7d51fcdbc3eb2c0a13a9f92147c71",
+  "source_manifest_sha256": "2df3721dd1d4593aa21194d2fde9bc2a5f6542168d1b35b77818d78b1bcd0346",
+  "artifact_manifest_sha256": "2e4842c33010f14087361e9b90442e8caf11d8fe956733e1ddcdb97eba2c0f7c",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-resume-native/root-native-verification-0776a3f5.json",
+  "scope_complete": true,
+  "acceptance_and_limits": {
+    "functional_passes": 1280,
+    "groups": {
+      "harness": 1193,
+      "connections": 42,
+      "actual_session_signin": 10,
+      "actual_callback_preambles": 2,
+      "session_journal": 18,
+      "callback_matcher": 7,
+      "workflow_step_auth": 2,
+      "existing_cancellation_integration": 6
+    },
+    "proven": [
+      "Actual strategy success/failure owns completion; privately captured original call/input/requester/source resumes through current schema/approval/Inline/cancellation checks before provider selection.",
+      "Shared attempt completion and protected effects settle once; anonymous/requester/current responder boundaries and static/dynamic source selection remain explicit.",
+      "Real compiled-handler failure after stored authorization event leaves native begin without ACK; cancellation and cold model admission refuse unknown settlement. Native boundary cause and fixed-safe outward error are preserved.",
+      "Closed Conversation and genuine active Task preambles preserve current native context, instruction/memory behavior and original result coordinates."
+    ],
+    "proof_limits": [
+      "Active Task case proves internal native preamble boundary, not active Conversation Runtime journey.",
+      "Explicit direct new Session steps may run a new model; no stale tool/authorization replay or Runtime idle claim.",
+      "No automatic post-publication reconstruction, cross-process exactly-once execution, protected-effect rollback, missing-capture recovery or current remote protocol closure.",
+      "Legacy missing executable fails closed. Slack Cancel is separate; no provider/model/pricing/retry/wire/deployment change."
+    ],
+    "acceptance_narrative": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-resume-native/native-0776a3f5/acceptance-and-limits.md"
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1280 distinct native tests pass: Harness1193, Connections42, actual Session sign-in10, callback preambles2, journal18, matcher7, workflow step-auth2, existing cancellation integration6. Two journal cases remain ignored. Strict three production libraries, Connections tests, selected Session target and Rustfmt26 pass. Root verified93 artifacts,26 exact source hashes/full patch. Actual compiled-handler lost-ACK blocks effect/cancellation; native captured original call/caller resumes before model choice. No deployment."
+}
