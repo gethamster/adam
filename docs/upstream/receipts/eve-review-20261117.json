@@ -9168,16 +9168,17 @@
       "source_merge_commit": "0dea0ded869be7db30ae90ed8072d29e6e57df61",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source records the admission sequence at which an approval/auth hold arose and prevents earlier queued messages from answering it. Native queue entries have sequences, but take_steering has no held-since/request-admission fence and the parked session can later process earlier queued text against current pending input. Confirmed remaining behavior: Bind held-request answer/steering admission to when the request became visible; keep earlier queued text as ordinary input.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-held-request-admission-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-held-request-admission-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/input_queue.rs:285",
           "crates/adam-session/src/session/turn.rs:183",
           "https://github.com/vercel/eve/commit/0dea0ded869be7db30ae90ed8072d29e6e57df61.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/input-queue.ts#L172"
         ],
-        "adam_commit": null,
+        "adam_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
         "release": null
       }
     },
@@ -9414,16 +9415,17 @@
       "source_merge_commit": "71479ce4206746f2e42bf2c7076a099b0d45af8f",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source preserves the admission counter from before a request-raising step finishes, letting an immediate queued human reply steer the same held turn. Native session execution returns TurnOutcome::Park when approval/auth input is pending rather than implementing this same-turn held-request admission loop. Confirmed remaining behavior: Implement held-turn admission so messages after a displayed request can steer it even before its emitting step returns.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-held-request-admission-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-held-request-admission-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/turn.rs:183",
           "crates/adam-session/src/session/turn.rs:223",
           "https://github.com/vercel/eve/commit/71479ce4206746f2e42bf2c7076a099b0d45af8f.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/input-queue.ts#L172"
         ],
-        "adam_commit": null,
+        "adam_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
         "release": null
       }
     },

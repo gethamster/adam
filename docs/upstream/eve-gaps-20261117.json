@@ -1979,7 +1979,8 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/workflow/start-claim.ts#L3"
-      ]
+      ],
+      "status": "in_progress"
     },
     {
       "key": "atomic-session-successor-handoff",
@@ -2559,7 +2560,15 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/input-queue.ts#L172"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
+        "verification": "Passed 499 distinct native tests: Session library 400 (two existing ignored, eight new cases included), actual held SessionRuntime/SQLite journey one across three scenarios, Harness input/proxy 71 and ordered lifecycle two, Subagents raw proxy 24, and existing actual Session task receipt one across warm/cold branches. Native committed positions and exact owner cuts prevent early queued consent while permitting later replies before step return. Caller/policy/effect and native receipt accounting pass once. Strict three production libraries, Harness owning tests, two selected Session targets and 16-path formatting pass. Root verified 16 sources, 74 artifacts, exact full patch and all 499 raw passing names. Same-process SQLite and seeded parent publication are distinct from OS restart/new child execution; aggregate-only lint baselines remain explicitly unclaimed.",
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4790-114",
@@ -2589,7 +2598,15 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/input-queue.ts#L172"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
+        "verification": "Passed 499 distinct native tests: Session library 400 (two existing ignored, eight new cases included), actual held SessionRuntime/SQLite journey one across three scenarios, Harness input/proxy 71 and ordered lifecycle two, Subagents raw proxy 24, and existing actual Session task receipt one across warm/cold branches. Native committed positions and exact owner cuts prevent early queued consent while permitting later replies before step return. Caller/policy/effect and native receipt accounting pass once. Strict three production libraries, Harness owning tests, two selected Session targets and 16-path formatting pass. Root verified 16 sources, 74 artifacts, exact full patch and all 499 raw passing names. Same-process SQLite and seeded parent publication are distinct from OS restart/new child execution; aggregate-only lint baselines remain explicitly unclaimed.",
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4917-126",
@@ -22574,15 +22591,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
-    "implemented_gap_entries": 110,
-    "open_gap_entries": 538,
-    "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json",
+    "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
+    "implemented_gap_entries": 112,
+    "open_gap_entries": 536,
+    "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23312,6 +23329,15 @@
           "eve-5549-199"
         ],
         "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json"
+      },
+      {
+        "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
+        "gap_entries": 2,
+        "gap_keys": [
+          "eve-4749-108",
+          "eve-4790-114"
+        ],
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23505,16 +23531,29 @@
         "publication_generation": 6493
       },
       "eve-4749-108": {
-        "status": "source_implementation_in_progress",
-        "branch": "codex/p1-held-request-admission",
-        "closure_credit": 0,
-        "scope": "Owner-bound native inbox acceptance/first-visibility admission fence; preserve post-display replies while emitting step is blocked. Actual Session/SQLite timing proof required;4790 source behavior not yet classified complete."
+        "status": "accepted_native_verified_publication_pending",
+        "branch": "codex/p1-held-admission-native",
+        "closure_credit": 1,
+        "scope": "Qualified native owner-bound committed-position fence: earlier Queue text remains ordinary, later replies before step return use the existing Park/resume owner. Actual Runtime/SQLite, parent publication, policy/receipt and raw-proxy preservation passed within 499 distinct native tests.",
+        "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
       },
       "eve-4790-114": {
-        "status": "source_implementation_in_progress",
-        "branch": "codex/p1-held-request-admission",
+        "status": "accepted_native_verified_publication_pending",
+        "branch": "codex/p1-held-admission-native",
+        "closure_credit": 1,
+        "scope": "Qualified native owner-bound committed-position fence: earlier Queue text remains ordinary, later replies before step return use the existing Park/resume owner. Actual Runtime/SQLite, parent publication, policy/receipt and raw-proxy preservation passed within 499 distinct native tests.",
+        "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
+      },
+      "atomic-session-start-address-claim": {
+        "status": "source_implementation_in_progress_server_core",
+        "branch": "codex/p1-atomic-session-start",
+        "source_base": "ac2efc96a11744861675af157eff49b65a307506",
         "closure_credit": 0,
-        "scope": "Owner-bound native inbox acceptance/first-visibility admission fence; preserve post-display replies while emitting step is blocked. Actual Session/SQLite timing proof required;4790 source behavior not yet classified complete."
+        "scope": "Native atomic run/address admission, replay-safe initial hook adoption and exact pre-boot dispatch in existing Memory/SQLite owners. Creation-time client controls and handoff requirements remain open.",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/plan.md",
+        "plan_sha256": "e9ecf5bf7b4144270cda416da24300046f897150cde2e1fbafe00a8b9b462ba8"
       }
     },
     "scope_corrections": [
