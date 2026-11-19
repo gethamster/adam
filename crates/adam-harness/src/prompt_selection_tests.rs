@@ -220,11 +220,11 @@ fn public_display_metadata_cannot_retarget_native_matching_and_invalid_owners_fa
         vec![adam_channel::next_prompt::PromptViewEntry {
             request: request("forged"),
             owner_key: "display-only".into(),
-            event: adam_channel::next_prompt::PromptEventCoordinates {
+            event: Some(adam_channel::next_prompt::PromptEventCoordinates {
                 sequence: 0,
                 step_index: 0,
                 turn_id: "untrusted".into(),
-            },
+            }),
         }],
         BTreeSet::new(),
         BTreeMap::new(),
@@ -312,4 +312,99 @@ fn native_waiting_candidates_and_budget_prompts_choose_the_same_display_head() {
         next_request(&without_limit).unwrap().unwrap().request_id,
         "b"
     );
+}
+
+#[test]
+fn proxy_order_regression_legacy_local_owner_without_event_keeps_matching_and_display() {
+    let legacy = append_pending_input_batch(
+        &HarnessSession {
+            session_id: "legacy-local".into(),
+            ..Default::default()
+        },
+        None,
+        None,
+        vec![request("a"), request("b")],
+        None,
+        Vec::new(),
+    );
+    assert_eq!(next_request(&legacy).unwrap().unwrap().request_id, "a");
+    let context = adam_context::share(adam_context::ContextContainer::new());
+    publish_prompt_view_in(&context, &legacy).unwrap();
+    assert_eq!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .unwrap()
+            .request_id,
+        "a"
+    );
+    adam_channel::next_prompt::observe_prompt_event(
+        &mut context.lock(),
+        &adam_protocol::StreamEventBody::InputResolved(
+            serde_json::from_value(json!({
+                "sequence":0,"stepIndex":0,"turnId":"turn_0",
+                "resolutions":[{"requestId":"a","kind":"question","outcome":"answered"}]
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_eq!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .unwrap()
+            .request_id,
+        "a"
+    );
+    let removed = set_pending_input_batches(&legacy, Vec::new());
+    publish_prompt_view_in(&context, &removed).unwrap();
+    assert!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn proxy_order_regression_unknown_publication_does_not_block_explicit_or_no_text_input() {
+    use crate::proxy_input_requests::{get_proxy_input_requests, upsert_proxy_input_requests};
+    let route = serde_json::from_value(json!({
+        "kind":"question","childContinuationToken":"unknown-child",
+        "requestOwner":{"callId":"parent-call","childSessionId":"child","turnId":"child-turn"}
+    }))
+    .unwrap();
+    let unknown = upsert_proxy_input_requests(
+        &pending(),
+        &[("child-question".into(), route)],
+        "unknown-child",
+    );
+    assert!(next_prompt_head(&unknown, &BTreeSet::new()).is_err());
+    assert!(resolve_pending_input(false, None, None, None, false, &unknown, None).is_ok());
+    for answer_text in [None, Some(String::new()), Some("yes".into())] {
+        let input = StepInput {
+            message: Some("Unrelated parent context".into()),
+            input_text: answer_text,
+            input_responses: Some(vec![InputResponse {
+                request_id: "b".into(),
+                option_id: Some("no".into()),
+                text: None,
+            }]),
+            ..Default::default()
+        };
+        let resolved =
+            resolve_pending_input(false, None, None, None, false, &unknown, Some(&input)).unwrap();
+        assert!(batches(&resolved.session).unwrap().is_empty());
+        assert_eq!(
+            get_proxy_input_requests(resolved.session.state.as_ref()).len(),
+            1
+        );
+        let b = resolved
+            .resolved_inputs
+            .iter()
+            .flat_map(|batch| &batch.inputs)
+            .find(|item| item.request.request_id == "b")
+            .unwrap();
+        assert_eq!(
+            b.response.as_ref().unwrap().option_id.as_deref(),
+            Some("no")
+        );
+    }
 }

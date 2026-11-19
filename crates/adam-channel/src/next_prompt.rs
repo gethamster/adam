@@ -51,7 +51,10 @@ impl PromptEventCoordinates {
 pub struct PromptViewEntry {
     pub request: InputRequest,
     pub owner_key: String,
-    pub event: PromptEventCoordinates,
+    /// Older native all-local batches retain their owner and vector order without event
+    /// coordinates. Only a current native owner rebind may retire such a row.
+    #[serde(default)]
+    pub event: Option<PromptEventCoordinates>,
 }
 
 // The native matcher reads its owning pending batches, never this serialized display view.
@@ -171,7 +174,10 @@ fn has_request_origin(
 ) -> bool {
     view.entries.iter().any(|entry| {
         entry.request.request_id == request_id
-            && entry.event.matches(sequence, step_index, turn_id)
+            && entry
+                .event
+                .as_ref()
+                .is_some_and(|event| event.matches(sequence, step_index, turn_id))
             && !view.closed_owners.contains(&entry.owner_key)
     })
 }
@@ -188,9 +194,9 @@ pub fn observe_prompt_event(context: &mut ContextContainer, event: &StreamEventB
             for resolution in &event.resolutions {
                 for entry in &view.entries {
                     if entry.request.request_id == resolution.request_id
-                        && entry
-                            .event
-                            .matches(event.sequence, event.step_index, &event.turn_id)
+                        && entry.event.as_ref().is_some_and(|origin| {
+                            origin.matches(event.sequence, event.step_index, &event.turn_id)
+                        })
                     {
                         view.closed_owners.insert(entry.owner_key.clone());
                         view.waiting.remove(&resolution.request_id);

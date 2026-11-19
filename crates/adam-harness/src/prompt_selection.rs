@@ -243,11 +243,13 @@ fn bind_native_prompt_view(
             .map(|row| adam_channel::next_prompt::PromptViewEntry {
                 request: row.request,
                 owner_key: row.owner,
-                event: adam_channel::next_prompt::PromptEventCoordinates {
-                    sequence: row.event.sequence,
-                    step_index: row.event.step_index,
-                    turn_id: row.event.turn_id,
-                },
+                event: row
+                    .event
+                    .map(|event| adam_channel::next_prompt::PromptEventCoordinates {
+                        sequence: event.sequence,
+                        step_index: event.step_index,
+                        turn_id: event.turn_id,
+                    }),
             })
             .collect(),
         waiting,

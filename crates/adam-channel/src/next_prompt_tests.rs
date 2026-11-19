@@ -10,11 +10,11 @@ fn entry(id: &str, kind: &str, owner: &str, sequence: u64) -> PromptViewEntry {
     PromptViewEntry {
         request: request(id, kind),
         owner_key: owner.into(),
-        event: PromptEventCoordinates {
+        event: Some(PromptEventCoordinates {
             sequence,
             step_index: 0,
             turn_id: "turn_0".into(),
-        },
+        }),
     }
 }
 fn bind(context: &mut ContextContainer, entries: Vec<PromptViewEntry>) {

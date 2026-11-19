@@ -27,7 +27,7 @@ pub(crate) enum Source {
 pub(crate) struct Publication {
     pub owner: String,
     pub request: InputRequest,
-    pub event: PendingInputBatchEvent,
+    pub event: Option<PendingInputBatchEvent>,
     pub ordinal: u64,
     pub source: Source,
     #[serde(default)]
@@ -115,7 +115,7 @@ fn insert(
     source: Source,
 ) -> HarnessResult<()> {
     if let Some(row) = data.rows.get(&owner) {
-        if row.request != request || row.event != event || row.source != source {
+        if row.request != request || row.event.as_ref() != Some(&event) || row.source != source {
             return Err(unavailable());
         }
         return Ok(());
@@ -127,7 +127,7 @@ fn insert(
         Publication {
             owner,
             request,
-            event,
+            event: Some(event),
             ordinal,
             source,
             closed: false,
@@ -230,7 +230,7 @@ pub(crate) fn rows(
                 Some(row)
                     if row.source == Source::Local
                         && row.request == *request
-                        && batch.event.as_ref() == Some(&row.event) =>
+                        && batch.event == row.event =>
                 {
                     result.push(row.clone())
                 }
@@ -239,7 +239,7 @@ pub(crate) fn rows(
                     result.push(Publication {
                         owner,
                         request: request.clone(),
-                        event: batch.event.clone().ok_or_else(unavailable)?,
+                        event: batch.event.clone(),
                         ordinal: result.len() as u64,
                         source: Source::Local,
                         closed: false,
@@ -255,7 +255,7 @@ pub(crate) fn rows(
         let row = data.rows.get(&owner).ok_or_else(unavailable)?;
         if row.source != Source::Proxy
             || row.request.request_id != *id
-            || row.event != event
+            || row.event.as_ref() != Some(&event)
             || row.request.kind != routes[id].kind
         {
             return Err(unavailable());
@@ -339,7 +339,7 @@ pub(crate) fn reconcile(
                     )?;
                     if let Some(prior) = previous.rows.get(&owner) {
                         if prior.request != *request
-                            || prior.event != coords
+                            || prior.event.as_ref() != Some(&coords)
                             || prior.source != source
                         {
                             return Err(unavailable());
@@ -367,7 +367,9 @@ pub(crate) fn reconcile(
 
 fn apply_event(data: &mut Publications, event: &StreamEventBody) {
     for row in data.rows.values_mut() {
-        let coords = &row.event;
+        let Some(coords) = &row.event else {
+            continue;
+        };
         let matching = |sequence, step_index, turn_id: &str| {
             coords.sequence == sequence
                 && coords.step_index == step_index

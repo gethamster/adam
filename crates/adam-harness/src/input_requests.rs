@@ -215,7 +215,29 @@ pub(crate) fn resolve_pending_input_with_policies(
         ));
     }
     let defer_turn_input = has_tail_approval_response(&base_history);
-    let selected_request = if allow_text_responses {
+    let owns_structured_response = step_input.is_some_and(|input| {
+        input
+            .input_responses
+            .iter()
+            .flatten()
+            .map(|r| &r.request_id)
+            .chain(
+                input
+                    .attributed_input_responses
+                    .iter()
+                    .flatten()
+                    .map(|r| &r.response.request_id),
+            )
+            .any(|id| {
+                batches
+                    .iter()
+                    .any(|batch| batch.request_ids().any(|request| request == id))
+            })
+    });
+    let has_answer_text = step_input
+        .and_then(StepInput::answer_text)
+        .is_some_and(|text| !text.trim().is_empty());
+    let selected_request = if allow_text_responses && has_answer_text && !owns_structured_response {
         crate::prompt_selection::next_request(session)?
     } else {
         None
