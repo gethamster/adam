@@ -84,7 +84,17 @@
     ]
   },
   "cli_component_publication": {
-    "status": "pending_accepted_source"
+    "status": "qualified",
+    "accepted_source": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-clear-turn-tasks/managed-adam-publication-proof.json",
+    "proof_sha256": "45e193492ab35a05687a3c89bb03a4dd18a5ee81e04b30d40aa992a2d733742d",
+    "observed_feed_generation": 6413,
+    "publication_receipt_generation": 6413,
+    "artifact_sha256": "eaccc2acbc04948596188d8a40046954035dd56ceb61410313542290e45ef6c3",
+    "artifact_bytes": 23087481,
+    "verified_at": "2026-11-19T12:43:19.055855+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1016.056,
+    "runtime_sdk_deployed": false
   },
   "scope_complete": true,
   "schema_version": 1,
