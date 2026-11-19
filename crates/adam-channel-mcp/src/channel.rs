@@ -220,7 +220,7 @@ async fn authenticate_mcp_request(
     .await
     {
         Ok(principals) => principals,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(respond_with_agent_info) = args.extensions.get::<AgentInfoRouteResponse>() else {
         return ChannelResponse::json(

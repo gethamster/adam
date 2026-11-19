@@ -19,7 +19,7 @@ pub(crate) async fn resolve_mcp_request_principals(
     request: &ChannelRequest,
     route: &SessionAuthContext,
     trusted: Option<&TrustedForwarders>,
-) -> Result<McpRequestPrincipals, ChannelResponse> {
+) -> Result<McpRequestPrincipals, Box<ChannelResponse>> {
     let values = request.headers.get_all(FORWARDED_PRINCIPAL_HEADER);
     let mut values = values.iter();
     let Some(value) = values.next() else {
@@ -70,6 +70,9 @@ pub(crate) async fn resolve_mcp_request_principals(
             .unwrap_or_else(|| route.clone()),
     })
 }
-fn failure(status: StatusCode, message: &str) -> ChannelResponse {
-    ChannelResponse::json(status, &serde_json::json!({"error":message,"ok":false}))
+fn failure(status: StatusCode, message: &str) -> Box<ChannelResponse> {
+    Box::new(ChannelResponse::json(
+        status,
+        &serde_json::json!({"error":message,"ok":false}),
+    ))
 }

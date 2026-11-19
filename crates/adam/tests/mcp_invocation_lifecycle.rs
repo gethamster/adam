@@ -117,7 +117,15 @@ fn install_bundle_snapshot() {
         compaction: CompiledAgentCompactionDefinition::default(),
         default_tools: None,
         description: Some("Exercises the durable MCP invocation lifecycle.".into()),
-        experimental: None,
+        // This lifecycle inspects completed payloads independently of tracing.
+        experimental: Some(
+            adam_compiler::manifest::CompiledAgentExperimentalDefinition {
+                workflow: Some(adam_compiler::manifest::CompiledAgentWorkflowDefinition {
+                    retention: Some(adam_definitions::agent::WorkflowRetention::Default),
+                    ..Default::default()
+                }),
+            },
+        ),
         name: "mcp-agent".into(),
         output_schema: None,
         reasoning: None,
@@ -348,6 +356,7 @@ async fn call_tool(
 
 async fn poll_until(
     router: &axum::Router,
+    engine: &Engine,
     principal: &str,
     invocation_id: &str,
     statuses: &[&str],
@@ -367,6 +376,15 @@ async fn poll_until(
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    let metadata = engine.store().get_run_metadata(invocation_id).await;
+    eprintln!(
+        "terminal metadata diagnostic: {:?}",
+        metadata.map(|run| (
+            run.status,
+            run.expired_at.is_some(),
+            run.attributes.keys().cloned().collect::<Vec<_>>()
+        ))
+    );
     panic!("invocation never reached {statuses:?}; last state: {last}");
 }
 
@@ -453,7 +471,14 @@ async fn runs_a_durable_input_lifecycle_through_the_mcp_channel() {
     .await;
     assert_eq!(foreign["isError"], true, "{foreign}");
 
-    let pending = poll_until(&router, "alice", &invocation_id, &["input_required"]).await;
+    let pending = poll_until(
+        &router,
+        &engine,
+        "alice",
+        &invocation_id,
+        &["input_required"],
+    )
+    .await;
     let requests = pending["inputRequests"].as_object().expect("inputRequests");
     assert_eq!(requests.len(), 1, "{pending}");
     let (request_id, request) = requests.iter().next().unwrap();
@@ -478,6 +503,7 @@ async fn runs_a_durable_input_lifecycle_through_the_mcp_channel() {
 
     let completed = poll_until(
         &router,
+        &engine,
         "alice",
         &invocation_id,
         &["completed", "failed", "cancelled"],

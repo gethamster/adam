@@ -349,23 +349,24 @@ async fn errors_and_authorization_export_no_exception_or_resume_content() {
         .await;
     assert!(matches!(result, Ok(ToolOutcome::Authorization(_))));
     auth.finish().await;
-    let locked = events.lock().unwrap();
-    assert!(
-        matches!(locked.last().unwrap(),InstrumentationEvent::ToolCallCompleted(e) if matches!(&e.output,adam_instrumentation::lifecycle::InstrumentationToolOutput::Result { output:Some(value) } if *value==safe))
-    );
-    let event_text = serde_json::to_string(&*locked).unwrap();
-    let spans = exporter.get_finished_spans().unwrap();
-    let exported = format!("{spans:?}{event_text}");
-    for secret in ["secret-exception-text", "secret-hook", "private-resume"] {
-        assert!(!exported.contains(secret));
+    {
+        let locked = events.lock().unwrap();
+        assert!(
+            matches!(locked.last().unwrap(),InstrumentationEvent::ToolCallCompleted(e) if matches!(&e.output,adam_instrumentation::lifecycle::InstrumentationToolOutput::Result { output:Some(value) } if *value==safe))
+        );
+        let event_text = serde_json::to_string(&*locked).unwrap();
+        let spans = exporter.get_finished_spans().unwrap();
+        let exported = format!("{spans:?}{event_text}");
+        for secret in ["secret-exception-text", "secret-hook", "private-resume"] {
+            assert!(!exported.contains(secret));
+        }
+        assert_eq!(spans.len(), 2);
+        assert!(
+            spans
+                .iter()
+                .any(|span| matches!(span.status, opentelemetry::trace::Status::Error { .. }))
+        );
     }
-    assert_eq!(spans.len(), 2);
-    assert!(
-        spans
-            .iter()
-            .any(|span| matches!(span.status, opentelemetry::trace::Status::Error { .. }))
-    );
-    drop(locked);
     // Unexpected raw streams fail closed, without exporting a fabricated final result.
     let stream = bind(&ctx, "errors", "stream", "unexpected_stream");
     assert!(
