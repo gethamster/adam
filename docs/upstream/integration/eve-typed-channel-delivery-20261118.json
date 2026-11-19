@@ -35,7 +35,17 @@
     }
   ],
   "cli_component_publication": {
-    "status": "pending_accepted_source"
+    "status": "qualified",
+    "accepted_source": "c7338e61e2183c7087f31bf69c23a9cc47703592",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-typed-channel-delivery/managed-adam-publication-proof.json",
+    "proof_sha256": "567e86dd8951de2f0916fc92ce781e620cf1cfa305cf8761e0199370a64a727e",
+    "observed_feed_generation": 6374,
+    "publication_receipt_generation": 6374,
+    "artifact_sha256": "57fab5ac96134681ae01d41ca487c099f6b4d5ca61a33b60e0fef518c87af9af",
+    "artifact_bytes": 23087524,
+    "verified_at": "2026-11-19T11:43:13.662112+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 302.662,
+    "runtime_sdk_deployed": false
   },
   "scope_complete": true,
   "schema_version": 1,

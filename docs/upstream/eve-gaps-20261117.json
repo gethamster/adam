@@ -23242,16 +23242,20 @@
     },
     "active_source_batches": {
       "clear-cancels-turn-tasks-and-unread-results": {
-        "status": "source_in_progress_native_pending",
+        "status": "source0bac49a4_root_verified_native_queued",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/clear-turn-tasks-source/plan.md",
         "plan_sha256": "c7968dbccb89482f9f30a28a3000b174d0a9689e4c90978c79e2ee3e596d5237",
-        "closure_credit": 0
+        "closure_credit": 0,
+        "source_candidate": "0bac49a4f2a320faacf8f3dc14b1bfe1d323e1c9",
+        "source_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/clear-turn-tasks-source/source-0bac49a4/worker-source-only-receipt.json",
+        "source_receipt_sha256": "1066e5cbabf36993667c2ac4f20d9bccabb0d15eb3e4ae624602f5d1680f0f91"
       },
       "budget-answer-before-deferred-message-coalescing": {
-        "status": "source3d017880_root_verified_native_queued",
+        "status": "native_qualification_in_progress",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-answer-before-deferred-coalescing-plan/plan.md",
         "plan_sha256": "5b7772d2f60545dfac1af9920b499021a83c7f42d1dd81043a3fdb462bcaad48",
-        "closure_credit": 0
+        "closure_credit": 0,
+        "source_candidate": "3d017880064e6f46cf1ebe99857175e3fe9a9f86"
       }
     }
   }
