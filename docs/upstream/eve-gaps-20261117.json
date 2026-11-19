@@ -2729,7 +2729,15 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/channels/registry.ts#L92",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/adapter.ts#L135"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
+        "verification": "Passed304 distinct native tests: fullChannel302 includes4newregistry tests, actualRuntime ChannelCodec2 includes1newrestoration-to-context journey. Missing top-level seed fields restored through existing shallowmerge; stored null/falsy/scalar/array/nested values override, live exactsnapshot replacement/noSeed/nestedisolation/deletion→JSON restoration preserved. StrictChannel+Runtimeproduction andChannel owninglib-tests,2-path fmt/diff pass. Rootverified2sources,27artifacts,exactfullpatch and304rawPASSnames. Runtimeproduction byte-identical. Firstresource guard stoppedbeforetests; scoped4inactiveexecutable reclamations preservedproof/hardlimit. NoDB/OS/fullSession/provider/deployment claim.",
+        "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5647-211",
@@ -22566,15 +22574,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
-    "implemented_gap_entries": 109,
-    "open_gap_entries": 539,
-    "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json",
+    "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
+    "implemented_gap_entries": 110,
+    "open_gap_entries": 538,
+    "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 7,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23296,6 +23304,14 @@
           "eve-5283-161"
         ],
         "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json"
+      },
+      {
+        "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5549-199"
+        ],
+        "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23478,10 +23494,12 @@
         "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json"
       },
       "eve-5549-199": {
-        "status": "source_implementation_in_progress",
-        "branch": "codex/p1-channel-seed-restore",
-        "closure_credit": 0,
-        "scope": "Restore absent top-level channel seed fields only at supported native restoration boundary; explicit stored values/null win, live snapshots unchanged."
+        "status": "accepted_native_verified_publication_pending",
+        "branch": "codex/p1-channel-seed-native",
+        "closure_credit": 1,
+        "scope": "Restore absent top-level channel seed fields only at supported native restoration boundary; explicit stored values/null win, live snapshots unchanged.",
+        "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
+        "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json"
       },
       "eve-4749-108": {
         "status": "source_implementation_in_progress",

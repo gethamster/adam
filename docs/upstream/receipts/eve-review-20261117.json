@@ -16707,9 +16707,10 @@
       "source_merge_commit": "b6da7b79a966c17dc989272dec01767cacec7d62",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Adam deserialization calls config.with_state(state), replacing the seed wholesale. Its merge_state exists for creation but is not used on rehydration. Current Eve seedChannelState clones seed and overlays persisted top-level state on every boundary; stored null remains authoritative. Confirmed remaining behavior: Restore missing top-level seed fields when rehydrating older sessions",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-channel-seed-restoration-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-channel-seed-restoration-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/registry.rs:105",
           "crates/adam-channel/src/adapter.rs:206",
@@ -16719,7 +16720,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/channels/registry.ts#L92",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/adapter.ts#L135"
         ],
-        "adam_commit": null,
+        "adam_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
         "release": null
       }
     },
