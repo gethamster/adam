@@ -1149,11 +1149,11 @@ async fn updates_a_posted_approval_card_after_a_durable_cancel_settlement() {
     set(&mut raw, "replyToId", json!("approval-card"));
     let (_, runtime) = fire_post(&channel, &raw).await;
     let delivery = &runtime.sends()[0].1["payload"];
-    let payload: DeliverPayload = serde_json::from_value(json!({
-        "inputResponses": delivery["inputResponses"],
-        "state": delivery["state"],
-    }))
-    .unwrap();
+    let payload = ChannelDelivery {
+        input_responses: serde_json::from_value(delivery["inputResponses"].clone()).unwrap(),
+        state: serde_json::from_value(delivery["state"].clone()).unwrap(),
+        ..Default::default()
+    };
     merge_teams_approval_state(&payload, &harness.channel.state);
     assert_eq!(
         serde_json::to_value(&harness.state().pending_approval_cards).unwrap()["approval_1"],
