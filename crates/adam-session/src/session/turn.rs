@@ -156,8 +156,15 @@ impl SessionExecution {
             caller_call_id,
             owner,
             queue.admitted_keys(),
+            payload
+                .as_ref()
+                .is_some_and(|payload| payload.control.is_some()),
         );
-        self.run_turn_steps(&turn, cursor, queue, payload).await
+        let outcome = self.run_turn_steps(&turn, cursor, queue, payload).await?;
+        // A clear accepted during a runtime wait may have cancelled the waiter before the
+        // queue was drained. Admit it before outer cancellation settlement retires routes.
+        self.admit_boundary(&turn, cursor, queue).await?;
+        Ok(outcome)
     }
 
     async fn run_turn_steps(
@@ -739,7 +746,9 @@ impl SessionExecution {
                     .insert(0, RuntimeEvent::Workflow(message));
             }
             SessionAdmission::Cancel(command) => {
-                if cancels_turn(payload.payload(), &turn.expected_turn_id) {
+                if !(turn.maintenance && payload_kind(payload.payload()) == "clear")
+                    && cancels_turn(payload.payload(), &turn.expected_turn_id)
+                {
                     apply_session_cancellation(&command, &mut input).await?;
                     turn.abort.cancel();
                 }
@@ -925,6 +934,7 @@ struct ActiveTurn {
     routed_to_children: Mutex<BTreeSet<u64>>,
     runtime_events: Mutex<Vec<RuntimeEvent>>,
     expected_turn_id: String,
+    maintenance: bool,
     caller_call_id: Option<String>,
     owner: Option<SessionAuthContext>,
     has_proxy_input_requests: bool,
@@ -940,6 +950,7 @@ impl ActiveTurn {
         caller_call_id: Option<String>,
         owner: Option<SessionAuthContext>,
         admitted_keys: Arc<Mutex<indexmap::IndexSet<String>>>,
+        maintenance: bool,
     ) -> Self {
         let abort = CancelToken::new();
         let steering = CancelToken::new();
@@ -947,7 +958,9 @@ impl ActiveTurn {
         let interrupt_abort = abort.clone();
         let interrupt_turn_id = expected_turn_id.clone();
         let interrupts = inbox.on_interrupt(Arc::new(move |payload| {
-            if cancels_turn_payload(payload, &interrupt_turn_id) {
+            if !(maintenance && payload_kind(payload) == "clear")
+                && cancels_turn_payload(payload, &interrupt_turn_id)
+            {
                 interrupt_abort.cancel();
             }
         }));
@@ -958,6 +971,7 @@ impl ActiveTurn {
             routed_to_children: Mutex::new(BTreeSet::new()),
             runtime_events: Mutex::new(Vec::new()),
             expected_turn_id,
+            maintenance,
             caller_call_id: caller_call_id.clone(),
             owner,
             has_proxy_input_requests: cursor.session_state().has_proxy_input_requests,

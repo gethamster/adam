@@ -70,7 +70,7 @@ pub fn payload_kind(payload: &SessionInboxPayload) -> &str {
 pub fn is_interrupt(payload: &SessionInboxPayload) -> bool {
     matches!(
         payload_kind(payload),
-        "cancel" | "reset" | "session-timeout"
+        "cancel" | "reset" | "clear" | "session-timeout"
     )
 }
 

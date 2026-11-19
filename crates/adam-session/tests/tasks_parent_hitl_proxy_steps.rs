@@ -839,3 +839,57 @@ mod terminal_task_views {
         );
     }
 }
+
+#[tokio::test]
+async fn clear_withdraws_task_question_at_its_original_coordinates_after_state_reopen() {
+    use std::sync::{Arc, Mutex};
+    let session = session_with_task(None);
+    let delivery = request_delivery("question-original");
+    let RecordedTaskInputRequest::Accepted { session_state, .. } =
+        record_task_input_request(&delivery, &create_durable_session_state(&session)).unwrap()
+    else {
+        panic!("native owner accepts request")
+    };
+    let reopened: adam_session::durable_session_store::DurableSessionState =
+        serde_json::from_slice(&serde_json::to_vec(&session_state).unwrap()).unwrap();
+    let durable = adam_session::durable_session_store::read_durable_session(&reopened).unwrap();
+    let session = HarnessSession {
+        state: durable.state,
+        ..session
+    };
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let recorded = events.clone();
+    let emit: adam_harness::types::HarnessEmitFn = Arc::new(move |event, _| {
+        let recorded = recorded.clone();
+        Box::pin(async move {
+            recorded.lock().unwrap().push(event);
+            Ok(())
+        })
+    });
+    let withdrawn = adam_harness::clear_context::withdraw_interactions(&session, Some(&emit), 19)
+        .await
+        .unwrap();
+    let events = events.lock().unwrap();
+    let [adam_protocol::StreamEventBody::InputResolved(data)] = events.as_slice() else {
+        panic!("exact native withdrawal")
+    };
+    assert_eq!(
+        (data.sequence, data.step_index, &data.turn_id),
+        (delivery.sequence, delivery.step_index, &delivery.turn_id)
+    );
+    assert_eq!(data.resolutions[0].request_id, "task-1:question-original");
+    assert_eq!(
+        data.resolutions[0].outcome,
+        adam_protocol::InputResolutionOutcome::Ignored
+    );
+    assert!(data.resolutions[0].response.is_none());
+    assert!(get_proxy_input_requests(withdrawn.state.as_ref()).is_empty());
+    let state =
+        adam_tasks::workflow_tool_runs::discard_task_results_for_clear(withdrawn.state.as_ref())
+            .unwrap();
+    let cleared = create_durable_session_state(&HarnessSession { state, ..withdrawn });
+    assert_eq!(
+        record_task_input_request(&delivery, &cleared).unwrap(),
+        RecordedTaskInputRequest::Rejected
+    );
+}

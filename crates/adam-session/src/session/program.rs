@@ -334,6 +334,20 @@ async fn run_loop_body(
                 return Ok(SessionTerminalOutcome::Expired);
             }
             NextTurnInstruction::Control(SessionControl::Clear) => {
+                // Work may have committed while the interrupted step unwound, or while clear
+                // waited behind maintenance. Reconcile the current native owners once more.
+                crate::tasks::parent::hitl_proxy_steps::withdraw_clear_interactions(
+                    &execution.ctx,
+                    cursor,
+                )
+                .await?;
+                crate::cancel_indexed_session_tasks_step::cancel_session_work_for_clear(
+                    &execution.ctx,
+                    cursor,
+                    execution.children.as_ref(),
+                )
+                .await?;
+                queue.discard_cleared_task_notifications(cursor.session_state().session_state())?;
                 action = run_turn(
                     boot,
                     cursor,

@@ -1,0 +1,487 @@
+//! Clear-owned interaction withdrawal and display provenance. These records contain no consent.
+use crate::authorization::{
+    AuthorizationChallenge, PENDING_AUTHORIZATION_KEY, authorization_attempt_key,
+    clear_pending_authorization, get_pending_authorization,
+};
+use crate::pending_input_batches::{
+    DEFERRED_STEP_INPUT_KEY, PendingInputBatchEvent, remove_pending_input_batches,
+    try_get_pending_input_batches,
+};
+use crate::proxy_input_requests::{
+    PROXY_INPUT_REQUESTS_KEY, clear_all_proxy_input_requests, get_proxy_input_requests,
+};
+use crate::types::{HarnessEmitFn, HarnessSession};
+use crate::{HarnessError, HarnessResult};
+use adam_protocol::{
+    AuthorizationCompletedData, AuthorizationOutcome, InputResolution, InputResolutionOutcome,
+    InputResolvedData, JsonObject, JsonValue, StreamEventBody,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+
+const PROXY_EVENTS: &str = "eve.runtime.proxyInputRequestEvents";
+const AUTH_EVENTS: &str = "eve.runtime.authorizationEvents";
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Origin {
+    fingerprint: String,
+    event: PendingInputBatchEvent,
+}
+fn invalid() -> HarnessError {
+    HarnessError::message(
+        "The cleared interaction's original owner or event could not be verified.",
+    )
+}
+fn fingerprint(value: &impl Serialize) -> HarnessResult<String> {
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(value).map_err(|_| invalid())?,
+    )))
+}
+fn origins(state: Option<&JsonObject>, key: &str) -> HarnessResult<BTreeMap<String, Origin>> {
+    state
+        .and_then(|s| s.get(key))
+        .map(|v| serde_json::from_value(v.clone()).map_err(|_| invalid()))
+        .unwrap_or_else(|| Ok(BTreeMap::new()))
+}
+fn write_origins(mut state: JsonObject, key: &str, values: BTreeMap<String, Origin>) -> JsonObject {
+    if values.is_empty() {
+        state.remove(key);
+    } else {
+        state.insert(
+            key.into(),
+            serde_json::to_value(values).expect("native origin"),
+        );
+    }
+    state
+}
+
+/// Called only after native child admission has accepted the exact current proxy routes.
+pub fn remember_proxy_coordinates(
+    state: Option<&JsonObject>,
+    ids: &[String],
+    event: PendingInputBatchEvent,
+) -> HarnessResult<Option<JsonObject>> {
+    let routes = get_proxy_input_requests(state);
+    let mut saved = origins(state, PROXY_EVENTS)?;
+    saved.retain(|id, origin| {
+        routes
+            .get(id)
+            .is_some_and(|route| fingerprint(route).ok().as_ref() == Some(&origin.fingerprint))
+    });
+    for id in ids {
+        let route = routes.get(id).ok_or_else(invalid)?;
+        saved.insert(
+            id.clone(),
+            Origin {
+                fingerprint: fingerprint(route)?,
+                event: event.clone(),
+            },
+        );
+    }
+    Ok(Some(write_origins(
+        state.cloned().unwrap_or_default(),
+        PROXY_EVENTS,
+        saved,
+    )))
+}
+/// Route removal/replacement retires display provenance with it. Malformed provenance is not repaired.
+pub fn prune_proxy_coordinates(state: Option<JsonObject>) -> Option<JsonObject> {
+    let mut state = state?;
+    let Ok(mut saved) = origins(Some(&state), PROXY_EVENTS) else {
+        return Some(state);
+    };
+    let routes = get_proxy_input_requests(Some(&state));
+    saved.retain(|id, origin| {
+        routes
+            .get(id)
+            .is_some_and(|route| fingerprint(route).ok().as_ref() == Some(&origin.fingerprint))
+    });
+    state = write_origins(state, PROXY_EVENTS, saved);
+    Some(state)
+}
+
+/// Captures actual emitted sign-in coordinates before the requesting turn's epilogue.
+pub fn remember_authorization_coordinates(
+    state: JsonObject,
+    challenges: &[AuthorizationChallenge],
+    event: PendingInputBatchEvent,
+) -> HarnessResult<JsonObject> {
+    let pending = get_pending_authorization(Some(&state)).ok_or_else(invalid)?;
+    let mut saved = origins(Some(&state), AUTH_EVENTS)?;
+    saved.retain(|id, origin| {
+        pending.challenges.iter().any(|challenge| {
+            authorization_attempt_key(challenge) == *id
+                && fingerprint(challenge).ok().as_ref() == Some(&origin.fingerprint)
+        })
+    });
+    for challenge in challenges {
+        if !pending.challenges.contains(challenge) {
+            return Err(invalid());
+        }
+        saved.insert(
+            authorization_attempt_key(challenge),
+            Origin {
+                fingerprint: fingerprint(challenge)?,
+                event: event.clone(),
+            },
+        );
+    }
+    Ok(write_origins(state, AUTH_EVENTS, saved))
+}
+pub fn prune_authorization_coordinates(state: Option<JsonObject>) -> Option<JsonObject> {
+    let mut state = state?;
+    let Ok(mut saved) = origins(Some(&state), AUTH_EVENTS) else {
+        return Some(state);
+    };
+    let current = get_pending_authorization(Some(&state));
+    saved.retain(|id, origin| {
+        current.as_ref().is_some_and(|pending| {
+            pending.challenges.iter().any(|challenge| {
+                authorization_attempt_key(challenge) == *id
+                    && fingerprint(challenge).ok().as_ref() == Some(&origin.fingerprint)
+            })
+        })
+    });
+    state = write_origins(state, AUTH_EVENTS, saved);
+    Some(state)
+}
+
+/// Includes malformed private records, which must refuse rather than disappear in a tolerant reader.
+pub fn has_interaction_state(state: Option<&JsonObject>) -> bool {
+    state.is_some_and(|state| {
+        [
+            PROXY_EVENTS,
+            AUTH_EVENTS,
+            PROXY_INPUT_REQUESTS_KEY,
+            PENDING_AUTHORIZATION_KEY,
+            crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY,
+            crate::pending_input_batches::LEGACY_PENDING_INPUT_BATCH_KEY,
+        ]
+        .iter()
+        .any(|key| state.contains_key(*key))
+    })
+}
+
+/// Withdraws known prompts without pretending a person answered or granting consent. History
+/// stays intact until the Session owner has positively stopped the work and applies clear.
+pub async fn withdraw_interactions(
+    session: &HarnessSession,
+    emit: Option<&HarnessEmitFn>,
+    at: u64,
+) -> HarnessResult<HarnessSession> {
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    if let Some(raw) = session
+        .state
+        .as_ref()
+        .and_then(|s| s.get(crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY))
+    {
+        if raw
+            .as_array()
+            .is_none_or(|values| values.len() != batches.len())
+        {
+            return Err(invalid());
+        }
+    } else if session.state.as_ref().is_some_and(|s| {
+        s.contains_key(crate::pending_input_batches::LEGACY_PENDING_INPUT_BATCH_KEY)
+    }) && batches.len() != 1
+    {
+        return Err(invalid());
+    }
+
+    let proxies = get_proxy_input_requests(session.state.as_ref());
+    if let Some(raw) = session
+        .state
+        .as_ref()
+        .and_then(|s| s.get(PROXY_INPUT_REQUESTS_KEY))
+        && raw.as_object().is_none_or(|map| map.len() != proxies.len())
+    {
+        return Err(invalid());
+    }
+    let proxy_events = origins(session.state.as_ref(), PROXY_EVENTS)?;
+    let auth_events = origins(session.state.as_ref(), AUTH_EVENTS)?;
+    let pending = get_pending_authorization(session.state.as_ref());
+    if session
+        .state
+        .as_ref()
+        .is_some_and(|s| s.contains_key(PENDING_AUTHORIZATION_KEY))
+        && pending.is_none()
+    {
+        return Err(invalid());
+    }
+    let mut events = Vec::new();
+    let mut seen = BTreeSet::new();
+    for batch in &batches {
+        if batch.requests.is_empty() {
+            continue;
+        }
+        let origin = batch.event.as_ref().ok_or_else(invalid)?;
+        let resolutions = batch
+            .requests
+            .iter()
+            .filter(|request| seen.insert(request.request_id.clone()))
+            .map(|request| InputResolution {
+                request_id: request.request_id.clone(),
+                kind: request.kind,
+                outcome: InputResolutionOutcome::Ignored,
+                response: None,
+            })
+            .collect();
+        events.push(StreamEventBody::InputResolved(InputResolvedData {
+            resolutions,
+            sequence: origin.sequence,
+            step_index: origin.step_index,
+            turn_id: origin.turn_id.clone(),
+        }));
+    }
+    for (id, route) in &proxies {
+        let origin = proxy_events
+            .get(id)
+            .filter(|origin| fingerprint(route).ok().as_ref() == Some(&origin.fingerprint))
+            .ok_or_else(invalid)?;
+        if seen.insert(id.clone()) {
+            events.push(StreamEventBody::InputResolved(InputResolvedData {
+                resolutions: vec![InputResolution {
+                    kind: route.kind,
+                    outcome: InputResolutionOutcome::Ignored,
+                    request_id: id.clone(),
+                    response: None,
+                }],
+                sequence: origin.event.sequence,
+                step_index: origin.event.step_index,
+                turn_id: origin.event.turn_id.clone(),
+            }));
+        }
+    }
+    if let Some(pending) = &pending {
+        for challenge in &pending.challenges {
+            let origin = auth_events
+                .get(&authorization_attempt_key(challenge))
+                .filter(|origin| fingerprint(challenge).ok().as_ref() == Some(&origin.fingerprint))
+                .ok_or_else(invalid)?;
+            events.push(StreamEventBody::AuthorizationCompleted(
+                AuthorizationCompletedData {
+                    name: challenge.name.clone(),
+                    outcome: AuthorizationOutcome::Declined,
+                    sequence: origin.event.sequence,
+                    step_index: origin.event.step_index,
+                    turn_id: origin.event.turn_id.clone(),
+                    attempt_id: challenge.attempt_id.clone(),
+                    authorization: Some(challenge.challenge.clone()),
+                    candidate_id: challenge.candidate_id.clone(),
+                    reason: Some("The context was cleared.".into()),
+                },
+            ));
+        }
+    }
+    if let Some(emit) = emit {
+        for event in events {
+            emit(event, None).await?;
+        }
+    }
+    let mut next = remove_pending_input_batches(session, &batches);
+    for candidate in
+        crate::approval_candidates::get_approval_audit_state(next.state.as_ref()).active_candidates
+    {
+        next = next.with_state(crate::approval_candidates::finish_approval_candidate(
+            &candidate.candidate_id,
+            at,
+            Some("The context was cleared.".into()),
+            next.state.as_ref(),
+            crate::approval_candidates::ApprovalCandidateStatus::Stale,
+        ));
+    }
+    next = next.with_state(clear_pending_authorization(next.state.as_ref(), None));
+    next = clear_all_proxy_input_requests(&next);
+    Ok(next
+        .without_state_entry(PROXY_EVENTS)
+        .without_state_entry(AUTH_EVENTS))
+}
+
+/// No cancellation/effect claim is inferred here; the Session's strict preflight owns it.
+pub fn retire_execution(session: &HarnessSession) -> HarnessResult<HarnessSession> {
+    let mut next = crate::coordination::clear_pending_coordination_batch(
+        &session.without_state_entry(DEFERRED_STEP_INPUT_KEY),
+    );
+    let blocking =
+        adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(next.state.as_ref(), None)
+            .map_err(|e| HarnessError::message(e.to_string()))?;
+    let owners = blocking
+        .iter()
+        .map(|entry| entry.address.run_id.clone())
+        .collect();
+    next = crate::handles::transitions::abandon_agent_invocation_owners(&next, &owners)?;
+    next = crate::handles::transitions::abandon_running_agent_turns(&next)?;
+    for entry in blocking {
+        next = next.with_state(
+            adam_tasks::workflow_tool_runs::remove_blocking_workflow_tool_runs(
+                next.state.as_ref(),
+                &entry.origin.turn_id,
+                None,
+            )
+            .map_err(|e| HarnessError::message(e.to_string()))?,
+        );
+    }
+    Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy_input_requests::{
+        ProxyInputRequest, retire_proxy_input_requests, upsert_proxy_input_requests,
+    };
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    fn route(child: &str) -> ProxyInputRequest {
+        serde_json::from_value(json!({"childContinuationToken":child,"kind":"question","requestOwner":{"callId":"call-original","childSessionId":"child-original","turnId":"child-turn"}})).unwrap()
+    }
+    fn event() -> PendingInputBatchEvent {
+        PendingInputBatchEvent {
+            sequence: 17,
+            step_index: 4,
+            turn_id: "child-turn".into(),
+        }
+    }
+    fn proxy() -> HarnessSession {
+        let session = upsert_proxy_input_requests(
+            &HarnessSession::default(),
+            &[("question".into(), route("child-token"))],
+            "child-token",
+        );
+        session.with_state(
+            remember_proxy_coordinates(session.state.as_ref(), &["question".into()], event())
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn clear_proxy_origin_survives_reopen_and_withdraws_exact_original_request() {
+        let session: HarnessSession =
+            serde_json::from_slice(&serde_json::to_vec(&proxy()).unwrap()).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            let recorded = recorded.clone();
+            Box::pin(async move {
+                recorded.lock().unwrap().push(event);
+                Ok(())
+            })
+        });
+        let cleared = withdraw_interactions(&session, Some(&emit), 99)
+            .await
+            .unwrap();
+        assert!(get_proxy_input_requests(cleared.state.as_ref()).is_empty());
+        assert!(
+            !cleared
+                .state
+                .as_ref()
+                .is_some_and(|s| s.contains_key(PROXY_EVENTS))
+        );
+        let events = events.lock().unwrap();
+        let [StreamEventBody::InputResolved(data)] = events.as_slice() else {
+            panic!("exact withdrawal required")
+        };
+        assert_eq!(
+            (data.sequence, data.step_index, data.turn_id.as_str()),
+            (17, 4, "child-turn")
+        );
+        assert_eq!(data.resolutions[0].request_id, "question");
+        assert_eq!(data.resolutions[0].outcome, InputResolutionOutcome::Ignored);
+        assert!(data.resolutions[0].response.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_replaced_route_cannot_reuse_the_old_origin_and_normal_retirement_prunes_it() {
+        let session = proxy();
+        let next = upsert_proxy_input_requests(
+            &session,
+            &[("question".into(), route("replacement"))],
+            "replacement",
+        );
+        assert!(withdraw_interactions(&next, None, 99).await.is_err());
+        let retired = retire_proxy_input_requests(&session, &["question".into()]);
+        assert!(
+            !retired
+                .state
+                .as_ref()
+                .is_some_and(|s| s.contains_key(PROXY_EVENTS))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_withdrawal_sink_does_not_retire_request_state() {
+        let session = proxy();
+        let emit: HarnessEmitFn =
+            Arc::new(|_, _| Box::pin(async { Err(HarnessError::message("writer unavailable")) }));
+        assert!(
+            withdraw_interactions(&session, Some(&emit), 99)
+                .await
+                .is_err()
+        );
+        assert_eq!(get_proxy_input_requests(session.state.as_ref()).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn malformed_proxy_state_or_origin_cannot_be_silently_dropped_by_clear() {
+        for state in [
+            json!({PROXY_INPUT_REQUESTS_KEY:{"bad":42}}),
+            json!({PROXY_EVENTS:42}),
+        ] {
+            let session = HarnessSession {
+                state: state.as_object().cloned(),
+                ..Default::default()
+            };
+            assert!(withdraw_interactions(&session, None, 99).await.is_err());
+        }
+    }
+    #[tokio::test]
+    async fn clear_declines_only_the_bound_native_authorization_and_prunes_replacements() {
+        let challenge:AuthorizationChallenge=serde_json::from_value(json!({"name":"github","attemptId":"original","challenge":{"url":"https://idp.example/signin"},"hookUrl":"https://agent.example/callback"})).unwrap();
+        let state =
+            crate::authorization::set_pending_authorization(None, std::slice::from_ref(&challenge));
+        let state =
+            remember_authorization_coordinates(state, std::slice::from_ref(&challenge), event())
+                .unwrap();
+        let session = HarnessSession {
+            state: Some(state),
+            ..Default::default()
+        };
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            let recorded = recorded.clone();
+            Box::pin(async move {
+                recorded.lock().unwrap().push(event);
+                Ok(())
+            })
+        });
+        let cleared = withdraw_interactions(&session, Some(&emit), 99)
+            .await
+            .unwrap();
+        assert!(get_pending_authorization(cleared.state.as_ref()).is_none());
+        let events = events.lock().unwrap();
+        let [StreamEventBody::AuthorizationCompleted(data)] = events.as_slice() else {
+            panic!("exact authorization withdrawal")
+        };
+        assert_eq!(data.attempt_id.as_deref(), Some("original"));
+        assert_eq!(data.outcome, AuthorizationOutcome::Declined);
+        assert_eq!(
+            (data.sequence, data.step_index, data.turn_id.as_str()),
+            (17, 4, "child-turn")
+        );
+        let replacement = AuthorizationChallenge {
+            attempt_id: Some("new".into()),
+            ..challenge
+        };
+        let replaced =
+            crate::authorization::set_pending_authorization(session.state.as_ref(), &[replacement]);
+        assert!(!replaced.contains_key(AUTH_EVENTS));
+        assert!(
+            withdraw_interactions(&session.with_state(Some(replaced)), None, 99)
+                .await
+                .is_err()
+        );
+    }
+}

@@ -475,8 +475,15 @@ Clear removes model-message history in place, including static and dynamic user-
 and recalled memory records, while preserving the session identity, system-role instructions,
 tools, skills, application-defined durable state, limits, and sandbox. It clears framework memory
 locks and replay bookkeeping but does not delete data from a provider's external store. It does
-not rerun instruction definitions or resolvers. It emits `context.cleared` followed by
-`session.waiting`.
+not rerun instruction definitions or resolvers. Clear interrupts the active turn, cancels its
+owned work and session tasks, and discards their unread deliveries before erasing history.
+Recorded task outcomes and status remain available; late task reports, results, and automatic
+continuations cannot repopulate the cleared conversation. Unrelated later user input remains queued.
+Open input requests are withdrawn with `ignored` and no answer; sign-in requests are declined,
+using their original request coordinates. Clear refuses when required cleanup or old request
+provenance cannot be verified, including historical proxy/sign-in records without that provenance.
+Only successful cleanup emits `context.cleared`, followed by `session.waiting`. Clear does not
+undo already completed external effects or acknowledge uncertain inline cleanup.
 
 Reset terminally retires the exact session ID. A reset ID never becomes a new session; create
 another session explicitly for a fresh conversation. Compact, clear, and reset return

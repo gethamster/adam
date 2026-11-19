@@ -353,6 +353,23 @@ impl SessionInputQueue {
         });
     }
 
+    /// Rebuild suppression from durable task-entry state after clear or process restart.
+    pub fn discard_cleared_task_notifications(
+        &mut self,
+        state: Option<&adam_protocol::JsonObject>,
+    ) -> SessionResult<()> {
+        let tasks = adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(state)
+            .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+        for entry in tasks {
+            if adam_tasks::workflow_tool_runs::task_results_discarded(&entry.task)
+                .map_err(|error| crate::error::SessionError::message(error.to_string()))?
+            {
+                self.cancel_task(&entry.task.task_id);
+            }
+        }
+        Ok(())
+    }
+
     /// After cancellation records outcomes directly on session state, a queued notification for
     /// one of those tasks is stale: the parent already recorded and will report the outcome
     /// through its own path, so delivering the queued notification too would tell the model
@@ -1152,6 +1169,45 @@ mod tests {
                     ..message("late")
                 })
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn reopened_clear_suppression_rejects_old_task_notifications_and_preserves_user_delivery() {
+        let state = serde_json::json!({"eve.workflowTool":{"version":3,"runs":[{
+            "callId":"old-call","toolName":"research","lifetime":"session",
+            "origin":{"turnId":"turn_0","stepIndex":0},"address":{"runId":"old-run","hookToken":"old-hook"},
+            "task":{"taskId":"old","metadata":{"kind":"tool","name":"research"},"dispatchContext":{"auth":{"current":null,"initiator":null}},"resultDiscardedByClear":true}
+        }]}});
+        let reopened = serde_json::from_slice::<adam_protocol::JsonObject>(
+            &serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+        let mut queue = SessionInputQueue::new();
+        queue.enqueue_delivery(DeliverHookPayload {
+            task_delivery_id: Some("old:ready:completed".into()),
+            ..message("old")
+        });
+        queue.enqueue_delivery(message("fresh human"));
+        queue
+            .discard_cleared_task_notifications(Some(&reopened))
+            .unwrap();
+        assert_eq!(queue.pending_count(), 1);
+        assert!(
+            queue
+                .enqueue_delivery(DeliverHookPayload {
+                    task_delivery_id: Some("old:report:late".into()),
+                    ..message("late")
+                })
+                .is_none()
+        );
+        assert!(
+            queue
+                .enqueue_delivery(DeliverHookPayload {
+                    task_delivery_id: Some("fresh:ready:completed".into()),
+                    ..message("new task")
+                })
+                .is_some()
         );
     }
 

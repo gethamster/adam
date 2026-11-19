@@ -642,6 +642,39 @@ fn write_registry(
     Ok(Some(next))
 }
 
+// Private automatic-delivery state. Task identity, terminal output and usage remain truthful.
+const CLEAR_RESULT_DISCARDED_KEY: &str = "resultDiscardedByClear";
+
+pub fn task_results_discarded(task: &WorkflowTaskPayload) -> TaskResult<bool> {
+    match task.extra.get(CLEAR_RESULT_DISCARDED_KEY) {
+        None => Ok(false),
+        Some(JsonValue::Bool(value)) => Ok(*value),
+        Some(_) => Err(TaskError::new("Corrupt cleared task delivery state.")),
+    }
+}
+
+/// A clear consumes automatic results, never the task's status, output or ownership record.
+pub fn discard_task_results_for_clear(
+    state: Option<&SessionStateMap>,
+) -> TaskResult<Option<SessionStateMap>> {
+    let mut registry = read_registry(state)?;
+    let mut changed = false;
+    for run in &mut registry.runs {
+        if let WorkflowToolRun::Background(run) = run
+            && !task_results_discarded(&run.task)?
+        {
+            run.task
+                .extra
+                .insert(CLEAR_RESULT_DISCARDED_KEY.into(), JsonValue::Bool(true));
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(state.cloned());
+    }
+    write_registry(state, registry)
+}
+
 pub fn get_workflow_tool_runs(state: Option<&SessionStateMap>) -> TaskResult<Vec<WorkflowToolRun>> {
     Ok(read_registry(state)?.runs)
 }

@@ -21,7 +21,7 @@ use adam_tasks::notification::format_task_notification;
 use adam_tasks::workflow_tool_runs::{
     WorkflowToolRun, find_background_workflow_tool_run, find_blocking_workflow_tool_run,
     is_inbox_tool_result_from_recorded_workflow_tool_run, read_workflow_task_view,
-    record_workflow_task_view,
+    record_workflow_task_view, task_results_discarded,
 };
 
 use adam_workflow::WorkflowCtx;
@@ -62,6 +62,32 @@ pub async fn handle_workflow_tool_run_message(
 ) -> SessionResult<WorkflowMessageOutcome> {
     match message {
         WorkflowToolRunMessage::Report(report) => {
+            let live = if let Some(task_id) = &report.from.task_id {
+                find_background_workflow_tool_run(cursor.session_state().session_state(), task_id)
+                    .map_err(task_error)?
+                    .filter(|entry| {
+                        entry.address.run_id == report.from.run_id
+                            && entry.call_id == report.from.call_id
+                    })
+                    .map(|entry| {
+                        task_results_discarded(&entry.task)
+                            .map(|discarded| !discarded && entry.task.outcome.is_none())
+                    })
+                    .transpose()
+                    .map_err(task_error)?
+                    .unwrap_or(false)
+            } else {
+                find_blocking_workflow_tool_run(
+                    cursor.session_state().session_state(),
+                    &report.from.call_id,
+                    Some(&report.from.turn_id),
+                )
+                .map_err(task_error)?
+                .is_some_and(|entry| entry.address.run_id == report.from.run_id)
+            };
+            if !live {
+                return Ok(WorkflowMessageOutcome::None);
+            }
             let event = StreamEventBody::ActionPartial(ActionPartialData {
                 presentation: None,
                 result: adam_protocol::ToolResultActionResult {
@@ -166,7 +192,9 @@ async fn handle_background_workflow_tool_run_outcome(
     else {
         return Ok(WorkflowMessageOutcome::None);
     };
-    if entry.address.run_id != message.from.run_id {
+    if entry.address.run_id != message.from.run_id
+        || task_results_discarded(&entry.task).map_err(task_error)?
+    {
         return Ok(WorkflowMessageOutcome::None);
     }
     if read_workflow_task_view(&entry.task)
@@ -267,9 +295,10 @@ pub async fn record_terminal_task_view(
     else {
         return Ok(None);
     };
-    if read_workflow_task_view(&entry.task)
-        .map_err(task_error)?
-        .is_some()
+    if task_results_discarded(&entry.task).map_err(task_error)?
+        || read_workflow_task_view(&entry.task)
+            .map_err(task_error)?
+            .is_some()
     {
         return Ok(None);
     }
@@ -371,6 +400,9 @@ pub async fn route_task_envelope(
         else {
             continue;
         };
+        if task_results_discarded(&entry.task).map_err(task_error)? {
+            continue;
+        }
         if let Some(recorded) = read_workflow_task_view(&entry.task).map_err(task_error)?
             && format_task_notification(&recorded) == format_task_notification(view)
         {
@@ -431,6 +463,9 @@ pub async fn route_task_envelope(
             else {
                 continue;
             };
+            if task_results_discarded(&entry.task).map_err(task_error)? {
+                continue;
+            }
             let transition = children
                 .apply_task_agent_request(
                     cursor.serialized_context(),
@@ -446,6 +481,17 @@ pub async fn route_task_envelope(
         // Authorization is display-only: the callback completes against the child, so the
         // parent re-emits the event without recording a proxy input request.
         for event in task.authorization_events.iter().flatten() {
+            let Some(entry) = find_background_workflow_tool_run(
+                cursor.session_state().session_state(),
+                &event.task_id,
+            )
+            .map_err(task_error)?
+            else {
+                continue;
+            };
+            if task_results_discarded(&entry.task).map_err(task_error)? {
+                continue;
+            }
             if is_authorization_required(&event.hook_payload) && settling.contains(&event.task_id) {
                 continue;
             }
@@ -538,6 +584,9 @@ async fn handle_workflow_tool_run_request(
     children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunRequestMessage,
 ) -> SessionResult<()> {
+    if recorded_request_run(cursor.session_state(), message)?.is_none() {
+        return Ok(());
+    }
     match &message.request {
         WorkflowToolRequest::Agent(_) => {
             // `agent-invoke` / `agent-settled` belong to the subagent tier: it owns the handle
@@ -621,6 +670,32 @@ async fn handle_workflow_tool_run_request(
                 )
                 .await?;
             cursor.apply(&transition).await?;
+            let session = cursor.session_state().session().clone();
+            let state = adam_harness::clear_context::remember_proxy_coordinates(
+                session.state.as_ref(),
+                &payload
+                    .event
+                    .requests
+                    .iter()
+                    .map(|r| r.request_id.clone())
+                    .collect::<Vec<_>>(),
+                adam_harness::pending_input_batches::PendingInputBatchEvent {
+                    sequence: payload.event.sequence,
+                    step_index: payload.event.step_index,
+                    turn_id: payload.event.turn_id.clone(),
+                },
+            )?;
+            let next = replace_durable_session_snapshot(
+                cursor.session_state(),
+                &DurableSession { state, ..session },
+            );
+            cursor
+                .apply(&crate::child_session_runtime::SessionStateTransition {
+                    serialized_context: None,
+                    session_state: Some(next),
+                })
+                .await?;
+
             Ok(())
         }
     }
@@ -644,6 +719,14 @@ fn recorded_request_run(
         .map_err(task_error)?
         .map(WorkflowToolRun::Blocking),
     };
+    if let Some(WorkflowToolRun::Background(run)) = &recorded
+        && (task_results_discarded(&run.task).map_err(task_error)?
+            || read_workflow_task_view(&run.task)
+                .map_err(task_error)?
+                .is_some())
+    {
+        return Ok(None);
+    }
     Ok(recorded.filter(|run| {
         run.address().run_id == message.from.run_id
             && run.call_id() == message.from.call_id

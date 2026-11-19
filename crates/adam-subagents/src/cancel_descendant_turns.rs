@@ -55,7 +55,60 @@ pub async fn cancel_descendant_turns(
     serialized_context: &JsonObject,
     session_state: &DurableSessionState,
 ) -> SessionResult<()> {
-    let handles = running_handles(session_state);
+    cancel_descendants(
+        engine,
+        runtimes,
+        http,
+        serialized_context,
+        session_state,
+        false,
+    )
+    .await
+}
+
+/// Clear uses the same targets and retry budget, but a failed request is not cleanup success.
+pub async fn cancel_descendant_turns_for_clear(
+    engine: Option<&adam_workflow::Engine>,
+    runtimes: &dyn ChildRuntimeFactory,
+    http: &dyn RemoteHttp,
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+) -> SessionResult<()> {
+    let handles =
+        adam_harness::handles::store::get_agent_handle_store(session_state.session_state())
+            .map_err(|e| adam_session::error::SessionError::message(e.to_string()))?;
+    if handles.is_some_and(|store| {
+        store
+            .handles
+            .iter()
+            .any(|handle| matches!(handle, AgentHandle::Reserved { .. }))
+    }) {
+        return Err(adam_session::error::SessionError::message(
+            "A reserved child invocation has no verifiable cleanup address.",
+        ));
+    }
+    get_blocking_workflow_tool_runs(session_state.session_state(), None)
+        .map_err(|e| adam_session::error::SessionError::message(e.to_string()))?;
+    cancel_descendants(
+        engine,
+        runtimes,
+        http,
+        serialized_context,
+        session_state,
+        true,
+    )
+    .await
+}
+
+async fn cancel_descendants(
+    engine: Option<&adam_workflow::Engine>,
+    runtimes: &dyn ChildRuntimeFactory,
+    http: &dyn RemoteHttp,
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    strict: bool,
+) -> SessionResult<()> {
+    let handles = running_handles(session_state, strict);
     let has_remote = handles
         .iter()
         .any(|handle| handle.address().is_some_and(AgentAddress::is_remote));
@@ -85,7 +138,12 @@ pub async fn cancel_descendant_turns(
         }),
     };
 
-    cancel_running_handles(&handles, runtimes, http, remote.as_ref()).await;
+    let results = cancel_running_handles(&handles, runtimes, http, remote.as_ref(), strict).await;
+    if strict {
+        for result in results {
+            result?;
+        }
+    }
     Ok(())
 }
 
@@ -96,31 +154,30 @@ async fn cancel_running_handles(
     runtimes: &dyn ChildRuntimeFactory,
     http: &dyn RemoteHttp,
     remote: Option<&Result<RemoteCancelContext<'_>, String>>,
-) {
+    strict: bool,
+) -> Vec<SessionResult<()>> {
     futures::future::join_all(handles.iter().map(|handle| async {
         match handle.address() {
             Some(address) if address.is_remote() => {
-                cancel_remote_descendant(handle, address, http, remote).await;
+                cancel_remote_descendant(handle, address, http, remote, strict).await
             }
-            Some(address) => {
-                cancel_local_descendant(handle, address, runtimes).await;
-            }
-            None => {}
+            Some(address) => cancel_local_descendant(handle, address, runtimes, strict).await,
+            None => Ok(()),
         }
     }))
-    .await;
+    .await
 }
 
 /// The handles [`cancel_descendant_turns`] cancels: turn-owned running handles, plus task-owned
 /// claimed handles whose owner is a workflow tool run still blocking the turn (eve's
 /// `RunningAgentHandle` filter).
-fn running_handles(session_state: &DurableSessionState) -> Vec<AgentHandle> {
+fn running_handles(session_state: &DurableSessionState, strict: bool) -> Vec<AgentHandle> {
     let state = session_state.session_state();
     let turn_id = get_pending_coordination_batch(state)
         .map(|batch| batch.event.turn_id)
         .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
     let workflow_owner_ids: HashSet<String> =
-        get_blocking_workflow_tool_runs(state, Some(&turn_id))
+        get_blocking_workflow_tool_runs(state, if strict { None } else { Some(&turn_id) })
             .unwrap_or_default()
             .into_iter()
             .map(|run| run.address.run_id)
@@ -129,7 +186,9 @@ fn running_handles(session_state: &DurableSessionState) -> Vec<AgentHandle> {
         .into_iter()
         .filter(|handle| match handle {
             AgentHandle::Running { .. } => true,
-            AgentHandle::Claimed { owner_id, .. } => workflow_owner_ids.contains(owner_id),
+            AgentHandle::Claimed { owner_id, .. } => {
+                strict || workflow_owner_ids.contains(owner_id)
+            }
             _ => false,
         })
         .collect()
@@ -148,11 +207,12 @@ async fn cancel_local_descendant(
     handle: &AgentHandle,
     address: &AgentAddress,
     runtimes: &dyn ChildRuntimeFactory,
-) {
+    strict: bool,
+) -> SessionResult<()> {
     let identity = handle.identity();
     let session_id = address.session_id().to_string();
     let runtime = runtimes.child_runtime(Some(&identity.node_id), None);
-    let outcome = cancel_with_retry(
+    let outcome = cancel_with_retry_policy(
         || {
             let runtime = runtime.clone();
             let session_id = session_id.clone();
@@ -163,9 +223,15 @@ async fn cancel_local_descendant(
             }
         },
         |_error| false,
+        strict,
     )
     .await;
     match outcome {
+        Ok(CancelTurnResult::Accepted { .. }) if strict => {
+            return Err(adam_session::error::SessionError::message(
+                "The owned child cancellation was accepted but quiescence could not be verified.",
+            ));
+        }
         Ok(CancelTurnResult::Accepted { .. }) => {}
         Ok(final_status) => {
             tracing::warn!(
@@ -184,8 +250,10 @@ async fn cancel_local_descendant(
                 %error,
                 "failed to cancel local descendant turn"
             );
+            return Err(adam_session::error::SessionError::from_box(error));
         }
     }
+    Ok(())
 }
 
 async fn cancel_remote_descendant(
@@ -193,7 +261,8 @@ async fn cancel_remote_descendant(
     address: &AgentAddress,
     http: &dyn RemoteHttp,
     remote: Option<&Result<RemoteCancelContext<'_>, String>>,
-) {
+    strict: bool,
+) -> SessionResult<()> {
     let identity = handle.identity();
     let AgentAddress::Remote {
         session_id,
@@ -202,7 +271,9 @@ async fn cancel_remote_descendant(
         ..
     } = address
     else {
-        return;
+        return Err(adam_session::error::SessionError::message(
+            "The owned remote child address is unavailable.",
+        ));
     };
     let remote_context = match remote {
         Some(Ok(context)) => context,
@@ -214,9 +285,13 @@ async fn cancel_remote_descendant(
                 error = %message,
                 "failed to cancel remote descendant turn"
             );
-            return;
+            return Err(adam_session::error::SessionError::message(message.clone()));
         }
-        None => return,
+        None => {
+            return Err(adam_session::error::SessionError::message(
+                "The owned remote child context is unavailable.",
+            ));
+        }
     };
     let resolver_id = credential_resolver
         .as_ref()
@@ -259,16 +334,24 @@ async fn cancel_remote_descendant(
         Err(_) => {
             tracing::error!(agent_id = %identity.id, child_session_id = %session_id,
                 "remote descendant opening could not be verified; cancellation was not dispatched");
-            return;
+            return Err(adam_session::error::SessionError::message(
+                "The remote child opening could not be verified.",
+            ));
         }
     };
 
-    let outcome = cancel_with_retry(
+    let outcome = cancel_with_retry_policy(
         || cancel_remote_agent_turn(http, &remote_agent, session_id, None, None, None, None),
         is_retryable_remote_agent_cancel_error,
+        strict,
     )
     .await;
     match outcome {
+        Ok(CancelTurnResult::Accepted { .. }) if strict => {
+            return Err(adam_session::error::SessionError::message(
+                "The owned child cancellation was accepted but quiescence could not be verified.",
+            ));
+        }
         Ok(CancelTurnResult::Accepted { .. }) => {}
         Ok(final_status) => {
             tracing::warn!(
@@ -292,16 +375,31 @@ async fn cancel_remote_descendant(
                 error = %diagnostic,
                 "failed to cancel remote descendant turn"
             );
+            return Err(adam_session::error::SessionError::from_box(Box::new(error)));
         }
     }
+    Ok(())
 }
 
 /// Retries `request` up to [`CANCEL_ATTEMPTS`] times with exponential backoff: a successful but
 /// not-yet-accepted result keeps retrying; a thrown error retries only while `should_retry_error`
 /// allows it. The last attempt always returns, whatever it produced.
+#[cfg(test)]
 async fn cancel_with_retry<F, Fut, E>(
+    request: F,
+    should_retry_error: impl Fn(&E) -> bool,
+) -> Result<CancelTurnResult, E>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<CancelTurnResult, E>>,
+{
+    cancel_with_retry_policy(request, should_retry_error, false).await
+}
+
+async fn cancel_with_retry_policy<F, Fut, E>(
     mut request: F,
     should_retry_error: impl Fn(&E) -> bool,
+    strict: bool,
 ) -> Result<CancelTurnResult, E>
 where
     F: FnMut() -> Fut,
@@ -314,7 +412,8 @@ where
             Ok(result) => {
                 let accepted = matches!(result, CancelTurnResult::Accepted { .. });
                 last = result;
-                if accepted || attempt == CANCEL_ATTEMPTS {
+                let complete = if strict { !accepted } else { accepted };
+                if complete || attempt == CANCEL_ATTEMPTS {
                     return Ok(last);
                 }
             }
@@ -492,7 +591,7 @@ mod tests {
         let remote = remote_cancel_context(&context);
         let handles = vec![local_running_handle(), remote_running_handle()];
 
-        cancel_running_handles(&handles, &runtimes, &http, Some(&remote)).await;
+        cancel_running_handles(&handles, &runtimes, &http, Some(&remote), false).await;
 
         assert_eq!(
             runtimes.runtime.dispatched.lock().unwrap().clone(),
@@ -525,7 +624,14 @@ mod tests {
         let context = context_with_registry(registry, None).await;
         let remote = remote_cancel_context(&context);
 
-        cancel_running_handles(&[remote_running_handle()], &runtimes, &http, Some(&remote)).await;
+        cancel_running_handles(
+            &[remote_running_handle()],
+            &runtimes,
+            &http,
+            Some(&remote),
+            false,
+        )
+        .await;
 
         assert!(
             http.requests().is_empty(),
@@ -656,7 +762,7 @@ mod tests {
                 resolver_id: Some(resolver),
             });
         }
-        cancel_running_handles(&[handle], &runtimes, &http, Some(&remote)).await;
+        cancel_running_handles(&[handle], &runtimes, &http, Some(&remote), false).await;
 
         // A live selection cannot replace the absent private opening record.
         assert!(http.requests().is_empty());
@@ -711,7 +817,7 @@ mod tests {
         let remote = remote_cancel_context(&context);
         let handles = vec![local_running_handle(), remote_running_handle()];
 
-        cancel_running_handles(&handles, &runtimes, &http, Some(&remote)).await;
+        cancel_running_handles(&handles, &runtimes, &http, Some(&remote), false).await;
 
         assert_eq!(runtimes.runtime.dispatched.lock().unwrap().len(), 2);
         assert_eq!(http.requests().len(), 2);
@@ -733,7 +839,7 @@ mod tests {
         let remote = remote_cancel_context(&context);
         let handles = vec![local_running_handle(), remote_running_handle()];
 
-        cancel_running_handles(&handles, &runtimes, &http, Some(&remote)).await;
+        cancel_running_handles(&handles, &runtimes, &http, Some(&remote), false).await;
 
         // Local never retries a thrown error: one attempt only.
         assert_eq!(runtimes.runtime.dispatched.lock().unwrap().len(), 1);
@@ -798,5 +904,80 @@ mod tests {
                 Duration::from_millis(1_500),
             ]
         );
+    }
+    #[tokio::test(start_paused = true)]
+    async fn clear_requires_no_active_confirmation_after_accepted_cancellation() {
+        let runtimes = RecordingRuntimes::new("unused", None);
+        let http = FakeRemoteHttp::constant(500, "");
+        let state = durable_state(vec![local_running_handle()]);
+        // The fixture always returns Accepted: admission alone cannot erase parent history.
+        assert!(
+            cancel_descendant_turns_for_clear(None, &runtimes, &http, &JsonObject::new(), &state)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            runtimes.runtime.dispatched.lock().unwrap().len(),
+            CANCEL_ATTEMPTS as usize
+        );
+        runtimes
+            .runtime
+            .always_no_active_turn
+            .lock()
+            .unwrap()
+            .insert("local-child".into());
+        cancel_descendant_turns_for_clear(None, &runtimes, &http, &JsonObject::new(), &state)
+            .await
+            .expect("native no-active proof");
+        assert_eq!(
+            runtimes.runtime.dispatched.lock().unwrap().len(),
+            CANCEL_ATTEMPTS as usize + 1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn clear_propagates_failed_child_cleanup_instead_of_best_effort_success() {
+        let runtimes = RecordingRuntimes::new("unused", None);
+        runtimes
+            .runtime
+            .failing
+            .lock()
+            .unwrap()
+            .push("local-child".into());
+        let http = FakeRemoteHttp::constant(500, "");
+        let state = durable_state(vec![local_running_handle()]);
+        assert!(
+            cancel_descendant_turns_for_clear(None, &runtimes, &http, &JsonObject::new(), &state)
+                .await
+                .is_err()
+        );
+        cancel_descendant_turns(None, &runtimes, &http, &JsonObject::new(), &state)
+            .await
+            .expect("ordinary best effort remains unchanged");
+    }
+    #[tokio::test(start_paused = true)]
+    async fn clear_waits_for_no_active_after_acceptance_within_the_existing_retry_budget() {
+        let mut calls = 0;
+        let result = cancel_with_retry_policy(
+            || {
+                calls += 1;
+                let n = calls;
+                async move {
+                    Ok::<_, std::convert::Infallible>(if n == 1 {
+                        CancelTurnResult::Accepted {
+                            session_id: "owned".into(),
+                        }
+                    } else {
+                        CancelTurnResult::NoActiveTurn
+                    })
+                }
+            },
+            |_| false,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert!(matches!(result, CancelTurnResult::NoActiveTurn));
     }
 }

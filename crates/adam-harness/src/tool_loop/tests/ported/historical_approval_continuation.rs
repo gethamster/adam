@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 mod approval_resource_origin;
 mod authorization;
 mod batches;
+mod clear;
 mod ordinary;
 mod questions;
 mod response_lifecycle;

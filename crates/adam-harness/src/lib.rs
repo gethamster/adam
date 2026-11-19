@@ -110,3 +110,6 @@ pub use types::*;
 
 #[doc(hidden)]
 pub mod usage_handoff;
+
+#[doc(hidden)]
+pub mod clear_context;

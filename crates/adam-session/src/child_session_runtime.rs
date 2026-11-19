@@ -111,6 +111,26 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// Clear requires error reporting rather than best-effort descendant cancellation.
+    /// An older/custom runtime cannot assert success while it still owns native handles.
+    fn cancel_descendant_turns_for_clear<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(async move {
+            let handles =
+                adam_harness::handles::store::get_agent_handle_store(session_state.session_state())
+                    .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+            if handles.is_some_and(|store| !store.handles.is_empty()) {
+                return Err(crate::error::SessionError::message(
+                    "This child runtime cannot verify clear cancellation.",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     /// Terminates every child session this session owns (`terminate-child-sessions-step.ts`).
     fn terminate_child_sessions<'a>(
         &'a self,

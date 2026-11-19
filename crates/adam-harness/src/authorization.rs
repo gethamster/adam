@@ -400,11 +400,13 @@ pub fn set_pending_authorization(
             .then_some(activity_root_turn_ids),
         challenges,
     };
-    write_state_entry(
+    let state = write_state_entry(
         session_state,
         PENDING_AUTHORIZATION_KEY,
         serde_json::to_value(value).expect("serializes"),
-    )
+    );
+    crate::clear_context::prune_authorization_coordinates(Some(state))
+        .expect("state remains present")
 }
 
 /// Keeps the last challenge for each authorization name and principal scope.
@@ -485,16 +487,21 @@ pub fn clear_pending_authorization(
                 .cloned()
                 .collect();
             if !challenges.is_empty() {
-                return Some(write_state_entry(
-                    session_state,
-                    PENDING_AUTHORIZATION_KEY,
-                    serde_json::to_value(pending_authorization_value(&pending, challenges))
-                        .expect("serializes"),
+                return crate::clear_context::prune_authorization_coordinates(Some(
+                    write_state_entry(
+                        session_state,
+                        PENDING_AUTHORIZATION_KEY,
+                        serde_json::to_value(pending_authorization_value(&pending, challenges))
+                            .expect("serializes"),
+                    ),
                 ));
             }
         }
     }
-    remove_state_entry(session_state, PENDING_AUTHORIZATION_KEY)
+    crate::clear_context::prune_authorization_coordinates(remove_state_entry(
+        session_state,
+        PENDING_AUTHORIZATION_KEY,
+    ))
 }
 
 fn pending_authorization_value(

@@ -131,7 +131,7 @@ pub fn upsert_proxy_input_request_state(
     } else {
         state.insert(PROXY_INPUT_REQUESTS_KEY.into(), JsonValue::Object(next));
     }
-    normalize_state(Some(state))
+    crate::clear_context::prune_proxy_coordinates(normalize_state(Some(state)))
 }
 
 /// Removes every entry for `child_continuation_token`.
@@ -291,21 +291,28 @@ fn write_map(
     session: &HarnessSession,
     entries: IndexMap<String, ProxyInputRequest>,
 ) -> HarnessSession {
-    if entries.is_empty() {
-        return session.without_state_entry(PROXY_INPUT_REQUESTS_KEY);
-    }
-    session.with_state_entry(
-        PROXY_INPUT_REQUESTS_KEY,
-        serde_json::to_value(entries).expect("serializes"),
-    )
+    let next = if entries.is_empty() {
+        session.without_state_entry(PROXY_INPUT_REQUESTS_KEY)
+    } else {
+        session.with_state_entry(
+            PROXY_INPUT_REQUESTS_KEY,
+            serde_json::to_value(entries).expect("serializes"),
+        )
+    };
+    next.with_state(crate::clear_context::prune_proxy_coordinates(
+        next.state.clone(),
+    ))
 }
 
 fn write_raw_map(session: &HarnessSession, entries: adam_protocol::JsonObject) -> HarnessSession {
-    if entries.is_empty() {
+    let next = if entries.is_empty() {
         session.without_state_entry(PROXY_INPUT_REQUESTS_KEY)
     } else {
         session.with_state_entry(PROXY_INPUT_REQUESTS_KEY, JsonValue::Object(entries))
-    }
+    };
+    next.with_state(crate::clear_context::prune_proxy_coordinates(
+        next.state.clone(),
+    ))
 }
 
 fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<ProxyInputRequest> {

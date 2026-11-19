@@ -55,6 +55,11 @@ pub fn record_task_input_request(
     let Some(entry) = entry else {
         return Ok(RecordedTaskInputRequest::Rejected);
     };
+    if adam_tasks::workflow_tool_runs::task_results_discarded(&entry.task)
+        .map_err(|error| SessionError::message(error.to_string()))?
+    {
+        return Ok(RecordedTaskInputRequest::Rejected);
+    }
     if parsed.is_empty() || parsed.len() != raw.len() {
         return Ok(RecordedTaskInputRequest::Rejected);
     }
@@ -164,7 +169,16 @@ pub fn record_task_input_request(
     let state =
         upsert_proxy_input_request_state(&entries, &request.reply_to, durable.state.as_ref());
     let mut next_durable = durable;
-    next_durable.state = state;
+    next_durable.state = adam_harness::clear_context::remember_proxy_coordinates(
+        state.as_ref(),
+        &entries.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+        adam_harness::pending_input_batches::PendingInputBatchEvent {
+            sequence: request.sequence,
+            step_index: request.step_index,
+            turn_id: request.turn_id.clone(),
+        },
+    )
+    .map_err(SessionError::from)?;
     let next_state = replace_durable_session_snapshot(session_state, &next_durable);
 
     let recorded = if request.requests.is_none() {
@@ -371,4 +385,113 @@ async fn clear_task_proxy_input_requests(
             session_state: Some(next),
         })
         .await
+}
+
+/// Withdraws current native interactions before cancellation retires their routes. Stream
+/// facts are journaled before adopting the resulting state; an uncertain write never clears it.
+pub async fn withdraw_clear_interactions(
+    ctx: &adam_workflow::WorkflowCtx,
+    cursor: &mut SessionStateCursor,
+) -> SessionResult<()> {
+    let session = cursor.session_state().session();
+    let state = session.state.as_ref();
+    if !adam_harness::clear_context::has_interaction_state(state) {
+        return Ok(());
+    }
+    let writable = cursor.session_writable().clone();
+    let failure = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let native_failure = failure.clone();
+    let recorded=ctx.step("withdrawClearInteractions",serde_json::json!({
+        "context":cursor.serialized_context(),"session":cursor.session_state(),"at":ctx.now().timestamp_millis().max(0) as u64,
+    }),move |_,input| {
+        let writable=writable.clone();let native_failure=native_failure.clone();
+        async move {
+            Ok(match withdraw_clear_interactions_step(input,writable).await {
+                Ok(value)=>serde_json::json!({"ok":value}),
+                Err(error)=>{
+                    let message=error.to_string();
+                    *native_failure.lock().expect("native clear failure mutex")=Some(error);
+                    serde_json::json!({"error":message})
+                }
+            })
+        }
+    }).await?;
+    if let Some(error) = failure.lock().expect("native clear failure mutex").take() {
+        return Err(error);
+    }
+    if let Some(message) = recorded
+        .get("error")
+        .and_then(adam_protocol::JsonValue::as_str)
+    {
+        // Replay retains refusal, not newly minted native writer/cancellation authority.
+        return Err(SessionError::message(message));
+    }
+    let value = &recorded["ok"];
+    cursor
+        .apply(&SessionStateTransition {
+            serialized_context: Some(serde_json::from_value(value["context"].clone())?),
+            session_state: Some(serde_json::from_value(value["session"].clone())?),
+        })
+        .await
+}
+
+async fn withdraw_clear_interactions_step(
+    input: adam_protocol::JsonValue,
+    writable: adam_workflow::RunWritable,
+) -> SessionResult<adam_protocol::JsonValue> {
+    let serialized: JsonObject = serde_json::from_value(input["context"].clone())?;
+    let state: DurableSessionState = serde_json::from_value(input["session"].clone())?;
+    let container = deserialize_context(serialized).await?;
+    let adapter = container
+        .get(&adam_runtime::runtime_context_keys::CHANNEL_KEY)
+        .cloned()
+        .ok_or_else(|| SessionError::message("The session context is missing its channel."))?;
+    let bundle = container
+        .get(&BUNDLE_KEY)
+        .cloned()
+        .ok_or_else(|| SessionError::message("The session context is missing its bundle."))?;
+    let effective =
+        crate::effective_agent_config::resolve_effective_agent_runtime(&bundle, &container)?;
+    let durable = read_durable_session(&state)?;
+    let session = crate::session::hydrate_durable_session(
+        &durable,
+        &effective.turn_agent,
+        effective.threshold_percent,
+    )?;
+    let context = share(container);
+    let projection =
+        adam_context::session_provider::derive_session(&context, session.state.as_ref())
+            .map_err(SessionError::Other)?;
+    context
+        .lock()
+        .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
+    let sink = crate::session::event_sink::create_session_event_sink(
+        crate::session::event_sink::SessionEventSinkInput {
+            adapter,
+            ctx: context.clone(),
+            agent_id: effective.turn_agent.id,
+            agent_name: bundle
+                .resolved_agent()
+                .config
+                .as_ref()
+                .map(|c| c.name.clone()),
+            hook_registry: std::sync::Arc::new(bundle.hook_registry().clone()),
+            session_writable: writable,
+            session_id: session.session_id.clone(),
+            is_first_turn: false,
+            extensions: std::sync::Arc::new(
+                crate::session::event_sink::NoSessionEventSinkExtensions,
+            ),
+        },
+    );
+    let withdrawn = adam_harness::clear_context::withdraw_interactions(
+        &session,
+        Some(&sink.handle_event),
+        input["at"].as_u64().unwrap_or_default(),
+    )
+    .await?;
+    let serialized = serialize_context(&context.lock())?;
+    Ok(
+        serde_json::json!({"context":serialized,"session":replace_durable_session_snapshot(&state,&crate::durable_session_store::DurableSession {state:withdrawn.state,..durable})}),
+    )
 }

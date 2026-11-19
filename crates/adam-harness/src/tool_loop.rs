@@ -973,8 +973,14 @@ impl<'a> StepExecution<'a> {
 
         // --- clear / compact only --------------------------------------------------------
         if config.clear_only {
-            let mut cleared = session.clone();
-            cleared.state = Some(clear_memory_session_state(session.state.as_ref()));
+            let mut cleared = crate::clear_context::withdraw_interactions(
+                &session,
+                emit.as_ref(),
+                config.clock.now_ms(),
+            )
+            .await?;
+            cleared = crate::clear_context::retire_execution(&cleared)?;
+            cleared.state = Some(clear_memory_session_state(cleared.state.as_ref()));
             cleared = replace_session_history(&cleared, Vec::new());
             if let Some(emit) = &emit {
                 emit(
@@ -1425,6 +1431,15 @@ impl<'a> StepExecution<'a> {
                 Some(step_input) => queue_deferred_step_input(&session, step_input),
             };
             let state = set_pending_authorization(parked.state.as_ref(), &coordinated.challenges);
+            let state = crate::clear_context::remember_authorization_coordinates(
+                state,
+                &coordinated.challenges,
+                crate::pending_input_batches::PendingInputBatchEvent {
+                    sequence: emission_state.sequence,
+                    step_index: emission_state.step_index,
+                    turn_id: emission_state.turn_id.clone(),
+                },
+            )?;
             return Ok(StepResult::park(parked.with_state(Some(state))));
         }
 
@@ -4204,6 +4219,11 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
     if let Some(interrupt) =
         resolve_inline_authorization_interrupt(&all_messages, &result.tool_results)
     {
+        let authorization_origin = crate::pending_input_batches::PendingInputBatchEvent {
+            sequence: emission_state.sequence,
+            step_index: emission_state.step_index,
+            turn_id: emission_state.turn_id.clone(),
+        };
         if let Some(emit) = emit {
             for superseded in get_superseded_authorization_challenges(
                 base_session.state.as_ref(),
@@ -4262,10 +4282,11 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
         }
         let parked = HarnessSession {
             history: validate_harness_model_messages(interrupt.history)?,
-            state: Some(set_pending_authorization(
-                base_session.state.as_ref(),
+            state: Some(crate::clear_context::remember_authorization_coordinates(
+                set_pending_authorization(base_session.state.as_ref(), &interrupt.challenges),
                 &interrupt.challenges,
-            )),
+                authorization_origin,
+            )?),
             ..base_session
         };
         return Ok(StepResult::park(set_harness_emission_state(

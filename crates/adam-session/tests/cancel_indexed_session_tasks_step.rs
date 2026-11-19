@@ -255,3 +255,95 @@ async fn does_not_require_runtime_context_when_no_tasks_are_indexed() {
         .await
         .expect("the cancellation step completes without any indexed tasks");
 }
+
+#[tokio::test]
+async fn clear_strict_failure_preserves_history_and_does_not_discard_task_deliveries() {
+    let world = support::World::new();
+    support::seed_hook_gated_run(&world.engine, "failed-clear-run", "failed-clear-inbox").await;
+    let children = Arc::new(RecordingChildren {
+        failing: vec!["failed-clear".into()],
+        ..Default::default()
+    });
+    let handle = support::start_ctx(&world.engine, "strict-clear-failure", move |ctx| {
+        let children = children.clone();
+        async move {
+            let inbox = SessionInbox::new(ctx.clone(), "strict-clear-failure");
+            let mut session = session_state("strict-clear-failure", &["failed-clear"])
+                .session()
+                .clone();
+            session.history = vec![adam_protocol::ModelMessage::user_text(
+                "keep private history",
+            )];
+            let durable = adam_session::durable_session_store::replace_durable_session_snapshot(
+                &session_state("strict-clear-failure", &["failed-clear"]),
+                &session,
+            );
+            let mut cursor =
+                SessionStateCursor::new(inbox, ctx.writable(None), JsonObject::new(), durable);
+            let before = cursor.session_state().clone();
+            let error =
+                adam_session::cancel_indexed_session_tasks_step::cancel_session_work_for_clear(
+                    &ctx,
+                    &mut cursor,
+                    children.as_ref(),
+                )
+                .await
+                .expect_err("strict failure cannot be swallowed");
+            assert!(error.to_string().contains("Cancellation unavailable"));
+            assert_eq!(cursor.session_state(), &before);
+            assert!(
+                !adam_tasks::workflow_tool_runs::task_results_discarded(
+                    &adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(
+                        cursor.session_state().session_state()
+                    )
+                    .unwrap()[0]
+                        .task
+                )
+                .unwrap()
+            );
+            Ok(json!(true))
+        }
+    })
+    .await;
+    world.drive(handle.run_id(), 400).await;
+    assert_eq!(handle.return_value().await.unwrap(), json!(true));
+}
+
+#[tokio::test]
+async fn clear_stops_owned_task_then_reopened_state_suppresses_late_reports_and_results() {
+    let world = support::World::new();
+    support::seed_hook_gated_run(&world.engine, "old-run", "old-inbox").await;
+    let children = Arc::new(RecordingChildren::default());
+    let order = children.order.clone();
+    let handle=support::start_ctx(&world.engine,"clear-reopen-task",move |ctx| {let children=children.clone();async move {
+        let inbox=SessionInbox::new(ctx.clone(),"clear-reopen-task");
+        inbox.claim_session_hook(&adam_protocol::inbox::session_command_hook_token("clear-reopen-task")).await.map_err(|e|WorkflowError::failed(e.to_string()))?;
+        inbox.dispose();
+        let mut cursor=SessionStateCursor::new(inbox.clone(),ctx.writable(None),JsonObject::new(),session_state("clear-reopen-task",&["old"]));
+        adam_session::cancel_indexed_session_tasks_step::cancel_session_work_for_clear(&ctx,&mut cursor,children.as_ref()).await.map_err(|e|WorkflowError::failed(e.to_string()))?;
+        let committed=ctx.step("clearTaskCheckpoint",serde_json::to_value(cursor.session_state()).unwrap(),|_,value|async move {Ok(value)}).await?;
+        let reopened:DurableSessionState=serde_json::from_value(committed).unwrap();
+        let before=reopened.clone();
+        let mut cursor=SessionStateCursor::new(inbox,ctx.writable(None),JsonObject::new(),reopened);
+        for message in [json!({"kind":"report","from":{"callId":"old","toolName":"research","execution":"background","input":{},"runId":"old-run","sequence":0,"stepIndex":0,"turnId":"turn_0","taskId":"old"},"update":"late private report"}),
+            json!({"kind":"outcome","from":{"callId":"old","toolName":"research","execution":"background","input":{},"runId":"old-run","sequence":0,"stepIndex":0,"turnId":"turn_0","taskId":"old"},"result":{"status":"completed","output":{"late":"result"}}})] {
+            let message:adam_protocol::WorkflowToolRunMessage=serde_json::from_value(message).unwrap();
+            let result=adam_session::session_workflow_tool_run::handle_workflow_tool_run_message(&ctx,&mut cursor,children.as_ref(),&message).await.map_err(|e|WorkflowError::failed(e.to_string()))?;
+            assert!(matches!(result,adam_session::session_workflow_tool_run::WorkflowMessageOutcome::None));
+        }
+        assert_eq!(cursor.session_state(),&before);
+        Ok(serde_json::to_value(cursor.session_state().session().state.clone()).unwrap())
+    }}).await;
+    world.drive(handle.run_id(), 500).await;
+    let state = handle.return_value().await.unwrap();
+    assert_eq!(*order.lock().unwrap(), ["old"]);
+    assert_eq!(recorded_status(&state, "old").as_deref(), Some("cancelled"));
+    assert!(
+        adam_tasks::workflow_tool_runs::task_results_discarded(
+            &adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(state.as_object())
+                .unwrap()[0]
+                .task
+        )
+        .unwrap()
+    );
+}

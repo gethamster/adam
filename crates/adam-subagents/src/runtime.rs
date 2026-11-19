@@ -391,6 +391,22 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         ))
     }
 
+    fn cancel_descendant_turns_for_clear<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        Box::pin(
+            crate::cancel_descendant_turns::cancel_descendant_turns_for_clear(
+                Some(self.engine()),
+                &self.config,
+                self.http(),
+                serialized_context,
+                session_state,
+            ),
+        )
+    }
+
     fn terminate_child_sessions<'a>(
         &'a self,
         serialized_context: &'a JsonObject,

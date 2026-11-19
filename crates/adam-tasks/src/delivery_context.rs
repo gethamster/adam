@@ -9,6 +9,7 @@ use crate::cohorts::get_task_cohort_id;
 use crate::error::TaskResult;
 use crate::workflow_tool_runs::{
     BackgroundWorkflowToolRun, get_background_workflow_tool_runs, read_workflow_task_view,
+    task_results_discarded,
 };
 
 pub const TASK_DELIVERY_CONTEXT_LABEL: &str = "[Task state]";
@@ -79,7 +80,14 @@ pub fn resolve_task_delivery_context(
     task_delivery_id: &str,
     task_delivery_policy: TaskDeliveryPolicy,
 ) -> TaskResult<Option<TaskDeliveryContext>> {
-    let entries = get_background_workflow_tool_runs(state)?;
+    let entries = get_background_workflow_tool_runs(state)?
+        .into_iter()
+        .filter_map(|entry| match task_results_discarded(&entry.task) {
+            Ok(false) => Some(Ok(entry)),
+            Ok(true) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<TaskResult<Vec<_>>>()?;
     let Some(delivered) = entries
         .iter()
         .find(|entry| task_delivery_id.starts_with(&format!("{}:", entry.task.task_id)))
@@ -109,7 +117,14 @@ pub fn resolve_initiating_task_context(
     state: Option<&JsonObject>,
     turn_id: &str,
 ) -> TaskResult<Option<InitiatingTaskContext>> {
-    let entries = get_background_workflow_tool_runs(state)?;
+    let entries = get_background_workflow_tool_runs(state)?
+        .into_iter()
+        .filter_map(|entry| match task_results_discarded(&entry.task) {
+            Ok(false) => Some(Ok(entry)),
+            Ok(true) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<TaskResult<Vec<_>>>()?;
     let cohort: Vec<&BackgroundWorkflowToolRun> = entries
         .iter()
         .filter(|entry| entry.origin.turn_id == turn_id)

@@ -1825,3 +1825,109 @@ async fn keyed_cold_starts_and_followups_run_once_across_aliases_and_replay() {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 }
+
+#[tokio::test]
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the external native test driver bounds a gated model wait"
+)]
+async fn clear_interrupts_generation_and_reopened_sqlite_starts_with_fresh_history() {
+    let _process_globals = install_bundle().await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("clear.db");
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let never = Arc::new(tokio::sync::Notify::new());
+    let model = MockModel::respond_async({
+        let entered = entered.clone();
+        move |_| {
+            let entered = entered.clone();
+            let never = never.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                never.notified().await;
+                Ok("must not complete".into())
+            })
+        }
+    });
+    let session_id = {
+        let harness = harness_with_store(
+            model,
+            None,
+            Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap()),
+        );
+        let handle = harness
+            .runtime
+            .create_session(run_input("private-before-clear"))
+            .await
+            .unwrap();
+        let owner = tokio::spawn({
+            let engine = harness.engine.clone();
+            let id = handle.session_id.clone();
+            async move { drive(&engine, &id).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        harness
+            .runtime
+            .dispatch_session(&handle.session_id, SessionCommand::Clear)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), owner)
+            .await
+            .unwrap()
+            .unwrap();
+        drive(&harness.engine, &handle.session_id).await;
+        let events = recorded_events(&harness.runtime, &handle.session_id).await;
+        let types = event_types(&events);
+        assert_eq!(
+            types.iter().filter(|t| **t == "context.cleared").count(),
+            1,
+            "{types:?}"
+        );
+        assert!(
+            types.iter().position(|t| *t == "turn.cancelled").unwrap()
+                < types.iter().position(|t| *t == "context.cleared").unwrap()
+        );
+        handle.session_id
+    };
+    let prompts = Arc::new(Mutex::new(Vec::new()));
+    let model = MockModel::respond({
+        let prompts = prompts.clone();
+        move |request| {
+            prompts.lock().unwrap().push(
+                request
+                    .messages
+                    .iter()
+                    .map(|m| m.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            "fresh reply".to_string()
+        }
+    });
+    let harness = harness_with_store(
+        model,
+        None,
+        Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap()),
+    );
+    harness
+        .runtime
+        .dispatch_session(
+            &session_id,
+            SessionCommand::Send(SendCommand {
+                payload: DeliverPayload {
+                    message: Some(UserContent::text("fresh-after-clear")),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    drive(&harness.engine, &session_id).await;
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("fresh-after-clear"));
+    assert!(!prompts[0].contains("private-before-clear"));
+}

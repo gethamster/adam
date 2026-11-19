@@ -67,6 +67,9 @@ pub async fn admit_session_inbox_payload(
     value: &SessionInboxPayload,
     input: &mut AdmissionInput<'_>,
 ) -> SessionResult<SessionAdmission> {
+    input
+        .queue
+        .discard_cleared_task_notifications(input.cursor.session_state().session_state())?;
     match payload_kind(value) {
         "runtime-action-result" => {
             let payload: RuntimeActionResultHookPayload = serde_json::from_value(value.clone())?;
@@ -99,6 +102,32 @@ pub async fn admit_session_inbox_payload(
                     )
                     .await?;
                 input.cursor.apply(&transition).await?;
+                let durable = input.cursor.session_state().session().clone();
+                let state = adam_harness::clear_context::remember_proxy_coordinates(
+                    durable.state.as_ref(),
+                    &payload
+                        .event
+                        .requests
+                        .iter()
+                        .map(|r| r.request_id.clone())
+                        .collect::<Vec<_>>(),
+                    adam_harness::pending_input_batches::PendingInputBatchEvent {
+                        sequence: payload.event.sequence,
+                        step_index: payload.event.step_index,
+                        turn_id: payload.event.turn_id.clone(),
+                    },
+                )?;
+                let next = crate::durable_session_store::replace_durable_session_snapshot(
+                    input.cursor.session_state(),
+                    &crate::durable_session_store::DurableSession { state, ..durable },
+                );
+                input
+                    .cursor
+                    .apply(&crate::child_session_runtime::SessionStateTransition {
+                        serialized_context: None,
+                        session_state: Some(next),
+                    })
+                    .await?;
             }
             return Ok(SessionAdmission::Consumed);
         }
@@ -154,7 +183,21 @@ pub async fn admit_session_inbox_payload(
         },
         DecodedSessionInbox::Clear => {
             input.queue.enqueue_control(SessionControl::Clear);
-            SessionAdmission::Consumed
+            crate::tasks::parent::hitl_proxy_steps::withdraw_clear_interactions(
+                input.ctx,
+                input.cursor,
+            )
+            .await?;
+            crate::cancel_indexed_session_tasks_step::cancel_session_work_for_clear(
+                input.ctx,
+                input.cursor,
+                input.children,
+            )
+            .await?;
+            input
+                .queue
+                .discard_cleared_task_notifications(input.cursor.session_state().session_state())?;
+            SessionAdmission::Cancel(CancelCommand::default())
         }
         DecodedSessionInbox::Compact => {
             input.queue.enqueue_control(SessionControl::Compact);
@@ -200,7 +243,7 @@ pub async fn apply_session_cancellation(
 /// A cancellation targets this turn when it names no turn or names exactly this one.
 pub fn cancels_turn(payload: &SessionInboxPayload, expected_turn_id: &str) -> bool {
     match payload_kind(payload) {
-        "reset" => true,
+        "reset" | "clear" => true,
         "cancel" => payload
             .get("turnId")
             .and_then(adam_protocol::JsonValue::as_str)

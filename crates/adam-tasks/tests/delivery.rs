@@ -549,3 +549,70 @@ fn marks_task_produced_input_before_delivery_results_are_coalesced() {
         context_only
     );
 }
+
+#[test]
+fn clear_discards_unread_delivery_without_erasing_task_truth_or_fresh_cohort_work() {
+    use adam_tasks::workflow_tool_runs::{discard_task_results_for_clear, task_results_discarded};
+    let view = completed("old", json!("old secret result"));
+    let mut old = with_cohort(task_entry("old", "turn_0", Some(&view)), "shared");
+    old.task
+        .extra
+        .insert("futureTaskField".into(), json!({"retain":true}));
+    let before = task_state(vec![old.clone()]);
+    let cleared = discard_task_results_for_clear(Some(&before))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        discard_task_results_for_clear(Some(&cleared)).unwrap(),
+        Some(cleared.clone())
+    );
+    let mut retained = get_background_workflow_tool_runs(Some(&cleared))
+        .unwrap()
+        .remove(0);
+    assert!(task_results_discarded(&retained.task).unwrap());
+    retained.task.extra.remove("resultDiscardedByClear");
+    assert_eq!(
+        retained, old,
+        "task status, output, requester and unknown data remain truthful"
+    );
+    let reopened: JsonObject =
+        serde_json::from_slice(&serde_json::to_vec(&cleared).unwrap()).unwrap();
+    assert!(
+        resolve_task_delivery_context(
+            Some(&reopened),
+            "old:ready:completed",
+            TaskDeliveryPolicy::Auto
+        )
+        .unwrap()
+        .is_none()
+    );
+    let fresh = with_cohort(task_entry("fresh", "turn_1", None), "shared");
+    let state = register_workflow_tool_run(Some(&reopened), fresh.into())
+        .unwrap()
+        .unwrap();
+    let context = resolve_task_delivery_context(
+        Some(&state),
+        "fresh:ready:working",
+        TaskDeliveryPolicy::Auto,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(context.context.contains("fresh"));
+    assert!(!context.context.contains("old secret result"));
+    assert!(!context.context.contains("\"taskId\":\"old\""));
+}
+
+#[test]
+fn a_malformed_clear_marker_refuses_projection_instead_of_releasing_old_outputs() {
+    let mut entry = task_entry("old", "turn_0", None);
+    entry
+        .task
+        .extra
+        .insert("resultDiscardedByClear".into(), json!("true"));
+    let state = task_state(vec![entry]);
+    assert!(
+        resolve_task_delivery_context(Some(&state), "old:ready:working", TaskDeliveryPolicy::Auto)
+            .is_err()
+    );
+    assert!(adam_tasks::workflow_tool_runs::discard_task_results_for_clear(Some(&state)).is_err());
+}

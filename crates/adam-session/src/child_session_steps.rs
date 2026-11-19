@@ -263,6 +263,55 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         })
     }
 
+    fn cancel_descendant_turns_for_clear<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+    ) -> BoxFuture<'a, SessionResult<()>> {
+        let (context, state) = (serialized_context.clone(), session_state.clone());
+        let inner = self.inner.clone();
+        let failure = Arc::new(std::sync::Mutex::new(None));
+        let native_failure = failure.clone();
+        Box::pin(async move {
+            let recorded = self
+                .ctx
+                .step(
+                    "cancelDescendantTurnsForClear",
+                    serde_json::json!({"context":context,"session":state}),
+                    move |_, _| {
+                        let (inner, context, state, native_failure) = (
+                            inner.clone(),
+                            context.clone(),
+                            state.clone(),
+                            native_failure.clone(),
+                        );
+                        async move {
+                            Ok(
+                                match inner
+                                    .cancel_descendant_turns_for_clear(&context, &state)
+                                    .await
+                                {
+                                    Ok(()) => serde_json::json!({"ok":null}),
+                                    Err(error) => {
+                                        let encoded = encode_error(&error);
+                                        *native_failure
+                                            .lock()
+                                            .expect("native clear failure mutex") = Some(error);
+                                        serde_json::json!({"error":encoded})
+                                    }
+                                },
+                            )
+                        }
+                    },
+                )
+                .await?;
+            if let Some(error) = failure.lock().expect("native clear failure mutex").take() {
+                return Err(error);
+            }
+            decode_envelope(recorded)
+        })
+    }
+
     fn terminate_child_sessions<'a>(
         &'a self,
         serialized_context: &'a JsonObject,
