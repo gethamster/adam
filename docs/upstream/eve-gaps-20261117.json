@@ -23574,7 +23574,7 @@
         "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "atomic-session-start-address-claim": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-creation-controls-native",
         "source_base": "8386deea2a00b0717ba2a95a6cf03508aa47b265",
         "closure_credit": 1,
@@ -23594,7 +23594,9 @@
         "server_core_publication_generation": 6502,
         "server_core_publication_source": "3d5ce795c1898448b609b5b49e2735765d76d2e2",
         "server_core_source_base": "ac2efc96a11744861675af157eff49b65a307506",
-        "server_core_source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e"
+        "server_core_source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e",
+        "publication_generation": 6531,
+        "publication_source": "efe0f468aec33a284590b2cf52876b2c2a40e5d5"
       },
       "session-signin-callback-settlement-and-call-resume": {
         "status": "source_implementation_in_progress",
