@@ -33,7 +33,7 @@ pub fn track_active_sandbox_handle(
 
 /// Releases shutdown responsibility only for the handle whose lifecycle ended. A later
 /// registration for the same backend and session must remain tracked.
-pub(crate) fn untrack_active_sandbox_handle(
+pub fn untrack_active_sandbox_handle(
     backend_name: &str,
     session_key: &str,
     handle: &Arc<dyn SandboxBackendHandle>,
@@ -46,6 +46,17 @@ pub(crate) fn untrack_active_sandbox_handle(
     {
         registry.remove(&key);
     }
+}
+
+/// Snapshots the current registration; callers must verify captured identity before untracking.
+pub fn active_sandbox_handle(
+    backend_name: &str,
+    session_key: &str,
+) -> Option<Arc<dyn SandboxBackendHandle>> {
+    ACTIVE_SANDBOX_HANDLES
+        .lock()
+        .get(&active_sandbox_handle_key(backend_name, session_key))
+        .cloned()
 }
 
 /// Stops every tracked sandbox by calling `shutdown()` on each handle in parallel, then clears

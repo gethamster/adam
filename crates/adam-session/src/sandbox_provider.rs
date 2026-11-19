@@ -63,6 +63,53 @@ use bytes::Bytes;
 
 mod credential_restore;
 
+/// Resolves the retained owning definition only. No lazy access, keys, setup or default selection.
+pub(crate) fn terminal_cleanup_provider(
+    context: &SharedContext,
+    session: &crate::durable_session_store::DurableSessionState,
+    reason: adam_definitions::sandbox::SandboxTerminalReason,
+) -> Result<
+    Option<(
+        Arc<dyn SandboxBackend>,
+        adam_definitions::sandbox::SandboxTerminalCleanupInput,
+    )>,
+    BoxError,
+> {
+    let Some(state) = session.session().sandbox_state.clone() else {
+        return Ok(None);
+    };
+    let guard = context.lock();
+    if guard
+        .get(&SESSION_ID_KEY)
+        .is_some_and(|id| id != &session.session_id)
+    {
+        return Err("Terminal sandbox context belongs to another session.".into());
+    }
+    let bundle = guard
+        .get(&BUNDLE_KEY)
+        .ok_or("Terminal sandbox cleanup has no retained compiled bundle.")?;
+    let registry = bundle.node.sandbox_registry();
+    if !resolve_owns_sandbox(&registry) {
+        return Ok(None);
+    }
+    let backend=match registry.sandbox.definition.backend.as_ref() {
+        Some(SandboxBackendSource::Value(backend))=>backend.clone(),
+        Some(SandboxBackendSource::Factory(factory))=>factory(),
+        None=>return Err("Terminal sandbox cleanup requires its retained explicit provider; default selection is not cleanup authority.".into()),
+    };
+    if backend.name() != state.backend_name {
+        return Err("Terminal sandbox provider differs from persisted state.".into());
+    }
+    Ok(Some((
+        backend,
+        adam_definitions::sandbox::SandboxTerminalCleanupInput {
+            state,
+            session_id: session.session_id.clone(),
+            reason,
+        },
+    )))
+}
+
 /// The framework sandbox provider (`sandboxProvider`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SandboxProvider;

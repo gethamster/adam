@@ -44,6 +44,22 @@ impl SessionStateCursor {
         &self.session_state
     }
 
+    /// Consumes the journaled terminal sandbox checkpoint without re-claiming disposed inboxes.
+    pub(crate) fn apply_terminal_sandbox_checkpoint(
+        &mut self,
+        state: DurableSessionState,
+    ) -> SessionResult<()> {
+        let mut expected = self.session_state.clone();
+        expected.snapshot.session.sandbox_state = None;
+        if state != expected {
+            return Err(crate::error::SessionError::message(
+                "Terminal sandbox checkpoint changed unrelated session state.",
+            ));
+        }
+        self.session_state = state;
+        Ok(())
+    }
+
     pub fn session_writable(&self) -> &RunWritable {
         &self.session_writable
     }

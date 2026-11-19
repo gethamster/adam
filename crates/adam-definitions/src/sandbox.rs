@@ -19,6 +19,24 @@ pub struct SandboxBackendSessionState {
     pub session_key: String,
 }
 
+/// Why the owning session permanently releases its persisted sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxTerminalReason {
+    Completed,
+    Expired,
+    Failed,
+}
+
+/// State-only terminal cleanup; this never authorizes opening or creating compute.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxTerminalCleanupInput {
+    pub state: SandboxBackendSessionState,
+    pub session_id: String,
+    pub reason: SandboxTerminalReason,
+}
+
 /// One file written into a sandbox template before template state capture.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SandboxSeedFile {
@@ -594,6 +612,11 @@ pub trait SandboxBackendHandle: Send + Sync {
         options: Option<JsonValue>,
     ) -> BoxFuture<'_, Result<Arc<dyn SandboxSession>, BoxError>>;
     fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>>;
+    /// Pure identity comparison for forgetting an already-proven terminal target after partial
+    /// deletion. This never authorizes deletion or starts/restores a resource.
+    fn matches_terminal_state(&self, _state: &SandboxBackendSessionState) -> bool {
+        false
+    }
     /// Permanently deletes this sandbox and its disposable backend state.
     fn delete(&self, options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>>;
     /// Stops the underlying compute while preserving reopen state.
@@ -630,6 +653,25 @@ impl SandboxCredentialRestoreRequirement {
 pub trait SandboxBackend: Send + Sync {
     /// Stable identifier; participates in cache keys and persisted reconnect state.
     fn name(&self) -> &str;
+    /// Deletes only privately verified resources named by persisted state, without create/start.
+    /// The opaque completion receipt is not authority; providers retain their own proof until ACK.
+    fn cleanup_terminal(
+        &self,
+        _input: SandboxTerminalCleanupInput,
+    ) -> BoxFuture<'_, Result<JsonValue, BoxError>> {
+        Box::pin(async {
+            Err("This sandbox backend does not support state-only terminal cleanup.".into())
+        })
+    }
+    /// Retires only the provider's completed cleanup proof after the cleanup step was acknowledged.
+    /// This operation must never mutate compute or treat missing cleanup authority as success.
+    fn acknowledge_terminal_cleanup(
+        &self,
+        _input: SandboxTerminalCleanupInput,
+        _receipt: JsonValue,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(async { Err("This sandbox backend cannot retire terminal cleanup proof.".into()) })
+    }
     fn create(
         &self,
         input: SandboxBackendCreateInput,

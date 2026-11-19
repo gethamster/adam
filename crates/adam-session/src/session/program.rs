@@ -18,7 +18,8 @@ use crate::error::{SessionError, SessionResult};
 use crate::session::entry_input::WorkflowEntryResult;
 use crate::session::finalization::{
     SessionFinalizationContext, SessionTerminalOutcome, finalize_session,
-    safe_outer_workflow_error, terminal_error_payload, terminate_child_sessions_step,
+    finalize_session_on_cursor, safe_outer_workflow_error, terminal_error_payload,
+    terminate_child_sessions_step,
 };
 use crate::session::input_queue::{SessionControl, SessionInputQueue};
 use crate::session::next_input::{NextTurnInstruction, NextTurnOptions, next_turn_delivery};
@@ -93,19 +94,29 @@ pub async fn run_prepared_session(
 
     match loop_outcome {
         Ok(outcome) => {
-            terminate_child_sessions_step(ctx, &mut cursor, children.as_ref()).await?;
-            let result = finalize_session(
+            let children_terminated =
+                match terminate_child_sessions_step(ctx, &mut cursor, children.as_ref()).await {
+                    Ok(()) => true,
+                    Err(_) => {
+                        tracing::error!("failed to terminate children of an ending session");
+                        false
+                    }
+                };
+            let final_context = cursor.serialized_context().clone();
+            let final_state = cursor.session_state().clone();
+            let result = finalize_session_on_cursor(
                 &outcome,
                 SessionFinalizationContext {
                     ctx,
                     caller: progress.caller.clone(),
-                    serialized_context: cursor.serialized_context(),
-                    session_state: Some(cursor.session_state()),
+                    serialized_context: &final_context,
+                    session_state: Some(&final_state),
                     mode: boot.mode,
                     session_writable: &boot.session_writable,
                     children: children.as_ref(),
-                    children_terminated: true,
+                    children_terminated,
                 },
+                &mut cursor,
             )
             .await?;
             progress.terminal_emitted = true;
@@ -127,7 +138,9 @@ pub async fn run_prepared_session(
                         false
                     }
                 };
-                finalize_session(
+                let final_context = cursor.serialized_context().clone();
+                let final_state = cursor.session_state().clone();
+                finalize_session_on_cursor(
                     &SessionTerminalOutcome::Failed {
                         error: payload,
                         turn_id: progress.turn_id.clone(),
@@ -135,13 +148,14 @@ pub async fn run_prepared_session(
                     SessionFinalizationContext {
                         ctx,
                         caller: progress.caller.clone(),
-                        serialized_context: cursor.serialized_context(),
-                        session_state: Some(cursor.session_state()),
+                        serialized_context: &final_context,
+                        session_state: Some(&final_state),
                         mode: boot.mode,
                         session_writable: &boot.session_writable,
                         children: children.as_ref(),
                         children_terminated,
                     },
+                    &mut cursor,
                 )
                 .await?;
             }

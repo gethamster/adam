@@ -50,7 +50,7 @@ impl DockerEgress {
             .transpose()
     }
 
-    pub(crate) fn create_shared_record(
+    pub(crate) async fn create_shared_record(
         &self,
         container: &str,
         workspace: &str,
@@ -61,7 +61,29 @@ impl DockerEgress {
         let Some(authority) = &self.shared_authority else {
             return Ok(());
         };
-        let record = authority.create(container, workspace.into(), parent, epoch.into(), base)?;
+        let volume = self.docker.inspect_volume(workspace).await?;
+        let generation = volume
+            .labels
+            .get(crate::credential_command::VOLUME_GENERATION_LABEL)
+            .cloned();
+        if generation.as_ref().is_some_and(|value| value.is_empty())
+            || volume
+                .labels
+                .get("adam.sandbox.workspace-owner")
+                .map(String::as_str)
+                != Some(workspace)
+            || volume
+                .labels
+                .get(CREDENTIAL_OWNER_LABEL)
+                .map(String::as_str)
+                != Some(authority.owner()?)
+        {
+            return Err("Shared Docker workspace creation ownership is unavailable.".into());
+        }
+        let mut record =
+            authority.create(container, workspace.into(), parent, epoch.into(), base)?;
+        record.workspace_generation = generation;
+        authority.write(&record)?;
         self.pin_shared(&record)?;
         if let Some(parent) = &record.parent {
             let mut source = authority.read(parent)?;
@@ -127,11 +149,33 @@ impl DockerEgress {
     }
 
     async fn verify_shared_record(&self, record: &Record) -> Result<(), BoxError> {
+        if record.terminal_cleanup.is_some() {
+            return Err("Shared Docker source is ending or has ended.".into());
+        }
+        self.verify_shared_cleanup_source(record).await
+    }
+
+    pub(crate) async fn verify_shared_cleanup_source(
+        &self,
+        record: &Record,
+    ) -> Result<(), BoxError> {
         let info = self
             .docker
             .inspect_container(&record.container, None)
             .await?;
         let volume = self.docker.inspect_volume(&record.workspace).await?;
+        if record
+            .workspace_generation
+            .as_ref()
+            .is_some_and(|expected| {
+                volume
+                    .labels
+                    .get(crate::credential_command::VOLUME_GENERATION_LABEL)
+                    != Some(expected)
+            })
+        {
+            return Err("Shared Docker workspace generation changed.".into());
+        }
         if let Some(authority) = &self.shared_authority {
             authority.refuse_workspace_path(&volume.mountpoint)?;
         }
@@ -147,6 +191,9 @@ impl DockerEgress {
         if let Some(parent) = &record.parent {
             let authority = self.shared_authority.as_ref().expect("shared record");
             let parent_record = authority.read(parent)?;
+            if parent_record.terminal_cleanup.is_some() {
+                return Err("Shared Docker parent is ending or has ended.".into());
+            }
             let control = parent_record
                 .control_volume
                 .ok_or("Shared Docker source control volume is unknown.")?;

@@ -135,6 +135,8 @@ mod restore;
 mod shared;
 #[path = "network_snapshot.rs"]
 mod snapshot;
+#[path = "terminal_cleanup.rs"]
+mod terminal;
 #[path = "workspace_mutation.rs"]
 pub(crate) mod workspace_mutation;
 pub(crate) use restore::CredentialRestoreGuard;
@@ -208,7 +210,9 @@ impl DockerEgress {
         &self,
         source: &str,
     ) -> Result<bool, BoxError> {
-        use crate::credential_command::{CONTROL_OWNER_LABEL, CREDENTIAL_OWNER_LABEL};
+        use crate::credential_command::{
+            CONTROL_OWNER_LABEL, CREDENTIAL_OWNER_LABEL, VOLUME_GENERATION_LABEL,
+        };
         self.ensure_credential_source_owner(source).await?;
         let generation = self.credential_owner().await?;
         let volume = self
@@ -218,6 +222,10 @@ impl DockerEgress {
                 labels: Some(HashMap::from([
                     (CONTROL_OWNER_LABEL.to_string(), source.to_string()),
                     (CREDENTIAL_OWNER_LABEL.to_string(), generation.to_string()),
+                    (
+                        VOLUME_GENERATION_LABEL.to_string(),
+                        adam_sandbox_egress::random_token()?,
+                    ),
                 ])),
                 ..Default::default()
             })
@@ -239,6 +247,11 @@ impl DockerEgress {
                 return Err("Shared Docker control volume identity changed.".into());
             }
             record.control_volume = Some(expected);
+            let observed = volume.labels.get(VOLUME_GENERATION_LABEL).cloned();
+            if record.control_generation.is_some() && record.control_generation != observed {
+                return Err("Shared Docker control volume generation changed.".into());
+            }
+            record.control_generation = observed;
             authority.write(&record)?;
         }
         Ok(verified)

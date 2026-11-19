@@ -25,6 +25,7 @@ pub(crate) const WORKSPACE_VOLUME_LABEL: &str = "adam.sandbox.workspace-volume";
 const WORKSPACE_OWNER_LABEL: &str = "adam.sandbox.workspace-owner";
 pub(crate) const CONTROL_OWNER_LABEL: &str = "adam.sandbox.credential-control-owner";
 pub(crate) const CREDENTIAL_OWNER_LABEL: &str = "adam.sandbox.credential-owner-generation";
+pub(crate) const VOLUME_GENERATION_LABEL: &str = "adam.sandbox.volume-generation";
 const CONTROL_ROOT: &str = "/run/adam-credential-control";
 pub(crate) const CONTROL_PATH: &str = "/run/adam-credential-control/leases";
 
@@ -49,6 +50,10 @@ pub(crate) async fn create_workspace_volume(
             labels: Some(HashMap::from([
                 (WORKSPACE_OWNER_LABEL.to_string(), name.clone()),
                 (CREDENTIAL_OWNER_LABEL.to_string(), generation.to_string()),
+                (
+                    VOLUME_GENERATION_LABEL.to_string(),
+                    adam_sandbox_egress::random_token()?,
+                ),
             ])),
             ..Default::default()
         })
@@ -305,13 +310,16 @@ pub(crate) async fn open(
                     .current_base_network_policy(&source.container_id)
                     .await?
                     .ok_or("Shared Docker source base is unknown.")?;
-                source.egress.create_shared_record(
-                    &created.id,
-                    &workspace,
-                    Some(source.container_id.clone()),
-                    epoch,
-                    base,
-                )?;
+                source
+                    .egress
+                    .create_shared_record(
+                        &created.id,
+                        &workspace,
+                        Some(source.container_id.clone()),
+                        epoch,
+                        base,
+                    )
+                    .await?;
             }
             let state = Arc::new(CommandState {
                 docker: source.docker.clone(),

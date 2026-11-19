@@ -429,15 +429,17 @@ impl DockerBackend {
                 }
             };
             if let Some(epoch) = shared_epoch {
-                self.egress.create_shared_record(
-                    &created.id,
-                    workspace_volume
-                        .as_deref()
-                        .ok_or("Shared Docker sources require a named workspace volume.")?,
-                    None,
-                    &epoch,
-                    initial_policy.clone(),
-                )?;
+                self.egress
+                    .create_shared_record(
+                        &created.id,
+                        workspace_volume
+                            .as_deref()
+                            .ok_or("Shared Docker sources require a named workspace volume.")?,
+                        None,
+                        &epoch,
+                        initial_policy.clone(),
+                    )
+                    .await?;
             }
             if let Err(error) = self.docker.start_container(&created.id, None).await {
                 remove_container_quietly(&self.docker, &created.id).await;
@@ -848,6 +850,19 @@ impl SandboxBackend for DockerBackend {
     fn name(&self) -> &str {
         BACKEND_NAME
     }
+    fn cleanup_terminal(
+        &self,
+        input: adam_definitions::sandbox::SandboxTerminalCleanupInput,
+    ) -> BoxFuture<'_, Result<serde_json::Value, BoxError>> {
+        Box::pin(self.egress.cleanup_terminal(input))
+    }
+    fn acknowledge_terminal_cleanup(
+        &self,
+        input: adam_definitions::sandbox::SandboxTerminalCleanupInput,
+        receipt: serde_json::Value,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        Box::pin(self.egress.acknowledge_terminal(input, receipt))
+    }
 
     fn create(
         &self,
@@ -995,6 +1010,15 @@ struct DockerSandboxHandle {
 }
 
 impl SandboxBackendHandle for DockerSandboxHandle {
+    fn matches_terminal_state(&self, state: &SandboxBackendSessionState) -> bool {
+        state.backend_name == BACKEND_NAME
+            && state.session_key == self.session_key
+            && state
+                .metadata
+                .get("containerId")
+                .and_then(serde_json::Value::as_str)
+                == Some(self.container_id.as_str())
+    }
     fn session(&self) -> Arc<dyn SandboxSession> {
         self.session.clone()
     }

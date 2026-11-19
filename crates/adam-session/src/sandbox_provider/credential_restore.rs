@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use adam_definitions::sandbox::{
     SandboxBackend, SandboxBackendCreateInput, SandboxBackendHandle, SandboxBackendPrewarmInput,
-    SandboxBackendPrewarmResult, SandboxCredentialRestoreRequirement,
+    SandboxBackendPrewarmResult, SandboxCredentialRestoreRequirement, SandboxTerminalCleanupInput,
 };
 use adam_definitions::{BoxError, BoxFuture};
 
@@ -30,6 +30,19 @@ struct CredentialRestoreGuardBackend(Arc<dyn SandboxBackend>);
 impl SandboxBackend for CredentialRestoreGuardBackend {
     fn name(&self) -> &str {
         self.0.name()
+    }
+    fn cleanup_terminal(
+        &self,
+        input: SandboxTerminalCleanupInput,
+    ) -> BoxFuture<'_, Result<adam_protocol::JsonValue, BoxError>> {
+        self.0.cleanup_terminal(input)
+    }
+    fn acknowledge_terminal_cleanup(
+        &self,
+        input: SandboxTerminalCleanupInput,
+        receipt: adam_protocol::JsonValue,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.0.acknowledge_terminal_cleanup(input, receipt)
     }
     fn create(
         &self,

@@ -29,6 +29,7 @@ pub enum SessionTerminalOutcome {
 }
 
 /// Everything finalization needs from the owner.
+#[derive(Clone)]
 pub struct SessionFinalizationContext<'a> {
     pub ctx: &'a adam_workflow::WorkflowCtx,
     pub caller: Option<TurnCaller>,
@@ -71,13 +72,73 @@ pub async fn finalize_session(
     outcome: &SessionTerminalOutcome,
     context: SessionFinalizationContext<'_>,
 ) -> SessionResult<WorkflowEntryResult> {
+    finalize_session_with_checkpoint(outcome, context, None).await
+}
+
+pub(crate) async fn finalize_session_on_cursor(
+    outcome: &SessionTerminalOutcome,
+    context: SessionFinalizationContext<'_>,
+    cursor: &mut SessionStateCursor,
+) -> SessionResult<WorkflowEntryResult> {
+    finalize_session_with_checkpoint(outcome, context, Some(cursor)).await
+}
+
+async fn finalize_session_with_checkpoint(
+    outcome: &SessionTerminalOutcome,
+    context: SessionFinalizationContext<'_>,
+    cursor: Option<&mut SessionStateCursor>,
+) -> SessionResult<WorkflowEntryResult> {
+    // Preserve every existing notification's positional operation ID on replay. Cleanup is
+    // appended even when a notification fails, and never replaces its result/error precedence.
+    let result = finalize_session_inner(outcome, context.clone()).await;
+    let reason = match outcome {
+        SessionTerminalOutcome::Done(_) => {
+            adam_definitions::sandbox::SandboxTerminalReason::Completed
+        }
+        SessionTerminalOutcome::Expired => {
+            adam_definitions::sandbox::SandboxTerminalReason::Expired
+        }
+        SessionTerminalOutcome::Failed { .. } => {
+            adam_definitions::sandbox::SandboxTerminalReason::Failed
+        }
+    };
+    if super::end_sandbox_step::end_sandbox_step(
+        context.ctx,
+        context.serialized_context,
+        context.session_state,
+        reason,
+        cursor,
+    )
+    .await
+    .is_err()
+    {
+        tracing::error!(
+            session_id = context
+                .session_state
+                .map(|state| state.session_id.as_str())
+                .unwrap_or_default(),
+            ?reason,
+            "terminal sandbox cleanup remains unresolved"
+        );
+    }
+    result
+}
+
+async fn finalize_session_inner(
+    outcome: &SessionTerminalOutcome,
+    context: SessionFinalizationContext<'_>,
+) -> SessionResult<WorkflowEntryResult> {
     if !context.children_terminated
         && let Some(session_state) = context.session_state
     {
-        context
+        if context
             .children
             .terminate_child_sessions(context.serialized_context, session_state)
-            .await?;
+            .await
+            .is_err()
+        {
+            tracing::error!("failed to terminate children during session finalization");
+        }
     }
     match outcome {
         SessionTerminalOutcome::Expired => {

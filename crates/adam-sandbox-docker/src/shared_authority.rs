@@ -72,6 +72,21 @@ pub(crate) struct ControlGuard {
     pub lease_digest: String,
 }
 
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum TerminalPhase {
+    Deleting,
+    Completed,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TerminalCleanup {
+    pub session_id: String,
+    pub session_key: String,
+    pub phase: TerminalPhase,
+}
+
 /// Contains policy/resource identities only. Credential rules, proxy tokens, callbacks and
 /// workflow completion capabilities are deliberately absent from this representation.
 #[derive(Clone, Serialize, Deserialize)]
@@ -95,6 +110,12 @@ pub(crate) struct Record {
     pub pause: Option<Pause>,
     pub control_lease_digest: Option<String>,
     pub release_guard: Option<ControlGuard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_cleanup: Option<TerminalCleanup>,
 }
 
 impl SharedAuthority {
@@ -108,6 +129,26 @@ impl SharedAuthority {
     pub(crate) async fn run<T>(
         &self,
         docker: &Docker,
+        body: impl Future<Output = Result<T, BoxError>>,
+    ) -> Result<T, BoxError> {
+        self.run_inner(docker, true, body).await
+    }
+
+    pub(crate) async fn run_existing<T>(
+        &self,
+        docker: &Docker,
+        body: impl Future<Output = Result<T, BoxError>>,
+    ) -> Result<T, BoxError> {
+        if !self.directory.is_dir() {
+            return Err("Shared Docker cleanup authority is missing.".into());
+        }
+        self.run_inner(docker, false, body).await
+    }
+
+    async fn run_inner<T>(
+        &self,
+        docker: &Docker,
+        allow_create: bool,
         body: impl Future<Output = Result<T, BoxError>>,
     ) -> Result<T, BoxError> {
         if HELD_DIRECTORY
@@ -133,7 +174,7 @@ impl SharedAuthority {
         }
         let result = HELD_DIRECTORY
             .scope(self.directory.clone(), async {
-                self.initialize(docker).await?;
+                self.initialize(docker, allow_create).await?;
                 body.await
             })
             .await;
@@ -156,7 +197,7 @@ impl SharedAuthority {
             .ok_or_else(|| "Shared Docker authority is uninitialized.".into())
     }
 
-    async fn initialize(&self, docker: &Docker) -> Result<(), BoxError> {
+    async fn initialize(&self, docker: &Docker, allow_create: bool) -> Result<(), BoxError> {
         let observed = docker
             .info()
             .await?
@@ -167,7 +208,7 @@ impl SharedAuthority {
         let path = self.directory.join("identity.json");
         let identity = match read_private::<Identity>(&path)? {
             Some(identity) => identity,
-            None => {
+            None if allow_create => {
                 let identity = Identity {
                     version: VERSION,
                     daemon: observed.clone(),
@@ -177,6 +218,7 @@ impl SharedAuthority {
                 write_private(&path, &identity)?;
                 identity
             }
+            None => return Err("Shared Docker cleanup authority identity is missing.".into()),
         };
         if identity.version != VERSION
             || identity.daemon != observed
@@ -270,6 +312,9 @@ impl SharedAuthority {
             pause: None,
             control_lease_digest: None,
             release_guard: None,
+            workspace_generation: None,
+            control_generation: None,
+            terminal_cleanup: None,
         };
         self.write(&record)?;
         Ok(record)
@@ -291,6 +336,32 @@ impl SharedAuthority {
         std::fs::remove_file(self.path(container)?)?;
         File::open(&self.directory)?.sync_all()?;
         Ok(())
+    }
+
+    /// ACK retirement has no Docker effects; only a completed exact private record may be removed.
+    pub(crate) fn retire_terminal(
+        &self,
+        container: &str,
+        epoch: &str,
+        session_id: &str,
+        session_key: &str,
+    ) -> Result<(), BoxError> {
+        if read_private::<Record>(&self.path(container)?)?.is_none() {
+            return Ok(());
+        }
+        let record = self.read(container)?;
+        let terminal = record
+            .terminal_cleanup
+            .as_ref()
+            .ok_or("Terminal cleanup was not completed.")?;
+        if record.epoch != epoch
+            || terminal.phase != TerminalPhase::Completed
+            || terminal.session_id != session_id
+            || terminal.session_key != session_key
+        {
+            return Err("Terminal cleanup acknowledgement belongs to another owner.".into());
+        }
+        self.remove(container, epoch)
     }
 }
 
