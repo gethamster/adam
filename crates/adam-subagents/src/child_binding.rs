@@ -8,6 +8,10 @@ use adam_runtime::dynamic_remote_credentials::DynamicRemoteOpeningBinding;
 use adam_workflow::{Engine, RunWritable};
 use serde::{Deserialize, Serialize};
 
+use crate::remote_dispatch::{
+    RemoteAgentStartRequestError, RemoteCreateReportedContract, RemoteCreateRequestContract,
+    RemoteCreateUnconfirmedReason, is_safe_known_remote_session_id,
+};
 use crate::tools::receipt_identity::StartOperationMint;
 
 const NAMESPACE: &str = "eve.internal.remoteChildBindings.v1";
@@ -58,6 +62,46 @@ struct StaticOpening {
     callback_base_url: String,
 }
 
+/// A peer named a child, but its accepted contract never became a usable native address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NamedUnconfirmedStart {
+    pub(crate) child_session_id: String,
+    pub(crate) requested_contract: RemoteCreateRequestContract,
+    pub(crate) reported_contract: RemoteCreateReportedContract,
+    pub(crate) reason: RemoteCreateUnconfirmedReason,
+}
+
+impl NamedUnconfirmedStart {
+    pub(crate) fn from_error(error: &RemoteAgentStartRequestError) -> Option<Self> {
+        let outcome = Self {
+            child_session_id: error.remote_session_id.clone()?,
+            requested_contract: error.requested_contract,
+            reported_contract: error.reported_contract,
+            reason: error.reason,
+        };
+        outcome.is_valid().then_some(outcome)
+    }
+
+    fn is_valid(&self) -> bool {
+        is_safe_known_remote_session_id(&self.child_session_id)
+            && self.reported_contract.is_bounded()
+            && match self.reason {
+                RemoteCreateUnconfirmedReason::InvalidResponse => {
+                    self.reported_contract != RemoteCreateReportedContract::Unavailable
+                }
+                RemoteCreateUnconfirmedReason::MalformedContract => {
+                    self.reported_contract == RemoteCreateReportedContract::Malformed
+                }
+                RemoteCreateUnconfirmedReason::UnimplementedContract => matches!(
+                    self.reported_contract,
+                    RemoteCreateReportedContract::Version { .. }
+                ),
+                _ => false,
+            }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum Record {
@@ -69,6 +113,10 @@ enum Record {
     },
     StartRequested {
         operation_id: String,
+    },
+    StartUnconfirmed {
+        operation_id: String,
+        outcome: NamedUnconfirmedStart,
     },
     Started {
         operation_id: String,
@@ -92,6 +140,18 @@ struct Attempt {
     requested: bool,
     requested_index: Option<u64>,
     child_session_id: Option<String>,
+    unconfirmed: Option<NamedUnconfirmedStart>,
+}
+
+impl Attempt {
+    fn state(&self) -> StartState {
+        match (&self.unconfirmed, &self.child_session_id) {
+            (Some(outcome), _) => StartState::Unconfirmed(outcome.clone()),
+            (_, Some(child)) => StartState::Started(child.clone()),
+            _ if self.requested => StartState::Requested,
+            _ => StartState::Prepared,
+        }
+    }
 }
 
 struct StaticEntry {
@@ -212,6 +272,23 @@ impl Entries {
                 attempt.requested = true;
                 attempt.requested_index.get_or_insert(index);
             }
+            Record::StartUnconfirmed {
+                operation_id,
+                outcome,
+            } => {
+                let entry = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
+                if !outcome.is_valid()
+                    || !entry.requested
+                    || entry.child_session_id.is_some()
+                    || entry
+                        .unconfirmed
+                        .as_ref()
+                        .is_some_and(|prior| prior != &outcome)
+                {
+                    return Err(invalid());
+                }
+                entry.unconfirmed = Some(outcome);
+            }
             Record::Started {
                 operation_id,
                 child_session_id,
@@ -222,7 +299,7 @@ impl Entries {
                     return Err(invalid());
                 }
                 let entry = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
-                if !entry.requested {
+                if !entry.requested || entry.unconfirmed.is_some() {
                     return Err(invalid());
                 }
                 if entry
@@ -257,6 +334,7 @@ impl Entries {
 pub(crate) enum StartState {
     Prepared,
     Requested,
+    Unconfirmed(NamedUnconfirmedStart),
     Started(String),
 }
 
@@ -497,11 +575,7 @@ impl ChildBindingLog {
         if entry.opening != opening {
             return Err(invalid());
         }
-        Ok(match &entry.attempt.child_session_id {
-            Some(child) => StartState::Started(child.clone()),
-            None if entry.attempt.requested => StartState::Requested,
-            None => StartState::Prepared,
-        })
+        Ok(entry.attempt.state())
     }
 
     pub(crate) async fn started(
@@ -516,7 +590,7 @@ impl ChildBindingLog {
             return Err(invalid());
         }
         let entry = entries.attempt(operation_id).ok_or_else(invalid)?;
-        if !entry.requested {
+        if !entry.requested || entry.unconfirmed.is_some() {
             return Err(invalid());
         }
         if let Some(prior) = &entry.child_session_id {
@@ -536,14 +610,46 @@ impl ChildBindingLog {
         .await
     }
 
+    /// Record an unusable accepted response without creating a normal child address.
+    pub(crate) async fn unconfirmed_start(
+        &self,
+        operation_id: &str,
+        outcome: &NamedUnconfirmedStart,
+    ) -> Result<(), BoxError> {
+        let entries = self.entries().await?;
+        let attempt = entries.attempt(operation_id).ok_or_else(invalid)?;
+        if !outcome.is_valid() || !attempt.requested || attempt.child_session_id.is_some() {
+            return Err(invalid());
+        }
+        if let Some(prior) = &attempt.unconfirmed {
+            return if prior == outcome {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
+        match self
+            .append(
+                &entries,
+                Record::StartUnconfirmed {
+                    operation_id: operation_id.into(),
+                    outcome: outcome.clone(),
+                },
+            )
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(_) => match self.start_state(operation_id).await {
+                Ok(StartState::Unconfirmed(recorded)) if &recorded == outcome => Ok(()),
+                _ => Err(invalid()),
+            },
+        }
+    }
+
     pub(crate) async fn start_state(&self, operation_id: &str) -> Result<StartState, BoxError> {
         let entries = self.entries().await?;
         let entry = entries.attempt(operation_id).ok_or_else(invalid)?;
-        Ok(match &entry.child_session_id {
-            Some(child) => StartState::Started(child.clone()),
-            None if entry.requested => StartState::Requested,
-            None => StartState::Prepared,
-        })
+        Ok(entry.state())
     }
 
     /// Called after credentials resolve, immediately before the HTTP transport can dispatch.
