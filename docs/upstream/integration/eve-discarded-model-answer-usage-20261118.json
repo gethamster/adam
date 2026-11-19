@@ -10,7 +10,17 @@
   "source_patch_sha256": "58b3707cf3046754312fb6860a751e849f781410ed93f8b9a50e22a309646410",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_original_accepted_source_build"
+    "status": "qualified",
+    "accepted_source": "fc35f19984b47f88fd3a030e8669653e2fa049f3",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-discarded-model-answer-usage/managed-adam-publication-proof.json",
+    "proof_sha256": "e3adc485c70f7446c1f58fb8202030e0dd2774fbfb341751abcd3cfa6691ac29",
+    "observed_feed_generation": 6295,
+    "publication_receipt_generation": 6295,
+    "artifact_sha256": "41a27cea8d5ad5ebe81f97d192a893e0d8a11bfae227511a0698089a0a10812b",
+    "artifact_bytes": 23087423,
+    "verified_at": "2026-11-19T09:09:18.378920+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 556.379,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Only actually observed reports survive; no unobserved/mid-provider-crash billing recovery or price estimation. All-default tokens with no previous typed observation remain unknown; no generic new ledger, public event/protocol or pricing/limit/retry/model/provider policy changes.",
