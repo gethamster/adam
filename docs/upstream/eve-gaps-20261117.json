@@ -2103,7 +2103,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/engine.ts#L374",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/failure.ts#L137",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/semantic-errors/rules/model-provider.ts#L23"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "5c37d6d70231ccc21943adba7c7b456115f2c61d",
+        "verification": "1153 distinct native cases pass: full Harness1137, actual failed-input/SQLite/summary7 and inline9. Added positive headroom branch re-executes an existing function and is not counted again. Strict Harness/Session production, Harness all test targets, Session library/owning native target, formatting and diff checks pass. Root verified43 immutable artifacts,16 exact source hashes and whole patch. Live selected window and protected fixed envelope reject known over-window requests before provider, preserve owned input/history and accept smaller followup; unknown window sends unchanged when fixed headroom is exhausted. Actual localhost OpenAI400/413/SSE context code and correlated classification negatives prove recoverable overflow with explicit Stop, one failed conversation turn, retained input and existing structural-error/Conversation-Park/Task policy. Completed raw summary receipts have distinct private purpose/ordinal within actual native session/turn/step/attempt ownership, captured before provider and synchronously credited before blank/late validation. Success/error/cancel/checkpoint and actual SQLite reopen retain reported token/cache/cost once, including multiple real summary generates; failed/unfinished receipts stay unknown. Accepted phase1 critical-to-parent-cancel-to-recorded-summary failure settlement stays intact, no durable replay or ordinary reissue. Current summary generate has one attempt; no retry policy was introduced. A genuine marker-ordering regression discovered in the new budgeting code was fixed by recomputing marked actual history and measuring the cleaned candidate; the original genuine-refusal private-input removal assertion remains unchanged and passes. Old unsupported tiny-threshold/unknown-window and callback-policy fixture assumptions were corrected, source and diagnostics retained. Two existing guides document proven behavior. Shared positive fallback now proves one summary/fitting request and exact protected context/input, but P2 rounding/floor parity remains explicitly open.",
+        "evidence": "docs/upstream/integration/eve-context-limit-survival-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "current-session-work-wait-projection",
@@ -4385,7 +4394,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L191",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/run.ts#L91"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "5c37d6d70231ccc21943adba7c7b456115f2c61d",
+        "verification": "1153 distinct native cases pass: full Harness1137, actual failed-input/SQLite/summary7 and inline9. Added positive headroom branch re-executes an existing function and is not counted again. Strict Harness/Session production, Harness all test targets, Session library/owning native target, formatting and diff checks pass. Root verified43 immutable artifacts,16 exact source hashes and whole patch. Live selected window and protected fixed envelope reject known over-window requests before provider, preserve owned input/history and accept smaller followup; unknown window sends unchanged when fixed headroom is exhausted. Actual localhost OpenAI400/413/SSE context code and correlated classification negatives prove recoverable overflow with explicit Stop, one failed conversation turn, retained input and existing structural-error/Conversation-Park/Task policy. Completed raw summary receipts have distinct private purpose/ordinal within actual native session/turn/step/attempt ownership, captured before provider and synchronously credited before blank/late validation. Success/error/cancel/checkpoint and actual SQLite reopen retain reported token/cache/cost once, including multiple real summary generates; failed/unfinished receipts stay unknown. Accepted phase1 critical-to-parent-cancel-to-recorded-summary failure settlement stays intact, no durable replay or ordinary reissue. Current summary generate has one attempt; no retry policy was introduced. A genuine marker-ordering regression discovered in the new budgeting code was fixed by recomputing marked actual history and measuring the cleaned candidate; the original genuine-refusal private-input removal assertion remains unchanged and passes. Old unsupported tiny-threshold/unknown-window and callback-policy fixture assumptions were corrected, source and diagnostics retained. Two existing guides document proven behavior. Shared positive fallback now proves one summary/fitting request and exact protected context/input, but P2 rounding/floor parity remains explicitly open.",
+        "evidence": "docs/upstream/integration/eve-context-limit-survival-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "legacy-context-layout-admission",
@@ -10662,7 +10680,13 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/engine.ts#L374",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/failure.ts#L137",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/semantic-errors/rules/model-provider.ts#L23"
-      ]
+      ],
+      "partial_implementation": {
+        "source_commit": "5c37d6d70231ccc21943adba7c7b456115f2c61d",
+        "evidence": "docs/upstream/integration/eve-context-limit-survival-20261118.json",
+        "verified": "Known fixed-headroom/window fallback, one summary with large history, protected context/current-input preservation; unknown window unchanged and known over-window refusal.",
+        "still_missing_or_unverified": "Specific rounding/fitting-floor contract after summary; not closed."
+      }
     },
     {
       "key": "compaction-model-call-execution-accounting",
@@ -22403,15 +22427,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "a24e07a285d03db5cded7a38b2889ea35b247541",
-    "implemented_gap_entries": 96,
-    "open_gap_entries": 552,
-    "evidence": "docs/upstream/integration/eve-compaction-containment-20261118.json",
+    "source_commit": "5c37d6d70231ccc21943adba7c7b456115f2c61d",
+    "implemented_gap_entries": 98,
+    "open_gap_entries": 550,
+    "evidence": "docs/upstream/integration/eve-context-limit-survival-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 1,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23015,6 +23039,15 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-compaction-containment-20261118.json"
+      },
+      {
+        "source_commit": "5c37d6d70231ccc21943adba7c7b456115f2c61d",
+        "gap_entries": 2,
+        "gap_keys": [
+          "context-limit-session-survival",
+          "in-turn-compaction-failure-containment"
+        ],
+        "evidence": "docs/upstream/integration/eve-context-limit-survival-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23116,22 +23149,6 @@
         "closed_gap_entries": 0
       }
     ],
-    "compaction_containment_in_progress": {
-      "gap_key": "in-turn-compaction-failure-containment",
-      "source_base": "06dcf754b585343f3c53711dab886335193f1365",
-      "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/context-limit-compaction-plan-255c/plan.md",
-      "plan_sha256": "c64829cf495c66e2a2cef6fbbaf46ff9c2ffd5814ae09b00fd994cf65a563b47",
-      "status": "partial_source_only_no_native_proof_or_gap_closure",
-      "scope": "Abort-first recorded compaction-error settlement through existing failure path; no new summary retry/window/provider/usage policy. Full entry closure awaits required usage proof."
-    },
-    "context_limit_in_progress": {
-      "gap_key": "context-limit-session-survival",
-      "source_base": "fc35f19984b47f88fd3a030e8669653e2fa049f3",
-      "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/context-limit-compaction-plan-255c/plan.md",
-      "plan_sha256": "c64829cf495c66e2a2cef6fbbaf46ff9c2ffd5814ae09b00fd994cf65a563b47",
-      "status": "source_only_no_native_proof_or_gap_closure",
-      "scope": "Live selected window guard, verified same-link overflow Stop classification and completed-summary observed usage using native owner/ordinal; preserve current summary retry and session policy."
-    },
     "git_working_directory_in_progress": {
       "gap_key": "brokered-github-shell",
       "source_base": "242f2603528ccad159249a7d94abc8579337da4e",

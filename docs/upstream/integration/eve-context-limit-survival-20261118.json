@@ -1,0 +1,61 @@
+{
+  "source_commit": "5c37d6d70231ccc21943adba7c7b456115f2c61d",
+  "gap_keys": [
+    "context-limit-session-survival",
+    "in-turn-compaction-failure-containment"
+  ],
+  "partial_gap_keys": [
+    "compaction-context-window-fallback"
+  ],
+  "worker_commit": "3066bba6802017060b4660d8fdab413633775dc2",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/context-limit-native/native-3066bba6/worker-qualified.json",
+  "worker_receipt_sha256": "3807c6004031085ec3b41358014d9a4ea0dcfa271d33d8869ece60260c395789",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/context-limit-native/native-3066bba6/source.patch",
+  "source_patch_sha256": "c2671279447ba30634eb5a148783e248f58a53e29741d5fa757eec8c701ddc72",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_original_accepted_source_build"
+  },
+  "verification_limits": [
+    "Known-window shared fallback positive branch is PARTIAL evidence for separate P2 compaction-context-window-fallback; fitting-floor behavior after rounding is NOT proven or claimed. P2 remains unclosed.",
+    "Current summaries have one raw generate attempt. No new summary retry budget, window/classifier/usage policy beyond specified native overflow survival, provider/model selection, protocol/config/pricing changes.",
+    "Only completed summary receipts observed; unreported/unobserved/mid-provider-crash billing remains unknown. Manual between-turn compaction accounting remains outside this in-turn observer.",
+    "Localhost SDK fixtures use synthetic local responses, not real provider requests/credentials. No Docker, deployment, external messages or GitHub writes. Root owns source acceptance/register/publication."
+  ],
+  "observed_corrections": [
+    {
+      "raw": [
+        "raw/context-compaction-controls.log",
+        "raw/context-compaction-second.log"
+      ],
+      "cause": "First90/5 exposed genuine marker provenance regression: new early ordinary clone preceded mark_compaction; actual compactor received unmarked input, so later genuine ContentFilter retained original request. Recompute marked canonical ordinary after single mark and clean private UUID before late fit estimate. Unchanged original refusal test nowpasses."
+    },
+    {
+      "raw": [
+        "raw/context-compaction-controls.log",
+        "raw/context-compaction-second.log"
+      ],
+      "cause": "Old event/attribution/callback fixtures used threshold1 or100 with unknown model window, now intentionally unchanged fallback. Setup now uses supported threshold100k with existing provider-reported150k/history count, preserving event/callback assertions. Ordinary callback failure now asserted existing phase1 failed-turn settlement with exact original memory-recall error, onecallback/zeroordinarymodel, not durable Err."
+    },
+    {
+      "raw": "raw/context-session-first.log",
+      "cause": "New requester assertion omitted ContextReaderExt import; fixed test import only."
+    },
+    {
+      "raw": "raw/context-session-second.log",
+      "cause": "New fixture used serializable set on step-local SESSION_KEY. Changed to existing native virtual-context binding; retained requester and all actual SQLite assertions."
+    },
+    {
+      "raw": "raw/context-session-test-clippy.log",
+      "cause": "New late-validation callback must return existing unboxed HarnessError API. One scoped closure-only result_large_err allowance with exact rationale; no global/API/lint change."
+    }
+  ],
+  "closure_scope": "Two P1 contracts only. Raw summary one-attempt native policy is exhausted on returned error; no new summary retry budget or unobserved/mid-provider billing claim. Manual between-turn summary accounting and P2 rounding/fitting-floor behavior unclaimed.",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1153 distinct native cases pass: full Harness1137, actual failed-input/SQLite/summary7 and inline9. Added positive headroom branch re-executes an existing function and is not counted again. Strict Harness/Session production, Harness all test targets, Session library/owning native target, formatting and diff checks pass. Root verified43 immutable artifacts,16 exact source hashes and whole patch. Live selected window and protected fixed envelope reject known over-window requests before provider, preserve owned input/history and accept smaller followup; unknown window sends unchanged when fixed headroom is exhausted. Actual localhost OpenAI400/413/SSE context code and correlated classification negatives prove recoverable overflow with explicit Stop, one failed conversation turn, retained input and existing structural-error/Conversation-Park/Task policy. Completed raw summary receipts have distinct private purpose/ordinal within actual native session/turn/step/attempt ownership, captured before provider and synchronously credited before blank/late validation. Success/error/cancel/checkpoint and actual SQLite reopen retain reported token/cache/cost once, including multiple real summary generates; failed/unfinished receipts stay unknown. Accepted phase1 critical-to-parent-cancel-to-recorded-summary failure settlement stays intact, no durable replay or ordinary reissue. Current summary generate has one attempt; no retry policy was introduced. A genuine marker-ordering regression discovered in the new budgeting code was fixed by recomputing marked actual history and measuring the cleaned candidate; the original genuine-refusal private-input removal assertion remains unchanged and passes. Old unsupported tiny-threshold/unknown-window and callback-policy fixture assumptions were corrected, source and diagnostics retained. Two existing guides document proven behavior. Shared positive fallback now proves one summary/fitting request and exact protected context/input, but P2 rounding/floor parity remains explicitly open."
+}

@@ -14785,9 +14785,10 @@
       "source_merge_commit": "497b0cc6d2fb92ae6a0ebb96d6c3e0a5d5d4cf71",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native rethrows stored compaction failures before model failure handling and even before cancellation checking, so exhausted summary errors escape the turn and can fail the session. Current Eve reports these through its turn failure handler after checking abort; transient errors preserve uncompacted history and session availability. Confirmed remaining behavior: Route exhausted in-turn summary failure to the existing model failure settlement without durable step replay; check cancellation first and retain uncompacted history plus completed summary usage.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-context-limit-survival-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-context-limit-survival-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:1699",
           "crates/adam-harness/src/tool_loop.rs:1706",
@@ -14795,7 +14796,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L191",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/run.ts#L91"
         ],
-        "adam_commit": null,
+        "adam_commit": "5c37d6d70231ccc21943adba7c7b456115f2c61d",
         "release": null
       }
     },
@@ -21787,8 +21788,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native has neither the threshold-to-context-window fallback nor recoverable compaction exhaustion handling, and provider context-overflow 400/413 errors still fall through to terminal classification. Current Eve treats threshold as headroom, tries the actual window or warns for unknown window, guarantees a fitting floor after billed summary, and fails only the active turn when fixed context/provider limits cannot fit. Confirmed remaining behavior: Classify verified provider context overflow as recoverable and settle local compaction over-window failure as a turn failure while retaining input/history and summary usage. When protected fixed context consumes headroom, warn and compact against the actual window; send unchanged when window unknown; preserve a fitting floor even with rounding after summary.",
+        "reason": "Partial implementation update: context-limit-session-survival, in-turn-compaction-failure-containment shipped at 5c37d6d70231ccc21943adba7c7b456115f2c61d, with focused behavior verification in docs/upstream/integration/eve-context-limit-survival-20261118.json. This source still contributes open gaps: compaction-context-window-fallback. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-context-limit-survival-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:1987",
           "crates/adam-harness/src/tool_loop.rs:1699",
