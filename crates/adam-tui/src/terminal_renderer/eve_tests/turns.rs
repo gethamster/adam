@@ -4,6 +4,79 @@
 
 use super::*;
 
+#[tokio::test]
+async fn renders_post_provider_tool_text_as_two_blocks_in_one_step() {
+    use crate::client_turns::{EveStreamTranslator, SharedTurnState};
+    for completion_only in [false, true] {
+        let harness = make_renderer(100, 40);
+        let state: SharedTurnState = Arc::default();
+        let mut translator = EveStreamTranslator::new(state, false);
+        let appended = |text: &str| json!({"type":"message.appended","data":{"sequence":0,"stepIndex":0,"turnId":"turn_0","messageDelta":text}});
+        let completed = |text: &str| json!({"type":"message.completed","data":{"sequence":0,"stepIndex":0,"turnId":"turn_0","finishReason":"stop","message":text}});
+        let mut wire = vec![
+            json!({"type":"step.started","data":{"sequence":0,"stepIndex":0,"turnId":"turn_0","modelId":"model"}}),
+            appended("I will search first."),
+            completed("I will search first."),
+            json!({"type":"actions.requested","data":{"sequence":0,"stepIndex":0,"turnId":"turn_0","actions":[{"kind":"tool-call","callId":"search","toolName":"web_search","input":{"query":"fixture-query"}}]}}),
+            json!({"type":"action.result","data":{"sequence":0,"stepIndex":0,"turnId":"turn_0","status":"completed","result":{"kind":"tool-result","callId":"search","toolName":"web_search","output":{"results":[]}}}}),
+        ];
+        if !completion_only {
+            wire.push(appended("Here is the answer after searching."));
+        }
+        wire.extend([
+            completed("Here is the answer after searching."),
+            json!({"type":"step.completed","data":{"sequence":0,"stepIndex":0,"turnId":"turn_0","finishReason":"stop","usage":{}}}),
+            json!({"type":"turn.completed","data":{"sequence":0,"turnId":"turn_0"}}),
+            json!({"type":"session.waiting","data":{"continuationToken":"fixture-session","wait":"next-user-message"}}),
+        ]);
+        let mut translated = Vec::new();
+        for event in wire {
+            translated.extend(translator.push(&serde_json::from_value(event).unwrap()));
+        }
+        translated.extend(translator.finish());
+        assert_eq!(
+            translated
+                .iter()
+                .filter(|event| matches!(event, AgentTUIStreamEvent::StepStart { .. }))
+                .count(),
+            1
+        );
+        let ids: Vec<_> = translated
+            .iter()
+            .filter_map(|event| match event {
+                AgentTUIStreamEvent::AssistantComplete { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        harness
+            .renderer
+            .render_stream(translated, opts(Some("Search and answer."), false))
+            .await;
+        let snapshot = harness.screen.snapshot();
+        let before = snapshot.find("I will search first.").expect(&snapshot);
+        let search = snapshot.find("fixture-query").expect(&snapshot);
+        let answer = snapshot
+            .find("Here is the answer after searching.")
+            .expect(&snapshot);
+        assert!(before < search && search < answer, "{snapshot}");
+        assert_eq!(
+            snapshot.matches("I will search first.").count(),
+            1,
+            "{snapshot}"
+        );
+        assert_eq!(
+            snapshot
+                .matches("Here is the answer after searching.")
+                .count(),
+            1,
+            "{snapshot}"
+        );
+        harness.renderer.shutdown();
+    }
+}
+
 /// eve's `createTestAgentInfoResult({ name: "Weather Agent" })` with `agent.model` replaced.
 pub(in crate::terminal_renderer) fn agent_info_with(
     model: serde_json::Value,

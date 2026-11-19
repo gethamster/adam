@@ -312,7 +312,8 @@ pub struct EveStreamTranslator {
     text_parts: Parts,
     reasoning_parts: Parts,
     seen_events: EventDeduper,
-    step_epoch: u64,
+    // A fresh step or visible tool event permits another part under the same step key.
+    part_epoch: u64,
     known_tool_calls: HashSet<String>,
     seen_input_request_ids: HashSet<String>,
     emitted_failures: HashSet<String>,
@@ -350,7 +351,7 @@ impl EveStreamTranslator {
             text_parts: Parts::default(),
             reasoning_parts: Parts::default(),
             seen_events: EventDeduper::new(),
-            step_epoch: 0,
+            part_epoch: 0,
             known_tool_calls: HashSet::new(),
             seen_input_request_ids: HashSet::new(),
             emitted_failures: HashSet::new(),
@@ -398,8 +399,8 @@ impl EveStreamTranslator {
     }
 
     fn close_parts(&mut self, out: &mut Vec<AgentTUIStreamEvent>) {
-        self.text_parts.close_open(false, self.step_epoch, out);
-        self.reasoning_parts.close_open(true, self.step_epoch, out);
+        self.text_parts.close_open(false, self.part_epoch, out);
+        self.reasoning_parts.close_open(true, self.part_epoch, out);
     }
 
     fn failure(&mut self, event: FailureStreamEvent) -> Option<AgentTUIStreamEvent> {
@@ -449,7 +450,7 @@ impl EveStreamTranslator {
                 });
             }
             StreamEventBody::StepStarted(data) => {
-                self.step_epoch += 1;
+                self.part_epoch += 1;
                 out.push(AgentTUIStreamEvent::StepStart {
                     model_id: Some(data.model_id.clone()),
                 });
@@ -462,7 +463,7 @@ impl EveStreamTranslator {
             }
             StreamEventBody::MessageAppended(data) => {
                 let base = format!("text:{}:{}", data.turn_id, data.step_index);
-                let epoch = self.step_epoch;
+                let epoch = self.part_epoch;
                 let state = self.text_parts.state_for(&base);
                 if state.completed {
                     if epoch <= state.completed_epoch {
@@ -483,7 +484,7 @@ impl EveStreamTranslator {
             }
             StreamEventBody::MessageCompleted(data) => {
                 let base = format!("text:{}:{}", data.turn_id, data.step_index);
-                let epoch = self.step_epoch;
+                let epoch = self.part_epoch;
                 let state = self.text_parts.state_for(&base);
                 if state.completed {
                     let Some(message) = &data.message else {
@@ -533,7 +534,7 @@ impl EveStreamTranslator {
             }
             StreamEventBody::ReasoningAppended(data) => {
                 let base = format!("reasoning:{}:{}", data.turn_id, data.step_index);
-                let epoch = self.step_epoch;
+                let epoch = self.part_epoch;
                 let state = self.reasoning_parts.state_for(&base);
                 if state.completed {
                     if epoch <= state.completed_epoch {
@@ -554,7 +555,7 @@ impl EveStreamTranslator {
             }
             StreamEventBody::ReasoningCompleted(data) => {
                 let base = format!("reasoning:{}:{}", data.turn_id, data.step_index);
-                let epoch = self.step_epoch;
+                let epoch = self.part_epoch;
                 let state = self.reasoning_parts.state_for(&base);
                 let next = &data.reasoning;
                 if state.completed {
@@ -612,6 +613,7 @@ impl EveStreamTranslator {
                     if !self.known_tool_calls.insert(call_id.clone()) {
                         continue;
                     }
+                    self.part_epoch += 1;
                     out.push(AgentTUIStreamEvent::ToolCall {
                         tool_call_id: call_id.clone(),
                         tool_name: tool_name.clone(),
@@ -737,6 +739,7 @@ impl EveStreamTranslator {
                 if !self.known_tool_calls.contains(&result.call_id) {
                     return out;
                 }
+                self.part_epoch += 1;
                 match data.status {
                     ActionResultStatus::Completed => {
                         out.push(AgentTUIStreamEvent::ToolResult {

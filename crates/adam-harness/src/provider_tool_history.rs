@@ -14,7 +14,8 @@ pub struct NormalizedProviderHistory {
 /// is rewritten as a normal call and consecutive results move into a tool message at their
 /// original position when the call lacks the marker or shares an assistant message with a local
 /// call. Local calls and their approval requests stay together in the final assistant fragment,
-/// immediately before their results. Native provider-only pairs remain untouched.
+/// immediately before their results. Native provider-only pairs remain inline together, but
+/// content after their results starts a new assistant message so replay keeps that order.
 pub fn normalize_provider_tool_history(
     messages: &[ModelMessage],
     provider_executed_outcome_ids: &HashSet<String>,
@@ -54,6 +55,7 @@ pub fn normalize_provider_tool_history(
         };
         let mut assistant_content: Vec<AssistantContentPart> = Vec::new();
         let mut tool_content: Vec<ToolContentPart> = Vec::new();
+        let mut after_provider_result = false;
         let splits = parts.iter().any(|part| {
             matches!(part, AssistantContentPart::ToolResult { tool_call_id, .. }
                 if to_normalize.contains(tool_call_id))
@@ -117,6 +119,21 @@ pub fn normalize_provider_tool_history(
                             provider_options: None,
                         });
                     }
+                    // Keep parallel native results together; later content starts a new
+                    // assistant message rather than replaying ahead of the provider result.
+                    if after_provider_result
+                        && !matches!(other, AssistantContentPart::ToolResult { .. })
+                        && !assistant_content.is_empty()
+                    {
+                        normalized.push(ModelMessage::Assistant {
+                            content: AssistantMessageContent::Parts(std::mem::take(
+                                &mut assistant_content,
+                            )),
+                            provider_options: provider_options.clone(),
+                        });
+                    }
+                    after_provider_result =
+                        matches!(other, AssistantContentPart::ToolResult { .. });
                     let part = match other {
                         AssistantContentPart::ToolCall {
                             tool_call_id,
@@ -597,6 +614,71 @@ mod tests {
 
         assert_eq!(normalized.messages, messages);
         assert!(normalized.outcome_ends_response);
+    }
+
+    #[test]
+    fn starts_a_new_assistant_fragment_after_consecutive_native_provider_results() {
+        for parallel in [false, true] {
+            let mut before = vec![
+                text("I will search."),
+                provider_call("search-1", "web_search", json!({"query":"First"})),
+            ];
+            if parallel {
+                before.push(provider_call(
+                    "search-2",
+                    "web_search",
+                    json!({"query":"Second"}),
+                ));
+            }
+            before.push(inline_result(
+                "search-1",
+                "web_search",
+                json!({"results":[1]}),
+            ));
+            if parallel {
+                before.push(inline_result(
+                    "search-2",
+                    "web_search",
+                    json!({"results":[2]}),
+                ));
+            }
+            let after = vec![
+                AssistantContentPart::Reasoning {
+                    text: "The results agree.".into(),
+                    provider_options: Some(
+                        serde_json::from_value(
+                            json!({"anthropic":{"signature":"fixture-signature"}}),
+                        )
+                        .unwrap(),
+                    ),
+                },
+                text("Here is the answer."),
+            ];
+            let options =
+                Some(serde_json::from_value(json!({"fixture":{"preserved":true}})).unwrap());
+            let messages = vec![ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(
+                    before.iter().chain(&after).cloned().collect(),
+                ),
+                provider_options: options.clone(),
+            }];
+            let normalized =
+                normalize_provider_tool_history(&messages, &ids(&["search-1", "search-2"]));
+            assert_eq!(
+                normalized.messages,
+                vec![
+                    ModelMessage::Assistant {
+                        content: AssistantMessageContent::Parts(before),
+                        provider_options: options.clone()
+                    },
+                    ModelMessage::Assistant {
+                        content: AssistantMessageContent::Parts(after),
+                        provider_options: options
+                    },
+                ]
+            );
+            assert!(!normalized.outcome_ends_response);
+        }
     }
 
     #[test]

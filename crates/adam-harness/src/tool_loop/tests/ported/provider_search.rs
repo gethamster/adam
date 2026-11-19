@@ -70,6 +70,164 @@ fn web_search_output() -> JsonValue {
 }
 
 #[tokio::test]
+async fn replays_the_answer_after_native_search_results_on_the_next_actual_model_request() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let effects = StdArc::new(AtomicUsize::new(0));
+    let observed = effects.clone();
+    let mut search =
+        HarnessToolDefinition::new("web_search", "Search", object(json!({"type":"object"})));
+    search.execute = Some(HarnessToolDefinition::execute_fn(move |_, _| {
+        let effects = observed.clone();
+        async move {
+            effects.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutcome::Value(json!({"should":"not execute"})))
+        }
+    }));
+    let model = ScriptedModel::with_provider("anthropic.messages", |request, index| {
+        if index == 0 {
+            let mut parts = text_parts("I will search first.");
+            parts.push(search_call(
+                "search-answer",
+                json!({"query":"Fixture result"}),
+                true,
+            ));
+            parts.push(search_result("search-answer", web_search_output(), false));
+            let mut answer = reply("Here is the answer after searching.", FinishReason::Stop);
+            // Real providers identify separate content blocks independently (text_{index}).
+            for part in &mut answer {
+                match part {
+                    ModelStreamPart::TextStart { id, .. }
+                    | ModelStreamPart::TextDelta { id, .. }
+                    | ModelStreamPart::TextEnd { id, .. } => *id = "answer".into(),
+                    _ => {}
+                }
+            }
+            parts.extend(answer);
+            return Ok(parts);
+        }
+        assert_eq!(
+            index, 1,
+            "No extra model request is needed to repair history"
+        );
+        assert_eq!(
+            call_result_order(&request.messages),
+            ["call:search-answer", "result:search-answer"]
+        );
+        let raw = serde_json::to_value(&request.messages).unwrap();
+        let raw = raw.as_array().unwrap();
+        let result_index = raw
+            .iter()
+            .position(|message| {
+                message["role"] == "assistant"
+                    && message["content"].as_array().is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part["type"] == "tool-result" && part["toolCallId"] == "search-answer"
+                        })
+                    })
+            })
+            .unwrap();
+        let answer_index = raw
+            .iter()
+            .position(|message| {
+                message["role"] == "assistant"
+                    && message["content"].as_array().is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            part["type"] == "text"
+                                && part["text"] == "Here is the answer after searching."
+                        })
+                    })
+            })
+            .unwrap_or_else(|| panic!("Post-result answer missing from actual request: {raw:?}"));
+        assert!(result_index < answer_index, "{raw:?}");
+        assert!(
+            !raw.iter().any(|message| message["role"] == "tool"
+                && message["content"].to_string().contains("search-answer")),
+            "Native provider result remains inline"
+        );
+        let body =
+            adam_model::providers::AnthropicModel::new("claude-opus-4-6", "unused-fixture-key")
+                .build_body(request)
+                .unwrap();
+        let blocks: Vec<_> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().unwrap())
+            .collect();
+        let result = blocks
+            .iter()
+            .position(|block| {
+                block["type"] == "web_search_tool_result" && block["tool_use_id"] == "search-answer"
+            })
+            .unwrap();
+        let answer = blocks
+            .iter()
+            .position(|block| {
+                block["type"] == "text" && block["text"] == "Here is the answer after searching."
+            })
+            .unwrap();
+        assert!(result < answer);
+        Ok(reply(
+            "The followup preserved search order.",
+            FinishReason::Stop,
+        ))
+    });
+    let collector = EventCollector::new();
+    let config = || {
+        scripted_config(
+            RunMode::Conversation,
+            tool_map(vec![search.clone()]),
+            &model,
+            &collector,
+        )
+    };
+    let first = ToolLoopHarness::new(config())
+        .run_step(
+            search_session("anthropic/claude-opus-4.6"),
+            Some(user_input("Search and answer.")),
+        )
+        .await
+        .unwrap();
+    assert!(first.next.is_park());
+    assert_eq!(model.calls(), 1);
+    let events = collector.events.lock().clone();
+    let preamble=events.iter().position(|event|matches!(event,StreamEventBody::MessageCompleted(data) if data.message.as_deref()==Some("I will search first."))).unwrap();
+    let result=events.iter().position(|event|matches!(event,StreamEventBody::ActionResult(data) if data.result.call_id()=="search-answer")).unwrap();
+    let answer=events.iter().position(|event|matches!(event,StreamEventBody::MessageCompleted(data) if data.message.as_deref()==Some("Here is the answer after searching."))).unwrap();
+    assert!(preamble < result && result < answer);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, StreamEventBody::StepStarted(_)))
+            .count(),
+        1
+    );
+    let completed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEventBody::MessageCompleted(data) => Some((&data.turn_id, data.step_index)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed.len(), 2);
+    assert_eq!(
+        completed[0], completed[1],
+        "Both text generations belong to the same model step"
+    );
+    let restored: HarnessSession =
+        serde_json::from_slice(&serde_json::to_vec(&first.session).unwrap()).unwrap();
+    let done = ToolLoopHarness::new(config())
+        .run_step(restored, Some(user_input("Follow up.")))
+        .await
+        .unwrap();
+    assert!(done.next.is_park());
+    assert_eq!(model.calls(), 2);
+    assert_eq!(effects.load(Ordering::SeqCst), 0);
+    assert_eq!(events_of(&collector, "action.result").len(), 1);
+    assert!(!collector.types().contains(&"turn.failed"));
+}
+
+#[tokio::test]
 async fn does_not_persist_provider_executed_deferred_tool_results_as_generic_tool_messages() {
     let call_id = "srvtoolu_01HhTt9QAEancMSj7jE8CXN7";
     let mut session = search_session("anthropic/claude-opus-4.6");

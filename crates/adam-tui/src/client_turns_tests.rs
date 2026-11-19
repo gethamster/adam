@@ -215,6 +215,141 @@ fn renders_the_post_subagent_message_emitted_under_a_reused_step_index() {
 }
 
 #[test]
+fn renders_post_provider_tool_text_in_the_same_step_with_deltas_or_completion_only() {
+    for completion_only in [false, true] {
+        let appended = |text: &str| json!({"type":"message.appended","data":{"messageDelta":text,"sequence":0,"stepIndex":0,"turnId":"turn_0"}});
+        let completed = |text: &str| json!({"type":"message.completed","data":{"finishReason":"stop","message":text,"sequence":0,"stepIndex":0,"turnId":"turn_0"}});
+        let mut wire = vec![
+            json!({"type":"step.started","data":{"modelId":"model","sequence":0,"stepIndex":0,"turnId":"turn_0"}}),
+            appended("I will search."),
+            completed("I will search."),
+            tool_call("provider-search"),
+            tool_result("provider-search", "completed", json!({"results":[]})),
+        ];
+        if !completion_only {
+            wire.push(appended("The search found the answer."));
+        }
+        wire.extend([completed("The search found the answer."), waiting()]);
+        let (events, _) = translate(wire);
+        let completions: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentTUIStreamEvent::AssistantComplete { id, text } => Some((id, text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(completions.len(), 2);
+        assert_ne!(completions[0].0, completions[1].0);
+        assert_eq!(completions[1].0, "text:turn_0:0#1");
+        let deltas: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentTUIStreamEvent::AssistantDelta { delta, .. } => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deltas,
+            if completion_only {
+                vec!["I will search."]
+            } else {
+                vec!["I will search.", "The search found the answer."]
+            }
+        );
+        if completion_only {
+            assert_eq!(
+                completions[1].1.as_deref(),
+                Some("The search found the answer.")
+            );
+        }
+        let result = events
+            .iter()
+            .position(|event| matches!(event, AgentTUIStreamEvent::ToolResult { .. }))
+            .unwrap();
+        let answer=events.iter().position(|event|matches!(event,AgentTUIStreamEvent::AssistantComplete{id,..}|AgentTUIStreamEvent::AssistantDelta{id,..} if id==completions[1].0)).unwrap();
+        assert!(result < answer);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, AgentTUIStreamEvent::StepStart { .. }))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn ignored_or_replayed_tool_events_cannot_reopen_a_completed_text_part() {
+    for ignored in ["known-call", "unknown-result", "child", "replay"] {
+        let call = tool_call("known");
+        let mut result = tool_result(
+            "known",
+            "completed",
+            json!({"text":"not text-generation authority"}),
+        );
+        result["meta"] = json!({"id":"original-result","at":"fixture"});
+        let mut wire = vec![
+            json!({"type":"step.started","data":{"modelId":"model","sequence":0,"stepIndex":0,"turnId":"turn_0"}}),
+            call.clone(),
+            result.clone(),
+            json!({"type":"message.appended","data":{"messageDelta":"The completed answer.","sequence":0,"stepIndex":0,"turnId":"turn_0"}}),
+            json!({"type":"message.completed","data":{"finishReason":"stop","message":"The completed answer.","sequence":0,"stepIndex":0,"turnId":"turn_0"}}),
+        ];
+        match ignored {
+            "known-call" => {
+                let mut call = call;
+                call["meta"] = json!({"id":"different-emission-same-call","at":"fixture"});
+                wire.push(call);
+            }
+            "unknown-result" => wire.push(tool_result(
+                "unannounced",
+                "failed",
+                json!({"type":"step.started","message":"MODEL_CALL_ATTEMPT_ABANDONED"}),
+            )),
+            "child" => {
+                let mut call = tool_call("child");
+                call["data"]["actions"][0]["parentCallId"] = json!("parent");
+                let mut result = tool_result("child", "completed", json!({}));
+                result["data"]["result"]["parentCallId"] = json!("parent");
+                wire.extend([call, result]);
+            }
+            "replay" => wire.push(result),
+            _ => unreachable!(),
+        }
+        wire.extend([
+            json!({"type":"message.appended","data":{"messageDelta":"A stale delta must stay hidden.","sequence":0,"stepIndex":0,"turnId":"turn_0"}}),
+            json!({"type":"message.completed","data":{"finishReason":"stop","message":"A stale completion must stay hidden.","sequence":0,"stepIndex":0,"turnId":"turn_0"}}),
+            waiting(),
+        ]);
+        let (events, _) = translate(wire);
+        let deltas: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentTUIStreamEvent::AssistantDelta { delta, .. } => Some(delta.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, ["The completed answer."], "{ignored}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, AgentTUIStreamEvent::AssistantComplete { .. }))
+                .count(),
+            1,
+            "{ignored}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, AgentTUIStreamEvent::ToolResult { .. }))
+                .count(),
+            1,
+            "{ignored}"
+        );
+    }
+}
+
+#[test]
 fn renders_a_re_delivered_chunk_once_even_after_the_next_step_reuses_its_key() {
     let appended = json!({"type": "message.appended", "data": {"messageDelta": "Sunny.", "sequence": 0, "stepIndex": 0, "turnId": "turn_0"}, "meta": {"at": "a", "id": "evt_1"}});
     let (events, _) = translate(vec![
