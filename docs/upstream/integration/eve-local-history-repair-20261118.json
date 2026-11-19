@@ -1,0 +1,35 @@
+{
+  "source_commit": "aad653175c8dd03931069d507c4b48ef092f830f",
+  "gap_keys": [
+    "orphaned-tool-history-repair"
+  ],
+  "worker_commit": "8002da87e1a105ff424805ffc2253da201f1e06a",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/orphaned-local-tool-history/native-8002da87/worker-qualified.json",
+  "worker_receipt_sha256": "e0cf9594d4278cffaca9f11c80b9702f184e3290275496f858b9ec63fefa1acf",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/orphaned-local-tool-history/native-8002da87/source.patch",
+  "source_patch_sha256": "cc9fc40ebeaecdb8203405b80bf22cd459e4361fa1a751035ca38f3be49b98e0",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "Repair is model-history data only. It never executes a tool, publishes ActionResult, claims no effects, creates new approval authority or changes provider/model selection or retry budget.",
+    "No new public protocol/config/alternate execution framework. Native pending/task/agent ownership and actual result facts protect calls conservatively; ambiguous repeated IDs stay unchanged.",
+    "No Docker, credentials, provider HTTP, external messaging, GitHub writes, Hamster/System/tenant or SDK consumer deployment.",
+    "Current Git74/Client251/Sessionjournal14 evidence is unchanged and reused; no unrelated repeated suite."
+  ],
+  "observed_correction": {
+    "rawLog": "local-history-strict-first.log",
+    "kind": "Equivalent style correction only",
+    "failure": "clippy::collapsible_match in new protected-ID scanner",
+    "fix": "Move existing seen.insert/provider predicate unchanged into ToolCall match guard; same evaluation/side-effect order, no protection or authorization relaxation.",
+    "finalVerification": "Exact pure4 and actual Harness2 re-executed after change; strict Harness production+all test targets passes with no exemptions. Full1109/Inline9/SQLite4 proof reused for this equivalent guard only."
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1122 distinct tests pass: full current Harness1109, inline integration9 and actual SQLite input/completed-effect4. Focused provider13/deferred3/input6/new pure4/new actual2 overlap the full Harness count. Strict Harness library/test lint, formatting and diff checks pass without exclusions. Root verified30 immutable artifacts,7 exact integrated source hashes and the whole patch. Before a new model request, only unambiguous unowned local historical calls receive one explicit unknown-effect/verify-external-state model result. Any actual inline/earlier/late result, provider/SDK approval, duplicate ID and native pending/resolved/task/agent owner protects the call; corrupt owner state fails closed. No repair executes tools, emits ActionResult or claims no effects. Provider repair runs first; both chronological insertion lists update private admitted-input positions and client context exactly once. Real seeded missing/partial and successful/failed request branches prove zero execution, no action settlements, context alignment, serde reopening/followup idempotence and intact private-input refusal handling. Existing Git74/Client251/private journal14 remain unchanged and reused. Only correction is an equivalent match guard preserving insertion side-effect order; exact pure/actual filters re-executed after lint correction. No provider/model change, credentials, external traffic or deployment."
+}

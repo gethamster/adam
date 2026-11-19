@@ -4501,7 +4501,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/tool-history-repair.ts#L7",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/prompt.ts#L46",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/tool-history-repair.integration.test.ts#L38"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "aad653175c8dd03931069d507c4b48ef092f830f",
+        "verification": "1122 distinct tests pass: full current Harness1109, inline integration9 and actual SQLite input/completed-effect4. Focused provider13/deferred3/input6/new pure4/new actual2 overlap the full Harness count. Strict Harness library/test lint, formatting and diff checks pass without exclusions. Root verified30 immutable artifacts,7 exact integrated source hashes and the whole patch. Before a new model request, only unambiguous unowned local historical calls receive one explicit unknown-effect/verify-external-state model result. Any actual inline/earlier/late result, provider/SDK approval, duplicate ID and native pending/resolved/task/agent owner protects the call; corrupt owner state fails closed. No repair executes tools, emits ActionResult or claims no effects. Provider repair runs first; both chronological insertion lists update private admitted-input positions and client context exactly once. Real seeded missing/partial and successful/failed request branches prove zero execution, no action settlements, context alignment, serde reopening/followup idempotence and intact private-input refusal handling. Existing Git74/Client251/private journal14 remain unchanged and reused. Only correction is an equivalent match guard preserving insertion side-effect order; exact pure/actual filters re-executed after lint correction. No provider/model change, credentials, external traffic or deployment.",
+        "evidence": "docs/upstream/integration/eve-local-history-repair-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "session-usage-policy-and-approved-window",
@@ -22349,15 +22358,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "d9dff7931209989d6f12f03cdca4fb81e5fd157e",
-    "implemented_gap_entries": 90,
-    "open_gap_entries": 558,
-    "evidence": "docs/upstream/integration/eve-git-explicit-fetch-20261118.json",
+    "source_commit": "aad653175c8dd03931069d507c4b48ef092f830f",
+    "implemented_gap_entries": 91,
+    "open_gap_entries": 557,
+    "evidence": "docs/upstream/integration/eve-local-history-repair-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 2,
+    "in_progress_gap_entries": 1,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22907,6 +22916,14 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-git-explicit-fetch-20261118.json"
+      },
+      {
+        "source_commit": "aad653175c8dd03931069d507c4b48ef092f830f",
+        "gap_entries": 1,
+        "gap_keys": [
+          "orphaned-tool-history-repair"
+        ],
+        "evidence": "docs/upstream/integration/eve-local-history-repair-20261118.json"
       }
     ],
     "partial_batches": [

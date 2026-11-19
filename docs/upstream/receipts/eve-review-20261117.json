@@ -11954,9 +11954,10 @@
       "source_merge_commit": "f5b36b3da5e84c233eccc2fa7151a4472cdd6934",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Source repairs only unambiguous orphaned local historical calls with unknown-outcome errors, never reruns them, preserves provider/SDK-approval/duplicate IDs and recorded results anywhere, and adjusts client-context offsets. Native validates/projects stored messages and only gates task announcements on unanswered calls; no saved-history repair occurs before provider submission. Confirmed remaining behavior: Before a new provider request, answer unambiguous orphan local calls with explicit unknown-outcome errors while preserving protected calls/results and context positions.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-local-history-repair-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-local-history-repair-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:351",
           "crates/adam-harness/src/tool_loop.rs:1412",
@@ -11966,7 +11967,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/prompt.ts#L46",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/tool-history-repair.integration.test.ts#L38"
         ],
-        "adam_commit": null,
+        "adam_commit": "aad653175c8dd03931069d507c4b48ef092f830f",
         "release": null
       }
     },
