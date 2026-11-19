@@ -10,7 +10,17 @@
   "source_patch_sha256": "5ddc62a1055447af1b293ddeeb9b36630c1c393dffe495401bc7c4ef457afd5b",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "f6315e21397d5ff210d42c9f91d8e92ec1d4e9d5",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-git-remote-refs/managed-adam-publication-proof.json",
+    "proof_sha256": "6742f602c67ecc9928691d485f69fdda13f321f7448a6afee3816f1d5c7e98fd",
+    "observed_feed_generation": 6239,
+    "publication_receipt_generation": 6239,
+    "artifact_sha256": "0136d1e5f417c00123750382c10f29b583ee02602b7b406ff118065aca143ff3",
+    "artifact_bytes": 23091071,
+    "verified_at": "2026-11-19T03:58:13.506845+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 647.507,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "No real credentials or GitHub writes; mounted fixed production destination synthetic refusal and lower local TLS positive remain separate proofs.",
