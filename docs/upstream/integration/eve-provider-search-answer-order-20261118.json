@@ -10,7 +10,17 @@
   "source_patch_sha256": "40982912920f634ba81ac3bd76cfdab5de2001c23e9a7700710e38e58210de85",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_original_accepted_source_build"
+    "status": "qualified",
+    "accepted_source": "154e832a5dd14d71d7b84537d04e10049a1932b0",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-provider-search-answer-order/managed-adam-publication-proof.json",
+    "proof_sha256": "41748d447d0f99a02bcd36fa7c1f641bb6c24b563eae2d22192c1e86c5c26351",
+    "observed_feed_generation": 6271,
+    "publication_receipt_generation": 6271,
+    "artifact_sha256": "41a27cea8d5ad5ebe81f97d192a893e0d8a11bfae227511a0698089a0a10812b",
+    "artifact_bytes": 23087423,
+    "verified_at": "2026-11-19T08:32:49.330016+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 270.33,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "GatewayModel/OpenAiChat existing projection omits native-marked calls/inline provider results and remains out of scope; no Gateway inline-result transport claim.",
