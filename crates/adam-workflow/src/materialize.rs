@@ -456,3 +456,41 @@ pub fn materialize_run_created(
     };
     Ok((event, run))
 }
+
+/// Prepares the initial hook and journal append without changing any store state.
+pub(crate) fn materialize_start_hook(
+    run: WorkflowRun,
+    claim: &StartHook,
+    now: DateTime<Utc>,
+    retention_ttl: chrono::Duration,
+) -> Result<Materialized, WorldError> {
+    if claim.token.is_empty() {
+        return Err(WorldError::InvalidRequest(
+            "A start hook requires a nonempty token.".into(),
+        ));
+    }
+    let hook_id = crate::ids::start_hook_id(&run.run_id);
+    materialize_append(
+        EntityView {
+            run,
+            step: None,
+            hook: None,
+            token_owner: None,
+            wait: None,
+            existing_resume_event: None,
+        },
+        CreateEvent::new(
+            Some(&hook_id),
+            EventData::HookCreated {
+                token: claim.token.clone(),
+                purpose: Some(claim.purpose),
+                metadata: claim.metadata.clone(),
+                token_retention_until: None,
+                is_webhook: false,
+                is_system: claim.purpose == HookPurpose::SessionInbox,
+            },
+        ),
+        now,
+        retention_ttl,
+    )
+}

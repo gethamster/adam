@@ -127,13 +127,79 @@ async fn execute_run_inner(
             return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
         }
     };
+    let mut initial_ops = indexmap::IndexMap::new();
+    let initial_id = crate::ids::start_hook_id(&run_id);
+    if let Some(event) = events
+        .iter()
+        .find(|event| event.correlation_id.as_deref() == Some(&initial_id))
+    {
+        if let EventData::HookCreated {
+            token,
+            purpose: Some(purpose),
+            metadata,
+            is_system,
+            is_webhook,
+            token_retention_until,
+        } = &event.data
+        {
+            if event.slot != 2
+                || event.run_id != run_id
+                || token.is_empty()
+                || *is_webhook
+                || *is_system != (*purpose == HookPurpose::SessionInbox)
+            {
+                fail_run(
+                    &engine,
+                    &run_id,
+                    &WorkflowError::ReplayDivergence("Invalid initial hook identity.".into()),
+                )
+                .await?;
+                store
+                    .release_lease(&run_id, &lease.worker_id, None, u64::MAX)
+                    .await?;
+                return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
+            }
+            initial_ops.insert(
+                initial_id,
+                Op::Hook(crate::ctx::HookOp {
+                    token: token.clone(),
+                    metadata: metadata.clone(),
+                    purpose: Some(*purpose),
+                    is_system: *is_system,
+                    is_webhook: *is_webhook,
+                    retention_until: *token_retention_until,
+                    created: false,
+                    materializing: false,
+                    registration: None,
+                    payloads: std::collections::VecDeque::new(),
+                    dispose_requested: false,
+                    disposed_in_log: false,
+                    disposing: false,
+                    waker: None,
+                }),
+            );
+        } else {
+            fail_run(
+                &engine,
+                &run_id,
+                &WorkflowError::ReplayDivergence(
+                    "Initial hook has no typed creation event.".into(),
+                ),
+            )
+            .await?;
+            store
+                .release_lease(&run_id, &lease.worker_id, None, u64::MAX)
+                .await?;
+            return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
+        }
+    }
     let state = Arc::new(Mutex::new(RunState {
         run_id: run_id.clone(),
         workflow_name: run.workflow_name.clone(),
         deployment_id: run.deployment_id.clone(),
         started_at,
         mint: 0,
-        ops: indexmap::IndexMap::new(),
+        ops: initial_ops,
         recorded_hook_tokens,
         clock: run.created_at,
         cancelled: false,
@@ -655,6 +721,7 @@ impl Executor {
                     CreateEventParams {
                         event_count,
                         run_id: None,
+                        start_hook: None,
                     },
                 )
                 .await;

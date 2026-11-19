@@ -18,7 +18,9 @@ use tokio::sync::{Semaphore, broadcast};
 use crate::clock::{SharedClock, SystemClock};
 use crate::error::{StructuredError, WorldError};
 use crate::ids::create_run_id;
-use crate::materialize::{EntityView, hook_is_active, materialize_append, materialize_run_created};
+use crate::materialize::{
+    EntityView, hook_is_active, materialize_append, materialize_run_created, materialize_start_hook,
+};
 use crate::model::*;
 use crate::store::*;
 
@@ -449,7 +451,11 @@ impl SqliteStore {
         for row in rows {
             let data: String = row.try_get("data").map_err(storage)?;
             let hook: Hook = parse(&data)?;
-            let run = Self::load_run(&mut *tx, &hook.run_id).await.ok();
+            let run = match Self::load_run(&mut *tx, &hook.run_id).await {
+                Ok(run) => Some(run),
+                Err(WorldError::RunNotFound(_)) => None,
+                Err(error) => return Err(error),
+            };
             if hook_is_active(&hook, run.as_ref(), now) {
                 return Ok(Some(hook));
             }
@@ -489,6 +495,10 @@ async fn purge_run_payloads(
 }
 
 impl WorldStore for SqliteStore {
+    fn supports_atomic_start_hook(&self) -> bool {
+        true
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
@@ -496,6 +506,11 @@ impl WorldStore for SqliteStore {
         params: CreateEventParams,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
+            if run_id.is_some() && params.start_hook.is_some() {
+                return Err(WorldError::InvalidRequest(
+                    "A start hook is only valid for run creation.".into(),
+                ));
+            }
             let now = self.clock.now();
             let (mut tx, _write_permit) = self.write_transaction().await?;
             sqlx::query("SELECT 1")
@@ -505,20 +520,71 @@ impl WorldStore for SqliteStore {
             let result = match run_id {
                 None => {
                     let run_id = params.run_id.clone().unwrap_or_else(create_run_id);
-                    if Self::load_run(&mut *tx, &run_id).await.is_ok() {
-                        return Err(WorldError::EntityConflict(format!(
-                            "Workflow run \"{run_id}\" already exists"
-                        )));
+                    match Self::load_run(&mut *tx, &run_id).await {
+                        Ok(_) => {
+                            return Err(WorldError::EntityConflict(format!(
+                                "Workflow run \"{run_id}\" already exists"
+                            )));
+                        }
+                        Err(WorldError::RunNotFound(_)) => {}
+                        Err(error) => return Err(error),
                     }
                     let (event, run) = materialize_run_created(&request, run_id, now)?;
+                    let initial = match &params.start_hook {
+                        Some(claim) => {
+                            let id = crate::ids::start_hook_id(&run.run_id);
+                            if sqlx::query("SELECT 1 FROM hooks WHERE hook_id = ?")
+                                .bind(&id)
+                                .fetch_optional(&mut *tx)
+                                .await
+                                .map_err(storage)?
+                                .is_some()
+                            {
+                                return Err(WorldError::EntityConflict(format!(
+                                    "Hook \"{id}\" already exists"
+                                )));
+                            }
+                            if let Some(owner) =
+                                self.active_token_owner(&mut tx, &claim.token, now).await?
+                            {
+                                return Err(WorldError::StartHookConflict {
+                                    conflicting_run_id: owner.run_id,
+                                });
+                            }
+                            Some(materialize_start_hook(
+                                run.clone(),
+                                claim,
+                                now,
+                                self.retention_ttl,
+                            )?)
+                        }
+                        None => None,
+                    };
+                    let run = initial.as_ref().map_or(run, |initial| initial.run.clone());
+                    let hook = initial.as_ref().and_then(|initial| initial.hook.clone());
                     Self::write_run(&mut *tx, &run, Some(now), true).await?;
                     Self::write_event(&mut *tx, &event).await?;
+                    if let Some(initial) = initial {
+                        Self::write_event(&mut *tx, &initial.event).await?;
+                    }
+                    if let Some(hook) = &hook {
+                        sqlx::query(
+                            "INSERT INTO hooks (hook_id, run_id, token, data) VALUES (?, ?, ?, ?)",
+                        )
+                        .bind(&hook.hook_id)
+                        .bind(&hook.run_id)
+                        .bind(&hook.token)
+                        .bind(json(hook)?)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(storage)?;
+                    }
                     EventResult {
                         event,
                         skipped: Vec::new(),
                         run,
                         step: None,
-                        hook: None,
+                        hook,
                         wait: None,
                     }
                 }

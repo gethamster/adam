@@ -20,7 +20,9 @@ use crate::child_session_steps::StepChildSessionRuntime;
 use crate::create_session_step::{CreateSessionStepInput, create_session_step};
 use crate::error::SessionResult;
 use crate::eve_workflow_attributes::{read_channel_request_id, read_root_session_id};
-use crate::session::entry_input::{WorkflowEntryInput, WorkflowEntryResult};
+use crate::session::entry_input::{
+    ActivityCollectorStart, SessionStartClaim, WorkflowEntryInput, WorkflowEntryResult,
+};
 use crate::session::hook_tokens::session_hook_tokens;
 use crate::session::program::{SessionBoot, fail_session, run_prepared_session};
 use crate::session::timeout::session_timeout_deadline;
@@ -87,10 +89,13 @@ async fn run_session_entry(
 
     // The stable inbox is claimed first: a continuation-token conflict must not leave the
     // session unaddressable.
-    if let Err(error) = inbox
-        .claim_session_hook(&session_command_hook_token(&session_id))
-        .await
-    {
+    let stable_token = session_command_hook_token(&session_id);
+    let stable_claim = if input.start_claim == Some(SessionStartClaim::Inbox) {
+        inbox.adopt_start_hook(&stable_token).await
+    } else {
+        inbox.claim_session_hook(&stable_token).await
+    };
+    if let Err(error) = stable_claim {
         inbox.dispose();
         return Err(fail_session(
             &ctx,
@@ -103,9 +108,14 @@ async fn run_session_entry(
         )
         .await);
     }
-    if !continuation_token.is_empty()
-        && let Err(error) = inbox.claim_session_hook(&continuation_token).await
-    {
+    let alias_claim = if continuation_token.is_empty() {
+        Ok(())
+    } else if input.start_claim == Some(SessionStartClaim::Continuation) {
+        inbox.adopt_start_hook(&continuation_token).await
+    } else {
+        inbox.claim_session_hook(&continuation_token).await
+    };
+    if let Err(error) = alias_claim {
         inbox.dispose();
         if error.is_hook_conflict() {
             // Another run already owns this address; that run is the session.
@@ -134,6 +144,17 @@ async fn run_session_entry(
         .await);
     }
 
+    let serialized_context = if let Some(launch) = &input.activity_collector_start {
+        if start_admitted_collector(&ctx, launch).await? {
+            serialized_context
+        } else {
+            let mut without_activity = serialized_context;
+            without_activity.remove(adam_context::keys::ACTIVITY_OBSERVER_KEY.name());
+            without_activity
+        }
+    } else {
+        serialized_context
+    };
     let created = match create_session_step(
         &ctx,
         CreateSessionStepInput {
@@ -201,6 +222,60 @@ async fn run_session_entry(
         deps: TurnStepDependencies::new(session_writable),
     };
     run_prepared_session(&ctx, boot, inbox).await
+}
+
+async fn start_admitted_collector(
+    ctx: &WorkflowCtx,
+    launch: &ActivityCollectorStart,
+) -> SessionResult<bool> {
+    let payload = serde_json::to_value(launch)?;
+    let started = ctx
+        .step(
+            "startActivityCollector",
+            payload,
+            |step, payload| async move {
+                let launch: ActivityCollectorStart = serde_json::from_value(payload)
+                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                let input = serde_json::to_value(launch.input)
+                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                let workflow =
+                    adam_protocol::stable_workflow_names::activity_collector_workflow_id();
+                let started = step
+                    .engine()
+                    .start(
+                        &workflow,
+                        input.clone(),
+                        adam_workflow::StartOptions {
+                            run_id: Some(launch.run_id.clone()),
+                            deployment_id: Some(launch.deployment_id.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                if started.is_ok() {
+                    return Ok(JsonValue::Bool(true));
+                }
+                match step.engine().store().get_run(&launch.run_id).await {
+                    Ok(run)
+                        if run.workflow_name == workflow
+                            && run.input == input
+                            && run.deployment_id == launch.deployment_id =>
+                    {
+                        Ok(JsonValue::Bool(true))
+                    }
+                    Ok(_) => Err(adam_workflow::StepError::fatal(
+                        "Activity collector identity conflict.",
+                    )),
+                    Err(adam_workflow::WorldError::RunNotFound(_)) => {
+                        tracing::warn!("failed to start admitted session's activity collector");
+                        Ok(JsonValue::Bool(false))
+                    }
+                    Err(error) => Err(adam_workflow::StepError::failed(error.to_string())),
+                }
+            },
+        )
+        .await?;
+    Ok(started == JsonValue::Bool(true))
 }
 
 /// Reads one plain (codec-free) context value straight off the serialized context.

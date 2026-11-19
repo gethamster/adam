@@ -68,6 +68,12 @@ pub enum StoreNotice {
 /// Storage for the engine. Implementations must make every method atomic per call: a lost race
 /// leaves nothing behind.
 pub trait WorldStore: Send + Sync + 'static {
+    /// Whether run creation can commit its initial address in the same atomic write.
+    /// Unknown stores must refuse claimed starts; two independent writes are not equivalent.
+    fn supports_atomic_start_hook(&self) -> bool {
+        false
+    }
+
     // ----- events -----------------------------------------------------------------------------
 
     /// Appends one event. `run_id` is `None` only for `run_created` (the store mints or accepts
