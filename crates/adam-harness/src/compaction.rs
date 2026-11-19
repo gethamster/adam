@@ -366,6 +366,7 @@ fn with_resumption_guard(
             && let Some(replay) = &replay
             && !already_kept
             && estimate_tokens(std::slice::from_ref(replay)) <= threshold
+            && !crate::provider_tool_history::awaits_provider_tool_result(&messages)
         {
             messages.push(replay.clone());
         }
@@ -489,10 +490,30 @@ fn split_messages_for_compaction(
         return (messages.to_vec(), Vec::new());
     }
     let mut split = messages.len().saturating_sub(keep);
-    while split < messages.len() && matches!(messages[split], ModelMessage::Tool { .. }) {
+    while split < messages.len() && opens_with_earlier_result(&messages[split]) {
         split += 1;
     }
     (messages[..split].to_vec(), messages[split..].to_vec())
+}
+
+fn opens_with_earlier_result(message: &ModelMessage) -> bool {
+    match message {
+        ModelMessage::Tool { .. } => true,
+        ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } => {
+            let calls: std::collections::HashSet<_> = parts
+                .iter()
+                .filter_map(|part| match part {
+                    AssistantContentPart::ToolCall { tool_call_id, .. } => Some(tool_call_id),
+                    _ => None,
+                })
+                .collect();
+            parts.iter().any(|part| matches!(part, AssistantContentPart::ToolResult { tool_call_id, .. } if !calls.contains(tool_call_id)))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1395,6 +1416,69 @@ mod tests {
         assert!(value.contains("Truncated by eve"));
         assert!(value.contains("finding line"));
         assert!(!value.contains("iVBORw0KGgo"));
+    }
+
+    #[test]
+    fn preserves_a_pending_provider_tail_without_replaying_folded_human_input() {
+        let messages:Vec<ModelMessage> = serde_json::from_value(json!([
+            {"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"server","toolName":"web_search","input":{},"providerExecuted":true},
+                {"type":"tool-call","toolCallId":"local","toolName":"read_file","input":{}}
+            ]},
+            {"role":"tool","content":[{"type":"tool-result","toolCallId":"local","toolName":"read_file","output":{"type":"text","value":"read"}}]}
+        ])).unwrap();
+        assert_eq!(
+            with_resumption_guard(messages.clone(), &[user("Original task")], 1000.0),
+            messages
+        );
+    }
+
+    #[tokio::test]
+    async fn summary_compaction_keeps_the_actual_pending_provider_tail_without_user_replay() {
+        let tail:Vec<ModelMessage> = serde_json::from_value(json!([
+            {"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"server","toolName":"web_search","input":{},"providerExecuted":true},
+                {"type":"tool-call","toolCallId":"local","toolName":"read_file","input":{}}
+            ]},
+            {"role":"tool","content":[{"type":"tool-result","toolCallId":"local","toolName":"read_file","output":{"type":"text","value":"read"}}]}
+        ])).unwrap();
+        let mut messages = vec![
+            user("Original task"),
+            assistant("Long investigation notes ".repeat(2000)),
+        ];
+        messages.extend(tail.clone());
+        let compacted = compact(
+            &messages,
+            &compaction_config(2, 5000, None, None),
+            "Checkpoint summary",
+        )
+        .await;
+        assert_eq!(compacted.prompts.len(), 1);
+        assert_eq!(
+            &compacted.result[compacted.result.len() - 2..],
+            tail.as_slice()
+        );
+        assert!(crate::provider_tool_history::awaits_provider_tool_result(
+            &compacted.result
+        ));
+        assert!(
+            !compacted
+                .result
+                .iter()
+                .any(|message| *message == user("Original task"))
+        );
+    }
+
+    #[test]
+    fn keeps_a_delayed_assistant_provider_result_on_the_same_side_of_the_compaction_split() {
+        let messages:Vec<ModelMessage> = serde_json::from_value(json!([
+            {"role":"assistant","content":[{"type":"tool-call","toolCallId":"server","toolName":"web_search","input":{},"providerExecuted":true}]},
+            {"role":"assistant","content":[{"type":"tool-result","toolCallId":"server","toolName":"web_search","output":{"type":"text","value":"actual"},"providerExecuted":true}]},
+            {"role":"user","kind":"user","content":"Next task"}
+        ])).unwrap();
+        let (older, recent) = split_messages_for_compaction(&messages, 2);
+        assert_eq!(older, messages[..2]);
+        assert_eq!(recent, messages[2..]);
     }
 
     #[tokio::test]

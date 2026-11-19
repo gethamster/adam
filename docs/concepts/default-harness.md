@@ -52,6 +52,24 @@ unsupported and fail closed; the journal does not transfer ownership or infer
 successful cleanup from an empty live registry. Standalone native harnesses
 must supply a session-owned journal for selected tools.
 
+## Deferred provider tool results
+
+A provider can call a server tool beside a local tool and return its server result
+in the next response. During that continuation, the request ends on the local
+tool results. New steering text, delivery context, client context, and catalog
+announcements wait for that response. They resume afterward even if the provider
+did not return the deferred result. Accepted human answers and their native
+receipt evidence are handled immediately; they are not stored as deferred
+steering data.
+
+Retry guidance joins system instructions while that result is pending, and
+compaction preserves the call/result boundary. Once a new turn or intervening
+response makes a deferred result unavailable, the harness repairs the historical
+mixed call with an unknown-outcome result. It preserves recorded results and
+pending approval ownership, executes no tool, and emits no additional action
+settlement. Verify external state before repeating an operation with an unknown
+outcome.
+
 ## Compaction
 
 The harness keeps a long session from overflowing the model's context window. Before comparing the conversation with `threshold_percent` (`0.9` by default), it adds the estimated fixed envelope of the checkpoint prompt used for compaction. It then summarizes the older turns and keeps going. The prompt asks the compaction model to distinguish completed progress and decisions from remaining work and to retain the constraints, preferences, data, and references needed to continue. When adam compacts again, it passes the previous checkpoint separately and without the transcript's per-message truncation, then replaces it with the updated checkpoint. The summary uses the active turn model unless you override it. Tune when and how it kicks in under [`compaction`](../agent-config#compaction) in `agent.rs`:

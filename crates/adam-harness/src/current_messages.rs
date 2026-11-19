@@ -55,8 +55,10 @@ impl CurrentMessages {
             .unwrap_or(history.len());
         // Preserve the approval tail while accepted work is incomplete. Once its result is
         // recorded, ordinary model preparation may append context to both prompt and history.
-        let can_append_user_messages = current_turn_insertion_index.is_some()
-            || crate::model_call::find_approval_resumes(&non_system_messages).is_empty();
+        let can_append_user_messages =
+            !crate::provider_tool_history::awaits_provider_tool_result(&non_system_messages)
+                && (current_turn_insertion_index.is_some()
+                    || crate::model_call::find_approval_resumes(&non_system_messages).is_empty());
         Self {
             durable_messages,
             history_state,
@@ -199,6 +201,42 @@ mod tests {
 
     fn current(history: &[ModelMessage]) -> CurrentMessages {
         CurrentMessages::new(history, None, &[], None)
+    }
+
+    #[test]
+    fn defers_announcements_without_recording_the_new_catalog_baseline() {
+        let history:Vec<ModelMessage> = serde_json::from_value(json!([
+            {"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":"server","toolName":"web_search","input":{},"providerExecuted":true},
+                {"type":"tool-call","toolCallId":"local","toolName":"read_file","input":{}}
+            ]},
+            {"role":"tool","content":[{"type":"tool-result","toolCallId":"local","toolName":"read_file","output":{"type":"text","value":"read"}}]}
+        ])).unwrap();
+        let baseline = HistoryState {
+            announcements: std::collections::BTreeMap::from([("catalog".into(), "v1".into())]),
+            ..Default::default()
+        };
+        let announcements = std::collections::BTreeMap::from([(
+            "catalog".into(),
+            crate::announcements::Announcement::new("v2", |_| Some("Catalog v2".into())),
+        )]);
+        let mut waiting = CurrentMessages::new(&history, Some(&baseline), &[], None);
+        waiting.add_keyed_announcements(&announcements);
+        assert_eq!(waiting.history(), history);
+        assert_eq!(waiting.non_system_messages(), history);
+        assert_eq!(waiting.history_state(), baseline);
+        let mut after = history;
+        after.push(ModelMessage::assistant_text(
+            "A response without the deferred result",
+        ));
+        let mut next = CurrentMessages::new(&after, Some(&baseline), &[], None);
+        next.add_keyed_announcements(&announcements);
+        assert_eq!(next.history_state().announcements["catalog"], "v2");
+        assert!(
+            serde_json::to_string(next.history().last().unwrap())
+                .unwrap()
+                .contains("Catalog v2")
+        );
     }
 
     #[test]

@@ -121,7 +121,9 @@ use crate::pending_input_batches::{
     queue_deferred_step_input,
 };
 use crate::provider_safety::{merge_provider_safety_identifier, reference_provider_options};
-use crate::provider_tool_history::normalize_provider_tool_history;
+use crate::provider_tool_history::{
+    awaits_provider_tool_result, normalize_provider_tool_history, repair_deferred_provider_calls,
+};
 use crate::provider_tools::resolve_framework_tool_from_upstream_type;
 use crate::request_envelope::{
     estimate_request_envelope, get_request_envelope_tokens, set_request_envelope_tokens,
@@ -996,7 +998,10 @@ impl<'a> StepExecution<'a> {
         let pending_coordination = get_pending_coordination_batch(session.state.as_ref());
         // A pending workflow owns the current result payload. Coalescing queued turn input
         // would discard runtime_action_results and replay follow-up text before it finishes.
-        let (step_input, next_session) = if pending_coordination.is_some() {
+        let (step_input, next_session) = if pending_coordination.is_some()
+            || (!is_harness_between_turns(&session)
+                && awaits_provider_tool_result(&session.history))
+        {
             (input.clone(), session.clone())
         } else {
             consume_deferred_step_input(&session, input.clone(), prefer_current)
@@ -1031,22 +1036,24 @@ impl<'a> StepExecution<'a> {
             .as_ref(),
             &config.tools,
         )?;
-        let (effective_step_input, preamble_step_input): (Option<StepInput>, Option<StepInput>) =
-            match &stale_conversion {
-                StaleResponseConversion::Converted {
-                    display_message,
-                    step_input,
-                } => (
-                    Some(step_input.clone()),
-                    Some(StepInput {
-                        message: Some(display_message.clone()),
-                        ..step_input.clone()
-                    }),
-                ),
-                StaleResponseConversion::Unchanged { step_input } => {
-                    (step_input.clone(), step_input.clone())
-                }
-            };
+        let (mut effective_step_input, mut preamble_step_input): (
+            Option<StepInput>,
+            Option<StepInput>,
+        ) = match &stale_conversion {
+            StaleResponseConversion::Converted {
+                display_message,
+                step_input,
+            } => (
+                Some(step_input.clone()),
+                Some(StepInput {
+                    message: Some(display_message.clone()),
+                    ..step_input.clone()
+                }),
+            ),
+            StaleResponseConversion::Unchanged { step_input } => {
+                (step_input.clone(), step_input.clone())
+            }
+        };
 
         let now = config.clock.now_ms();
         let expired_authorizations = expired_approval_authorizations(now, &session);
@@ -1429,7 +1436,7 @@ impl<'a> StepExecution<'a> {
         let active_turn_id_for_input = pending_coordination
             .map(|batch| batch.event.turn_id)
             .unwrap_or_else(|| active_turn_id(&emission_state));
-        let pending = resolve_pending_input_with_policies(
+        let mut pending = resolve_pending_input_with_policies(
             config.input_text_policy,
             config.approval_wait_message_policy,
             config.mode != RunMode::Conversation,
@@ -1572,6 +1579,36 @@ impl<'a> StepExecution<'a> {
 
         emit_resolved_inputs(config, emit.as_ref(), &session.session_id, &pending).await?;
 
+        // Answers (including native receipt evidence) were consumed above. Only steering data
+        // waits for the response that can open with the provider's deferred result.
+        let awaiting_provider = !is_harness_between_turns(&pending.session)
+            && awaits_provider_tool_result(&pending.messages);
+        if awaiting_provider {
+            if let Some(input) = effective_step_input.as_mut() {
+                let mut steering = take_steering_input(input);
+                if pending.consumed_message || pending.deferred_message {
+                    steering.message = None;
+                    steering.message_auth = None;
+                    steering.input_text = None;
+                    steering.message_source_delivery_id = None;
+                    steering.framework_message_kind = None;
+                }
+                if pending.deferred_context {
+                    steering.context = None;
+                    steering.client_context = None;
+                }
+                if has_step_input(Some(&steering))
+                    || steering.context.is_some()
+                    || steering.client_context.is_some()
+                {
+                    pending.session = queue_deferred_step_input(&pending.session, &steering);
+                }
+            }
+            if let Some(input) = preamble_step_input.as_mut() {
+                let _ = take_steering_input(input);
+            }
+        }
+
         let approval_replay_tools = crate::approval_tool_bindings::prepare(
             store.as_ref(),
             &pending.session,
@@ -1582,7 +1619,7 @@ impl<'a> StepExecution<'a> {
 
         // --- Turn preamble --------------------------------------------------------------
         let turn_id = active_turn_id(&emission_state);
-        let stored_client_context =
+        let mut stored_client_context =
             get_turn_client_context_state(pending.session.state.as_ref(), &turn_id);
         let client_context: Option<Vec<String>> = if pending.deferred_context {
             None
@@ -1638,6 +1675,7 @@ impl<'a> StepExecution<'a> {
         let mut instruction_messages: Vec<ModelMessage> = Vec::new();
         let mut memory_commit: Option<adam_context::keys::PendingMemoryCommit> = None;
         if let Some(emit) = &emit
+            && !awaiting_provider
             && (has_step_input(effective_step_input.as_ref())
                 || has_step_input(coordinated.step_input.as_ref()))
         {
@@ -1758,6 +1796,17 @@ impl<'a> StepExecution<'a> {
             Err(result) => return Ok(result),
             Ok(next) => session = next,
         }
+
+        let repaired = repair_deferred_provider_calls(&messages, prepared_turn_input.is_empty());
+        session = crate::turn_input::inserted(&session, &repaired.insertions);
+        if let Some(context) = &mut stored_client_context {
+            for position in &repaired.insertions {
+                if *position <= context.insertion_index {
+                    context.insertion_index += 1;
+                }
+            }
+        }
+        messages = repaired.messages;
 
         // Announce the parked-agents listing before any new user input.
         let agent_store = get_agent_handle_store(session.state.as_ref())?;
@@ -2762,6 +2811,31 @@ impl<'a> ModelCallState<'a> {
         layout_system_instructions(base, &dynamic, self.marker.as_ref())
     }
 
+    /// Use the same retry framing for the measured envelope and the actual request.
+    fn request_framing(
+        &self,
+        current: &CurrentMessages,
+        options: &ModelCallOptions,
+        messages: Vec<ModelMessage>,
+    ) -> (Vec<SystemMessage>, Vec<ModelMessage>) {
+        let system_note = options
+            .trailing_user_note
+            .as_deref()
+            .filter(|_| awaits_provider_tool_result(&messages));
+        let extra = match (options.extra_system_note.as_deref(), system_note) {
+            (Some(extra), Some(note)) => Some(format!("{extra}\n\n{note}")),
+            (None, Some(note)) => Some(note.to_string()),
+            (extra, None) => extra.map(str::to_string),
+        };
+        let instructions = self.prepare_model_instructions(current, extra.as_deref());
+        let messages = if system_note.is_some() {
+            messages
+        } else {
+            with_trailing_user_note(messages, options.trailing_user_note.as_deref())
+        };
+        (instructions, messages)
+    }
+
     fn finish_steered_step(&mut self) -> HarnessResult<StepResult> {
         throw_if_turn_aborted(self.config.abort.as_ref())?;
         if let (Some(store), Some(history_state)) = (&self.store, &self.current_history_state) {
@@ -2896,15 +2970,12 @@ impl<'a> ModelCallState<'a> {
         }
         let mut prepared = self.prepare_model_tools(opts)?;
         let mut current = self.create_request_messages();
-        let mut instructions =
-            self.prepare_model_instructions(&current, opts.extra_system_note.as_deref());
+        let (mut instructions, framed_messages) =
+            self.request_framing(&current, opts, current.non_system_messages());
         self.request_envelope_tokens = estimate_request_envelope(
             &self.projected_messages,
             merge_system_instructions(&instructions).as_ref(),
-            &with_trailing_user_note(
-                current.non_system_messages(),
-                opts.trailing_user_note.as_deref(),
-            ),
+            &framed_messages,
             &tool_specs(&prepared.effective_tools),
         );
         let client_context_tail_length = self
@@ -2961,15 +3032,12 @@ impl<'a> ModelCallState<'a> {
             ))?;
             current = self.create_request_messages();
             prepared = self.prepare_model_tools(opts)?;
-            instructions =
-                self.prepare_model_instructions(&current, opts.extra_system_note.as_deref());
+            let framed = self.request_framing(&current, opts, current.non_system_messages());
+            instructions = framed.0;
             self.request_envelope_tokens = estimate_request_envelope(
                 &self.projected_messages,
                 merge_system_instructions(&instructions).as_ref(),
-                &with_trailing_user_note(
-                    current.non_system_messages(),
-                    opts.trailing_user_note.as_deref(),
-                ),
+                &framed.1,
                 &tool_specs(&prepared.effective_tools),
             );
         }
@@ -2994,8 +3062,8 @@ impl<'a> ModelCallState<'a> {
                 .set(&HISTORY_STATE_KEY, current.history_state());
         }
         crate::applied_session::record(self.session.clone(), None);
-        let mut call_messages =
-            with_trailing_user_note(model_messages, opts.trailing_user_note.as_deref());
+        let (instructions, mut call_messages) =
+            self.request_framing(&current, opts, model_messages);
 
         // prepareStep: cache and provider metadata.
         if self.cache_path == PromptCachePath::AnthropicDirect
@@ -3571,6 +3639,20 @@ fn instrumentation_model_input(
         serde_json::to_value(messages).unwrap_or_else(|_| JsonValue::Array(Vec::new())),
     );
     JsonValue::Object(input)
+}
+
+fn take_steering_input(input: &mut StepInput) -> StepInput {
+    StepInput {
+        message: input.message.take(),
+        message_auth: input.message_auth.take(),
+        input_text: input.input_text.take(),
+        message_source_delivery_id: input.message_source_delivery_id.take(),
+        context: input.context.take(),
+        client_context: input.client_context.take(),
+        framework_message_kind: input.framework_message_kind.take(),
+        text_responses_disabled: input.text_responses_disabled,
+        ..StepInput::default()
+    }
 }
 
 fn with_trailing_user_note(

@@ -173,6 +173,167 @@ pub fn normalize_provider_tool_history(
     }
 }
 
+/// Native provider calls whose next response must follow the trailing local results.
+/// This is message framing, not evidence that a provider operation succeeded or failed.
+pub(crate) fn awaited_provider_tool_call_ids(messages: &[ModelMessage]) -> HashSet<String> {
+    let index = messages
+        .iter()
+        .rposition(|message| !matches!(message, ModelMessage::Tool { .. }));
+    let Some(index) = index.filter(|index| *index + 1 < messages.len()) else {
+        return HashSet::new();
+    };
+    let ModelMessage::Assistant {
+        content: AssistantMessageContent::Parts(parts),
+        ..
+    } = &messages[index]
+    else {
+        return HashSet::new();
+    };
+    let answered = crate::tool_loop::extract_tool_result_call_ids(&messages[index..]);
+    parts
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolCall {
+                tool_call_id,
+                provider_executed: Some(true),
+                ..
+            } if !answered.contains(tool_call_id) => Some(tool_call_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn awaits_provider_tool_result(messages: &[ModelMessage]) -> bool {
+    !awaited_provider_tool_call_ids(messages).is_empty()
+}
+
+pub(crate) struct RepairedProviderHistory {
+    pub messages: Vec<ModelMessage>,
+    /// Actual message insertions; owners use these to retain their existing input positions.
+    pub insertions: Vec<usize>,
+}
+
+/// Close only historical mixed provider calls that can no longer open the next response.
+/// Actual results and pending approvals remain authoritative. This pure history repair never
+/// executes a tool or publishes an action settlement (an abandoned attempt has its own owner).
+pub(crate) fn repair_deferred_provider_calls(
+    messages: &[ModelMessage],
+    ends_request: bool,
+) -> RepairedProviderHistory {
+    let answered = crate::tool_loop::extract_tool_result_call_ids(messages);
+    let awaited = if ends_request {
+        awaited_provider_tool_call_ids(messages)
+    } else {
+        HashSet::new()
+    };
+    let asked: HashSet<_> = messages
+        .iter()
+        .filter_map(|message| match message {
+            ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(parts),
+                ..
+            } => Some(parts),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolApprovalRequest { tool_call_id, .. } => {
+                Some(tool_call_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    // An ambiguous repeated ID cannot select one historical operation for repair.
+    let mut seen = HashSet::new();
+    let mut repeated = HashSet::new();
+    for message in messages {
+        if let ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } = message
+        {
+            for part in parts {
+                if let AssistantContentPart::ToolCall { tool_call_id, .. } = part
+                    && !seen.insert(tool_call_id.clone())
+                {
+                    repeated.insert(tool_call_id.clone());
+                }
+            }
+        }
+    }
+    let mut repaired = messages.to_vec();
+    let mut insertions = Vec::new();
+    let mut index = 0;
+    while index < repaired.len() {
+        let ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } = &mut repaired[index]
+        else {
+            index += 1;
+            continue;
+        };
+        let has_local = parts.iter().any(|part| matches!(part, AssistantContentPart::ToolCall { provider_executed, .. } if *provider_executed != Some(true)));
+        let mut results = Vec::new();
+        if has_local {
+            for part in parts {
+                let AssistantContentPart::ToolCall {
+                    tool_call_id,
+                    tool_name,
+                    provider_executed: Some(provider_executed),
+                    provider_options,
+                    ..
+                } = part
+                else {
+                    continue;
+                };
+                let parent_answered = provider_options
+                    .as_ref()
+                    .and_then(|options| options.get("anthropic"))
+                    .and_then(|options| options.get("caller"))
+                    .and_then(|caller| caller.get("toolId"))
+                    .and_then(|id| id.as_str())
+                    .is_some_and(|id| answered.contains(id));
+                if !*provider_executed
+                    || answered.contains(tool_call_id)
+                    || repeated.contains(tool_call_id)
+                    || awaited.contains(tool_call_id)
+                    || asked.contains(tool_call_id)
+                    || parent_answered
+                {
+                    continue;
+                }
+                *provider_executed = false;
+                results.push(ToolContentPart::ToolResult {
+                    tool_call_id: tool_call_id.clone(), tool_name: tool_name.clone(),
+                    output: adam_protocol::ToolResultOutput::ErrorText { value: "The previous attempt ended without a recorded result; execution outcome is unknown; verify external state before repeating side effects.".into() },
+                    provider_options: None,
+                });
+            }
+        }
+        if !results.is_empty() {
+            match repaired.get_mut(index + 1) {
+                Some(ModelMessage::Tool { content, .. }) => content.extend(results),
+                _ => {
+                    repaired.insert(
+                        index + 1,
+                        ModelMessage::Tool {
+                            content: results,
+                            provider_options: None,
+                        },
+                    );
+                    insertions.push(index + 1);
+                }
+            }
+        }
+        index += 1;
+    }
+    RepairedProviderHistory {
+        messages: repaired,
+        insertions,
+    }
+}
+
 fn find_provider_tool_calls_to_normalize(
     messages: &[ModelMessage],
     provider_executed_outcome_ids: &HashSet<String>,
@@ -616,3 +777,7 @@ mod tests {
         assert!(!normalized.outcome_ends_response);
     }
 }
+
+#[cfg(test)]
+#[path = "provider_tool_history/deferred_tests.rs"]
+mod deferred_tests;

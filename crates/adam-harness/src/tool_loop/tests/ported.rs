@@ -16,6 +16,7 @@ mod audit;
 mod background;
 mod compaction_accounting;
 mod compaction_context;
+mod deferred_provider_results;
 mod dynamic_model;
 mod early_finish_workflow;
 mod failed_call_recovery;
