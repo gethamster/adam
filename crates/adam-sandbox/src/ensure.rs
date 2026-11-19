@@ -31,7 +31,7 @@ use adam_definitions::skill::SkillHandle;
 use adam_definitions::{BoxError, BoxFuture};
 use tokio::sync::Mutex;
 
-use crate::active_handles::track_active_sandbox_handle;
+use crate::active_handles::{track_active_sandbox_handle, untrack_active_sandbox_handle};
 use crate::skills::SandboxSkillHandle;
 use crate::state::SandboxState;
 
@@ -152,10 +152,17 @@ impl InstalledSandboxAccess {
 
     async fn get_handle(&self) -> Result<Arc<dyn SandboxBackendHandle>, BoxError> {
         let mut slot = self.slot.lock().await;
+        self.get_or_create_handle(&mut slot).await
+    }
+
+    async fn get_or_create_handle(
+        &self,
+        slot: &mut Slot,
+    ) -> Result<Arc<dyn SandboxBackendHandle>, BoxError> {
         if let Some(handle) = &slot.handle {
             return Ok(handle.clone());
         }
-        let handle = self.create_handle(&mut slot).await?;
+        let handle = self.create_handle(slot).await?;
         slot.handle = Some(handle.clone());
         Ok(handle)
     }
@@ -299,9 +306,12 @@ impl SandboxAccess for InstalledSandboxAccess {
                         .into(),
                 );
             }
-            let handle = self.get_handle().await?;
-            handle.delete(options).await?;
+            // Keep deletion and forgetting the slot together: another access must not reuse a
+            // handle being deleted or have its newly opened replacement cleared here.
             let mut slot = self.slot.lock().await;
+            let handle = self.get_or_create_handle(&mut slot).await?;
+            handle.delete(options).await?;
+            untrack_active_sandbox_handle(self.backend.name(), &self.session_key, &handle);
             slot.handle = None;
             slot.initialized = false;
             slot.persisted_session = None;
