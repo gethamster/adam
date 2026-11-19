@@ -11,7 +11,17 @@
   "source_patch_sha256": "c56a08857e0b51f93cfd8a21b292dbb9b50747b9927c1cfdb1ad63fd13e26a47",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "b404f93bd7fbca662f9fb183d1437581dd4f46b7",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-workflow-admission-preamble/managed-adam-publication-proof.json",
+    "proof_sha256": "9c3f69dc15b61c8c57a481d48ffcf700fe2536255be5953c6aaf78dd284d1213",
+    "observed_feed_generation": 6180,
+    "publication_receipt_generation": 6180,
+    "artifact_sha256": "76ace03c161cc349148150d66049f088348c80c1a1d053dfca18dad88458809d",
+    "artifact_bytes": 22768491,
+    "verified_at": "2026-11-19T02:52:43.600223+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 260.6,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Public digest is state-integrity evidence, not authorization against a writer able to rewrite state and recompute it. Unsigned draft alone is never authority.",
