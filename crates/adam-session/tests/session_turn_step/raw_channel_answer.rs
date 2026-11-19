@@ -4,8 +4,8 @@ use adam_channel::define_channel::ChannelEvents;
 use std::sync::LazyLock;
 
 const KIND: &str = "typed-public-next-prompt";
-static OBSERVED: LazyLock<Mutex<Vec<(String, Option<String>)>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
+type PromptObservation = (String, Option<String>);
+static OBSERVED: LazyLock<Mutex<Vec<PromptObservation>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 fn channel() -> adam_channel::compiled_channel::Channel {
     define_channel(
         ChannelDefinition::<()>::new(Vec::new())
