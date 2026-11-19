@@ -12,7 +12,6 @@ use adam_workflow::{Engine, EngineConfig, ExecutionOutcome, SqliteStore, Workflo
 use futures::StreamExt;
 use serde_json::{Value, json};
 const TOKEN: &str = "http:held-signin-cancel";
-static TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[derive(Default)]
 struct Audit { models: AtomicUsize, starts: AtomicUsize, completions: AtomicUsize, effects: AtomicUsize, two_calls: AtomicBool, started: Mutex<Vec<String>>, completed: Mutex<Vec<String>>, executed: Mutex<Vec<String>> }
 fn actor(id: &str) -> SessionAuthContext {
@@ -280,9 +279,7 @@ async fn events(fixture: &Fixture,id: &str) -> Vec<Value> {
 async fn settled_checkpoint(fixture: &Fixture,id: &str) -> DurableSessionState {
     fixture.store.list_steps(id).await.unwrap().into_iter().filter(|step|step.step_name=="settleCancelledTurn").filter_map(|step|step.output).filter_map(|value|value.get("sessionState").cloned()).filter_map(|value|serde_json::from_value::<DurableSessionState>(value).ok()).filter(|state|get_pending_authorization(state.session_state()).is_none() && !state.session_state().is_some_and(|state|state.contains_key("eve.runtime.signInCalls"))).next_back().expect("actual journaled settlement checkpoint retires caller and challenge")
 }
-#[tokio::test]
 async fn exact_held_signin_cancel_through_session_inbox_survives_sqlite_reopen_and_late_callback() {
-    let _lock=TEST_LOCK.lock().await;
     let audit=Arc::new(Audit::default());
     adam_session::workflow_callback_url::install_deployment_origin("https://fixture.example");
     install_bundle(audit.clone()).await;
@@ -325,9 +322,7 @@ async fn deliver_callback(fixture: &Fixture, required: &Value) {
         }})).unwrap(),..Default::default()
     })).await.unwrap();
 }
-#[tokio::test]
 async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_reopen() {
-    let _lock=TEST_LOCK.lock().await;
     let audit=Arc::new(Audit::default());
     audit.two_calls.store(true,Ordering::SeqCst);
     adam_session::workflow_callback_url::install_deployment_origin("https://fixture.example");
@@ -361,4 +356,10 @@ async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_
     assert_eq!(completed.iter().filter(|event|event["type"]=="authorization.completed" && event["data"]["attemptId"]==followup["attemptId"]).count(),1);
     assert_eq!(completed.iter().filter(|event|event["type"]=="authorization.completed" && event["data"]["attemptId"]==sibling["attemptId"] && event["data"]["outcome"]=="authorized").count(),1);
     reopened.close().await;
+}
+
+#[tokio::test]
+async fn held_signin_cancellation_and_sibling_callbacks_use_one_sequential_native_fixture() {
+    exact_held_signin_cancel_through_session_inbox_survives_sqlite_reopen_and_late_callback().await;
+    cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_reopen().await;
 }
