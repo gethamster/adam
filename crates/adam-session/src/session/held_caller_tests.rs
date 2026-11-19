@@ -270,3 +270,61 @@ fn exact_recorded_receipts_reject_prefix_aliases_foreign_roots_and_caller_shortc
     wrong_caller.caller = Some(caller("B"));
     assert!(!held.accepts(&wrong_caller, &owned));
 }
+
+#[test]
+fn held_cohort_keeps_own_working_sibling_but_excludes_older_work_in_the_same_global_cohort() {
+    let held = HeldCaller::new(caller("A"), "opening-a".into());
+    let session = add_task(HarnessSession::default(), "older", "old-opening", None);
+    let session = add_task(session, "a1", "opening-a", None);
+    let session = add_task(session, "a2", "opening-a", None);
+    let session = add_task(session, "a1", "opening-a", Some("completed"));
+    let global = adam_tasks::get_session_task_cohort_map(session.state.as_ref()).unwrap();
+    assert_eq!(global.get("older"), global.get("a1"));
+    assert_eq!(global.get("a1"), global.get("a2"));
+    let owned_ids = held.owned_task_ids(session.state.as_ref()).unwrap();
+    let mut scoped: TaskCohorts = global.into_iter().collect();
+    scoped.retain(|id, _| owned_ids.contains(id));
+    assert!(
+        scoped.contains_key("a2"),
+        "working owned sibling must remain a cohort barrier"
+    );
+    assert!(!scoped.contains_key("older"));
+    let mut queue = SessionInputQueue::new();
+    queue.enqueue_delivery(receipt("a1"));
+    let options = TakeNextOptions {
+        task_delivery_policy: Some(TaskDeliveryPolicy::Cohort),
+        ..Default::default()
+    };
+    assert!(
+        queue
+            .take_next_for_held_caller(
+                &scoped,
+                &options,
+                Some(&held),
+                &held.owned_deliveries(session.state.as_ref()).unwrap()
+            )
+            .unwrap()
+            .is_none()
+    );
+    let session = add_task(session, "a2", "opening-a", Some("completed"));
+    queue.enqueue_delivery(receipt("a2"));
+    let Some(SessionInputSelection::Turn(selection)) = queue
+        .take_next_for_held_caller(
+            &scoped,
+            &options,
+            Some(&held),
+            &held.owned_deliveries(session.state.as_ref()).unwrap(),
+        )
+        .unwrap()
+    else {
+        panic!("both owned siblings complete even though older task still works")
+    };
+    assert_eq!(selection.sequences, vec![0, 1]);
+    assert!(
+        adam_tasks::has_pending_background_workflow_tool_runs(
+            session.state.as_ref(),
+            Some("old-opening")
+        )
+        .unwrap()
+    );
+}
