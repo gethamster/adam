@@ -3816,7 +3816,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/sandbox-lease-lock.ts#L85",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/github-shell.ts#L340",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/sandbox-lease-lock.ts#L37"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "bdff39f49762be62e4753563b319fc6baa73449b",
+        "verification": "71 distinct cases pass: private5, lock10, Git43 (one lower native case remains explicitly ignored), mounted Git7, actual channel checkout1, default isolation1, mutation3 and one real two-OS-process SDK journey. The explicit same-host Docker mode binds private host state/daemon/immutable CID/verified volumes/epochs; leases serialize, waiting cancels, fresh/stale/abandoned guards behave correctly, unknown own cleanup1 and known successor cleanup0 preserve exact successor ownership. Revoked workers cannot admit new ordinary IO/overlays/mutations or borrow successor nonce/guard. Source mutation/lifecycle fences and final current-authority teardown pass. Native closed control actions use fixed provider-attested paths, with no arbitrary-script fallback and no credentials or ephemeral rules in capture/state. Strict six affected libraries and Docker/channel/Git test Clippy,25 Rust-file formatting and diff pass. Parent verified105 artifacts and29 integrated source hashes. Final default-stack checkout exposed cumulative provider future-frame allocation; allocation boundaries were boxed without changing owner/policy semantics or raising stack limits. Final channel/default/twoOS/mutation journeys re-execute those changes; unchanged mounted7 behavior proof reused. General brokered shell stays open; existing mounted consumers provide the concrete dependency used here.",
+        "evidence": "docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "github-unscoped-user-authorization",
@@ -22250,10 +22259,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f138eb143d177521f38a4ee6bcd272b8d93a7c27",
-    "implemented_gap_entries": 79,
-    "open_gap_entries": 569,
-    "evidence": "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json",
+    "source_commit": "bdff39f49762be62e4753563b319fc6baa73449b",
+    "implemented_gap_entries": 80,
+    "open_gap_entries": 568,
+    "evidence": "docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22729,6 +22738,14 @@
           "approval-resume-preamble-isolation"
         ],
         "evidence": "docs/upstream/integration/eve-workflow-admission-preamble-20261118.json"
+      },
+      {
+        "source_commit": "bdff39f49762be62e4753563b319fc6baa73449b",
+        "gap_entries": 1,
+        "gap_keys": [
+          "github-sandbox-credential-serialization"
+        ],
+        "evidence": "docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json"
       }
     ],
     "partial_batches": [

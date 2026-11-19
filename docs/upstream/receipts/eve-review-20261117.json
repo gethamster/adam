@@ -20482,9 +20482,10 @@
       "source_merge_commit": "a699570a7ac08c2813db263d0f64807a22dfe8f3",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Current lease acquisition uses an atomic sandbox directory and owner ID across processes/sessions, bounded host polling with cancellation, stale takeover and guarded owner-checked cleanup. The full helper, call-site plumbing and tests establish that shared-sandbox contract. Native no gh credential lease subsystem exists. Confirmed remaining behavior: No sandbox-wide cross-process lease lock coordinates placeholder policy replacement between sessions/subagents.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/mod.rs:1",
           "crates/adam-tools/src/framework.rs:60",
@@ -20492,7 +20493,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/sandbox-lease-lock.ts#L85",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/github-shell.ts#L340"
         ],
-        "adam_commit": null,
+        "adam_commit": "bdff39f49762be62e4753563b319fc6baa73449b",
         "release": null
       }
     },
@@ -20755,16 +20756,17 @@
       "source_merge_commit": "7828ef50b1508056da48c9bda077d0865784c7dd",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Read every three-path hunk: release now reads age before owner, cleans only under guard/freshness protection, recovers stale guards and leaves successor policy untouched. The same logic survives frozen Eve. Native has no Git sandbox-lease subsystem. Confirmed remaining behavior: No sandbox-global owner/freshness-guarded Git credential release exists.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tools/src/tools/mod.rs:1",
           "crates/adam-tools/src/framework.rs:60",
           "crates/adam-extension/src/lib.rs:1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve-git/extension/lib/sandbox-lease-lock.ts#L37"
         ],
-        "adam_commit": null,
+        "adam_commit": "bdff39f49762be62e4753563b319fc6baa73449b",
         "release": null
       }
     },
