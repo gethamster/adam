@@ -5585,7 +5585,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/interaction-relay.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "1025403e995cacfb7e5ef6804a56a57969794cd7",
+        "verification": "1498 current distinct tests pass: Harness1083, Subagents351, actual task-owner20, task-notification18, local HITL7, Protocol8, Session-private4, Eve ACK1 and actual Eve workflow6. Six owning strict production libraries, selected native Session/Subagents/Eve lint, formatting and diff checks pass. Root verified103 immutable artifacts,77 exact integrated source hashes and the exact worker patch. Actual original SessionInbox delivery binds private native committed event evidence to the first deciding candidate; rejected/later responses earn no credit, original request coordinates persist, child effects execute once, exact routes remain guarded, parent context is restored. Real task-owner downstream ACK/replay and settlement-before-ACK ordering pass, separately from remote parser and authenticated HTTP/SQLite controls. Older/malformed/wrong-child/duplicate/ambiguous/overflow evidence gives explicit empty attribution without resending accepted work. Raw route neighbors survive. Existing Memory/SQLite Hook/Inbox/runtime foundations are reused with matching source evidence, not recounted. Public ACK/settlement extensions are optional, no protocol negotiation or new execution lane. No runtime SDK consumer or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-forwarded-answer-receipts-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "forwarded-child-delivery-identity",
@@ -22304,15 +22313,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
-    "implemented_gap_entries": 85,
-    "open_gap_entries": 563,
-    "evidence": "docs/upstream/integration/eve-stalled-model-recovery-overlap-20261118.json",
+    "source_commit": "1025403e995cacfb7e5ef6804a56a57969794cd7",
+    "implemented_gap_entries": 86,
+    "open_gap_entries": 562,
+    "evidence": "docs/upstream/integration/eve-forwarded-answer-receipts-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22823,6 +22832,14 @@
           "stalled-model-stream-recovery"
         ],
         "evidence": "docs/upstream/integration/eve-stalled-model-recovery-overlap-20261118.json"
+      },
+      {
+        "source_commit": "1025403e995cacfb7e5ef6804a56a57969794cd7",
+        "gap_entries": 1,
+        "gap_keys": [
+          "forwarded-answer-decision-attribution"
+        ],
+        "evidence": "docs/upstream/integration/eve-forwarded-answer-receipts-20261118.json"
       }
     ],
     "partial_batches": [

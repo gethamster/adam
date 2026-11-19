@@ -20540,9 +20540,10 @@
       "source_merge_commit": "e2d4e1102abc4e6d6cd9d2d41b1f5ba20ffdc321",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native forwarding retires routes immediately after transport acceptance and attributes all forwarded source payload indexes without knowing which answer the child applied. Current source stores validated same-child bounded receipt IDs per interaction/delivery, maps child settlement through exact receipts, and refuses to guess when one receipt spans several people or older children omit attribution. It retains malformed persisted routes without trusting bad receipts. These identity semantics are absent from native proxy state. Confirmed remaining behavior: Native forwarding retires routes immediately after transport acceptance and attributes all forwarded source payload indexes without knowing which answer the child applied. Current source stores validated same-child bounded receipt IDs per interaction/delivery, maps child settlement through exact receipts, and refuses to guess when one receipt spans several people or older children omit attribution. It retains malformed persisted routes without trusting bad receipts. These identity semantics are absent from native proxy state.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-forwarded-answer-receipts-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-forwarded-answer-receipts-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:186",
           "crates/adam-subagents/src/proxied_deliver.rs:287",
@@ -20550,7 +20551,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/interaction-relay.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "1025403e995cacfb7e5ef6804a56a57969794cd7",
         "release": null
       }
     },
