@@ -117,4 +117,42 @@ mod tests {
 
         assert_eq!(adapter.kind, "http");
     }
+
+    #[test]
+    fn channel_codec_restores_current_seed_fields_for_sparse_serialized_state() {
+        let config = ChannelAdapter::bare("channel:state").with_state(
+            json!({"addedLater": "default", "mode": "seed", "cleared": "seed"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let bundle = CompiledRuntimeAgentBundle {
+            adapter_registry: Arc::new(adam_channel::registry::RuntimeAdapterRegistry {
+                adapters_by_kind: [(config.kind.clone(), config)].into(),
+            }),
+            ..crate::lifecycles::test_support::minimal_compiled_bundle()
+        };
+        let mut ctx = ContextContainer::new();
+        ctx.set(&BUNDLE_KEY, Arc::new(bundle));
+        let serialized = serde_json::to_string(&json!({
+            "kind": "channel:state", "state": {"mode": "stored", "cleared": null}
+        }))
+        .unwrap();
+        let adapter = futures::executor::block_on(
+            CHANNEL_CODEC.deserialize(serde_json::from_str(&serialized).unwrap(), &ctx),
+        )
+        .unwrap();
+        let channel = adam_channel::adapter_context::build_adapter_context(
+            &adapter,
+            adam_context::share(ctx),
+        );
+
+        assert_eq!(
+            channel.state_snapshot(),
+            json!({"addedLater": "default", "mode": "stored", "cleared": null})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+    }
 }
