@@ -7047,8 +7047,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Eve finalization runs provider cleanup from persisted sandbox state for completed, expired, and failed sessions, skips borrowed/unopened sandboxes, and logs cleanup failure without replacing the outcome. Native finalize_session terminates descendants and publishes terminal/caller outcomes but never releases the session sandbox. Its installed SandboxAccess exposes stop/delete but no terminal cleanup path is invoked. Docker evidence confirms persistent impact: the process registry retains a strong handle, while shutdown merely stops and preserves the container; there is no Docker handle Drop deletion. Confirmed remaining behavior: Release session-owned sandbox resources at terminal session outcomes, including from persisted state after restart.",
+        "reason": "Partial implementation shipped at b823ef82537b7e8ffe23e5ae5533dacd389a01bc. Shared explicit-provider terminal cleanup is verified by209 distinct native tests including actual Docker partial-delete/fresh-backend/lost-ACK recovery and exact replacement refusal; cleared-state checkpoint precedes private-proof retirement. Nonshared/default-unbound restart, legacy resources without generation, unmarked missing targets and stale explicit-delete checkpoints remain unsupported. Fresh backend is in-process; no OSrestart/SQLite/deployment claim; whole gap remains open. See docs/upstream/integration/eve-terminal-sandbox-cleanup-20261119.json. Retained blocked disposition until all reviewed requirements are implemented.",
         "evidence": [
+          "docs/upstream/integration/eve-terminal-sandbox-cleanup-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/finalization.rs:73",
           "crates/adam-sandbox/src/ensure.rs:290",
