@@ -196,12 +196,15 @@ mod tests {
             CreateInstrumentationHooksOptions::default(),
         );
         let bound_hooks = root_hooks
-            .for_trace(TraceCaptureContext {
-                agent_name: "test-agent".to_string(),
-                audience: ChannelAudience::Private,
-                environment: ConversationEnvironment::Development,
-                ..Default::default()
-            })
+            .for_trace(
+                TraceCaptureContext {
+                    agent_name: "test-agent".to_string(),
+                    audience: ChannelAudience::Private,
+                    environment: ConversationEnvironment::Development,
+                    ..Default::default()
+                },
+                Default::default(),
+            )
             .expect("root hooks support binding to a trace");
         (bound_hooks, events)
     }

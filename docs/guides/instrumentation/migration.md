@@ -14,6 +14,27 @@ does not carry over eve's migration-specific content: if you're setting up instr
 for the first time, go straight to [Instrumentation](./instrumentation) and [OpenTelemetry](./otel)
 — there's nothing to migrate from.
 
+## Rust trace binding
+
+Native callers of `InstrumentationHooks::for_trace` pass the trace context and an
+`InstrumentationTraceBindingOptions` value. Use `Default::default()` when no upstream ceiling
+exists. To bind forwarded capture limits, pass the ceiling from the resolved session trace
+policy:
+
+```rust
+let hooks = root.for_trace(
+    trace,
+    adam_instrumentation::InstrumentationTraceBindingOptions {
+        ceiling: forwarded_policy.map(|policy| policy.ceiling),
+    },
+);
+```
+
+These options are native binding input, not new serialized metadata or capture permission.
+Runtime-managed instrumentation supplies them automatically; authored instrumentation handlers
+keep the same callback shape. An already-bound publisher only narrows its existing directions;
+rebinding does not re-evaluate its policies or restore content removed by an earlier binding.
+
 ## What to read next
 
 - [Instrumentation](./instrumentation): add lifecycle instrumentation under `agent/instrumentation/`.

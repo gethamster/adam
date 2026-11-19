@@ -13,6 +13,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adam_definitions::BoxFuture;
+use adam_protocol::instrumentation::{
+    TraceContentCeiling, intersect_instrumentation_decisions, trace_content_ceiling_to_decision,
+};
 use parking_lot::Mutex;
 
 use crate::content::{
@@ -37,6 +40,13 @@ pub struct CreateInstrumentationHooksOptions {
     pub handler_timeout_ms: Option<u64>,
 }
 
+/// An upstream bound on content, applied independently to every provider's own policy.
+/// This is native binding input, not serialized trace metadata or permission to capture.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InstrumentationTraceBindingOptions {
+    pub ceiling: Option<TraceContentCeiling>,
+}
+
 /// What every provider-bound publisher exposes (`InstrumentationHooks`).
 #[derive(Clone)]
 pub struct InstrumentationHooks {
@@ -47,7 +57,13 @@ pub struct InstrumentationHooks {
     pub captures_inputs: Option<bool>,
     pub captures_outputs: Option<bool>,
     publish_fn: Arc<dyn Fn(InstrumentationEvent) -> BoxFuture<'static, ()> + Send + Sync>,
-    for_trace_fn: Option<Arc<dyn Fn(TraceCaptureContext) -> InstrumentationHooks + Send + Sync>>,
+    for_trace_fn: Option<
+        Arc<
+            dyn Fn(TraceCaptureContext, InstrumentationTraceBindingOptions) -> InstrumentationHooks
+                + Send
+                + Sync,
+        >,
+    >,
 }
 
 impl InstrumentationHooks {
@@ -55,10 +71,41 @@ impl InstrumentationHooks {
         (self.publish_fn)(event)
     }
 
-    /// Binds this bus to one trace, resolving every provider's trace policy once. Only the root
-    /// (unbound) hooks returned by `create_instrumentation_dispatcher` support this.
-    pub fn for_trace(&self, trace: TraceCaptureContext) -> Option<InstrumentationHooks> {
-        self.for_trace_fn.as_ref().map(|f| f(trace))
+    /// Root hooks resolve every provider policy once for this trace. Already-bound hooks can
+    /// only narrow their existing capture directions, without re-evaluating any policy.
+    /// An already-bound bus with no new ceiling returns `None`, preserving its old binding.
+    pub fn for_trace(
+        &self,
+        trace: TraceCaptureContext,
+        options: InstrumentationTraceBindingOptions,
+    ) -> Option<InstrumentationHooks> {
+        if let Some(bind) = &self.for_trace_fn {
+            return Some(bind(trace, options));
+        }
+        let ceiling = options.ceiling?;
+        let previous = RecordDecision {
+            record_inputs: self.captures_inputs.unwrap_or(self.captures_content),
+            record_outputs: self.captures_outputs.unwrap_or(self.captures_content),
+        };
+        let narrowed = RecordDecision {
+            record_inputs: previous.record_inputs && ceiling.record_inputs,
+            record_outputs: previous.record_outputs && ceiling.record_outputs,
+        };
+        if narrowed == previous {
+            return Some(self.clone());
+        }
+        let publish = self.publish_fn.clone();
+        Some(InstrumentationHooks {
+            captures_content: narrowed.record_inputs || narrowed.record_outputs,
+            captures_inputs: Some(narrowed.record_inputs),
+            captures_outputs: Some(narrowed.record_outputs),
+            // Project before calling the retained publisher: its captured full-content decision
+            // cannot restore fields already removed here. Metadata and local Drop stay intact.
+            publish_fn: Arc::new(move |event| {
+                publish(with_instrumentation_decision(event, narrowed))
+            }),
+            for_trace_fn: None,
+        })
     }
 }
 
@@ -83,14 +130,19 @@ pub fn create_instrumentation_dispatcher(
 
     let groups_for_trace = groups.clone();
     let warned = warned_policy_failures.clone();
-    let for_trace_fn = Arc::new(move |trace: TraceCaptureContext| -> InstrumentationHooks {
-        bind_trace(
-            groups_for_trace.clone(),
-            warned.clone(),
-            trace,
-            handler_timeout_ms,
-        )
-    });
+    let for_trace_fn = Arc::new(
+        move |trace: TraceCaptureContext,
+              options: InstrumentationTraceBindingOptions|
+              -> InstrumentationHooks {
+            bind_trace(
+                groups_for_trace.clone(),
+                warned.clone(),
+                trace,
+                options,
+                handler_timeout_ms,
+            )
+        },
+    );
 
     InstrumentationHooks {
         captures_content: false,
@@ -109,8 +161,10 @@ fn bind_trace(
     groups: Arc<InstrumentationDispatchGroups>,
     warned_policy_failures: Arc<Mutex<HashSet<String>>>,
     trace: TraceCaptureContext,
+    options: InstrumentationTraceBindingOptions,
     handler_timeout_ms: u64,
 ) -> InstrumentationHooks {
+    let ceiling = options.ceiling.map(trace_content_ceiling_to_decision);
     let all_providers: Vec<&InstrumentationProviderDefinition> = groups
         .serial_before
         .iter()
@@ -135,6 +189,9 @@ fn bind_trace(
                     }
                 },
             );
+            let decision = ceiling.map_or(decision, |ceiling| {
+                intersect_instrumentation_decisions(decision, ceiling)
+            });
             map.insert(provider.name.clone(), decision);
         }
         Arc::new(map)

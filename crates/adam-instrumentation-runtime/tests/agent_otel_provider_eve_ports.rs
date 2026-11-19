@@ -104,7 +104,7 @@ impl TestRuntime {
 
     fn hooks_for(&self, audience: ChannelAudience) -> InstrumentationHooks {
         self.root
-            .for_trace(trace_context(audience))
+            .for_trace(trace_context(audience), Default::default())
             .unwrap_or_else(|| self.hooks.clone())
     }
 
@@ -191,7 +191,7 @@ fn create_runtime(options: Options) -> TestRuntime {
         CreateInstrumentationHooksOptions::default(),
     );
     let hooks = root
-        .for_trace(trace_context(ChannelAudience::Public))
+        .for_trace(trace_context(ChannelAudience::Public), Default::default())
         .expect("root hooks bind");
     TestRuntime {
         exporter,
@@ -1866,7 +1866,7 @@ async fn captures_no_content_by_default() {
         CreateInstrumentationHooksOptions::default(),
     );
     let hooks = root
-        .for_trace(trace_context(ChannelAudience::Public))
+        .for_trace(trace_context(ChannelAudience::Public), Default::default())
         .expect("bind");
     let runtime = TestRuntime {
         exporter: exporter.clone(),

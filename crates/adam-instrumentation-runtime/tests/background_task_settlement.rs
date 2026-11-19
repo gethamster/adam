@@ -110,12 +110,15 @@ fn recording_hooks(events: &Recorded) -> InstrumentationHooks {
         vec![provider].into(),
         CreateInstrumentationHooksOptions::default(),
     )
-    .for_trace(TraceCaptureContext {
-        agent_name: "agent".into(),
-        audience: ChannelAudience::Private,
-        environment: ConversationEnvironment::Development,
-        ..Default::default()
-    })
+    .for_trace(
+        TraceCaptureContext {
+            agent_name: "agent".into(),
+            audience: ChannelAudience::Private,
+            environment: ConversationEnvironment::Development,
+            ..Default::default()
+        },
+        Default::default(),
+    )
     .expect("root hooks bind to a trace")
 }
 

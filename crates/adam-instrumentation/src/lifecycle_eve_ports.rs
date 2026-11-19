@@ -56,7 +56,10 @@ fn hooks(
     handler_timeout_ms: Option<u64>,
 ) -> InstrumentationHooks {
     unbound(input, handler_timeout_ms)
-        .for_trace(trace_context("test-agent", ChannelAudience::Unknown))
+        .for_trace(
+            trace_context("test-agent", ChannelAudience::Unknown),
+            Default::default(),
+        )
         .expect("root hooks bind")
 }
 
@@ -65,7 +68,7 @@ fn bound(
     audience: ChannelAudience,
 ) -> InstrumentationHooks {
     unbound(input, None)
-        .for_trace(trace_context("weather", audience))
+        .for_trace(trace_context("weather", audience), Default::default())
         .expect("root hooks bind")
 }
 
@@ -1033,10 +1036,16 @@ async fn keeps_array_input_sequential() {
 fn defaults_provider_content_to_the_audience_aware_policy() {
     let root = unbound(vec![provider("provider", Vec::new())], None);
     let public = root
-        .for_trace(trace_context("weather", ChannelAudience::Public))
+        .for_trace(
+            trace_context("weather", ChannelAudience::Public),
+            Default::default(),
+        )
         .expect("binds");
     let private = root
-        .for_trace(trace_context("weather", ChannelAudience::Private))
+        .for_trace(
+            trace_context("weather", ChannelAudience::Private),
+            Default::default(),
+        )
         .expect("binds");
     assert!(public.captures_content);
     assert!(!private.captures_content);
@@ -1059,7 +1068,7 @@ fn passes_trace_context_to_each_provider_policy() {
     );
     let trace = trace_context("weather", ChannelAudience::Private);
     assert!(
-        root.for_trace(trace.clone())
+        root.for_trace(trace.clone(), Default::default())
             .expect("binds")
             .captures_content
     );
@@ -1225,7 +1234,10 @@ fn reports_content_capture_only_when_an_admitted_provider_requests_it() {
     );
     assert!(
         !unbound(vec![provider("quiet", Vec::new())], None)
-            .for_trace(trace_context("weather", ChannelAudience::Private))
+            .for_trace(
+                trace_context("weather", ChannelAudience::Private),
+                Default::default()
+            )
             .expect("binds")
             .captures_content
     );
@@ -1237,7 +1249,7 @@ fn reports_content_capture_only_when_an_admitted_provider_requests_it() {
             ],
             None,
         )
-        .for_trace(public())
+        .for_trace(public(), Default::default())
         .expect("binds")
         .captures_content
     );
@@ -1249,7 +1261,7 @@ fn reports_content_capture_only_when_an_admitted_provider_requests_it() {
             ],
             None,
         )
-        .for_trace(public())
+        .for_trace(public(), Default::default())
         .expect("binds")
         .captures_content
     );
@@ -1261,7 +1273,7 @@ fn reports_content_capture_only_when_an_admitted_provider_requests_it() {
             },
             None,
         )
-        .for_trace(public())
+        .for_trace(public(), Default::default())
         .expect("binds")
         .captures_content
     );
@@ -1299,11 +1311,17 @@ async fn isolates_a_throwing_policy_to_its_provider() {
         None,
     );
     let hooks = root
-        .for_trace(trace_context("weather", ChannelAudience::Public))
+        .for_trace(
+            trace_context("weather", ChannelAudience::Public),
+            Default::default(),
+        )
         .expect("binds");
     // A second binding re-runs the throwing policy; eve (and adam) warn once per provider.
-    root.for_trace(trace_context("weather", ChannelAudience::Private))
-        .expect("binds");
+    root.for_trace(
+        trace_context("weather", ChannelAudience::Private),
+        Default::default(),
+    )
+    .expect("binds");
     hooks.publish(turn_started()).await;
     assert_eq!(rejected.load(Ordering::SeqCst), 0);
     assert_eq!(observed.load(Ordering::SeqCst), 1);
@@ -1522,3 +1540,5 @@ async fn freezes_one_stripped_projection_shared_by_metadata_providers() {
         json!({ "output": "private", "type": "result" })
     );
 }
+
+mod forwarded_capture;

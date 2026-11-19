@@ -13,7 +13,7 @@ use adam_context::{ContextReaderExt, SharedContext};
 use adam_definitions::BoxFuture;
 use adam_harness::types::{HandleEventFn, HarnessEmitFn};
 use adam_instrumentation::channel_delivery::{ChannelDeliveryMetadata, start_channel_deliveries};
-use adam_instrumentation::dispatch::InstrumentationHooks;
+use adam_instrumentation::dispatch::{InstrumentationHooks, InstrumentationTraceBindingOptions};
 use adam_instrumentation::lifecycle::{
     InstrumentationAttemptScope, InstrumentationEvent, InstrumentationSessionStartedEvent,
     InstrumentationStepAttemptCompletedEvent, InstrumentationStepAttemptFailedEvent,
@@ -25,7 +25,8 @@ use adam_instrumentation::trace_policy::{
 };
 use adam_protocol::conversation::{ConversationContext, ConversationEnvironment};
 use adam_protocol::instrumentation::{
-    InstrumentationDecision, apply_live_delivery_audience_ceiling, resolve_forwarded_trace_seed,
+    InstrumentationDecision, apply_live_delivery_audience_ceiling, default_content_capture,
+    resolve_forwarded_trace_seed,
 };
 use adam_protocol::message::RuntimeTraceContext;
 use adam_protocol::{ChannelAudience, JsonObject, JsonValue};
@@ -285,10 +286,17 @@ impl ExecutionInstrumentation {
     ) -> InstrumentationHooks {
         self.runtime
             .hooks
-            .for_trace(TraceCaptureContext::new(
-                self.bound.agent_name.clone(),
-                &session_context.conversation,
-            ))
+            .for_trace(
+                TraceCaptureContext::new(
+                    self.bound.agent_name.clone(),
+                    &session_context.conversation,
+                ),
+                InstrumentationTraceBindingOptions {
+                    ceiling: session_context
+                        .forwarded_trace_policy
+                        .map(|policy| policy.ceiling),
+                },
+            )
             .unwrap_or_else(|| self.runtime.hooks.clone())
     }
 
@@ -441,7 +449,7 @@ impl ExecutionInstrumentation {
                 .unwrap_or_default()
         };
         let started = start_channel_deliveries(
-            &self.runtime.hooks,
+            &self.bind_hooks(&session_context),
             &already_active,
             TraceCaptureContext::new(self.bound.agent_name.clone(), &session_context.conversation),
             &self.bound.agent_name,
@@ -648,13 +656,15 @@ impl SessionInstrumentation {
             snapshot_instrumentation_runtime_context(Some(&execution.ctx.lock()));
         let conversation = session_context.conversation.clone();
         let audience = conversation.audience;
-        let captures_content =
-            adam_protocol::instrumentation::should_capture_instrumentation_content(
-                adam_protocol::instrumentation::InstrumentationContentContext {
-                    audience,
-                    environment: conversation.environment,
-                },
-            );
+        let default_content = default_content_capture(
+            adam_protocol::instrumentation::InstrumentationContentContext {
+                audience,
+                environment: conversation.environment,
+            },
+            session_context
+                .forwarded_trace_policy
+                .map(|policy| policy.ceiling),
+        );
         let effective_decision = decision.map(|decision| {
             apply_live_delivery_audience_ceiling(
                 decision,
@@ -664,7 +674,7 @@ impl SessionInstrumentation {
             )
         });
         let captures_runtime_context_input = match effective_decision {
-            None => captures_content,
+            None => default_content.record_inputs,
             Some(InstrumentationDecision::Record { record_inputs, .. }) => record_inputs,
             Some(InstrumentationDecision::Drop) => false,
         };
@@ -673,7 +683,7 @@ impl SessionInstrumentation {
             record_inputs: !drops_trace
                 && match effective_decision {
                     Some(InstrumentationDecision::Record { record_inputs, .. }) => record_inputs,
-                    _ => captures_content,
+                    _ => default_content.record_inputs,
                 }
                 && self
                     .otel_settings
@@ -683,7 +693,7 @@ impl SessionInstrumentation {
             record_outputs: !drops_trace
                 && match effective_decision {
                     Some(InstrumentationDecision::Record { record_outputs, .. }) => record_outputs,
-                    _ => captures_content,
+                    _ => default_content.record_outputs,
                 }
                 && self
                     .otel_settings

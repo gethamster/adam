@@ -169,7 +169,7 @@ impl TestRuntime {
     fn hooks_for(&self, agent_name: &str, audience: ChannelAudience) -> InstrumentationHooks {
         self.runtime
             .hooks
-            .for_trace(trace_context(agent_name, audience))
+            .for_trace(trace_context(agent_name, audience), Default::default())
             .expect("root hooks bind")
     }
 

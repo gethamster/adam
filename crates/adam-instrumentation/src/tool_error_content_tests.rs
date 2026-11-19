@@ -187,7 +187,7 @@ async fn four_providers_receive_filtered_tool_and_action_failures_before_project
             }),
             Default::default(),
         )
-        .for_trace(TraceCaptureContext::default())
+        .for_trace(TraceCaptureContext::default(), Default::default())
         .unwrap();
         assert_eq!(hooks.captures_inputs, Some(true));
         assert_eq!(hooks.captures_outputs, Some(true));
@@ -229,7 +229,7 @@ async fn aggregate_output_only_capture_is_idempotent_and_missing_error_content_s
             )]),
             Default::default(),
         )
-        .for_trace(TraceCaptureContext::default())
+        .for_trace(TraceCaptureContext::default(), Default::default())
         .unwrap();
         assert_eq!(hooks.captures_inputs, Some(false));
         assert_eq!(hooks.captures_outputs, Some(true));

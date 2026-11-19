@@ -193,10 +193,10 @@ async fn keeps_content_provider_events_independent_from_an_otel_trace_policy() {
             CreateInstrumentationHooksOptions::default(),
         );
         let bound = hooks
-            .for_trace(TraceCaptureContext::new(
-                "weather-agent",
-                &conversation(ChannelAudience::Private),
-            ))
+            .for_trace(
+                TraceCaptureContext::new("weather-agent", &conversation(ChannelAudience::Private)),
+                Default::default(),
+            )
             .expect("root hooks support for_trace");
 
         let input = InstrumentationModelInput {
@@ -1427,3 +1427,6 @@ async fn skips_the_sampler_when_policy_already_drops_the_trace() {
     assert_eq!(*calls.lock(), 0);
     reset_instrumentation_runtime();
 }
+
+#[path = "runtime_eve_ports/forwarded_capture.rs"]
+mod forwarded_capture;

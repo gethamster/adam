@@ -141,6 +141,18 @@ pub fn format_trace_content_ceiling(ceiling: TraceContentCeiling) -> String {
     )
 }
 
+/// The audience/environment default, which a forwarded ceiling can only narrow.
+pub fn default_content_capture(
+    context: InstrumentationContentContext,
+    ceiling: Option<TraceContentCeiling>,
+) -> TraceContentCeiling {
+    let content = should_capture_instrumentation_content(context);
+    TraceContentCeiling {
+        record_inputs: content && ceiling.is_none_or(|ceiling| ceiling.record_inputs),
+        record_outputs: content && ceiling.is_none_or(|ceiling| ceiling.record_outputs),
+    }
+}
+
 /// Serde `deserialize_with` for a durable `decision` field: [`read_instrumentation_decision`]
 /// over whatever JSON is present, so a malformed value reads as a drop rather than an error.
 pub fn deserialize_durable_decision<'de, D>(
@@ -531,6 +543,61 @@ mod tests {
                     },
                     "audience {audience:?}"
                 );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod default_capture_tests {
+    use super::*;
+
+    #[test]
+    fn forwarded_default_capture_only_narrows_each_audience_environment_direction() {
+        for environment in [
+            ConversationEnvironment::Development,
+            ConversationEnvironment::Preview,
+            ConversationEnvironment::Production,
+        ] {
+            for audience in [
+                ChannelAudience::Public,
+                ChannelAudience::Private,
+                ChannelAudience::Unknown,
+            ] {
+                let context = InstrumentationContentContext {
+                    audience,
+                    environment,
+                };
+                let allowed = should_capture_instrumentation_content(context);
+                for ceiling in [
+                    None,
+                    Some(TraceContentCeiling {
+                        record_inputs: false,
+                        record_outputs: false,
+                    }),
+                    Some(TraceContentCeiling {
+                        record_inputs: false,
+                        record_outputs: true,
+                    }),
+                    Some(TraceContentCeiling {
+                        record_inputs: true,
+                        record_outputs: false,
+                    }),
+                    Some(TraceContentCeiling {
+                        record_inputs: true,
+                        record_outputs: true,
+                    }),
+                ] {
+                    let capture = default_content_capture(context, ceiling);
+                    assert_eq!(
+                        capture.record_inputs,
+                        allowed && ceiling.is_none_or(|value| value.record_inputs)
+                    );
+                    assert_eq!(
+                        capture.record_outputs,
+                        allowed && ceiling.is_none_or(|value| value.record_outputs)
+                    );
+                }
             }
         }
     }

@@ -78,10 +78,13 @@ pub async fn start_channel_deliveries(
     deliveries: &[ChannelDeliveryMetadata],
 ) -> Vec<ActiveChannelDelivery> {
     let bound_hooks = hooks
-        .for_trace(TraceCaptureContext {
-            agent_name: policy_agent_name.to_string(),
-            ..conversation
-        })
+        .for_trace(
+            TraceCaptureContext {
+                agent_name: policy_agent_name.to_string(),
+                ..conversation
+            },
+            Default::default(),
+        )
         .unwrap_or_else(|| hooks.clone());
     let captures_inputs = bound_hooks
         .captures_inputs
@@ -169,15 +172,18 @@ pub async fn settle_channel_deliveries(
             continue;
         };
         let bound_hooks = hooks
-            .for_trace(TraceCaptureContext {
-                agent_name: policy_agent_name,
-                audience: item
-                    .delivery
-                    .channel_audience
-                    .unwrap_or(conversation.audience),
-                environment: conversation.environment,
-                ..Default::default()
-            })
+            .for_trace(
+                TraceCaptureContext {
+                    agent_name: policy_agent_name,
+                    audience: item
+                        .delivery
+                        .channel_audience
+                        .unwrap_or(conversation.audience),
+                    environment: conversation.environment,
+                    ..Default::default()
+                },
+                Default::default(),
+            )
             .unwrap_or_else(|| hooks.clone());
         let captures_outputs = bound_hooks
             .captures_outputs
@@ -248,12 +254,15 @@ mod tests {
             providers.into(),
             crate::dispatch::CreateInstrumentationHooksOptions::default(),
         );
-        root.for_trace(TraceCaptureContext {
-            agent_name: "agent".into(),
-            audience: ChannelAudience::Public,
-            environment: ConversationEnvironment::Production,
-            ..Default::default()
-        })
+        root.for_trace(
+            TraceCaptureContext {
+                agent_name: "agent".into(),
+                audience: ChannelAudience::Public,
+                environment: ConversationEnvironment::Production,
+                ..Default::default()
+            },
+            Default::default(),
+        )
         .expect("root hooks bind")
     }
 

@@ -49,23 +49,28 @@ after the terminal event.
 
 ## Control inputs and outputs
 
-Each provider's `trace_policy` (`Option<TraceCapturePolicy>`,
-`crates/adam-instrumentation/src/lifecycle.rs`) decides whether that file receives a trace and
-whether its events include input or output content — the same directional content-recording model
-eve's `tracePolicy` callback implements, applied through
-`instrumentation_event_for_trace_decision` (`crates/adam-instrumentation/src/content_policy.rs`),
-which layers a per-delivery **audience ceiling** on top of whatever the policy decides
-(`apply_audience_ceiling`). OpenTelemetry destinations share the process-wide policy declared by
-`otel(..)` (see [OpenTelemetry](./otel)).
-
-Without a policy, or when it decides to emit, adam sends metadata for every trace, following the
-same audience/environment content matrix eve documents:
+Each provider's `trace_policy` (`Option<TraceCapturePolicy>`) decides whether that provider
+receives a trace and which input/output directions it may capture. A dropped trace sends no
+events to that provider. An explicit `TracePolicyDecision::Emit` selects its directions;
+without a policy, the audience/environment default applies:
 
 | Environment | Audience | Content |
 | --- | --- | --- |
 | Development | Any | Inputs and outputs |
 | Preview or production | `public` | Inputs and outputs |
 | Preview or production | `private` or `unknown` | Metadata only |
+
+A forwarded trace content ceiling narrows every provider's own decision in each direction.
+A downstream policy cannot restore input or output capture declined by an earlier hop.
+Declining both directions still permits metadata events when the provider admits the trace.
+Without a forwarded ceiling, an explicit authored content policy keeps its existing behavior,
+including private content opt-in. OpenTelemetry's process policy and live-delivery audience
+rules remain separate local restrictions.
+
+The same directional ceiling applies to default runtime-context capture without OpenTelemetry.
+Capture restrictions affect instrumentation only: actual model prompts, tool arguments/results,
+provider usage, and durable conversation history keep their normal behavior. A ceiling never
+enables OpenTelemetry or grants a local provider more capture than its policy permits.
 
 Inputs include model prompts, tool arguments, channel input, and user responses. Outputs include
 model responses, tool results, requests for user input, model provider metadata, and error

@@ -192,12 +192,15 @@ async fn isolates_authored_state_from_an_internal_provider_with_the_same_name() 
     );
     let hooks = runtime
         .hooks
-        .for_trace(TraceCaptureContext {
-            agent_name: "weather".into(),
-            audience: ChannelAudience::Unknown,
-            environment: ConversationEnvironment::Production,
-            ..Default::default()
-        })
+        .for_trace(
+            TraceCaptureContext {
+                agent_name: "weather".into(),
+                audience: ChannelAudience::Unknown,
+                environment: ConversationEnvironment::Production,
+                ..Default::default()
+            },
+            Default::default(),
+        )
         .expect("binds");
     let key = turn_idempotency_key("session-1", "turn-1");
     let event =

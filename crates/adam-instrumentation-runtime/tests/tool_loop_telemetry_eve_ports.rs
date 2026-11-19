@@ -442,7 +442,14 @@ async fn run_step(
         sink.lock().push(event);
         Box::pin(async { Ok(()) })
     });
-    config.handle_event = Some(scope.wrap_handle_event(base, ""));
+    let publisher = scope.wrap_handle_event(base, "");
+    let event_context = ctx.clone();
+    config.handle_event = Some(Arc::new(move |event, messages| {
+        let publisher = publisher.clone();
+        let ctx = event_context.clone();
+        // The production instrumentation session sink binds its retained context per event.
+        Box::pin(async move { scoped(ctx, publisher(event, messages)).await })
+    }));
     config.deployment_host = None;
     let observed = Arc::new(Observed {
         inner: HarnessStepInstrumentation::new(scope.clone()),
@@ -1104,3 +1111,6 @@ async fn keeps_unknown_model_telemetry_content_in_development() {
 
     assert_eq!(run.content(), (true, true));
 }
+
+#[path = "tool_loop_telemetry_eve_ports/forwarded_capture.rs"]
+mod forwarded_capture;
