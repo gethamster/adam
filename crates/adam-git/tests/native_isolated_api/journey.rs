@@ -15,6 +15,7 @@ pub struct Journey {
     pub signed_commit: Arc<AtomicBool>,
     pub pull_requests: Arc<AtomicBool>,
     pub pr_approval: Arc<AtomicBool>,
+    pub remote_refs: Arc<AtomicBool>,
     pub token_principals: Arc<parking_lot::Mutex<Vec<String>>>,
     pub require_sign_in: Arc<AtomicBool>,
     pub hold: Arc<AtomicBool>,
@@ -118,6 +119,8 @@ impl Journey {
             std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
                 if state.pr_approval.load(Ordering::SeqCst) {
                     state.run_pr_approval(context, bundle).await;
+                } else if state.remote_refs.load(Ordering::SeqCst) {
+                    state.run_remote_refs(context, bundle).await;
                 } else if state.pull_requests.load(Ordering::SeqCst) {
                     state.run_pull_requests(context, bundle).await;
                 } else if state.signed_commit.load(Ordering::SeqCst) {
@@ -282,7 +285,7 @@ impl Journey {
         assert!(denied.to_string().contains("not authorized"), "{denied}");
         self.no_command();
         journal.check_admission().await.unwrap();
-        self.cancel_waiter(&journal, &gh, &context).await;
+        self.cancel_waiter(&journal, &gh, &context, input()).await;
         self.no_command();
         self.counts.fail_close.store(true, Ordering::SeqCst);
         let failure = call(&journal, &gh, "failed-close")
@@ -348,11 +351,12 @@ impl Journey {
 
     // These bounds qualify live native cancellation; this helper runs inside a durable step.
     #[allow(clippy::disallowed_methods)]
-    async fn cancel_waiter(
+    pub(super) async fn cancel_waiter(
         &self,
         journal: &Arc<dyn InlineCompletionJournal>,
         gh: &HarnessExecuteFn,
         context: &SharedContext,
+        input: serde_json::Value,
     ) {
         self.hold.store(true, Ordering::SeqCst);
         let entered = self.entered.notified();
@@ -365,7 +369,7 @@ impl Journey {
             .unwrap();
         let abort = CancelToken::new();
         let execute = gh(
-            input(),
+            input,
             options("cancelled-waiter", Some(lease), abort.clone()),
         );
         let waiter = tokio::spawn(adam_context::scoped(context.clone(), execute));

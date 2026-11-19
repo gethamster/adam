@@ -169,7 +169,14 @@ fn truncate(text: String, budget: usize) -> (String, bool) {
     (format!("{PREFIX}{}", &text[start..]), true)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Executable {
+    Gh,
+    Git,
+}
+
 pub(crate) struct ValidatedCommand {
+    executable: Executable,
     argv: Vec<String>,
     target: crate::GitHubTarget,
     signed: Option<crate::signed_commit::SignedCommitInput>,
@@ -180,6 +187,7 @@ pub(crate) struct ValidatedCommand {
 pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedCommand, BoxError> {
     let (argv, mut target) = validate_input(input)?;
     let mut actual_argv = argv.clone();
+    let mut executable = Executable::Gh;
     let mut pull_request = false;
     let mut creates_pull_request = false;
     let signed_input = if argv
@@ -209,6 +217,20 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
             );
         }
         Some(signed)
+    } else if argv.first().is_some_and(|value| value == "git") {
+        let command = crate::git_refs_input::validate(&argv)?;
+        if target
+            .repository
+            .as_ref()
+            .is_some_and(|repository| repository != &command.repository)
+            || target.owner.is_some() && target.repository.is_none()
+        {
+            return Err("The declared repository must match the ls-remote GitHub URL.".into());
+        }
+        target = crate::declared_target(Some(&command.repository))?;
+        actual_argv = command.argv;
+        executable = Executable::Git;
+        None
     } else if argv.get(1).is_some_and(|value| value == "pr") {
         let command = crate::pr_input::validate(&argv)?;
         if target
@@ -231,6 +253,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         None
     };
     Ok(ValidatedCommand {
+        executable,
         argv: actual_argv,
         target,
         signed: signed_input,
@@ -247,6 +270,7 @@ pub async fn execute(
     ctx: Arc<dyn ToolContext>,
 ) -> Result<ToolOutcome, ToolError> {
     let ValidatedCommand {
+        executable,
         argv,
         target,
         signed: signed_input,
@@ -271,7 +295,7 @@ pub async fn execute(
         completion,
         &ctx.session().id,
         ctx.tool_name(),
-        pull_request,
+        pull_request || executable == Executable::Git,
     )
     .await
     .map_err(ToolError::Other)?;
@@ -414,6 +438,7 @@ pub async fn execute(
             let rejected = Arc::new(AtomicBool::new(false));
             let result = run_authorized(
                 AuthorizedCommand {
+                    executable,
                     sandbox: sandbox.clone(),
                     prepared: prepared.clone(),
                     argv,
@@ -541,6 +566,7 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
         ("core.fsmonitor", "false".into()),
         ("credential.helper", "".into()),
         ("credential.interactive", "false".into()),
+        ("http.followRedirects", "false".into()),
         ("protocol.allow", "never".into()),
         ("protocol.https.allow", "always".into()),
     ];
@@ -556,6 +582,7 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 #[allow(clippy::disallowed_methods)]
 struct AuthorizedCommand {
     pr_dispatch: Option<crate::pr_dispatch::PullRequestDispatch>,
+    executable: Executable,
     sandbox: Arc<dyn SandboxSession>,
     prepared: PreparedCommand,
     argv: Vec<String>,
@@ -575,6 +602,7 @@ async fn run_authorized(
     rejected: Arc<AtomicBool>,
 ) -> Result<(GitHubShellOutput, bool), BoxError> {
     let AuthorizedCommand {
+        executable,
         sandbox,
         prepared,
         argv,
@@ -627,6 +655,36 @@ async fn run_authorized(
         ("GIT_WORK_TREE".into(), prepared.cwd.clone()),
         ("PATH".into(), "/usr/bin:/bin".into()),
     ]));
+    let git_refs = executable == Executable::Git;
+    if git_refs {
+        env.insert("LC_ALL".into(), "C".into());
+        env.insert("LANG".into(), "C".into());
+        env.insert(
+            "GIT_EXEC_PATH".into(),
+            prepared
+                .git_exec_path
+                .clone()
+                .ok_or("Trusted Git HTTPS helpers are unavailable.")?,
+        );
+        env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
+        env.insert(
+            "GIT_CEILING_DIRECTORIES".into(),
+            prepared.control_path.clone(),
+        );
+        env.insert("GIT_ASKPASS".into(), "/bin/false".into());
+        env.insert("SSH_ASKPASS".into(), "/bin/false".into());
+        // ls-remote is a repository-free query; prevent parent discovery rather than
+        // forcing Git to open a nonexistent repository through the gh-only sentinel.
+        env.remove("GIT_DIR");
+        env.remove("GIT_WORK_TREE");
+    }
+    let executable = match executable {
+        Executable::Gh => prepared.gh_binary.clone(),
+        Executable::Git => prepared
+            .git_binary
+            .clone()
+            .ok_or("Trusted Git tooling is unavailable.")?,
+    };
     let signed = signed
         .map(|(input, transaction)| {
             let options = crate::signed_commit::SignedCommitOptions {
@@ -657,9 +715,9 @@ async fn run_authorized(
         }
         if let Some(dispatch) = &pr_dispatch { dispatch.request().await?; }
         let signal=CancelToken::any([abort.clone()]);
-        let call=sandbox.run(SandboxRunOptions {cmd:prepared.gh_binary.clone(),args:argv[1..].to_vec(),cwd:Some(prepared.cwd.clone()),env:env.clone(),timeout_ms:Some(COMMAND_TIMEOUT.as_millis() as u64),abort:Some(signal.clone()),..Default::default()});
+        let call=sandbox.run(SandboxRunOptions {cmd:executable,args:argv[1..].to_vec(),cwd:Some(prepared.cwd.clone()),env:env.clone(),timeout_ms:Some(COMMAND_TIMEOUT.as_millis() as u64),abort:Some(signal.clone()),..Default::default()});
         let result=match tokio::time::timeout(COMMAND_TIMEOUT,call).await {Ok(result)=>result,Err(_)=>{signal.cancel();Err("GitHub command timed out and may already have applied effects. Check the remote state before retrying.".into())}};
-        if result.as_ref().is_ok_and(credential_rejected) {
+        if result.as_ref().is_ok_and(|result| credential_rejected(result) || (git_refs && git_credential_rejected(result))) {
             rejected.store(true, Ordering::SeqCst);
         }
         result
@@ -716,6 +774,15 @@ fn credential_rejected(result: &adam_definitions::sandbox::SandboxCommandResult)
         ]
         .iter()
         .any(|pattern| result.stderr.contains(pattern))
+}
+
+// With an explicit placeholder extraHeader, Git cannot refill a rejected credential because
+// helpers and prompts are disabled. This fixed-host C-locale diagnostic follows its HTTP
+// authentication challenge; arbitrary local errors and other hosts do not invalidate a token.
+fn git_credential_rejected(result: &adam_definitions::sandbox::SandboxCommandResult) -> bool {
+    result.exit_code == 128 && result.stderr.lines().any(|line| {
+        line == "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+    })
 }
 
 fn redact_error(error: BoxError, token: &str, basic: &str, placeholder: &str) -> BoxError {

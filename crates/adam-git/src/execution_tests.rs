@@ -92,4 +92,55 @@ fn environment_contains_only_placeholder_credentials_and_disables_git_helpers() 
     assert_eq!(values["credential.helper"], "");
     assert_eq!(values["core.hooksPath"], "/dev/null");
     assert_eq!(values["core.fsmonitor"], "false");
+    assert_eq!(values["http.followRedirects"], "false");
+}
+
+#[test]
+fn remote_refs_bind_the_actual_url_before_any_credential_selection() {
+    let mut input = GitHubShellInput {
+        command: "git ls-remote --symref --heads https://github.com/acme/widgets.git".into(),
+        description: "Inspect remote references".into(),
+        repository: None,
+    };
+    let command = validate_command(&input).unwrap();
+    assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
+    assert!(command.executable == Executable::Git);
+    assert!(command.signed.is_none());
+    assert!(!command.creates_pull_request);
+    assert_eq!(
+        command.argv,
+        [
+            "git",
+            "ls-remote",
+            "--heads",
+            "--symref",
+            "https://github.com/acme/widgets.git"
+        ]
+    );
+    input.repository = Some("acme/other".into());
+    assert!(validate_command(&input).is_err());
+    input.repository = Some("acme".into());
+    assert!(validate_command(&input).is_err());
+    input.repository = Some("acme/widgets".into());
+    assert!(validate_command(&input).is_ok());
+}
+
+#[test]
+fn git_challenge_classification_requires_the_fixed_host_failed_command_and_exact_diagnostic() {
+    let mut result = adam_definitions::sandbox::SandboxCommandResult {
+        exit_code:128, stdout:String::new(),
+        stderr:"error: unable to read askpass response from '/bin/false'\nfatal: could not read Username for 'https://github.com': terminal prompts disabled\n".into(),
+    };
+    assert!(git_credential_rejected(&result));
+    for code in [0, 1, 2, 127] {
+        result.exit_code = code;
+        assert!(!git_credential_rejected(&result));
+    }
+    result.exit_code = 128;
+    result.stderr = result.stderr.replace("github.com", "other.example");
+    assert!(!git_credential_rejected(&result));
+    result.stderr = "remote: fatal: could not read Username for 'https://github.com': terminal prompts disabled".into();
+    assert!(!git_credential_rejected(&result));
+    result.stderr = "fatal: not a git repository".into();
+    assert!(!git_credential_rejected(&result));
 }

@@ -15,6 +15,8 @@ pub(crate) struct PreparedCommand {
     pub cwd: String,
     pub gh_binary: String,
     pub control_path: String,
+    pub git_binary: Option<String>,
+    pub git_exec_path: Option<String>,
 }
 
 pub(crate) struct PreparedSession {
@@ -23,7 +25,7 @@ pub(crate) struct PreparedSession {
     pub guard: crate::operation::OperationGuard,
 }
 
-const VERIFY: &str = r#"import json,os,stat,sys
+const VERIFY: &str = r#"import json,os,stat,subprocess,sys
 root,control,private,gh,verify_git=sys.argv[1:]
 root=os.path.realpath(root)
 control=os.path.realpath(control)
@@ -44,12 +46,20 @@ def binary(path):
         current=parent
     return path
 gh=binary(gh)
-if verify_git=='true': binary('/usr/bin/git')
 for tool in ['/bin/sh','/bin/bash','/bin/rm','/bin/cat','/usr/bin/python3','/usr/bin/mkdir','/usr/bin/rmdir','/usr/bin/date','/usr/bin/stat','/usr/bin/sleep']:
     binary(tool)
 if os.path.dirname(private)!=control: raise SystemExit(73)
 os.mkdir(private,0o700)
-print(json.dumps({'cwd':private,'ghBinary':gh,'controlPath':control}))
+git=None
+execution=None
+if verify_git=='true':
+    git=binary('/usr/bin/git')
+    environment={'PATH':'/usr/bin:/bin','HOME':private,'XDG_CONFIG_HOME':private,'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_SYSTEM':'/dev/null','GIT_CONFIG_GLOBAL':'/dev/null','GIT_CONFIG_COUNT':'0','GIT_TERMINAL_PROMPT':'0'}
+    execution=subprocess.check_output([git,'--exec-path'],cwd=private,env=environment,stderr=subprocess.DEVNULL,timeout=5).decode().strip()
+    if not os.path.isabs(execution): raise SystemExit(74)
+    execution=os.path.realpath(execution)
+    binary(os.path.join(execution,'git-remote-https'))
+print(json.dumps({'cwd':private,'ghBinary':gh,'controlPath':control,'gitBinary':git,'gitExecPath':execution}))
 "#;
 
 // Native provider setup and cleanup run outside durable workflow bodies.
@@ -153,7 +163,17 @@ async fn verify(
     }
     let prepared: PreparedCommand = serde_json::from_str(&result.stdout)
         .map_err(|_| "GitHub tooling verification returned invalid metadata.")?;
-    if prepared.cwd != private || prepared.control_path != control {
+    if prepared.cwd != private
+        || prepared.control_path != control
+        || (verify_git
+            && (!prepared
+                .git_binary
+                .as_deref()
+                .is_some_and(|path| path.starts_with('/') && !path.chars().any(char::is_control))
+                || !prepared.git_exec_path.as_deref().is_some_and(|path| {
+                    path.starts_with('/') && !path.chars().any(char::is_control)
+                })))
+    {
         return Err("GitHub tooling verification returned inconsistent private paths.".into());
     }
     Ok(prepared)

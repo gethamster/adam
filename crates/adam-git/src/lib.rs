@@ -6,6 +6,7 @@ pub mod attribution;
 pub mod config;
 mod credential_boundary;
 pub mod execution;
+mod git_refs_input;
 #[path = "tool.rs"]
 mod native_tools;
 mod operation;

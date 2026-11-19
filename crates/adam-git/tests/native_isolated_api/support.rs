@@ -136,7 +136,15 @@ impl SandboxSession for Tracked {
         self.inner.remove_credential_overlay(o, l)
     }
     fn run(&self, o: SandboxRunOptions) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
-        if o.cmd == "/usr/bin/gh" {
+        if o.cmd == "/usr/bin/gh"
+            || (o.cmd == "/usr/bin/git" && o.args.first().is_some_and(|arg| arg == "ls-remote"))
+        {
+            assert!(!o.env.values().any(|value| value.contains(super::TOKEN)));
+            assert_ne!(o.cwd.as_deref(), Some("/workspace"));
+            if o.cmd == "/usr/bin/git" {
+                assert!(o.env["GIT_EXEC_PATH"].starts_with('/'));
+                assert_eq!(o.env["GIT_OPTIONAL_LOCKS"], "0");
+            }
             self.counts.commands.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.run(o)

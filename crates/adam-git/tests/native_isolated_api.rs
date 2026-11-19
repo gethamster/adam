@@ -98,6 +98,9 @@ mod pull_requests;
 #[path = "native_isolated_api/pr_approval.rs"]
 mod pr_approval;
 
+#[path = "native_isolated_api/remote_refs.rs"]
+mod remote_refs;
+
 #[tokio::test]
 #[ignore = "requires task-owned Docker/image; real approval park/resume and synthetic fixed401"]
 async fn native_mounted_pr_approval_resume_retains_requester_against_ambient_caller() {
@@ -144,6 +147,24 @@ async fn native_mounted_signed_commit_authorizes_private_snapshot_and_refuses_fi
     qualify_with_state(state, true).await;
 }
 
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; literal GitHub ref query with synthetic credential only"]
+async fn native_mounted_remote_refs_keep_target_credentials_source_and_cleanup_boundaries() {
+    let state = journey::Journey::default();
+    state.remote_refs.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; real cold approval with fixed GitHub synthetic refusal"]
+async fn native_mounted_remote_refs_cold_approval_retains_requester_and_never_repeats_completed_work()
+ {
+    let state = journey::Journey::default();
+    state.remote_refs.store(true, Ordering::SeqCst);
+    state.pr_approval.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
 async fn qualify(network: bool) {
     qualify_with_state(journey::Journey::default(), network).await;
 }
@@ -182,7 +203,8 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
     );
     let signed = state.signed_commit.load(Ordering::SeqCst)
         || state.pull_requests.load(Ordering::SeqCst)
-        || state.pr_approval.load(Ordering::SeqCst);
+        || state.pr_approval.load(Ordering::SeqCst)
+        || state.remote_refs.load(Ordering::SeqCst);
     let before = if signed {
         use adam_definitions::sandbox::SandboxRunOptions;
         let source = handle.session();

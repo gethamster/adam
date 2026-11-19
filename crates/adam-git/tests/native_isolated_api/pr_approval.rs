@@ -14,7 +14,11 @@ use adam_runtime::runtime_context_keys::CompiledBundle;
 impl journey::Journey {
     pub async fn run_pr_approval(&self, context: SharedContext, bundle: CompiledBundle) {
         journey::prepare_tools(&context, &bundle).await;
-        let input = json!({"command":"gh pr create --repo acme/widgets --head source-proof --base main --title 'Approval fixture' --body 'Synthetic token must refuse'", "description":"Open the requested PR"});
+        let input = if self.remote_refs.load(Ordering::SeqCst) {
+            super::remote_refs::input()
+        } else {
+            json!({"command":"gh pr create --repo acme/widgets --head source-proof --base main --title 'Approval fixture' --body 'Synthetic token must refuse'", "description":"Open the requested PR"})
+        };
         let count = Arc::new(AtomicUsize::new(0));
         let calls = count.clone();
         let model = Arc::new(MockModel::respond(move |_| {
@@ -136,6 +140,14 @@ impl journey::Journey {
         }
         assert!(result.next.is_park(), "{:?}", result.next);
         current_journal().unwrap().check_admission().await.unwrap();
+        if self.remote_refs.load(Ordering::SeqCst) {
+            let completed =
+                serde_json::from_slice(&serde_json::to_vec(&result.session).unwrap()).unwrap();
+            let resumed = harness.run_step(completed, None).await.unwrap();
+            assert!(resumed.next.is_park());
+            assert_eq!(self.counts.commands.load(Ordering::SeqCst), 1);
+            current_journal().unwrap().check_admission().await.unwrap();
+        }
         let requests = self.requests.lock();
         assert_eq!(requests.len(), 1);
         assert_eq!(

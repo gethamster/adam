@@ -398,6 +398,20 @@ async fn fetch(
         ],
     )
     .await;
+    let mut args = transport_arguments(proxy, ca, authorization);
+    args.extend([
+        "fetch".into(),
+        "--no-tags".into(),
+        "--no-recurse-submodules".into(),
+        "--depth=1".into(),
+        "--".into(),
+        url.into(),
+        "HEAD".into(),
+    ]);
+    (git.run(Some(&client), args).await, client)
+}
+
+fn transport_arguments(proxy: &str, ca: &Path, authorization: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "-c".into(),
         "protocol.version=0".into(),
@@ -418,16 +432,25 @@ async fn fetch(
             format!("http.extraHeader=Authorization: {value}"),
         ]);
     }
+    args
+}
+
+async fn remote_refs(
+    git: &Git,
+    root: &Path,
+    url: &str,
+    proxy: &str,
+    ca: &Path,
+    authorization: Option<&str>,
+) -> Output {
+    let mut args = transport_arguments(proxy, ca, authorization);
     args.extend([
-        "fetch".into(),
-        "--no-tags".into(),
-        "--no-recurse-submodules".into(),
-        "--depth=1".into(),
-        "--".into(),
+        "ls-remote".into(),
+        "--heads".into(),
+        "--refs".into(),
         url.into(),
-        "HEAD".into(),
     ]);
-    (git.run(Some(&client), args).await, client)
+    git.run(Some(root), args).await
 }
 
 /// Explicit native qualification. Missing local Git/helpers fails before creating a server;
@@ -505,6 +528,29 @@ async fn real_smart_http_pack_fetch_requires_matched_basic_and_revocation_denies
     proxy.install_credential_overlay(overlay()).unwrap();
     let proxy_url = format!("http://adam:{proxy_password}@{}", proxy.local_addr());
     let url = format!("https://localhost:{}/fixture.git", server.port);
+    let denied_before = server.observed.denied.load(Ordering::SeqCst);
+    for authorization in [None, Some(basic("wrong-placeholder"))].iter() {
+        let result = remote_refs(&git, root, &url, &proxy_url, &ca, authorization.as_deref()).await;
+        assert!(!result.status.success());
+    }
+    let advertised =
+        remote_refs(&git, root, &url, &proxy_url, &ca, Some(&basic(PLACEHOLDER))).await;
+    assert!(
+        advertised.status.success(),
+        "matching synthetic Basic must permit actual ref advertisement"
+    );
+    let advertised = String::from_utf8(advertised.stdout).unwrap();
+    assert!(advertised.lines().any(|line| {
+        line.split_once('\t').is_some_and(|(oid, name)| {
+            format!("{oid}\n").as_bytes() == expected.as_slice() && name.starts_with("refs/heads/")
+        })
+    }));
+    assert_eq!(
+        server.observed.authenticated_packs.load(Ordering::SeqCst),
+        0,
+        "ref inspection must not request a pack"
+    );
+    assert!(server.observed.denied.load(Ordering::SeqCst) >= denied_before + 2);
     let (missing, _) = fetch(&git, root, "missing", &url, &proxy_url, &ca, None).await;
     assert!(!missing.status.success());
     let (wrong, _) = fetch(
@@ -563,6 +609,20 @@ async fn real_smart_http_pack_fetch_requires_matched_basic_and_revocation_denies
     }
     proxy.remove_credential_overlay(OWNER, LEASE);
     assert!(!proxy.has_credential_overlays());
+    let advertisements = server
+        .observed
+        .authenticated_advertisements
+        .load(Ordering::SeqCst);
+    let revoked_refs =
+        remote_refs(&git, root, &url, &proxy_url, &ca, Some(&basic(PLACEHOLDER))).await;
+    assert!(!revoked_refs.status.success());
+    assert_eq!(
+        server
+            .observed
+            .authenticated_advertisements
+            .load(Ordering::SeqCst),
+        advertisements
+    );
     let (revoked, _) = fetch(
         &git,
         root,
