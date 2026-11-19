@@ -22614,7 +22614,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23611,16 +23611,19 @@
         "publication_source": "efe0f468aec33a284590b2cf52876b2c2a40e5d5"
       },
       "session-signin-callback-settlement-and-call-resume": {
-        "status": "source_implementation_in_progress",
-        "branch": "codex/p1-signin-resume",
-        "source_base": "741062ae595d1ba7cdbc3fc98c63990d7a2dfdb2",
+        "status": "native_qualification_in_progress",
+        "branch": "codex/p1-signin-resume-native",
+        "source_base": "ead640961435136669b96c4145dfe214144172fe",
         "closure_credit": 0,
         "scope": "Report actual sign-in callback completion outcome and resume the privately captured exact interrupted call through native executor rechecks before another provider choice. Shared settlement/cold/once-only and caller/source boundaries require real native proof. Slack5995 remains separate.",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-settlement-plan/plan.md",
-        "plan_sha256": "e1b0aa560998b89a140f92fe5f8dfe6cf559e9a72242bc3efd2de02bf028d2c2"
+        "plan_sha256": "e1b0aa560998b89a140f92fe5f8dfe6cf559e9a72242bc3efd2de02bf028d2c2",
+        "source_candidate": "db96a868a825a0fb3d8b0a94c17906729e0fb52e",
+        "source_evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-resume-source-v2/worker-source-only-receipt.json",
+        "limits": "Source findings repaired and Root verified25 sources/exact patch/10 artifacts. Native qualification pending; no closure credit."
       },
       "brokered-github-shell": {
-        "status": "partial_accepted_native_verified_publication_pending",
+        "status": "partial_accepted_native_verified_published",
         "branch": "codex/p1-git-pull-native",
         "source_base": "d6c3bea720953bb6cf77221492a069dfb307e731",
         "closure_credit": 0,
@@ -23630,7 +23633,19 @@
         "dependency_clarification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/brokered-github-shell-pull-lease-clarification-07c67c79/clarification.md",
         "source_candidate": "12e0abc041ed474c8dd5d98ebf1293b2d811c16e",
         "source_commit": "c9b32f583ba8d9c6fb1410f8ca64bfdf2205f58b",
-        "evidence": "docs/upstream/integration/eve-git-fast-forward-pull-20261119.json"
+        "evidence": "docs/upstream/integration/eve-git-fast-forward-pull-20261119.json",
+        "publication_generation": 6534,
+        "publication_source": "ead640961435136669b96c4145dfe214144172fe"
+      },
+      "eve-5995-221": {
+        "status": "source_implementation_in_progress",
+        "branch": "codex/p1-slack-signin-cancel",
+        "source_base": "db96a868a825a0fb3d8b0a94c17906729e0fb52e",
+        "source_base_status": "unaccepted_dependency_under_native_qualification",
+        "closure_credit": 0,
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-plan/native-ead64096-candidate-1dd3dd09-20261119T201911Z/plan.json",
+        "plan_sha256": "1c18de5deaa631437ba3f7512aebf8c2ade2825e3e0ef6b319e3c9055de1a9fa",
+        "scope": "Held sign-in Cancel for supported native Slack thread targets and exact durable parked-owner retirement. Accepted dispatch is not retirement proof. No codeChannel mapping invented; no native test or deployment claim."
       }
     },
     "scope_corrections": [
