@@ -3349,7 +3349,8 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/testing/channel-conformance/contract.ts#L775",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/testing/channel-conformance/contract.ts#L857",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/testing/channel-conformance/contract.ts#L974"
-      ]
+      ],
+      "status": "in_progress"
     },
     {
       "key": "session-stream-availability-and-terminal-close",
@@ -22599,7 +22600,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23531,29 +23532,44 @@
         "publication_generation": 6493
       },
       "eve-4749-108": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-held-admission-native",
         "closure_credit": 1,
         "scope": "Qualified native owner-bound committed-position fence: earlier Queue text remains ordinary, later replies before step return use the existing Park/resume owner. Actual Runtime/SQLite, parent publication, policy/receipt and raw-proxy preservation passed within 499 distinct native tests.",
         "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
-        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
+        "publication_generation": 6499,
+        "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "eve-4790-114": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-held-admission-native",
         "closure_credit": 1,
         "scope": "Qualified native owner-bound committed-position fence: earlier Queue text remains ordinary, later replies before step return use the existing Park/resume owner. Actual Runtime/SQLite, parent publication, policy/receipt and raw-proxy preservation passed within 499 distinct native tests.",
         "source_commit": "6a1a851ebf32ea766fe0267d9cac42f5a07a8e05",
-        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json"
+        "evidence": "docs/upstream/integration/eve-held-request-admission-20261119.json",
+        "publication_generation": 6499,
+        "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "atomic-session-start-address-claim": {
-        "status": "source_implementation_in_progress_server_core",
-        "branch": "codex/p1-atomic-session-start",
+        "status": "native_qualification_in_progress_server_core",
+        "branch": "codex/p1-atomic-start-native",
         "source_base": "ac2efc96a11744861675af157eff49b65a307506",
         "closure_credit": 0,
         "scope": "Native atomic run/address admission, replay-safe initial hook adoption and exact pre-boot dispatch in existing Memory/SQLite owners. Creation-time client controls and handoff requirements remain open.",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/plan.md",
-        "plan_sha256": "e9ecf5bf7b4144270cda416da24300046f897150cde2e1fbafe00a8b9b462ba8"
+        "plan_sha256": "e9ecf5bf7b4144270cda416da24300046f897150cde2e1fbafe00a8b9b462ba8",
+        "source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e",
+        "native_status": "Workflow/Engine/receipt/explicit custom-BEGIN owning checks pass; actual Session replay failures are being diagnosed before acceptance. Client controls and supported takeover equivalent assessment continue; whole gap credit0."
+      },
+      "session-signin-callback-settlement-and-call-resume": {
+        "status": "source_implementation_in_progress",
+        "branch": "codex/p1-signin-resume",
+        "source_base": "741062ae595d1ba7cdbc3fc98c63990d7a2dfdb2",
+        "closure_credit": 0,
+        "scope": "Report actual sign-in callback completion outcome and resume the privately captured exact interrupted call through native executor rechecks before another provider choice. Shared settlement/cold/once-only and caller/source boundaries require real native proof. Slack5995 remains separate.",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-settlement-plan/plan.md",
+        "plan_sha256": "e1b0aa560998b89a140f92fe5f8dfe6cf559e9a72242bc3efd2de02bf028d2c2"
       }
     },
     "scope_corrections": [
