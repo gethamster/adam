@@ -14,7 +14,17 @@
   "source_patch_sha256": "c2671279447ba30634eb5a148783e248f58a53e29741d5fa757eec8c701ddc72",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_original_accepted_source_build"
+    "status": "qualified",
+    "accepted_source": "8214c9a8f550eedd7ded7064b527dc3435171a44",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-context-limit-survival/managed-adam-publication-proof.json",
+    "proof_sha256": "20e8eb8c0409048f5d1600921b76b0dd4fe2d91fdf4c1b2dea12e67402668407",
+    "observed_feed_generation": 6329,
+    "publication_receipt_generation": 6329,
+    "artifact_sha256": "41a27cea8d5ad5ebe81f97d192a893e0d8a11bfae227511a0698089a0a10812b",
+    "artifact_bytes": 23087423,
+    "verified_at": "2026-11-19T09:48:19.081195+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 635.081,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Known-window shared fallback positive branch is PARTIAL evidence for separate P2 compaction-context-window-fallback; fitting-floor behavior after rounding is NOT proven or claimed. P2 remains unclosed.",
