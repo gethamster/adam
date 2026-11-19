@@ -2069,7 +2069,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L876",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/kernel.ts#L225",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/admission.ts#L81"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "f59abab35effccee4c8b07eedb7b5ca7db8cd5aa",
+        "verification": "1285 distinct functional tests pass: full Harness1162, Tasks22, strict descendant cancellation14, actual Runtime27, strict indexed tasks5, reopened queue1, parent HITL9, workflow envelopes7, owner turn26, pending native Inline1 and task envelopes11. Root verified30 source hashes,73 artifacts,exact patch and raw1285 count. Actual SessionRuntime gated model cancels before one context.cleared; independent SQLite Engine reopen next actual prompt contains fresh input/no old private history. Existing native strict child control requires NoActiveTurn; accepted-only/unknown/failure refuses. Native StepChildSessionRuntime task checkpoint proof preserves exactly-one physical cancellation, truthful task status/usage and late result/report suppression; owner-bound Ignored/Declined withdrawals retain original coordinates, stale replies cannot execute. Durable discard/queue/cohort/envelope controls retain unrelated human/new-task input. Existing ended/unindexed authorization cleanup forward/ACK stays valid after two overly broad guards were narrowed. Private journal remains authoritative. Strict four production libraries,Harness library/tests,Tasks delivery,six selected Session targets,formatting/diff pass.",
+        "evidence": "docs/upstream/integration/eve-clear-turn-tasks-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "context-limit-session-survival",
@@ -22454,10 +22463,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "877756b227d8d540be8df1c6f51d33acc19bdbef",
-    "implemented_gap_entries": 101,
-    "open_gap_entries": 547,
-    "evidence": "docs/upstream/integration/eve-budget-answer-order-20261118.json",
+    "source_commit": "f59abab35effccee4c8b07eedb7b5ca7db8cd5aa",
+    "implemented_gap_entries": 102,
+    "open_gap_entries": 546,
+    "evidence": "docs/upstream/integration/eve-clear-turn-tasks-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23117,6 +23126,14 @@
           "budget-answer-before-deferred-message-coalescing"
         ],
         "evidence": "docs/upstream/integration/eve-budget-answer-order-20261118.json"
+      },
+      {
+        "source_commit": "f59abab35effccee4c8b07eedb7b5ca7db8cd5aa",
+        "gap_entries": 1,
+        "gap_keys": [
+          "clear-cancels-turn-tasks-and-unread-results"
+        ],
+        "evidence": "docs/upstream/integration/eve-clear-turn-tasks-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23258,14 +23275,12 @@
       "gap_closures": 0
     },
     "active_source_batches": {
-      "clear-cancels-turn-tasks-and-unread-results": {
-        "status": "source0bac49a4_root_verified_native_queued",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/clear-turn-tasks-source/plan.md",
-        "plan_sha256": "c7968dbccb89482f9f30a28a3000b174d0a9689e4c90978c79e2ee3e596d5237",
-        "closure_credit": 0,
-        "source_candidate": "0bac49a4f2a320faacf8f3dc14b1bfe1d323e1c9",
-        "source_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/clear-turn-tasks-source/source-0bac49a4/worker-source-only-receipt.json",
-        "source_receipt_sha256": "1066e5cbabf36993667c2ac4f20d9bccabb0d15eb3e4ae624602f5d1680f0f91"
+      "custom-channel-raw-typed-answer": {
+        "status": "source_in_progress_native_pending",
+        "base": "043ba080cc59fa2ba26263a83e0f3080bc7e6127",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/custom-channel-raw-typed-answer-plan/plan.md",
+        "plan_sha256": "bdc0767437f4ee97ffa274b64219a01d599838bc58a7fea87a2b6104189f422f",
+        "gap_closures": 0
       }
     }
   }

@@ -6055,8 +6055,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: approved-call-requester-identity shipped at 52fb7c9bc9bb0323d336299939256b1999f075f6, with focused behavior verification in docs/upstream/integration/eve-approved-requester-20261118.json. This source still contributes open gaps: clear-cancels-turn-tasks-and-unread-results, withdraw-ended-run-interactions, v27-delivery-line-facts, authoritative-call-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: clear-cancels-turn-tasks-and-unread-results shipped at f59abab35effccee4c8b07eedb7b5ca7db8cd5aa, with focused behavior verification in docs/upstream/integration/eve-clear-turn-tasks-20261118.json. This source still contributes open gaps: withdraw-ended-run-interactions, v27-delivery-line-facts, authoritative-call-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-clear-turn-tasks-20261118.json",
           "docs/upstream/integration/eve-approved-requester-20261118.json",
           "docs/upstream/integration/eve-approved-schema-20261118.json",
           "docs/upstream/eve-review-20261117.json",
@@ -16924,9 +16925,10 @@
       "source_merge_commit": "f808cf94f3fe34fe518b780a8af56ae67dddd99f",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native Clear admission enqueues control and returns Consumed while Reset/Cancel enter active turn cancellation. Clear therefore waits behind generating/runtime work, and later clear has no equivalent session-wide working-task cancellation/unread-result drop. Current source cancels turn and all working tasks, empties conversation atomically, drops unread finished results and disables reactions from cancelled work. These are surviving semantic changes, not a protocol event rename. Confirmed remaining behavior: Native Clear admission enqueues control and returns Consumed while Reset/Cancel enter active turn cancellation. Clear therefore waits behind generating/runtime work, and later clear has no equivalent session-wide working-task cancellation/unread-result drop. Current source cancels turn and all working tasks, empties conversation atomically, drops unread finished results and disables reactions from cancelled work. These are surviving semantic changes, not a protocol event rename.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-clear-turn-tasks-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-clear-turn-tasks-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/admission.rs:132",
           "crates/adam-session/src/session/program.rs:336",
@@ -16934,7 +16936,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/admission.ts#L81",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/kernel.ts#L225"
         ],
-        "adam_commit": null,
+        "adam_commit": "f59abab35effccee4c8b07eedb7b5ca7db8cd5aa",
         "release": null
       }
     },

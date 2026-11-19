@@ -42,7 +42,17 @@
     ]
   },
   "cli_component_publication": {
-    "status": "pending_accepted_source"
+    "status": "qualified",
+    "accepted_source": "043ba080cc59fa2ba26263a83e0f3080bc7e6127",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-budget-answer-order/managed-adam-publication-proof.json",
+    "proof_sha256": "21b49dedf7a9d1e14b15709943fa408a51305c48ae90c1f92696936fe43b087c",
+    "observed_feed_generation": 6401,
+    "publication_receipt_generation": 6401,
+    "artifact_sha256": "57fab5ac96134681ae01d41ca487c099f6b4d5ca61a33b60e0fef518c87af9af",
+    "artifact_bytes": 23087524,
+    "verified_at": "2026-11-19T12:11:30.593106+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 980.593,
+    "runtime_sdk_deployed": false
   },
   "scope_complete": true,
   "schema_version": 1,
