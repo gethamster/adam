@@ -164,6 +164,11 @@ calls. An unreported or unobserved attempt adds no estimated spend. Settled-turn
 terminal `usage_delta` report only amounts not already acknowledged by the durable session
 watermark; terminal `usage` retains the session totals.
 
+The native Session turn boundary preserves observed ordinary-call and in-turn summary usage
+from failed durable attempts separately from the public event stream. Before retrying, it
+verifies and restores prior contributions without counting them again; a missing or uncertain
+usage handoff blocks new provider admission.
+
 When a task explicitly requires conditional delivery and there is nothing new to report, the agent
 can finish with exactly `<eve-empty-delivery/>`. adam emits `message.completed` with
 `message: null` for that intentional silence. The marker must be the entire response, apart from

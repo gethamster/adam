@@ -8,10 +8,11 @@ use adam_channel::ChannelAdapter;
 use adam_context::keys::{AUTH_KEY, SESSION_ID_KEY, SESSION_KEY, Session};
 use adam_context::{ContextContainer, share};
 use adam_harness::types::{HarnessToolMap, SessionAgent, StepInput};
-use adam_harness::{ToolLoopHarness, ToolLoopHarnessConfig};
+use adam_harness::{HarnessSession, ToolLoopHarness, ToolLoopHarnessConfig};
 use adam_model::{FinishReason, LanguageModel, ModelRequest, ModelStream, ModelStreamPart};
 use adam_protocol::{
-    DeliverHookPayload, DeliverPayload, ModelMessage, SessionAuth, SessionTurn, UserContent,
+    DeliverHookPayload, DeliverPayload, ModelMessage, RunMode, SessionAuth, SessionTurn,
+    UserContent,
 };
 use adam_workflow::{
     Engine, EngineConfig, EventData, SqliteStore, StartOptions, WorkflowRegistry, WorldStore,
@@ -145,7 +146,7 @@ fn registry(
                     let durable=crate::durable_session_store::read_durable_session(&input.session_state)?;
                     session.state=durable.state;
                     let delivery=input.input.as_ref().unwrap().delivery.as_ref().unwrap();
-                    assert_eq!(delivery.auth,Some(actor()));
+                    assert_eq!(delivery.auth,Some(Some(actor())));
                     assert_eq!(delivery.payloads[0].message,Some(UserContent::text("original input")));
                     let mut context=ContextContainer::new();
                     context.set(&AUTH_KEY,Some(actor()));
@@ -186,7 +187,7 @@ fn registry(
                 abort:Some(CancelToken::new()),steering:None,serialized_context:Default::default(),
                 session_state:crate::durable_session_store::create_durable_session_state(&session(&run,summary)),
                 input:Some(TurnStepPayload::delivery(DeliverHookPayload {
-                    auth:Some(actor()),payloads:vec![DeliverPayload{message:Some(UserContent::text("original input")),..Default::default()}],..Default::default()
+                    auth:Some(Some(actor())),payloads:vec![DeliverPayload{message:Some(UserContent::text("original input")),..Default::default()}],..Default::default()
                 })),
             };
             let result=execution.run_turn_step(input).await.map_err(|error|adam_workflow::WorkflowError::failed(error.to_string()))?;
