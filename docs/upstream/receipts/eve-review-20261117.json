@@ -504,16 +504,17 @@
       "source_merge_commit": "ebab950ccae4713f532505aaa026c332676e1724",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The original four-line guard prevents skill announcement rebuilding on subagent-only events; current definition kernel evaluates skill contributions during model preparation and does not require sandbox access for notifications. Native dispatch_dynamic_skill_event rebuilds from durable manifest before checking allowed event kinds, and that path calls sandbox_session which errors when SANDBOX_KEY is absent. Session lifecycle dispatch includes subagent events. Thus the current semantic isolation is missing even though the original module was later reorganized. Confirmed remaining behavior: Restrict announcement rebuilding to model preparation boundaries and leave parent resolved skill state intact across subagent notification steps.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-runtime/src/lifecycles/dynamic_skill_lifecycle.rs:125",
           "crates/adam-runtime/src/lifecycles/session_lifecycles.rs:254",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/skills.ts#L82",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/kernel.ts#L94"
         ],
-        "adam_commit": null,
+        "adam_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
         "release": null
       }
     },
@@ -8675,9 +8676,10 @@
       "source_merge_commit": "b56b4ff2a8617b8d9e037d008ada4d1db68eb20b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native stream selects cancellation/next chunk without first/inter-output deadline, so silent providers never reach generic retry. Current Eve applies a ten-minute output-only watchdog, retryable stall error/backoff and excludes inline tool execution. Ancillary judge change wraps JSON arrays because AI SDK treats bare arrays as parts; native judge EvaluateInput stores JsonValue state as one JSON value already. Reasoning max exclusion and compatibility/version/broker updates follow the newer AI SDK types and do not add an independent native capability. Confirmed remaining behavior: Native stream selects cancellation/next chunk without first/inter-output deadline, so silent providers never reach generic retry. Current Eve applies a ten-minute output-only watchdog, retryable stall error/backoff and excludes inline tool execution. Ancillary judge change wraps JSON arrays because AI SDK treats bare arrays as parts; native judge EvaluateInput stores JsonValue state as one JSON value already. Reasoning max exclusion and compatibility/version/broker updates follow the newer AI SDK types and do not add an independent native capability.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/model_call.rs:716",
           "crates/adam-harness/src/interruptible_stream.rs:33",
@@ -8687,7 +8689,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L375",
           "crates/adam-evals/src/judge.rs:201"
         ],
-        "adam_commit": null,
+        "adam_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
         "release": null
       }
     },

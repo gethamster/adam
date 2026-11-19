@@ -4793,7 +4793,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L88",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L375"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
+        "verification": "1096 distinct tests pass: fullHarness1077 includes17 real paused-time watchdog tests, actualSubagents notification/model4 includes2 new cases, inlineCompletion9, actualSQLite input/completed-effect recovery4, Runtime skill rebuild1+withdrawal1. Attempt-local600000ms provider-output deadline covers opening/first/subsequent output, resets on actual parts, suspends during inline execution and re-arms on native completion; accepted-work drain and poststream cleanup are untimed. Native timeout cancels only linked attempt, preserves actual parent cancellation/steering/critical boundaries, existing retry budgets and Unknown provider effects. Completed local and successful provider-executed results survive once through interrupted history; no incomplete workflow admission. Skill production behavior was already correct after function-form migration: proof-only fixtures exercise real notification delivery, durable manifest/history reopens, zero sandbox/resolver use and fresh actualmodel skill materialization/loading. Strict affected productionlibs, Harness lib/tests and selected SQLite native lint, formatting/diff pass. Parent verified28 raw artifacts and9 exact integrated source hashes.",
+        "evidence": "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "provider-results-before-local-calls",
@@ -5438,7 +5447,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/skills.ts#L82",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/kernel.ts#L94"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
+        "verification": "1096 distinct tests pass: fullHarness1077 includes17 real paused-time watchdog tests, actualSubagents notification/model4 includes2 new cases, inlineCompletion9, actualSQLite input/completed-effect recovery4, Runtime skill rebuild1+withdrawal1. Attempt-local600000ms provider-output deadline covers opening/first/subsequent output, resets on actual parts, suspends during inline execution and re-arms on native completion; accepted-work drain and poststream cleanup are untimed. Native timeout cancels only linked attempt, preserves actual parent cancellation/steering/critical boundaries, existing retry budgets and Unknown provider effects. Completed local and successful provider-executed results survive once through interrupted history; no incomplete workflow admission. Skill production behavior was already correct after function-form migration: proof-only fixtures exercise real notification delivery, durable manifest/history reopens, zero sandbox/resolver use and fresh actualmodel skill materialization/loading. Strict affected productionlibs, Harness lib/tests and selected SQLite native lint, formatting/diff pass. Parent verified28 raw artifacts and9 exact integrated source hashes.",
+        "evidence": "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "extension-distribution-version-contract",
@@ -22277,15 +22295,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "2d4fd8dd83de437bca9355cb331b91660f0b076e",
-    "implemented_gap_entries": 82,
-    "open_gap_entries": 566,
-    "evidence": "docs/upstream/integration/eve-git-remote-refs-20261118.json",
+    "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
+    "implemented_gap_entries": 84,
+    "open_gap_entries": 564,
+    "evidence": "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22779,6 +22797,15 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-git-remote-refs-20261118.json"
+      },
+      {
+        "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
+        "gap_entries": 2,
+        "gap_keys": [
+          "model-stream-silence-watchdog",
+          "dynamic-skill-subagent-event-isolation"
+        ],
+        "evidence": "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json"
       }
     ],
     "partial_batches": [

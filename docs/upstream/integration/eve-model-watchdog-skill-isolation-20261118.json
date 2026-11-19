@@ -1,0 +1,34 @@
+{
+  "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
+  "gap_keys": [
+    "model-stream-silence-watchdog",
+    "dynamic-skill-subagent-event-isolation"
+  ],
+  "worker_commit": "37a022e49c6b754f93740e1cd2f5884e073db133",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/watchdog-skill-qualified/worker-qualified.json",
+  "worker_receipt_sha256": "e0991daaf0ccd502df94611f69e4f9d04c81e68813dff38368737adaf34195f8",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/watchdog-skill-qualified/source.patch",
+  "source_patch_sha256": "ef4ce6050cab22ff5a6505f195a204bc4c88156554e664345656403b81cc69ec",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "No aggregate Subagents cfg-test Clippy pass claimed. Two previously recorded untouched test warnings remain outside this scoped gate; no suppression or unrelated edits.",
+    "Skill isolation closes a verified-current-behavior gap; no new production phase gate, provider or model selection was introduced. Only fixture-native bundle/adapter bindings were restored, not injected announcements or credentials.",
+    "The watchdog uses existing three short attempts and bounded outer recovery; no new timeout configuration, whole-turn/tool timeout, global stack setting or persistent fault flag.",
+    "No real credentials/GitHub writes, external messages, Docker lifecycle or runtime SDK/Hamster/System/tenant deployment. CLI publication is separate from native proof; exact answer receipts remain unqualified on another branch."
+  ],
+  "observed_corrections": [
+    "Initial cfg-test compile had missing MockModel import and two private HarnessToolDefinition paths; fixed test imports only. Initial diagnostics captured by tool result, no native result claimed.",
+    "First actual17 watchdog run16pass/1fail: low-level cancellation expectation incorrectly required TurnCancelled. Existing driver contract is native ModelError::Aborted; corrected exact assertion while retaining non-stall, abort signal, one call and released ownership.",
+    "First skill run hit missing fixture bundle during adapter codec reopen and missing ambient context in retained event task; stopped only owned Cargo process group51149 after raw failures, then used exact native adapter/bundle rebind and explicit per-invocation SharedContext. Original durable/no-sandbox/no-resolver/rendered loader assertions retained."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1096 distinct tests pass: fullHarness1077 includes17 real paused-time watchdog tests, actualSubagents notification/model4 includes2 new cases, inlineCompletion9, actualSQLite input/completed-effect recovery4, Runtime skill rebuild1+withdrawal1. Attempt-local600000ms provider-output deadline covers opening/first/subsequent output, resets on actual parts, suspends during inline execution and re-arms on native completion; accepted-work drain and poststream cleanup are untimed. Native timeout cancels only linked attempt, preserves actual parent cancellation/steering/critical boundaries, existing retry budgets and Unknown provider effects. Completed local and successful provider-executed results survive once through interrupted history; no incomplete workflow admission. Skill production behavior was already correct after function-form migration: proof-only fixtures exercise real notification delivery, durable manifest/history reopens, zero sandbox/resolver use and fresh actualmodel skill materialization/loading. Strict affected productionlibs, Harness lib/tests and selected SQLite native lint, formatting/diff pass. Parent verified28 raw artifacts and9 exact integrated source hashes."
+}
