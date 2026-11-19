@@ -57,6 +57,18 @@ async fn committed_unpumped_ack_is_before_the_cut_and_sealed_publication_survive
                 let receipt = ack.receipt.unwrap();
                 let slot = adam_workflow::event_id_to_slot(&receipt.receipt_id).unwrap();
                 let recorder = HeldRequestAdmission::new("session".into(), &step);
+                let context = adam_context::share(adam_context::ContextContainer::new());
+                recorder.scope(async {
+                    assert!(current(&context,"other-session",&step.run_id).is_none());
+                    assert!(current(&context,"session","other-run").is_none());
+                    assert!(current(&context,"session",&step.run_id).is_some());
+                }).await;
+                context.lock().set_virtual_context(&RECORDER,recorder.clone());
+                let other = HeldRequestAdmission::new("other-session".into(),&step);
+                other.scope(async {
+                    let selected = current(&context,"session",&step.run_id).unwrap();
+                    assert!(Arc::ptr_eq(&selected.recorder,&recorder.recorder),"wrong-session task scope must preserve the exact matching context fallback");
+                }).await;
                 let (session, event) = pending();
                 let reservation = recorder.reserve(&event).await
                     .map_err(|e| adam_workflow::StepError::fatal(e.to_string()))?.unwrap();

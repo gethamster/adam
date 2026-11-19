@@ -149,7 +149,8 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
     let is_first_turn = input.is_first_turn;
     let session_id = input.session_id.clone();
     // Retain the native handle strongly: authored context scopes may clear virtual values.
-    let held_admission = super::held_request_admission::current(&ctx);
+    let held_admission =
+        super::held_request_admission::current(&ctx, &session_id, input.session_writable.run_id());
 
     let dispatch: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
         let adapter = adapter.clone();

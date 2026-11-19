@@ -215,11 +215,24 @@ impl Drop for RecorderGuard {
     }
 }
 pub(crate) struct Reservation(Attempt);
-pub(crate) fn current(ctx: &adam_context::SharedContext) -> Option<HeldRequestAdmission> {
+pub(crate) fn current(
+    ctx: &adam_context::SharedContext,
+    session_id: &str,
+    run_id: &str,
+) -> Option<HeldRequestAdmission> {
     PUBLICATION_RECORDER
-        .try_with(Clone::clone)
+        .try_with(|recorder| {
+            (recorder.session_id == session_id && recorder.run_id == run_id)
+                .then(|| recorder.clone())
+        })
         .ok()
-        .or_else(|| ctx.lock().get(&RECORDER).cloned())
+        .flatten()
+        .or_else(|| {
+            ctx.lock()
+                .get(&RECORDER)
+                .filter(|recorder| recorder.session_id == session_id && recorder.run_id == run_id)
+                .cloned()
+        })
 }
 fn read(session: &HarnessSession) -> SessionResult<Publications> {
     session
