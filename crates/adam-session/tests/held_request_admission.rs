@@ -380,8 +380,11 @@ impl Fixture {
         id: &str,
         who: &str,
         source: &str,
-        payload: DeliverPayload,
+        mut payload: DeliverPayload,
     ) -> AcceptedDeliveryReceipt {
+        if let Some(UserContent::Text(text)) = &payload.message {
+            adam_protocol::attach_input_text(&mut payload.extra, Some(text));
+        }
         let ack = self
             .runtime
             .dispatch_session(
@@ -490,7 +493,15 @@ fn assert_decision(
     receipt: Option<&AcceptedDeliveryReceipt>,
 ) {
     let policies = audit.policies.lock().unwrap();
-    assert_eq!(policies.len(), 1);
+    assert_eq!(
+        policies.len(),
+        1,
+        "native event types: {:?}",
+        events
+            .iter()
+            .map(|event| &event["type"])
+            .collect::<Vec<_>>()
+    );
     assert_eq!(policies[0]["requester"], json!(actor("alice")));
     assert_eq!(policies[0]["responder"], json!(actor(who)));
     drop(policies);
@@ -518,6 +529,7 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
     install_default_model_resolver(Arc::new(MockResolver(model(audit.clone(), gates.clone()))));
     install_bundle(audit.clone(), gates.clone()).await;
     for scenario in ["before-prompt-cold", "published-steer", "published-approve"] {
+        eprintln!("held admission scenario: {scenario}");
         audit.models.store(0, Ordering::SeqCst);
         audit.effects.lock().unwrap().clear();
         audit.policies.lock().unwrap().clear();
@@ -590,28 +602,29 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
             drive(fixture.engine.clone(), id.clone()).await;
             let after = fixture.events(&id).await;
             assert_decision(&audit, &after, "bob", Some(&deciding));
-            let requests = audit.requests.lock().unwrap();
-            assert_eq!(
-                requests
+            {
+                let requests = audit.requests.lock().unwrap();
+                assert_eq!(
+                    requests
+                        .iter()
+                        .filter(|r| r.last_user_message.as_deref() == Some("approve"))
+                        .count(),
+                    1,
+                    "earlier Queue text is a later ordinary turn exactly once"
+                );
+                let ordinary = requests
                     .iter()
-                    .filter(|r| r.last_user_message.as_deref() == Some("approve"))
-                    .count(),
-                1,
-                "earlier Queue text is a later ordinary turn exactly once"
-            );
-            let ordinary = requests
-                .iter()
-                .find(|r| r.last_user_message.as_deref() == Some("approve"))
-                .unwrap();
-            assert_eq!(
-                ordinary
-                    .messages
-                    .iter()
-                    .map(|m| m.text.matches("before-display-context").count())
-                    .sum::<usize>(),
-                1
-            );
-            drop(requests);
+                    .find(|r| r.last_user_message.as_deref() == Some("approve"))
+                    .unwrap();
+                assert_eq!(
+                    ordinary
+                        .messages
+                        .iter()
+                        .map(|m| m.text.matches("before-display-context").count())
+                        .sum::<usize>(),
+                    1
+                );
+            }
             assert_eq!(
                 after
                     .iter()
@@ -623,10 +636,13 @@ async fn actual_queue_admissions_distinguish_unpublished_and_visible_held_reques
                 1,
                 "ordinary delivery keeps original source metadata"
             );
+            let model_requests = audit.requests.lock().unwrap().len();
             let replay = fixture.send(&id, "bob", "bob-decides", payload).await;
-            assert_eq!(replay, deciding);
+            assert!(replay.belongs_to(&id));
+            assert_ne!(replay.receipt_id, deciding.receipt_id);
             drive(fixture.engine.clone(), id.clone()).await;
             assert_decision(&audit, &fixture.events(&id).await, "bob", Some(&deciding));
+            assert_eq!(audit.requests.lock().unwrap().len(), model_requests);
             fixture.close().await;
         } else {
             reached(&gates.hook_entered).await;

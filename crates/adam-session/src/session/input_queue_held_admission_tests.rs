@@ -5,7 +5,7 @@ use serde_json::json;
 
 fn queued(message: &str) -> DeliverHookPayload {
     serde_json::from_value(json!({"kind":"deliver","turnPolicy":"queue", "auth":{
-        "authenticator":"test","principalId":"alice","principalType":"user"},
+        "attributes":{},"authenticator":"test","principalId":"alice","principalType":"user"},
         "payloads":[{"message":message}]}))
     .unwrap()
 }
@@ -65,6 +65,12 @@ fn explicit_mixed_answer_preserves_old_text_and_payload_provenance_for_later() {
     delivery.payloads[0].approval_response_source_id = Some("original-source".into());
     delivery.payloads[0].context = Some(vec!["original context".into()]);
     let sequence = bind(&mut queue, delivery, 9);
+    queue.bind_native_receipt(
+        sequence,
+        adam_protocol::AcceptedDeliveryReceipt::new("session".into(), "original-source".into())
+            .unwrap(),
+        None,
+    );
     hold(&mut queue);
     let answer = take(&mut queue).unwrap();
     assert_eq!(answer.sequences, vec![sequence]);
@@ -77,11 +83,24 @@ fn explicit_mixed_answer_preserves_old_text_and_payload_provenance_for_later() {
             .request_id,
         "q"
     );
-    assert_eq!(
+    assert!(
         answer.delivery.payloads[0]
             .approval_response_source_id
-            .as_deref(),
-        Some("original-source")
+            .is_none()
+    );
+    assert_eq!(
+        crate::session::delivery_receipts::receipt_for_response(
+            &answer.receipt_evidence,
+            "session",
+            None,
+            &answer.delivery.payloads[0]
+                .input_responses
+                .as_ref()
+                .unwrap()[0],
+        )
+        .unwrap()
+        .receipt_id,
+        "original-source"
     );
     assert!(take(&mut queue).is_none());
     queue.held_admission = HeldAdmission::None;
@@ -114,8 +133,9 @@ fn held_steering_uses_native_position_without_changing_generation_queue_policy()
     let after = bind(&mut queue, queued("never mind"), 11);
     hold(&mut queue);
     assert!(!is_steering_delivery(&queued("never mind"), None));
+    let owner = queued("owner").auth.unwrap().unwrap();
     let taken = queue
-        .take_steering(&BTreeSet::from([before, after]), None, None)
+        .take_steering(&BTreeSet::from([before, after]), None, Some(&owner))
         .unwrap()
         .unwrap();
     assert_eq!(taken.sequences, vec![after]);

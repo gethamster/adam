@@ -73,7 +73,7 @@ async fn parent_publication_step_records_proxy_cut_before_dispatch_and_preserves
         let publication = StepChildSessionRuntime::new(ctx.clone(),Arc::new(RootOnlyChildSessionRuntime));
         let send = |step: adam_workflow::StepCtx, message: &'static str| async move {
             let ack = resume_session_inbox(step.engine(),&SessionAddress::Token("parent-admission".into()),json!({
-                "kind":"deliver","turnPolicy":"queue","auth":{"authenticator":"test","principalId":"alice","principalType":"user"},
+                "kind":"deliver","turnPolicy":"queue","auth":{"attributes":{},"authenticator":"test","principalId":"alice","principalType":"user"},
                 "payloads":[{"message":message}]})).await.map_err(|e| StepError::fatal(e.to_string()))?;
             Ok(serde_json::to_value(ack.receipt.unwrap()).unwrap())
         };
