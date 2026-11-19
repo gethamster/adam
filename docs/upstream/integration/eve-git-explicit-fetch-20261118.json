@@ -30,6 +30,17 @@
       "own_artifact_claimed": false,
       "independent_signed_point_claimed": false,
       "final_outcome_watch": "read-only bounded followup"
+    },
+    "original_build_final_observation": {
+      "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-git-explicit-fetch/original-own-build-outcome.json",
+      "proof_sha256": "03bf1e713b04729262c9acc639c8735d0e1f8a83bd2c224b4bac19a75eeee2c5",
+      "state": "succeeded",
+      "finished_at": "2026-11-19T07:50:18Z",
+      "execution_seconds": 1399,
+      "managed_artifact_publication": "succeeded",
+      "matching_forward_artifact_metadata": true,
+      "independent_signed_point_observed": false,
+      "original_uri_smoke_claimed": false
     }
   },
   "verification_limits": [
