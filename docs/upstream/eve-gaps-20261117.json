@@ -22444,7 +22444,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 2,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23190,7 +23190,7 @@
       "source_candidate": "0e5e89028ceb295130902bd372650351784060e7",
       "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-working-directory-source/worker-source-only-receipt.json",
       "worker_receipt_sha256": "4be414c580f47889e3da8598450210bebfca8005ac1ced58f61730b4e7f20d73",
-      "status": "partial_accepted_source_native81_verified_publication_pending",
+      "status": "partial_accepted_native_verified_publication_qualified",
       "scope": "Partial explicit-fetch workingDirectory selection with no-follow identity chain/CAS/WAL; broader Git remains open.",
       "source_commit": "b86ef85bcf582893d0ef21417d8b81d96dbaff38",
       "evidence": "docs/upstream/integration/eve-git-working-directory-20261118.json",
@@ -23201,7 +23201,7 @@
       "source_base": "8214c9a8f550eedd7ded7064b527dc3435171a44",
       "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-plan-578d/plan.md",
       "plan_sha256": "b8f60de025dc2d2488f8ff2975affacb919e3e3db332ce17b1f12b0072ba8915",
-      "status": "partial_native1177_verified_publication_pending",
+      "status": "partial_accepted_native_verified_publication_qualified",
       "scope": "Native writer boundary plus private Session-owned observed usage handoff. Full6264 remains open; explicit abandonment, bare-inline result recovery and stale engine completion fencing excluded.",
       "source_candidate": "eaa76849512d156f21998560059178caea946e60",
       "native_regression_evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-native/paid-durability-first/actual-outcome.json",
@@ -23210,17 +23210,38 @@
       "repair_plan_sha256": "3f964f275651a228f2dd87f7a03857a2476c8198762b98ff499c2e7f0197d93e",
       "source_commit": "eaa76849512d156f21998560059178caea946e60",
       "evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
-      "gap_closures": 0
+      "gap_closures": 0,
+      "publication_evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json"
     },
     "git_signed_directory_in_progress": {
       "gap_key": "brokered-github-shell",
       "source_candidate": "737271d6397128628fa51e058dafa0e8be27a523",
       "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-signed-working-directory-source/worker-source-only-receipt.json",
       "worker_receipt_sha256": "022a5b554013eb05ef37193350ca6fbd7c419ccf0c8b808c749c9e3918cefd4f",
-      "status": "partial_accepted_source_native87_verified_publication_pending",
+      "status": "partial_accepted_native_verified_publication_qualified",
       "source_commit": "760e828442f978b19ce60a71855e1b95ac320719",
       "evidence": "docs/upstream/integration/eve-git-signed-working-directory-20261118.json",
       "gap_closures": 0
+    },
+    "active_source_batches": {
+      "clear-cancels-turn-tasks-and-unread-results": {
+        "status": "source_in_progress_native_pending",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/clear-turn-tasks-source/plan.md",
+        "plan_sha256": "c7968dbccb89482f9f30a28a3000b174d0a9689e4c90978c79e2ee3e596d5237",
+        "closure_credit": 0
+      },
+      "typed-channel-delivery-preservation": {
+        "status": "source82402_verified_native_qualification_in_progress",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/typed-channel-delivery-source/plan.md",
+        "plan_sha256": "d0390800a8531c0590451be9820a74cc94a18204624f7fd2afcfed9d07aa7db3",
+        "closure_credit": 0
+      },
+      "budget-answer-before-deferred-message-coalescing": {
+        "status": "source_in_progress_native_pending",
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-answer-before-deferred-coalescing-plan/plan.md",
+        "plan_sha256": "5b7772d2f60545dfac1af9920b499021a83c7f42d1dd81043a3fdb462bcaad48",
+        "closure_credit": 0
+      }
     }
   }
 }
