@@ -67,6 +67,9 @@ pub enum WorldError {
     StreamExpired { run_id: String, name: String },
     #[error("{0}")]
     InvalidRequest(String),
+    /// No candidate run was created because another run owns its requested start address.
+    #[error("Start address is already owned by run \"{conflicting_run_id}\"")]
+    StartHookConflict { conflicting_run_id: String },
     #[error("storage error: {0}")]
     Storage(String),
 }

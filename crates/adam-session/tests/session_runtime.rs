@@ -4,6 +4,10 @@
 //! One session on a `MemoryStore` with a `MockModel`: create it, read its event stream, and
 //! exercise every session command plus a worker crash inside the turn step.
 
+#[allow(dead_code)]
+#[path = "support/observed_store.rs"]
+mod atomic_observed_store;
+
 use std::sync::{Arc, Mutex};
 
 use adam_channel::adapter::ChannelAdapter;
@@ -30,7 +34,7 @@ use adam_runtime::runtime_session::BundledCompiledArtifacts;
 use adam_session::node_step::install_default_model_resolver;
 use adam_session::workflow_registry::register_session_workflows;
 use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
-use adam_workflow::{Engine, EngineConfig, MemoryStore, WorkflowRegistry};
+use adam_workflow::{Engine, EngineConfig, MemoryStore, WorkflowRegistry, WorldStore};
 use futures::StreamExt;
 use serde_json::json;
 
@@ -1742,42 +1746,29 @@ async fn keyed_cold_starts_and_followups_run_once_across_aliases_and_replay() {
             let runtime = harness.runtime.clone();
             async move { runtime.create_session(input).await }
         });
-        let runs = tokio::time::timeout(std::time::Duration::from_secs(3), async {
-            loop {
-                let runs = harness
-                    .engine
-                    .store()
-                    .list_runs(adam_workflow::ListRunsParams {
-                        limit: 100,
-                        ..Default::default()
-                    })
-                    .await
-                    .unwrap()
-                    .data;
-                let entries: Vec<_> = runs
-                    .into_iter()
-                    .filter(|run| {
-                        run.workflow_name
-                            == adam_protocol::stable_workflow_names::workflow_entry_workflow_id()
-                    })
-                    .collect();
-                if entries.len() == 2 {
-                    break entries;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
-        for run in &runs {
-            drive(&harness.engine, &run.run_id).await;
-        }
+        // Both accepted handles must return before any worker boots. No losing primary run
+        // may be admitted merely to learn who owns the continuation later.
         let first = left.await.unwrap().unwrap();
         let second = right.await.unwrap().unwrap();
-        assert_eq!(
-            first.session_id, second.session_id,
-            "cold contenders must expose the winner, not a discarded candidate"
-        );
+        assert_eq!(first.session_id, second.session_id);
+        let entries: Vec<_> = harness
+            .engine
+            .store()
+            .list_runs(adam_workflow::ListRunsParams {
+                limit: 100,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .data
+            .into_iter()
+            .filter(|run| {
+                run.workflow_name
+                    == adam_protocol::stable_workflow_names::workflow_entry_workflow_id()
+            })
+            .collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].run_id, first.session_id);
         drive(&harness.engine, &first.session_id).await;
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         let send = |key: Option<&str>| {
@@ -1930,4 +1921,548 @@ async fn clear_interrupts_generation_and_reopened_sqlite_starts_with_fresh_histo
     assert_eq!(prompts.len(), 1);
     assert!(prompts[0].contains("fresh-after-clear"));
     assert!(!prompts[0].contains("private-before-clear"));
+}
+
+struct ColdActivityRenderer;
+impl adam_channel::activity_renderer::ChannelActivityRenderer for ColdActivityRenderer {
+    fn id(&self) -> &str {
+        "cold-activity"
+    }
+    fn render(
+        &self,
+        _: adam_channel::activity_renderer::ActivityRenderInput,
+    ) -> adam_channel::BoxFuture<'_, Result<serde_json::Value, adam_channel::BoxError>> {
+        Box::pin(async { Ok(json!({})) })
+    }
+}
+
+fn cold_activity_input(message: &str) -> RunInput {
+    let mut input = run_input(message);
+    input.adapter.activity_presentation = Some(Arc::new(
+        adam_channel::activity_renderer::ChannelActivityPresentation {
+            destination: Arc::new(|_| JsonObject::new()),
+            renderers: vec![Arc::new(ColdActivityRenderer)],
+        },
+    ));
+    input
+}
+
+#[tokio::test]
+async fn session_start_reconciles_lost_ack_without_starting_loser_collectors() {
+    let _process_globals = install_bundle().await;
+    let directory = tempfile::tempdir().unwrap();
+    for sqlite in [false, true] {
+        for after_commit in [false, true] {
+            let inner: adam_workflow::SharedStore = if sqlite {
+                Arc::new(
+                    adam_workflow::SqliteStore::open(
+                        directory.path().join(format!("ack-{after_commit}.sqlite")),
+                    )
+                    .await
+                    .unwrap(),
+                )
+            } else {
+                Arc::new(MemoryStore::new())
+            };
+            let chaos = Arc::new(adam_workflow::testing::ChaosStore::new(
+                inner.clone(),
+                1,
+                if after_commit {
+                    adam_workflow::testing::ChaosMode::AfterCommit
+                } else {
+                    adam_workflow::testing::ChaosMode::BeforeCommit
+                },
+            ));
+            let harness =
+                harness_with_store(MockModel::respond(|_| "ok".into()), None, chaos.clone());
+            let started = harness
+                .runtime
+                .create_session(cold_activity_input("hello"))
+                .await;
+            assert_eq!(chaos.failures(), 1);
+            let runs = inner.list_runs(Default::default()).await.unwrap().data;
+            if !after_commit {
+                assert!(started.is_err());
+                assert!(runs.is_empty());
+                continue;
+            }
+            let handle =
+                started.expect("lost acknowledgement reconciles exact pinned run and hook");
+            assert_eq!(runs.len(), 1, "no collector before admitted boot");
+            assert_eq!(runs[0].run_id, handle.session_id);
+            let launch = &runs[0].input["activityCollectorStart"];
+            let collector = launch["runId"]
+                .as_str()
+                .expect("pinned collector input")
+                .to_string();
+            assert!(matches!(
+                inner.get_run(&collector).await,
+                Err(adam_workflow::WorldError::RunNotFound(_))
+            ));
+            assert_eq!(inner.list_hooks(&handle.session_id).await.unwrap().len(), 1);
+            // A duplicate pre-boot create returns that same owner and leaves no candidate
+            // primary/collector records, even though it prepares a fresh collector identity.
+            let duplicate = harness
+                .runtime
+                .create_session(cold_activity_input("hello"))
+                .await
+                .unwrap();
+            assert_eq!(duplicate.session_id, handle.session_id);
+            assert_eq!(
+                inner
+                    .list_runs(Default::default())
+                    .await
+                    .unwrap()
+                    .data
+                    .len(),
+                1
+            );
+            assert_eq!(
+                harness
+                    .runtime
+                    .get_stream_tail_index(&handle.session_id)
+                    .await
+                    .unwrap(),
+                -1
+            );
+            let mut original_stream = handle.events;
+            assert!(
+                futures::poll!(original_stream.next()).is_pending(),
+                "accepted pre-boot stream stays attached"
+            );
+            chaos.disarm();
+            drive(&harness.engine, &handle.session_id).await;
+            let collector_run = inner
+                .get_run(&collector)
+                .await
+                .expect("collector starts only in admitted boot");
+            assert_eq!(collector_run.input, launch["input"]);
+            assert_eq!(collector_run.deployment_id, "build:test");
+            assert!(
+                !collector_run.is_terminal(),
+                "adopted collector was not cancelled on lost ACK"
+            );
+            let first_event =
+                tokio::time::timeout(std::time::Duration::from_secs(3), original_stream.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(first_event.event_type(), "session.started");
+        }
+    }
+}
+
+#[tokio::test]
+async fn claimed_session_commands_are_durable_before_boot_for_both_address_choices() {
+    let _process_globals = install_bundle().await;
+    let directory = tempfile::tempdir().unwrap();
+    for sqlite in [false, true] {
+        for continuation in [false, true] {
+            for command_name in ["send", "cancel", "clear", "compact", "reset"] {
+                let inner: adam_workflow::SharedStore = if sqlite {
+                    Arc::new(
+                        adam_workflow::SqliteStore::open(
+                            directory
+                                .path()
+                                .join(format!("{continuation}-{command_name}.sqlite")),
+                        )
+                        .await
+                        .unwrap(),
+                    )
+                } else {
+                    Arc::new(MemoryStore::new())
+                };
+                let observed = atomic_observed_store::ObservedStore::new(inner.clone());
+                let harness =
+                    harness_with_store(MockModel::respond(|_| "ok".into()), None, observed.clone());
+                let mut input = run_input("first");
+                if !continuation {
+                    input.continuation_token = None;
+                }
+                let handle = harness.runtime.create_session(input).await.unwrap();
+                let session_id = handle.session_id.clone();
+                let hook = inner
+                    .get_hook(&adam_workflow::start_hook_id(&session_id))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    inner.get_run(&session_id).await.unwrap().status,
+                    adam_workflow::RunStatus::Pending
+                );
+                let command = match command_name {
+                    "send" => SessionCommand::Send(SendCommand {
+                        idempotency_key: Some("pre-boot".into()),
+                        payload: DeliverPayload {
+                            message: Some(UserContent::text("second")),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                    "cancel" => SessionCommand::Cancel(CancelCommand::default()),
+                    "clear" => SessionCommand::Clear,
+                    "compact" => SessionCommand::Compact,
+                    "reset" => SessionCommand::Reset(Default::default()),
+                    _ => unreachable!(),
+                };
+                let dispatch = tokio::spawn({
+                    let runtime = harness.runtime.clone();
+                    let session_id = session_id.clone();
+                    async move { runtime.dispatch_session(&session_id, command).await }
+                });
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(3),
+                    observed.wait_for_resumes(&hook.token, 1),
+                )
+                .await
+                .unwrap();
+                let before_boot = inner.list_events(&session_id, 0, 100).await.unwrap();
+                assert_eq!(
+                    before_boot
+                        .iter()
+                        .filter(|event| matches!(
+                            event.data,
+                            adam_workflow::EventData::HookReceived { .. }
+                        ))
+                        .count(),
+                    1
+                );
+                assert!(!before_boot.iter().any(|event| matches!(
+                    event.data,
+                    adam_workflow::EventData::RunStarted { .. }
+                )));
+                if command_name == "reset" {
+                    assert!(
+                        !dispatch.is_finished(),
+                        "reset must wait for actual claim release"
+                    );
+                }
+                drive(&harness.engine, &session_id).await;
+                let result = tokio::time::timeout(std::time::Duration::from_secs(3), dispatch)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                match command_name {
+                    "send" => assert!(
+                        matches!(result, SessionCommandResult::Send(SessionSendCommandResult::Accepted { session_id: ref accepted, receipt: Some(ref receipt), .. })
+                        if accepted == &session_id && receipt.belongs_to(&session_id))
+                    ),
+                    "reset" => assert_eq!(
+                        result,
+                        SessionCommandResult::Reset(ResetSessionResult::Reset {
+                            previous_session_id: session_id.clone()
+                        })
+                    ),
+                    "clear" => assert_eq!(
+                        result,
+                        SessionCommandResult::Clear(SessionMaintenanceResult::Accepted {
+                            session_id: session_id.clone()
+                        })
+                    ),
+                    "compact" => assert_eq!(
+                        result,
+                        SessionCommandResult::Compact(SessionMaintenanceResult::Accepted {
+                            session_id: session_id.clone()
+                        })
+                    ),
+                    "cancel" => assert!(!matches!(
+                        result,
+                        SessionCommandResult::Cancel(adam_protocol::CancelTurnResult::NoActiveTurn)
+                    )),
+                    _ => unreachable!(),
+                }
+                let events = recorded_events(&harness.runtime, &session_id).await;
+                let types = event_types(&events);
+                assert!(
+                    types.contains(&"session.started"),
+                    "{sqlite}/{continuation}/{command_name}: {types:?}"
+                );
+                if command_name == "reset" {
+                    assert_eq!(types.last(), Some(&"session.completed"));
+                    assert!(
+                        inner.get_hook_by_token(&hook.token).await.is_err(),
+                        "selected start claim released"
+                    );
+                    let mut original_stream = handle.events;
+                    let terminal = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                        while let Some(event) = original_stream.next().await {
+                            if event.unwrap().event_type() == "session.completed" {
+                                return true;
+                            }
+                        }
+                        false
+                    })
+                    .await
+                    .unwrap();
+                    assert!(terminal, "pre-boot handle retains terminal output");
+                } else {
+                    drive(&harness.engine, &session_id).await;
+                    let replayed = inner.list_events(&session_id, 0, 10000).await.unwrap();
+                    assert_eq!(
+                        replayed
+                            .iter()
+                            .filter(|event| matches!(
+                                event.data,
+                                adam_workflow::EventData::HookReceived { .. }
+                            ))
+                            .count(),
+                        1
+                    );
+                    if command_name == "clear" {
+                        assert_eq!(
+                            types
+                                .iter()
+                                .filter(|kind| **kind == "context.cleared")
+                                .count(),
+                            1
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn unsupported_atomic_world_and_unknown_owner_errors_do_not_admit_or_accept() {
+    let _process_globals = install_bundle().await;
+    let store = atomic_observed_store::ObservedStore::new(Arc::new(MemoryStore::new()));
+    store.disable_atomic_start_hooks();
+    let harness = harness_with_store(MockModel::respond(|_| "unused".into()), None, store.clone());
+    assert!(
+        harness
+            .runtime
+            .create_session(cold_activity_input("hello"))
+            .await
+            .is_err()
+    );
+    assert!(
+        store.log().is_empty(),
+        "unsupported store rejected before any primary/collector admission"
+    );
+    let store = atomic_observed_store::ObservedStore::new(Arc::new(MemoryStore::new()));
+    let harness = harness_with_store(MockModel::respond(|_| "unused".into()), None, store.clone());
+    let handle = harness
+        .runtime
+        .create_session(run_input("first"))
+        .await
+        .unwrap();
+    store.fail_hook_reads("backing store unavailable");
+    assert!(
+        harness
+            .runtime
+            .dispatch_session(&handle.session_id, SessionCommand::Send(Default::default()))
+            .await
+            .is_err(),
+        "unknown backing-store failure must not become inactive"
+    );
+}
+
+#[tokio::test]
+async fn cold_sqlite_restart_preserves_commands_and_reconciles_collector_ack_on_its_deployment() {
+    let _process_globals = install_bundle().await;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cold-restart.sqlite");
+    let first_store = Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap());
+    let (session_id, launch) = {
+        let harness = harness_with_engine_config(
+            MockModel::respond(|_| "ok".into()),
+            None,
+            first_store.clone(),
+            EngineConfig::for_deployment("build:a"),
+        );
+        let handle = harness
+            .runtime
+            .create_session(cold_activity_input("first"))
+            .await
+            .unwrap();
+        let accepted = harness
+            .runtime
+            .dispatch_session(
+                &handle.session_id,
+                SessionCommand::Send(SendCommand {
+                    idempotency_key: Some("cold-followup".into()),
+                    payload: DeliverPayload {
+                        message: Some(UserContent::text("second")),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            accepted,
+            SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+                receipt: Some(_),
+                ..
+            })
+        ));
+        let run = first_store.get_run(&handle.session_id).await.unwrap();
+        assert_eq!(run.status, adam_workflow::RunStatus::Pending);
+        (
+            handle.session_id,
+            run.input["activityCollectorStart"].clone(),
+        )
+    };
+    first_store.pool().close().await;
+    let reopened = Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap());
+    // A foreign worker must refuse an ID fallback without appending to its start hook.
+    let foreign = harness_with_engine_config(
+        MockModel::respond(|_| "unused".into()),
+        None,
+        reopened.clone(),
+        EngineConfig::for_deployment("build:b"),
+    );
+    let before = reopened.list_events(&session_id, 0, 100).await.unwrap();
+    assert_eq!(
+        foreign
+            .runtime
+            .dispatch_session(&session_id, SessionCommand::Compact)
+            .await
+            .unwrap(),
+        SessionCommandResult::Compact(SessionMaintenanceResult::NoActiveSession)
+    );
+    assert_eq!(
+        reopened.list_events(&session_id, 0, 100).await.unwrap(),
+        before
+    );
+    drop(foreign);
+    let observed = atomic_observed_store::ObservedStore::new(reopened.clone());
+    observed.fail_after_when("collector acknowledgement lost", |event| {
+        event.kind == "run_created"
+            && event
+                .payload
+                .as_ref()
+                .is_some_and(|input| input.get("token").is_some())
+    });
+    let harness = harness_with_engine_config(
+        MockModel::respond(|_| "ok".into()),
+        None,
+        observed.clone(),
+        EngineConfig {
+            compatible_deployments: vec!["build:a".into()],
+            ..EngineConfig::for_deployment("build:b")
+        },
+    );
+    drive(&harness.engine, &session_id).await;
+    let collector_id = launch["runId"].as_str().unwrap();
+    let collector = reopened.get_run(collector_id).await.unwrap();
+    assert_eq!(
+        collector.deployment_id, "build:a",
+        "the primary's launch deployment survives compatible-worker takeover"
+    );
+    assert_eq!(collector.input, launch["input"]);
+    assert!(!collector.is_terminal());
+    assert_eq!(
+        observed
+            .log()
+            .iter()
+            .filter(|event| event.kind == "run_created"
+                && event.run_id.as_deref() == Some(collector_id))
+            .count(),
+        1
+    );
+    assert!(observed.cancellations_of(collector_id).is_empty());
+    let types = event_types(&recorded_events(&harness.runtime, &session_id).await);
+    assert_eq!(
+        types
+            .iter()
+            .filter(|kind| **kind == "turn.completed")
+            .count(),
+        2,
+        "cold first/followup delivery replayed once: {types:?}"
+    );
+    assert_eq!(types.last(), Some(&"session.waiting"));
+}
+
+#[tokio::test]
+async fn id_fallback_requires_a_session_workflow_and_its_committed_typed_identity() {
+    let _process_globals = install_bundle().await;
+    for (purpose, token, metadata) in [
+        (
+            adam_workflow::HookPurpose::RemoteReply,
+            "eve:inbox:v1:eve:session:candidate:inbox",
+            json!({"sessionId":"candidate"}),
+        ),
+        (
+            adam_workflow::HookPurpose::RemoteReply,
+            "eve:inbox:v1:alias",
+            json!({"sessionId":"candidate"}),
+        ),
+        (
+            adam_workflow::HookPurpose::SessionInbox,
+            "eve:inbox:v1:alias",
+            json!({"sessionId":"foreign"}),
+        ),
+        (
+            adam_workflow::HookPurpose::SessionInbox,
+            "unrecognized-token",
+            json!({"sessionId":"candidate"}),
+        ),
+        (
+            adam_workflow::HookPurpose::SessionInbox,
+            "eve:inbox:v1:alias",
+            json!({"sessionId":"candidate"}),
+        ),
+    ] {
+        let harness = harness(MockModel::respond(|_| "unused".into()));
+        harness
+            .engine
+            .start(
+                "foreign-workflow",
+                json!(null),
+                adam_workflow::StartOptions {
+                    run_id: Some("candidate".into()),
+                    start_hook: Some(adam_workflow::StartHook {
+                        token: token.into(),
+                        purpose,
+                        metadata: Some(metadata),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            harness
+                .runtime
+                .dispatch_session("candidate", SessionCommand::Send(Default::default()))
+                .await
+                .unwrap(),
+            SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive {
+                retryable: None
+            })
+        );
+        assert_eq!(
+            harness
+                .engine
+                .store()
+                .list_events("candidate", 0, 100)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    let harness = harness(MockModel::respond(|_| "unused".into()));
+    let pending = harness
+        .engine
+        .start("ordinary-task", json!(null), Default::default())
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        harness
+            .runtime
+            .dispatch_session(pending.run_id(), SessionCommand::Send(Default::default())),
+    )
+    .await
+    .expect("no readiness polling")
+    .unwrap();
+    assert_eq!(
+        result,
+        SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive { retryable: None })
+    );
 }

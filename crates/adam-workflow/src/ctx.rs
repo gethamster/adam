@@ -359,6 +359,39 @@ impl WorkflowCtx {
         }
     }
 
+    /// Adopts the exact typed hook committed at run creation without minting a new operation.
+    pub fn adopt_start_hook(
+        &self,
+        token: &str,
+        purpose: HookPurpose,
+    ) -> Result<HookHandle, WorkflowError> {
+        if !crate::body_guard::in_workflow_body_poll() {
+            return Err(WorkflowError::failed(
+                "Start hooks can only be adopted inside a workflow body.",
+            ));
+        }
+        let state = self.state.lock();
+        let id = crate::ids::start_hook_id(&state.run_id);
+        match state.ops.get(&id) {
+            Some(Op::Hook(hook))
+                if hook.token == token
+                    && hook.purpose == Some(purpose)
+                    && !hook.is_webhook
+                    && hook.is_system == (purpose == HookPurpose::SessionInbox) =>
+            {
+                Ok(HookHandle {
+                    ctx: self.clone(),
+                    id,
+                    token: token.into(),
+                    step_mode: false,
+                })
+            }
+            _ => Err(WorkflowError::ReplayDivergence(
+                "The initial hook does not match its consumer.".into(),
+            )),
+        }
+    }
+
     /// Sleeps durably until `until`.
     pub fn sleep_until(&self, until: DateTime<Utc>) -> SleepFuture {
         if !crate::body_guard::in_workflow_body_poll() {

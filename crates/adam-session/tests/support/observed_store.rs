@@ -43,8 +43,10 @@ type EventRewrite = Box<dyn Fn(Event) -> Event + Send + Sync>;
 /// See the [module docs](self).
 pub struct ObservedStore {
     inner: Arc<dyn WorldStore>,
+    atomic_start_hooks: std::sync::atomic::AtomicBool,
+    changed: tokio::sync::Notify,
     log: parking_lot::Mutex<Vec<Observed>>,
-    fault: parking_lot::Mutex<Option<(FaultPredicate, String)>>,
+    fault: parking_lot::Mutex<Option<(FaultPredicate, String, bool)>>,
     rewrite: parking_lot::Mutex<Option<Arc<EventRewrite>>>,
     /// Fails every `get_hook_by_token` read with a storage error carrying this message.
     read_fault: parking_lot::Mutex<Option<String>>,
@@ -59,6 +61,8 @@ impl ObservedStore {
     pub fn new(inner: Arc<dyn WorldStore>) -> Arc<Self> {
         Arc::new(Self {
             inner,
+            atomic_start_hooks: std::sync::atomic::AtomicBool::new(true),
+            changed: tokio::sync::Notify::new(),
             log: parking_lot::Mutex::new(Vec::new()),
             fault: parking_lot::Mutex::new(None),
             rewrite: parking_lot::Mutex::new(None),
@@ -69,6 +73,25 @@ impl ObservedStore {
             observed_stream_fault: parking_lot::Mutex::new(None),
             stream_reads: parking_lot::Mutex::new(None),
         })
+    }
+
+    /// Waits on committed append observation without timing a worker or sleeping.
+    pub async fn wait_for_resumes(&self, token: &str, count: usize) {
+        loop {
+            let changed = self.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.resumes_of(token).len() >= count {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Models a custom store that cannot atomically admit a start hook.
+    pub fn disable_atomic_start_hooks(&self) {
+        self.atomic_start_hooks
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Enables an isolated record of raw chunk reads without changing the event-append log.
@@ -87,7 +110,16 @@ impl ObservedStore {
         message: impl Into<String>,
         predicate: impl Fn(&Observed) -> bool + Send + Sync + 'static,
     ) {
-        *self.fault.lock() = Some((Box::new(predicate), message.into()));
+        *self.fault.lock() = Some((Box::new(predicate), message.into(), false));
+    }
+
+    /// Fails a matching append only after the inner store committed it.
+    pub fn fail_after_when(
+        &self,
+        message: impl Into<String>,
+        predicate: impl Fn(&Observed) -> bool + Send + Sync + 'static,
+    ) {
+        *self.fault.lock() = Some((Box::new(predicate), message.into(), true));
     }
 
     /// Rewrites every event the executor reads back (never the committed log itself) — a way
@@ -212,6 +244,12 @@ fn observe(run_id: Option<&str>, request: &CreateEvent) -> Observed {
 }
 
 impl WorldStore for ObservedStore {
+    fn supports_atomic_start_hook(&self) -> bool {
+        self.atomic_start_hooks
+            .load(std::sync::atomic::Ordering::SeqCst)
+            && self.inner.supports_atomic_start_hook()
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
@@ -224,16 +262,20 @@ impl WorldStore for ObservedStore {
                 .fault
                 .lock()
                 .as_ref()
-                .filter(|(predicate, _)| predicate(&observed))
-                .map(|(_, message)| message.clone());
-            if let Some(message) = failure {
+                .filter(|(predicate, _, _)| predicate(&observed))
+                .map(|(_, message, after)| (message.clone(), *after));
+            if let Some((message, false)) = &failure {
                 observed.faulted = true;
                 self.log.lock().push(observed);
-                return Err(WorldError::Storage(message));
+                return Err(WorldError::Storage(message.clone()));
             }
             let result = self.inner.create_event(run_id, request, params).await;
             if result.is_ok() {
                 self.log.lock().push(observed);
+                self.changed.notify_waiters();
+                if let Some((message, true)) = failure {
+                    return Err(WorldError::Storage(message));
+                }
             }
             result
         })

@@ -12,6 +12,11 @@ pub fn create_run_id() -> String {
     format!("{RUN_ID_PREFIX}{}", create_ulid())
 }
 
+/// The reserved hook correlation committed with a run's initial address.
+pub fn start_hook_id(run_id: &str) -> String {
+    format!("hook_start_{run_id}")
+}
+
 /// Formats a 1-based event slot as its event id (`slotToEventId`).
 pub fn slot_to_event_id(slot: u64) -> String {
     format!("{EVENT_ID_PREFIX}{slot:0width$}", width = EVENT_SLOT_DIGITS)
