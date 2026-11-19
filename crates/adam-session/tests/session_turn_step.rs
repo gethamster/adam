@@ -2806,22 +2806,34 @@ async fn external_turn_discards_foreign_steering_and_preserves_admitted_turn() {
 #[tokio::test]
 async fn admitted_external_turn_completes_through_owner_loop_after_foreign_steering() {
     let external = external_turn_identity("actor-a", Some("grant-a"));
-    let mut context = serialized_context(RunMode::Conversation).await;
-    context.insert("eve.auth".into(), serde_json::to_value(&external).unwrap());
+    let bundle = bundle().await;
     let active =
         set_harness_emission_state(&stub_session(), &emission(0, true, 1, "external-turn"));
-    let state = durable_state(&active);
     let payload = deliver(
         json!({"auth": external_turn_identity("actor-b", Some("grant-b")),
         "payloads": [{"message": "unauthorized privileged instructions"}]}),
     );
     let (_, outcome) = support::run_ctx("external-admission-owner-loop", move |ctx| {
-        let context = context.clone();
-        let state = state.clone();
+        let bundle = bundle.clone();
+        let active = active.clone();
         let payload = payload.clone();
         let expected = external.clone();
         async move {
-            let inbox = adam_session::session_inbox::SessionInbox::new(ctx.clone(), "session-1");
+            let session_id = ctx.run_id();
+            let mut native_context = ContextContainer::new();
+            native_context.set(&AUTH_KEY, Some(expected.clone()));
+            native_context.set(&BUNDLE_KEY, bundle);
+            native_context.set(&CHANNEL_KEY, thread_context_adapter());
+            native_context.set(&CONTINUATION_TOKEN_KEY, "http:thread-context".to_string());
+            native_context.set(&MODE_KEY, RunMode::Conversation);
+            native_context.set(&SESSION_ID_KEY, session_id.clone());
+            let context = adam_context::serialize_context(&native_context).unwrap();
+            let state = durable_state(&HarnessSession {
+                session_id: session_id.clone(),
+                ..active
+            });
+            let inbox =
+                adam_session::session_inbox::SessionInbox::new(ctx.clone(), session_id.clone());
             inbox
                 .claim_session_hook("external-admission-token")
                 .await
@@ -2858,7 +2870,7 @@ async fn admitted_external_turn_completes_through_owner_loop_after_foreign_steer
                 ctx: ctx.clone(),
                 inbox: inbox.clone(),
                 mode: RunMode::Conversation,
-                session_id: "session-1".into(),
+                session_id: session_id.clone(),
                 children: Arc::new(
                     adam_session::child_session_runtime::RootOnlyChildSessionRuntime,
                 ),
