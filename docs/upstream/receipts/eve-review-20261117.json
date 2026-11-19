@@ -12711,16 +12711,17 @@
       "source_merge_commit": "9d804f2a39663c3e5dff4bf5a2adc0b0167f7a18",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Current Eve remembers the tracked handle separately and removes it even if stop cleared the opened slot before terminal cleanup. Native process registry retains strong Arc handles until shutdown and has no per-session untrack API; stopping/deleting a sandbox does not remove that registry entry, and terminal cleanup itself is absent (#4511). Ended-session handles therefore remain retained for the process lifetime. Confirmed remaining behavior: Remove ended-session handles from shutdown tracking, including handles stopped earlier.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-sandbox/src/active_handles.rs:16",
           "crates/adam-sandbox/src/active_handles.rs:34",
           "crates/adam-sandbox/src/ensure.rs:294",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/sandbox/ensure.ts#L369"
         ],
-        "adam_commit": null,
+        "adam_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
         "release": null
       }
     },
@@ -16706,9 +16707,10 @@
       "source_merge_commit": "b6da7b79a966c17dc989272dec01767cacec7d62",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Adam deserialization calls config.with_state(state), replacing the seed wholesale. Its merge_state exists for creation but is not used on rehydration. Current Eve seedChannelState clones seed and overlays persisted top-level state on every boundary; stored null remains authoritative. Confirmed remaining behavior: Restore missing top-level seed fields when rehydrating older sessions",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-channel-seed-restoration-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-channel-seed-restoration-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/registry.rs:105",
           "crates/adam-channel/src/adapter.rs:206",
@@ -16718,7 +16720,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/channels/registry.ts#L92",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/adapter.ts#L135"
         ],
-        "adam_commit": null,
+        "adam_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
         "release": null
       }
     },

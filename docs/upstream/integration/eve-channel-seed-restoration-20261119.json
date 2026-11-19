@@ -1,0 +1,43 @@
+{
+  "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
+  "gap_keys": [
+    "eve-5549-199"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/channel-seed-rehydration-plan-ec5129a1/native-44bc9f4e/worker-qualified.json",
+  "worker_receipt_sha256": "2a82668cce9813ebf194128007db3a868a7914fef992e34dded6afdd922eefd7",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/channel-seed-rehydration-plan-ec5129a1/native-44bc9f4e/qualified.patch",
+  "source_patch_sha256": "368547b0bf8d4db3c87b583ea0c346b670bfefa736ca645a211431bd63a77b47",
+  "source_manifest_sha256": "478add541b37ef2dc1972d186f388efa45b40d02d797590ab22f78a1e9651339",
+  "artifact_manifest_sha256": "d055d246e3f6fdd83225a715e9c8067949efe5c13108ee65a1337c7a9f6b07d3",
+  "acceptance_and_limits": {
+    "acceptance": [
+      "Missing authored seed fields restored at supported JSON/session deserialization boundary using existing shallow merge.",
+      "Stored null, false, zero, empty string, scalar/array and nested top-level values override seed; no deep merge.",
+      "No-seed stored state unchanged; nested seed defaults independently cloned.",
+      "Live with_state remains replacement; deletion reappears only at next JSON restoration boundary.",
+      "Actual ChannelCodec restored adapter state reaches context with current seed values."
+    ],
+    "limits": [
+      "No JavaScript undefined/sentinel representation or schema migration.",
+      "No new database/OS-process restart, provider transport or full Session journey claim.",
+      "Runtime production byte-identical; no whole Runtime/Session suite needed.",
+      "Unrelated warning about unused openidconnect patch is Cargo metadata; strict Rust warnings gates passed."
+    ],
+    "source_corrections": [],
+    "functional_count": 304,
+    "first_resource_stop": "runtime-codec-first exited77 before executing native tests; retry Codec2 passed after exact authorized reclaim."
+  },
+  "scope_complete": true,
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Passed304 distinct native tests: fullChannel302 includes4newregistry tests, actualRuntime ChannelCodec2 includes1newrestoration-to-context journey. Missing top-level seed fields restored through existing shallowmerge; stored null/falsy/scalar/array/nested values override, live exactsnapshot replacement/noSeed/nestedisolation/deletion→JSON restoration preserved. StrictChannel+Runtimeproduction andChannel owninglib-tests,2-path fmt/diff pass. Rootverified2sources,27artifacts,exactfullpatch and304rawPASSnames. Runtimeproduction byte-identical. Firstresource guard stoppedbeforetests; scoped4inactiveexecutable reclamations preservedproof/hardlimit. NoDB/OS/fullSession/provider/deployment claim."
+}

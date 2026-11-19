@@ -31,6 +31,23 @@ pub fn track_active_sandbox_handle(
         .insert(active_sandbox_handle_key(backend_name, session_key), handle);
 }
 
+/// Releases shutdown responsibility only for the handle whose lifecycle ended. A later
+/// registration for the same backend and session must remain tracked.
+pub(crate) fn untrack_active_sandbox_handle(
+    backend_name: &str,
+    session_key: &str,
+    handle: &Arc<dyn SandboxBackendHandle>,
+) {
+    let key = active_sandbox_handle_key(backend_name, session_key);
+    let mut registry = ACTIVE_SANDBOX_HANDLES.lock();
+    if registry
+        .get(&key)
+        .is_some_and(|tracked| Arc::ptr_eq(tracked, handle))
+    {
+        registry.remove(&key);
+    }
+}
+
 /// Stops every tracked sandbox by calling `shutdown()` on each handle in parallel, then clears
 /// the registry. Failures are logged and never propagated so one misbehaving sandbox cannot
 /// block server shutdown.
@@ -188,6 +205,30 @@ mod tests {
 
         assert_eq!(docker_calls.load(Ordering::SeqCst), 1);
         assert_eq!(vercel_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn untracking_only_removes_the_expected_backend_session_handle() {
+        let _guard = registry_test_lock().lock().await;
+        clear_active_sandbox_handles_for_test();
+        let ended_calls = Arc::new(AtomicUsize::new(0));
+        let peer_calls = Arc::new(AtomicUsize::new(0));
+        let other_backend_calls = Arc::new(AtomicUsize::new(0));
+        let ended: Arc<dyn SandboxBackendHandle> = handle(&ended_calls, false);
+        let peer: Arc<dyn SandboxBackendHandle> = handle(&peer_calls, false);
+        track_active_sandbox_handle("docker", "session-1", ended.clone());
+        track_active_sandbox_handle("docker", "session-2", peer.clone());
+        track_active_sandbox_handle("other", "session-1", handle(&other_backend_calls, false));
+
+        untrack_active_sandbox_handle("docker", "session-1", &peer);
+        assert_eq!(count_active_sandbox_handles(), 3);
+        untrack_active_sandbox_handle("docker", "session-1", &ended);
+        assert_eq!(count_active_sandbox_handles(), 2);
+        shutdown_active_sandbox_handles(None).await;
+
+        assert_eq!(ended_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(peer_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(other_backend_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

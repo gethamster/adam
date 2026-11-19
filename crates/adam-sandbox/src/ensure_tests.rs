@@ -48,6 +48,9 @@ use parking_lot::Mutex as SyncMutex;
 
 use super::*;
 
+#[path = "ensure_lifecycle_tests.rs"]
+mod lifecycle_tests;
+
 fn session_info() -> SessionInfo {
     SessionInfo {
         id: "session_1".into(),
@@ -135,12 +138,14 @@ impl SandboxSession for MockSession {
 struct HandleCalls {
     delete: AtomicUsize,
     stop: AtomicUsize,
+    shutdown: AtomicUsize,
 }
 
 struct MockHandle {
     session_key: String,
     calls: Arc<HandleCalls>,
     fail_delete: bool,
+    delete_gate: Option<Arc<OperationGate>>,
 }
 impl SandboxBackendHandle for MockHandle {
     fn session(&self) -> Arc<dyn SandboxSession> {
@@ -165,7 +170,12 @@ impl SandboxBackendHandle for MockHandle {
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         self.calls.delete.fetch_add(1, Ordering::SeqCst);
         let fail = self.fail_delete;
+        let gate = self.delete_gate.clone();
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.started.notify_one();
+                gate.release.notified().await;
+            }
             if fail {
                 Err("provider unreachable".into())
             } else {
@@ -178,13 +188,13 @@ impl SandboxBackendHandle for MockHandle {
         Box::pin(async { Ok(()) })
     }
     fn shutdown(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.calls.shutdown.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(()) })
     }
 }
 
-/// Lets a test pause an in-flight `create()` call and observe that it started, to prove a
-/// concurrent second access waits on the same call instead of starting its own.
-struct CreateGate {
+/// Pauses a backend operation so tests can observe concurrent access without timing sleeps.
+struct OperationGate {
     started: tokio::sync::Notify,
     release: tokio::sync::Notify,
 }
@@ -197,7 +207,8 @@ struct MockBackend {
     /// Errors the next `create` calls fail with, in order.
     failures: SyncMutex<Vec<BoxError>>,
     fail_delete: bool,
-    create_gate: SyncMutex<Option<Arc<CreateGate>>>,
+    create_gate: SyncMutex<Option<Arc<OperationGate>>>,
+    delete_gate: SyncMutex<Option<Arc<OperationGate>>>,
 }
 impl MockBackend {
     fn create_count(&self) -> usize {
@@ -221,6 +232,7 @@ impl SandboxBackend for MockBackend {
         self.handles.lock().push(calls.clone());
         let fail_delete = self.fail_delete;
         let gate = self.create_gate.lock().clone();
+        let delete_gate = self.delete_gate.lock().clone();
         Box::pin(async move {
             if let Some(gate) = gate {
                 gate.started.notify_one();
@@ -233,6 +245,7 @@ impl SandboxBackend for MockBackend {
                 session_key: input.session_key,
                 calls,
                 fail_delete,
+                delete_gate,
             }) as Box<dyn SandboxBackendHandle>)
         })
     }
@@ -573,7 +586,7 @@ async fn passes_runtime_tags_to_the_sandbox_backend() {
 async fn shares_one_selector_invocation_across_concurrent_first_access() {
     let _guard = crate::active_handles::registry_test_lock().lock().await;
     let backend = Arc::new(MockBackend::default());
-    let gate = Arc::new(CreateGate {
+    let gate = Arc::new(OperationGate {
         started: tokio::sync::Notify::new(),
         release: tokio::sync::Notify::new(),
     });

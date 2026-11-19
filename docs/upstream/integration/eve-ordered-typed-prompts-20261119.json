@@ -67,9 +67,53 @@
   "observed_corrections": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ordered-typed-prompts-native/native-a7876a1d/observed-corrections.json",
   "scope_complete": true,
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_through_verified_published_descendant",
+    "original_accepted_source": "ec5129a14edc1abefe5191cc584d68ca40c58b71",
+    "product_source": "a7876a1d592caca5e613f6acb980ddce5d192fb7",
+    "accepted_source": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4",
+    "build_id": "83333eb06ff1d41652a2f6c5f30b885ba49e13b9cac9a1b6df0440fcf9f45c57",
+    "publication_generation": 6490,
+    "all_34_source_files_unchanged": true,
+    "artifact": {
+      "bytes": 23086338,
+      "sha256": "23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "205177f9a8d36aa80e9c725399df2c670106f4ffede6f9570d6a0cf033823883",
+      "signature_verified": true,
+      "preview_generation": 6490,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4",
+        "version": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "fb707bb5afc0b9ed5f42046bb62bc7e2c24d1314a42298420661fb2fe0da17c4",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-ordered-typed-prompts/forward-publication-proof.json",
+    "proof_sha256": "6d406a5d35dc1907bf6bada3f3cdeb8ef4537c3b2ba5731c8e022035d9304b5b",
+    "source_eligibility_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-ordered-typed-prompts/forward-source-eligibility.json",
+    "source_eligibility_proof_sha256": "e931d0f6a86eb0c11ff845cb53ef9fe4f4122078e0a6eea9491ce0b9ca52e773",
+    "fresh_packaging_smoke_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-named-unconfirmed-remote-outcomes/managed-adam-packaging-smoke.json",
+    "fresh_packaging_smoke_proof_sha256": "7dba60b5cf33108592a42bc5a84a736e195acf4ea6596f6f3e8c2f33e8743967",
+    "packaging_smoke_completed_at": "2026-11-19T17:13:15.274563+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1014.275,
+    "original_build_outcome": {
+      "status": "succeeded",
+      "build_id": "32f12b419510489423cbd83715dc33d5092747eb3e57b18962360937ff7890a1",
+      "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-ordered-typed-prompts/original-own-build-outcome.json",
+      "proof_sha256": "1a56759eb0faa53fdd12369889a6b7af8042554ef10fad5f4754eef7a2de3258",
+      "own_independent_signed_point_observed": false,
+      "own_direct_public_bytes_checked": false
+    },
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Additive forward qualification only. Original32f12 build succeeded with same retained/R2 artifact metadata; no original-URI byte smoke, own independent signed descriptor or current-point claim. Native proof, component packaging and SDK deployment remain separate; no retry, point/pipeline change or deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
