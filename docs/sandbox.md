@@ -265,6 +265,32 @@ The durable adam session remains active. The next call to `ctx.get_sandbox()` pr
 
 When the adam server stops, no sandbox compute outlives it — `adam dev`/`adam start` stop the sandboxes they started on shutdown. Session state persists across the stop; the next server start reattaches each durable session from its stopped container or filesystem state where the backend supports it.
 
+### Terminal session cleanup
+
+Session completion, expiration and failure attempt state-only cleanup of the owning
+sandbox. Borrowed parent sandboxes and sessions without captured sandbox state are
+skipped. Cleanup runs after the existing terminal notifications, including when a
+notification fails, so their journaled operation positions remain stable on replay.
+Cleanup failure preserves the original terminal result or error.
+
+The initial implementation supports an explicitly selected Docker backend with
+existing shared authority and recorded workspace/control creation generations.
+It uses the captured physical target and private provider proof without creating,
+starting or warming compute, or running `on_session`. It never enables shared
+mode implicitly or selects a replacement default backend.
+
+A completed cleanup record remains until the cleanup result is acknowledged and
+the cleared sandbox checkpoint is saved. A separate step then retires that exact
+proof. Ordinary step retries and unfinished-run replay can continue partial
+cleanup. If retries are exhausted, the unresolved target is reported and the
+session may finish; completed workflow histories are not reopened automatically.
+
+Nonshared restart cleanup, legacy resources without creation generations,
+already-missing resources without private cleanup proof, and stale checkpoints
+after explicit deletion remain unsupported. Custom backends must implement
+`SandboxBackend::cleanup_terminal` and `acknowledge_terminal_cleanup`; their default
+implementations report unsupported cleanup and never fall back to ordinary create.
+
 ## Network policy
 
 Egress rules go in `on_session`'s options, or are changed mid-turn with `sandbox.set_network_policy(...)`. There are two forms today:
