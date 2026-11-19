@@ -23485,21 +23485,24 @@
         "publication_source": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4"
       },
       "eve-5283-161": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_forward_published",
         "branch": "codex/p1-sandbox-untracking-native",
         "closure_credit": 1,
         "scope": "Identity-safe untracking after actual successful owned native sandbox deletion, including stop then delete; broader durable terminal cleanup4511 remains separate.",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ended-sandbox-handle-plan-e90c8a2d/scope-supplement/scope.md",
         "source_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
-        "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json"
+        "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json",
+        "publication_generation": 6493,
+        "publication_source": "00661bc365b268a0d56eadd70e8bd9edc99449b4"
       },
       "eve-5549-199": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-channel-seed-native",
         "closure_credit": 1,
         "scope": "Restore absent top-level channel seed fields only at supported native restoration boundary; explicit stored values/null win, live snapshots unchanged.",
         "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
-        "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json"
+        "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json",
+        "publication_generation": 6493
       },
       "eve-4749-108": {
         "status": "source_implementation_in_progress",

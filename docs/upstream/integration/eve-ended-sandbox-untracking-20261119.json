@@ -38,9 +38,55 @@
   "broader_4511_complete": false,
   "scope_correction": "Exact #5283 original tracking delta is independent of missing #4511 automatic durable terminal cleanup. Native stop retains the slot; all current supported tracked native end/delete paths converge on successful owned delete. Separate immutable supplement corrects initial expanded plan.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_through_verified_published_descendant",
+    "original_accepted_source": "335a84958d1e3ee91673030a753e033a3fe4d6be",
+    "product_source": "63dce32432e4b35213ec6333ad0b865ed89e9823",
+    "accepted_source": "00661bc365b268a0d56eadd70e8bd9edc99449b4",
+    "build_id": "408690795d5a574c69f77abe792876f9d2cca1d2db811157c5b942b1e81c4919",
+    "publication_generation": 6493,
+    "all_four_source_and_four_caller_files_unchanged": true,
+    "artifact": {
+      "bytes": 23086119,
+      "sha256": "01c77cbded4970e70bb7ed6a0a149515b0a70c7fb9abc4fe12d6718b04301a22",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/00661bc365b268a0d56eadd70e8bd9edc99449b4/01c77cbded4970e70bb7ed6a0a149515b0a70c7fb9abc4fe12d6718b04301a22/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "bf777dce9990d0a6c712e0e59d57e0d52ae47c21448e2631f30f64941c494baa",
+      "signature_verified": true,
+      "preview_generation": 6493,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "00661bc365b268a0d56eadd70e8bd9edc99449b4",
+        "version": "00661bc365b268a0d56eadd70e8bd9edc99449b4"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "bf0d8f234207ee6e59916f31d6f7ed2f7889969c51edb127d5542c51435f742e",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/00661bc365b268a0d56eadd70e8bd9edc99449b4/01c77cbded4970e70bb7ed6a0a149515b0a70c7fb9abc4fe12d6718b04301a22.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-ended-sandbox-untracking/forward-publication-proof.json",
+    "proof_sha256": "37968f7c7016ab064ca4e87ff322aebf8216c3deca0870df722f695b08de10c7",
+    "source_eligibility_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-ended-sandbox-untracking/forward-source-eligibility.json",
+    "source_eligibility_proof_sha256": "952b9250b48ab7ba9e217163f8e643f6d0d0ec8e1cc4e3f4477f9e08ab4a72e2",
+    "caller_scope_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-ended-sandbox-untracking/forward-caller-finalizer-scope.json",
+    "caller_scope_proof_sha256": "99bd946e3d8960bdaef86f08caabae989746ad2b7766caf6b640226cf40047aa",
+    "fresh_packaging_smoke_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-channel-seed-restoration/managed-adam-packaging-smoke.json",
+    "fresh_packaging_smoke_proof_sha256": "e63e61a957f56787898e0a03b91c5678f8715041afe1c13522f944aef05a9f4f",
+    "packaging_smoke_completed_at": "2026-11-19T17:38:28.233568+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1222.234,
+    "original_build_outcome": {
+      "status": "succeeded",
+      "build_id": "f17f0542bbccb62a87a3fa741a059de54d38323742a9468fc04d15bcfd08297d",
+      "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-ended-sandbox-untracking/original-own-build-outcome.json",
+      "proof_sha256": "d80eecde28f079a821c630b3e2f97ed7e3c3c06d8a8493e487203c40311df9d6",
+      "own_independent_signed_point_observed": false,
+      "own_direct_public_bytes_checked": false
+    },
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Additive forward qualification only. Originalf17f build succeeded with retained/R2 metadata; no original-URI byte smoke, own independent descriptor/current-point claim or new packaging run. Native proof/component packaging/SDK deployment separate; no retry, point change or deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
