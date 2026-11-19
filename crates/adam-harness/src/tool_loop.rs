@@ -19,8 +19,7 @@ use adam_definitions::context::CancelToken;
 use adam_model::{
     PromptCachePath, SharedModel, SystemMessage, anthropic_cache_marker_with_ttl,
     apply_conversation_cache_control, apply_last_tool_cache_breakpoint, detect_prompt_cache_path,
-    extract_gateway_cost_usd, is_gateway_provider, merge_gateway_auto_caching,
-    read_gateway_generation_id,
+    is_gateway_provider, merge_gateway_auto_caching, read_gateway_generation_id,
 };
 use adam_protocol::{
     ActionResultData, ActionResultStatus, ApprovalCandidateData, ApprovalCandidateOutcome,
@@ -145,9 +144,7 @@ use crate::turn_client_context::{
     TurnClientContextState, clear_turn_client_context_state, get_turn_client_context_state,
     set_turn_client_context_state,
 };
-use crate::turn_tag_state::{
-    TokenUsageDelta, accumulate_turn_usage, get_turn_usage_state, set_turn_usage_state,
-};
+use crate::turn_tag_state::{accumulate_turn_usage, get_turn_usage_state, set_turn_usage_state};
 use crate::types::{
     CompactionConfig, HarnessEmitFn, HarnessSession, HarnessToolMap, PreparePreambleInput,
     SettledTurn, StepDone, StepInput, StepNext, StepResult, ToolLoopHarnessConfig,
@@ -479,22 +476,6 @@ fn rethrow_no_output_as_empty_response(error: HarnessError) -> HarnessError {
         };
     }
     error
-}
-
-fn extract_token_usage_delta(
-    cost_usd: Option<f64>,
-    usage: Option<&adam_model::ModelUsage>,
-) -> Option<TokenUsageDelta> {
-    if usage.is_none() && cost_usd.is_none() {
-        return None;
-    }
-    Some(TokenUsageDelta {
-        cache_read_tokens: usage.map(|u| u.cache_read_tokens),
-        cache_write_tokens: usage.map(|u| u.cache_write_tokens),
-        cost_usd,
-        input_tokens: usage.map(|u| u.total_input_tokens()),
-        output_tokens: usage.map(|u| u.output_tokens),
-    })
 }
 
 /// Parks only the workflow calls this invocation authoritatively resolved as approved.
@@ -2069,7 +2050,6 @@ impl<'a> StepExecution<'a> {
             auth,
             request_envelope_tokens: 0.0,
             compaction_failure: None,
-            interrupted_usage: None,
             model_call_coordination_tools: config.tools.clone(),
             current_history: messages.clone(),
             current_history_state: None,
@@ -2251,18 +2231,15 @@ impl<'a> StepExecution<'a> {
         let emission_state = call.emission_state.clone();
 
         // --- Step-side observability tags ----------------------------------------------
+        // Observed attempts were already charged at disposition. Preserve the kept-step
+        // turn reset even when its Finish omitted usage, without charging the answer again.
         let next_turn_usage = accumulate_turn_usage(
             get_turn_usage_state(session.state.as_ref()).as_ref(),
-            &emission_state.turn_id,
-            extract_token_usage_delta(
-                extract_gateway_cost_usd(result.provider_metadata.as_ref()),
-                result.usage.as_ref(),
-            )
-            .as_ref(),
+            &active_turn_id(&emission_state),
+            None,
         );
         let session = set_turn_usage_state(&session, &next_turn_usage);
         call.session = session.clone();
-        call.interrupted_usage = None;
         tracing::debug!(
             model = %adam_model::format_gateway_id(model.provider(), model.model_id()),
             input_tokens = next_turn_usage.turn.input_tokens,
@@ -2693,7 +2670,6 @@ struct ModelCallState<'a> {
     auth: Option<adam_protocol::SessionAuthContext>,
     request_envelope_tokens: f64,
     compaction_failure: Option<HarnessError>,
-    interrupted_usage: Option<TokenUsageDelta>,
     model_call_coordination_tools: HarnessToolMap,
     current_history: Vec<ModelMessage>,
     current_history_state: Option<adam_context::keys::HistoryState>,
@@ -2844,17 +2820,6 @@ impl<'a> ModelCallState<'a> {
         throw_if_turn_aborted(self.config.abort.as_ref())?;
         if let (Some(store), Some(history_state)) = (&self.store, &self.current_history_state) {
             store.lock().set(&HISTORY_STATE_KEY, history_state.clone());
-        }
-        if let Some(usage) = &self.interrupted_usage {
-            let previous = get_turn_usage_state(self.session.state.as_ref());
-            self.session = set_turn_usage_state(
-                &self.session,
-                &accumulate_turn_usage(
-                    previous.as_ref(),
-                    &self.emission_state.turn_id,
-                    Some(usage),
-                ),
-            );
         }
         let session = set_harness_emission_state(
             &self.session.with_history(self.current_history.clone()),
@@ -3125,7 +3090,21 @@ impl<'a> ModelCallState<'a> {
             })
         });
 
+        // Freeze the actual owner before opening the provider or invoking stream callbacks.
+        let usage_observation = (!opts.accepted_work_only).then(|| {
+            crate::attempt_usage::AttemptUsage::new(crate::attempt_usage::AttemptUsageOwner {
+                session_id: self.session.session_id.clone(),
+                turn_id: active_turn_id(&self.emission_state),
+                step_index: self.emission_state.step_index,
+                attempt_index,
+            })
+        });
+        let applied = crate::applied_session::current();
+        if let (Some(applied), Some(observation)) = (&applied, &usage_observation) {
+            applied.observe_usage(observation.clone());
+        }
         let settings = ModelCallSettings {
+            usage_observation: usage_observation.clone(),
             inline_completion_journal: self.inline_completion_journal.clone(),
             model: self.model.clone(),
             instructions: instructions.clone(),
@@ -3266,6 +3245,17 @@ impl<'a> ModelCallState<'a> {
             Ok(step_result)
         }
         .await;
+        // Every actual disposition consumes this attempt's latest typed Finish once, even
+        // when filtering, stream delivery, steering or cancellation discarded the answer.
+        if let Some(usage) = usage_observation
+            .as_ref()
+            .and_then(|observation| observation.take_for_call())
+        {
+            self.session = usage.apply(&self.session);
+        }
+        if let Some(applied) = &applied {
+            applied.credit_usage();
+        }
         let mut outcome = outcome;
         if let Some(emit) = &self.emit {
             match &outcome {
@@ -3310,7 +3300,7 @@ impl<'a> ModelCallState<'a> {
         }
     }
 
-    /// `onLanguageModelCallEnd`: records interrupted usage and registers background calls.
+    /// `onLanguageModelCallEnd`: registers completed background calls.
     fn observe_call_end(
         &mut self,
         result: &HarnessStepResult,
@@ -3319,10 +3309,6 @@ impl<'a> ModelCallState<'a> {
         if self.generation.interrupted() {
             return Ok(());
         }
-        self.interrupted_usage = extract_token_usage_delta(
-            extract_gateway_cost_usd(result.provider_metadata.as_ref()),
-            result.usage.as_ref(),
-        );
         if result.interrupted.is_some()
             || !matches!(
                 result.finish_reason,

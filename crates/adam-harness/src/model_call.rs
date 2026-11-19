@@ -149,6 +149,9 @@ impl std::fmt::Debug for ModelTool {
 /// Ordered tool set; the last tool receives the cache breakpoint.
 pub type ModelToolSet = IndexMap<String, ModelTool>;
 
+#[doc(hidden)]
+pub use crate::attempt_usage::AttemptUsage;
+
 /// The stream the harness consumes for one step (the AI SDK `fullStream` subset).
 #[derive(Debug)]
 pub enum HarnessStreamPart {
@@ -196,6 +199,9 @@ pub enum HarnessStreamPart {
 #[derive(Clone)]
 pub struct ModelCallSettings {
     pub model: SharedModel,
+    /// Native attempt accounting; no request content or public metadata can create it.
+    #[doc(hidden)]
+    pub usage_observation: Option<AttemptUsage>,
     /// Session-owned capability captured before callbacks can reset temporary context.
     pub inline_completion_journal:
         Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
@@ -1614,6 +1620,9 @@ async fn drive(
                 usage,
                 provider_metadata,
             } => {
+                if let Some(observation) = &settings.usage_observation {
+                    observation.observe(&usage, provider_metadata.as_ref());
+                }
                 finish = Some((finish_reason, usage, provider_metadata));
             }
             ModelStreamPart::Error {
@@ -2039,6 +2048,7 @@ mod tests {
 
     pub(super) fn settings(model: MockModel, tools: ModelToolSet) -> ModelCallSettings {
         ModelCallSettings {
+            usage_observation: None,
             approval_resume_tools: Default::default(),
             approval_resume_contexts: Default::default(),
             model: Arc::new(model),
@@ -2737,6 +2747,39 @@ mod tests {
         assert_eq!(observed.calls().len(), 0);
         assert!(parts.iter().any(|part| matches!(part, HarnessStreamPart::ToolError(error)
             if error.tool_call_id == "call-work" && error.error == "Credential cleanup could not be confirmed.")));
+    }
+
+    #[tokio::test]
+    async fn accepted_work_only_has_no_provider_usage_observation() {
+        let calls = Arc::new(parking_lot::Mutex::new(0));
+        let observed = calls.clone();
+        let model = MockModel::respond(move |_| {
+            *observed.lock() += 1;
+            MockModelResponse::from("The provider must not run")
+        });
+        let mut settings = settings(model, ModelToolSet::new());
+        settings
+            .approval_resume_tools
+            .insert("work".into(), inline_tool("work", json!("committed")));
+        let usage =
+            crate::attempt_usage::AttemptUsage::new(crate::attempt_usage::AttemptUsageOwner {
+                session_id: "accepted-work-session".into(),
+                turn_id: "accepted-turn".into(),
+                step_index: 2,
+                attempt_index: 0,
+            });
+        settings.usage_observation = Some(usage.clone());
+        let messages=serde_json::from_value(json!([
+            {"role":"assistant","content":[{"type":"tool-call","toolCallId":"work","toolName":"work","input":{}},{"type":"tool-approval-request","toolCallId":"work","approvalId":"approved-work"}]},
+            {"role":"tool","content":[{"type":"tool-approval-response","approvalId":"approved-work","approved":true}]}
+        ])).unwrap();
+        let (mut stream, outcome) = run_accepted_work(settings, messages).into_parts();
+        while stream.next().await.is_some() {}
+        let result = outcome.wait().await.unwrap();
+        assert_eq!(result.tool_results.len(), 1);
+        assert!(result.usage.is_none());
+        assert!(usage.take_for_call().is_none());
+        assert_eq!(*calls.lock(), 0);
     }
 
     #[test]

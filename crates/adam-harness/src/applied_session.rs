@@ -9,6 +9,7 @@ use adam_protocol::{
 };
 use parking_lot::Mutex;
 
+use crate::attempt_usage::AttemptUsage;
 use crate::error::HarnessResult;
 use crate::types::{HarnessSession, StepInput};
 
@@ -22,6 +23,7 @@ struct AppliedState {
     session: Option<HarnessSession>,
     input: Option<StepInput>,
     calls: Vec<AppliedCall>,
+    usage: Vec<AttemptUsage>,
 }
 
 struct AppliedCall {
@@ -55,6 +57,22 @@ pub(crate) fn record(session: HarnessSession, input: Option<StepInput>) {
 }
 
 impl AppliedSession {
+    pub(crate) fn observe_usage(&self, observation: AttemptUsage) {
+        let mut state = self.0.lock();
+        if !state
+            .usage
+            .iter()
+            .any(|previous| previous.same_attempt(&observation))
+        {
+            state.usage.push(observation);
+        }
+    }
+
+    /// Update this invocation's current baseline by usage only, retaining its applied effects.
+    pub(crate) fn credit_usage(&self) {
+        let mut state = self.0.lock();
+        credit_usage(&mut state);
+    }
     /// This runs synchronously before spawning the effect, so cancellation cannot miss admission.
     pub(crate) fn started(&self, id: &str, name: &str, input: &JsonValue) {
         let mut state = self.0.lock();
@@ -88,7 +106,8 @@ impl AppliedSession {
 /// Reads only already-applied framework state and started effects from the interrupted invocation.
 pub fn read(ctx: &SharedContext) -> Option<(HarnessSession, Option<StepInput>)> {
     let applied = ctx.lock().get(&APPLIED_SESSION).cloned()?;
-    let state = applied.0.lock();
+    let mut state = applied.0.lock();
+    credit_usage(&mut state);
     let mut session = state.session.clone()?;
     // Cancellation retires outstanding consent too, including siblings not yet admitted.
     let approved = crate::model_call::find_approval_resumes(&session.history);
@@ -118,6 +137,54 @@ pub fn read(ctx: &SharedContext) -> Option<(HarnessSession, Option<StepInput>)> 
         }
     }
     Some((session, state.input.clone()))
+}
+
+fn credit_usage(state: &mut AppliedState) {
+    let Some(session) = state.session.as_mut() else {
+        return;
+    };
+    let session_id = session.session_id.clone();
+    for observation in state
+        .usage
+        .iter()
+        .filter(|observation| observation.owned_by(&session_id))
+    {
+        if let Some(usage) = observation.take_for_applied() {
+            *session = usage.apply(session);
+        }
+    }
+}
+
+/// Adopts only observed usage missing from the selected earlier checkpoint. Retain the returned
+/// session, like `take_session_usage_delta`: the native contribution is consumed once.
+pub fn merge_uncheckpointed_usage(ctx: &SharedContext, session: &HarnessSession) -> HarnessSession {
+    let Some(applied) = ctx.lock().get(&APPLIED_SESSION).cloned() else {
+        return session.clone();
+    };
+    let state = applied.0.lock();
+    let mut next = session.clone();
+    for observation in state
+        .usage
+        .iter()
+        .filter(|observation| observation.owned_by(&session.session_id))
+    {
+        if let Some(usage) = observation.take_for_checkpoint() {
+            next = usage.apply(&next);
+        }
+    }
+    next
+}
+
+/// The batch captured this exact completed invocation. No await may separate its checkpoint
+/// store from this usage-only acknowledgement; the next invocation installs its own carrier.
+pub fn checkpoint_usage(ctx: &SharedContext, session: &HarnessSession) {
+    if let Some(applied) = ctx.lock().get(&APPLIED_SESSION).cloned() {
+        applied
+            .0
+            .lock()
+            .usage
+            .retain(|observation| !observation.owned_by(&session.session_id));
+    }
 }
 
 fn ensure_call(history: &mut Vec<ModelMessage>, id: &str, name: &str, input: &JsonValue) {

@@ -17,6 +17,7 @@ mod background;
 mod compaction_accounting;
 mod compaction_context;
 mod deferred_provider_results;
+mod discarded_usage;
 mod dynamic_model;
 mod early_finish_workflow;
 mod failed_call_recovery;
@@ -2456,22 +2457,33 @@ async fn emits_assistant_tool_events_in_response_order_when_a_step_completes_aft
         .await
         .unwrap();
     assert!(result.next.is_park(), "{:?}", result.next);
-    // The assistant message keeps the stream's text/tool interleaving.
-    let kinds: Vec<JsonValue> = history_json(&result.session)[1]["content"]
+    // Native provider results stay inline; the later answer starts its own assistant fragment.
+    let history = history_json(&result.session);
+    let assistant: Vec<_> = history
         .as_array()
         .unwrap()
         .iter()
-        .map(|part| part["type"].clone())
+        .filter(|message| message["role"] == "assistant")
+        .collect();
+    let kinds: Vec<Vec<JsonValue>> = assistant
+        .iter()
+        .map(|message| {
+            message["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|part| part["type"].clone())
+                .collect()
+        })
         .collect();
     assert_eq!(
         kinds,
         vec![
-            json!("text"),
-            json!("tool-call"),
-            json!("tool-result"),
-            json!("text")
+            vec![json!("text"), json!("tool-call"), json!("tool-result")],
+            vec![json!("text")],
         ]
     );
+    assert_eq!(assistant[1]["content"][0]["text"], "The answer is 42.");
 
     assert_eq!(
         collector.compatibility_types(),

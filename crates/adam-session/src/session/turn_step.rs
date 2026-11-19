@@ -1013,6 +1013,7 @@ async fn run_session_step_with_completion_journal(
                         result: result.clone(),
                         serialized_context: serialize_context(&ctx.lock())?,
                     });
+                    adam_harness::applied_session::checkpoint_usage(&ctx, &result.session);
                     Ok(result)
                 }
             },

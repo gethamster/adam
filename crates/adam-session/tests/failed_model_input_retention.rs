@@ -2,6 +2,9 @@
 //! The admission fixture checks the real SQLite step input at provider entry. It does not
 //! establish a physical final-history flush before that call starts.
 
+#[path = "failed_model_input_retention/discarded_usage.rs"]
+mod discarded_usage;
+
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

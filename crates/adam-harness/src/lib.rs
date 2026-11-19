@@ -34,6 +34,7 @@ pub mod approval_memory;
 #[doc(hidden)]
 pub mod approval_tool_bindings;
 pub mod attachment_staging;
+mod attempt_usage;
 pub mod authorization;
 pub mod background_tools;
 pub mod cancelled_turn_emission;

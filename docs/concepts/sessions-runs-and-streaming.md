@@ -158,7 +158,11 @@ storing, or transmitting reasoning events in your application.
 `message.completed` can fire more than once in a turn: the agent often emits interim assistant
 text before a tool call. To tell tool-call narration from a terminal reply, check
 `message.completed.data.finishReason`. `step.completed.data.finishReason` mirrors the step
-outcome, and usage lives on `step.completed`.
+outcome, and that kept step's usage lives on `step.completed`. Session totals also count usage
+reported by a typed provider finish for discarded retries, filtered answers and interrupted
+calls. An unreported or unobserved attempt adds no estimated spend. Settled-turn usage and
+terminal `usage_delta` report only amounts not already acknowledged by the durable session
+watermark; terminal `usage` retains the session totals.
 
 When a task explicitly requires conditional delivery and there is nothing new to report, the agent
 can finish with exactly `<eve-empty-delivery/>`. adam emits `message.completed` with

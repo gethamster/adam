@@ -80,6 +80,7 @@ fn boundary() -> HarnessError {
 fn settings(tools: ModelToolSet, abort: CancelToken, calls: Arc<AtomicUsize>) -> ModelCallSettings {
     let names = tools.keys().cloned().collect::<Vec<_>>();
     ModelCallSettings {
+        usage_observation: None,
         approval_resume_tools: Default::default(),
         approval_resume_contexts: Default::default(),
         inline_completion_journal: adam_harness::inline_completion::current_journal(),

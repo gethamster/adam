@@ -273,6 +273,7 @@ async fn early_finish_does_not_register_background_batch_before_completion() {
         })
         .unwrap();
         let settings = ModelCallSettings {
+            usage_observation: None,
             model,
             tools,
             approval_resume_tools: Default::default(),

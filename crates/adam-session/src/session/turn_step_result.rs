@@ -63,7 +63,7 @@ pub fn resolve_session_step_result(
             }
             let session_totals = get_turn_usage_state(step_result.session.state.as_ref())
                 .map(|state| to_usage(&state.session));
-            let (delta, _) = take_session_usage_delta(&step_result.session);
+            let (delta, reported_session) = take_session_usage_delta(&step_result.session);
             Ok(DurableStepResult {
                 action: DurableStepAction::Done {
                     output: Some(done.output.clone()),
@@ -77,7 +77,7 @@ pub fn resolve_session_step_result(
                     background_task_state,
                     background_tasks,
                     serialized_context: next_serialized_context,
-                    session_state: next_state,
+                    session_state: create_durable_session_state(&reported_session),
                 },
             })
         }
@@ -206,6 +206,90 @@ mod tests {
         let settled = durable.settled().expect("settled");
         assert_eq!(settled.output, serde_json::json!("answer"));
         assert!(settled.usage.is_some());
+    }
+
+    #[test]
+    fn done_and_settled_park_persist_the_usage_watermark_for_repeated_and_fresh_projection() {
+        use adam_harness::turn_tag_state::{
+            TokenUsageDelta, accumulate_turn_usage, set_turn_usage_state,
+        };
+        for done in [false, true] {
+            let base = session()
+                .with_state_entry("fixture.private", serde_json::json!({"preserved":true}));
+            let usage = accumulate_turn_usage(
+                None,
+                "turn-0",
+                Some(&TokenUsageDelta {
+                    input_tokens: Some(10),
+                    cost_usd: Some(0.25),
+                    ..Default::default()
+                }),
+            );
+            let session = set_turn_usage_state(&base, &usage);
+            let result = if done {
+                StepResult::new(
+                    StepNext::Done(adam_harness::types::StepDone::output("done")),
+                    session,
+                )
+            } else {
+                StepResult::park(session).with_settled_turn(adam_harness::types::SettledTurn {
+                    output: serde_json::json!("parked"),
+                    is_error: None,
+                    usage: None,
+                    notify_caller: None,
+                })
+            };
+            let mut result = result;
+            for (index, expected) in [10, 0, 20].into_iter().enumerate() {
+                if index == 2 {
+                    let usage = accumulate_turn_usage(
+                        get_turn_usage_state(result.session.state.as_ref()).as_ref(),
+                        "turn-1",
+                        Some(&TokenUsageDelta {
+                            input_tokens: Some(20),
+                            cost_usd: Some(0.5),
+                            ..Default::default()
+                        }),
+                    );
+                    result.session = set_turn_usage_state(&result.session, &usage);
+                }
+                let durable = resolve_session_step_result(
+                    &result,
+                    JsonObject::new(),
+                    RunMode::Conversation,
+                    &JsonObject::new(),
+                )
+                .unwrap();
+                let delta = match &durable.action {
+                    DurableStepAction::Done { usage_delta, .. } => usage_delta.as_ref().unwrap(),
+                    DurableStepAction::Park {
+                        settled: Some(settled),
+                        ..
+                    } => settled.usage.as_ref().unwrap(),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(delta.input_tokens, expected);
+                assert_eq!(
+                    delta.cost_usd,
+                    Some(if index == 0 {
+                        0.25
+                    } else if index == 1 {
+                        0.0
+                    } else {
+                        0.5
+                    })
+                );
+                let saved = crate::durable_session_store::read_durable_session(
+                    &durable.fields.session_state,
+                )
+                .unwrap();
+                result.session = result.session.with_state(saved.state);
+                assert_eq!(
+                    result.session.state_value("fixture.private"),
+                    base.state_value("fixture.private")
+                );
+            }
+        }
     }
 
     #[test]

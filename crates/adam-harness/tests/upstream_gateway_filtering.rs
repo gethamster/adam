@@ -105,6 +105,7 @@ async fn journey(byok: bool) {
         options["gateway"]["byok"] = json!({"anthropic":[{"apiKey":"byok-fixture"}]});
     }
     let settings = ModelCallSettings {
+        usage_observation: None,
         approval_resume_tools: Default::default(),
         approval_resume_contexts: Default::default(),
         inline_completion_journal: adam_harness::inline_completion::current_journal(),

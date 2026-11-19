@@ -77,7 +77,9 @@ pub async fn create_cancelled_model_call_batch_result(
     // The framework can already have consumed approval answers and started effects before a
     // model checkpoint exists. Its explicit projection excludes speculative provider output.
     let cancelled_session = match checkpoint {
-        Some(_) => checkpoint_session,
+        Some(_) => {
+            adam_harness::applied_session::merge_uncheckpointed_usage(ctx, &checkpoint_session)
+        }
         None => {
             let applied = adam_harness::applied_session::read(ctx);
             let (mut session, preserved) = match applied {
