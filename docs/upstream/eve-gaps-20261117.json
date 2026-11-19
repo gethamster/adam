@@ -22435,7 +22435,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 1,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23157,6 +23157,14 @@
       "worker_receipt_sha256": "4be414c580f47889e3da8598450210bebfca8005ac1ced58f61730b4e7f20d73",
       "status": "source_only_root_verified13_files_native_pending",
       "scope": "Partial explicit-fetch workingDirectory selection with no-follow identity chain/CAS/WAL; broader Git remains open."
+    },
+    "dead_session_writer_in_progress": {
+      "gap_key": "dead-session-stream-step-retry-owner",
+      "source_base": "8214c9a8f550eedd7ded7064b527dc3435171a44",
+      "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-plan-578d/plan.md",
+      "plan_sha256": "b8f60de025dc2d2488f8ff2975affacb919e3e3db332ce17b1f12b0072ba8915",
+      "status": "partial_source_only_no_native_proof_or_gap_closure",
+      "scope": "Actual writer native sentinel, sink-local first failure and immediate rethrow to existing durable step retry; no new owner/Abandoned/result-journal/billing/retry framework. Full gap remains open."
     }
   }
 }
