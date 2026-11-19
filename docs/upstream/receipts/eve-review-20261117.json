@@ -6559,9 +6559,10 @@
       "source_merge_commit": "17d5b11bc4585f533efa25f187a2aac0b3a69bea",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native can resolve text against pending input batches, but selects only a single eligible batch and has no shared first-open prompt queue. Text-only GitHub/Linear/Twilio/Chat SDK defaults can show multiple requests without stable shown/closed state. Upstream prioritizes runtime limits then first open request, advances one text answer at a time through responder policy, preserves concurrent pending sign-ins, delays approvals that depend on running tasks and retries failed prompt display without marking shown. Current interactions/nextPrompt replace historical input event names while retaining these ordering/authorization semantics; test-host projection sharing is JS module-instance adaptation. Confirmed remaining behavior: Use limit-first/first-open ordering, resolve one request per message through responder policy, advance the displayed prompt after settlement and retry display failures; do not withdraw unrelated sign-ins or expose task-dependent approvals early.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-ordered-typed-prompts-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-ordered-typed-prompts-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/input_requests.rs:177",
           "crates/adam-harness/src/input_requests.rs:343",
@@ -6572,7 +6573,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/delivery.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/intake.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "a7876a1d592caca5e613f6acb980ddce5d192fb7",
         "release": null
       }
     },
