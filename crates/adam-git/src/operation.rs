@@ -44,6 +44,7 @@ pub(crate) struct Operation {
     abort: CancelToken,
     cwd: Mutex<Option<String>>,
     signed: Mutex<Option<Arc<crate::signed_transaction::SignedTransaction>>>,
+    fetch: Mutex<Option<Arc<crate::fetch_transaction::FetchTransaction>>>,
     close_gate: tokio::sync::Mutex<()>,
     attempted_close: AtomicBool,
     recovery_needed: AtomicBool,
@@ -72,6 +73,7 @@ impl Operation {
             abort,
             cwd: Mutex::new(None),
             signed: Mutex::new(None),
+            fetch: Mutex::new(None),
             close_gate: Default::default(),
             attempted_close: AtomicBool::new(false),
             recovery_needed: AtomicBool::new(false),
@@ -94,10 +96,23 @@ impl Operation {
         transaction: Arc<crate::signed_transaction::SignedTransaction>,
     ) -> Result<(), BoxError> {
         let mut signed = self.signed.lock();
-        if signed.is_some() {
+        if signed.is_some() || self.fetch.lock().is_some() {
             return Err(cleanup_error());
         }
         *signed = Some(transaction);
+        Ok(())
+    }
+
+    pub fn set_fetch(
+        &self,
+        transaction: Arc<crate::fetch_transaction::FetchTransaction>,
+    ) -> Result<(), BoxError> {
+        let signed = self.signed.lock();
+        let mut fetch = self.fetch.lock();
+        if signed.is_some() || fetch.is_some() {
+            return Err(cleanup_error());
+        }
+        *fetch = Some(transaction);
         Ok(())
     }
 
@@ -152,6 +167,15 @@ impl Operation {
         self.recovery_needed.store(true, Ordering::SeqCst);
         let signed = self.signed.lock().clone();
         if let Some(transaction) = signed
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(10), transaction.reconcile()).await,
+                Ok(Ok(()))
+            )
+        {
+            return Err(cleanup_error());
+        }
+        let fetch = self.fetch.lock().clone();
+        if let Some(transaction) = fetch
             && !matches!(
                 tokio::time::timeout(Duration::from_secs(10), transaction.reconcile()).await,
                 Ok(Ok(()))

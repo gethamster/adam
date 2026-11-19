@@ -225,7 +225,11 @@ impl SignedTransaction {
             .session()
             .run(SandboxRunOptions {
                 cmd: "/usr/bin/python3".into(),
-                args: vec!["-I".into(), "-c".into(), HELPER.into()],
+                args: vec![
+                    "-I".into(),
+                    "-c".into(),
+                    [crate::PRIVATE_GIT_COMMON, HELPER].join("\n"),
+                ],
                 stdin: Some(serde_json::to_vec(&input)?.into()),
                 timeout_ms: Some(if action == "repair" { 5_000 } else { 20_000 }),
                 abort,

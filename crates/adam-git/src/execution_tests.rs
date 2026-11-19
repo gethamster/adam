@@ -144,3 +144,23 @@ fn git_challenge_classification_requires_the_fixed_host_failed_command_and_exact
     result.stderr = "fatal: not a git repository".into();
     assert!(!git_credential_rejected(&result));
 }
+
+#[test]
+fn mounted_fetch_binds_literal_target_before_any_credential_or_sandbox_effect() {
+    let mut input = GitHubShellInput {
+        command: "git fetch https://github.com/acme/widgets.git refs/heads/main".into(),
+        description: "Fetch an explicit branch".into(),
+        repository: None,
+    };
+    let command = validate_command(&input).unwrap();
+    assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
+    assert!(command.fetch.is_some());
+    assert!(command.executable == Executable::Git);
+    assert!(!command.creates_pull_request);
+    input.repository = Some("acme/other".into());
+    assert!(validate_command(&input).is_err());
+    input.repository = Some("acme".into());
+    assert!(validate_command(&input).is_err());
+    input.repository = Some("acme/widgets".into());
+    assert!(validate_command(&input).is_ok());
+}

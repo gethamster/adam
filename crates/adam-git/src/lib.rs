@@ -6,7 +6,10 @@ pub mod attribution;
 pub mod config;
 mod credential_boundary;
 pub mod execution;
+mod fetch_transaction;
+mod git_fetch_input;
 mod git_refs_input;
+const PRIVATE_GIT_COMMON: &str = include_str!("private_git.py");
 #[path = "tool.rs"]
 mod native_tools;
 mod operation;

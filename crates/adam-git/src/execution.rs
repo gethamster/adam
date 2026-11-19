@@ -180,6 +180,7 @@ pub(crate) struct ValidatedCommand {
     argv: Vec<String>,
     target: crate::GitHubTarget,
     signed: Option<crate::signed_commit::SignedCommitInput>,
+    fetch: Option<crate::git_fetch_input::GitFetchCommand>,
     pull_request: bool,
     creates_pull_request: bool,
 }
@@ -190,6 +191,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
     let mut executable = Executable::Gh;
     let mut pull_request = false;
     let mut creates_pull_request = false;
+    let mut fetch = None;
     let signed_input = if argv
         .first()
         .is_some_and(|command| command == "gh-signed-commit")
@@ -218,17 +220,25 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         }
         Some(signed)
     } else if argv.first().is_some_and(|value| value == "git") {
-        let command = crate::git_refs_input::validate(&argv)?;
+        let (repository, canonical) = if argv.get(1).is_some_and(|value| value == "fetch") {
+            let command = crate::git_fetch_input::validate(&argv)?;
+            let values = (command.repository.clone(), command.argv.clone());
+            fetch = Some(command);
+            values
+        } else {
+            let command = crate::git_refs_input::validate(&argv)?;
+            (command.repository, command.argv)
+        };
         if target
             .repository
             .as_ref()
-            .is_some_and(|repository| repository != &command.repository)
+            .is_some_and(|value| value != &repository)
             || target.owner.is_some() && target.repository.is_none()
         {
-            return Err("The declared repository must match the ls-remote GitHub URL.".into());
+            return Err("The declared repository must match the literal GitHub Git URL.".into());
         }
-        target = crate::declared_target(Some(&command.repository))?;
-        actual_argv = command.argv;
+        target = crate::declared_target(Some(&repository))?;
+        actual_argv = canonical;
         executable = Executable::Git;
         None
     } else if argv.get(1).is_some_and(|value| value == "pr") {
@@ -257,6 +267,7 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
         argv: actual_argv,
         target,
         signed: signed_input,
+        fetch,
         pull_request,
         creates_pull_request,
     })
@@ -274,6 +285,7 @@ pub async fn execute(
         argv,
         target,
         signed: signed_input,
+        fetch,
         pull_request,
         creates_pull_request,
     } = validate_command(&input).map_err(ToolError::Other)?;
@@ -346,6 +358,31 @@ pub async fn execute(
         .await;
         match prepared {
             Ok(signed) => Some(signed),
+            Err(error) => {
+                operation.clone().close().await.map_err(ToolError::Other)?;
+                return Err(ToolError::Other(error));
+            }
+        }
+    } else {
+        None
+    };
+    let fetch = if let Some(command) = fetch {
+        let result = async {
+            let transaction = crate::fetch_transaction::FetchTransaction::new(
+                operation.handle.clone(),
+                &prepared.cwd,
+                command,
+                &ctx.session().id,
+                ctx.tool_name(),
+                ctx.call_id(),
+            )?;
+            operation.set_fetch(transaction.clone())?;
+            transaction.snapshot(ctx.abort()).await?;
+            Ok::<_, BoxError>(transaction)
+        }
+        .await;
+        match result {
+            Ok(transaction) => Some(transaction),
             Err(error) => {
                 operation.clone().close().await.map_err(ToolError::Other)?;
                 return Err(ToolError::Other(error));
@@ -444,6 +481,7 @@ pub async fn execute(
                     argv,
                     credential,
                     signed,
+                    fetch,
                     pr_dispatch,
                 },
                 &session_id,
@@ -581,6 +619,7 @@ pub(crate) fn git_environment(placeholder: &str, basic: &str) -> BTreeMap<String
 // Native command deadlines run outside durable workflow bodies.
 #[allow(clippy::disallowed_methods)]
 struct AuthorizedCommand {
+    fetch: Option<Arc<crate::fetch_transaction::FetchTransaction>>,
     pr_dispatch: Option<crate::pr_dispatch::PullRequestDispatch>,
     executable: Executable,
     sandbox: Arc<dyn SandboxSession>,
@@ -608,6 +647,7 @@ async fn run_authorized(
         argv,
         credential,
         signed,
+        fetch,
         pr_dispatch,
     } = command;
     let _queue = tokio::select! {biased;_=abort.cancelled()=>return Err("GitHub command was cancelled before acquiring its credential lease.".into()),guard=tokio::time::timeout(Duration::from_secs(60),queue(session).lock_owned())=>guard.map_err(|_|"Another GitHub command is still using its credentials. Try again shortly.")?};
@@ -713,6 +753,13 @@ async fn run_authorized(
             crate::signed_commit::fetch_private_publication(sandbox.as_ref(),options,&sha).await?;
             return Ok(adam_definitions::sandbox::SandboxCommandResult {exit_code:0,stdout:format!("Published signed commit {sha}.\n"),stderr:String::new()});
         }
+        if let Some(transaction) = &fetch {
+            let result=transaction.fetch(env.clone(),abort).await;
+            if result.as_ref().is_ok_and(|result|credential_rejected(result) || git_credential_rejected(result)) {
+                rejected.store(true,Ordering::SeqCst);
+            }
+            return result;
+        }
         if let Some(dispatch) = &pr_dispatch { dispatch.request().await?; }
         let signal=CancelToken::any([abort.clone()]);
         let call=sandbox.run(SandboxRunOptions {cmd:executable,args:argv[1..].to_vec(),cwd:Some(prepared.cwd.clone()),env:env.clone(),timeout_ms:Some(COMMAND_TIMEOUT.as_millis() as u64),abort:Some(signal.clone()),..Default::default()});
@@ -749,6 +796,11 @@ async fn run_authorized(
             if crate::credential_boundary::is_cleanup_boundary(error.as_ref()) {error}
             else {format!("The signed commit was published, but its local update was not confirmed: {error} Inspect remote state before retrying.").into()}
         })?;
+    }
+    if result.exit_code == 0
+        && let Some(transaction) = &fetch
+    {
+        transaction.apply().await?;
     }
     let (stdout, a) = sanitize(&result.stdout, &credential.token, &basic, &placeholder);
     let (stderr, b) = sanitize(&result.stderr, &credential.token, &basic, &placeholder);

@@ -136,10 +136,28 @@ impl SandboxSession for Tracked {
         self.inner.remove_credential_overlay(o, l)
     }
     fn run(&self, o: SandboxRunOptions) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
-        if o.cmd == "/usr/bin/gh"
+        let fetch = o.cmd == "/usr/bin/python3"
+            && o.args.first().is_some_and(|value| value == "-I")
+            && o.args.get(1).is_some_and(|value| value == "-c")
+            && o.stdin
+                .as_ref()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                .is_some_and(|value| value["action"] == "fetch");
+        if fetch
+            || o.cmd == "/usr/bin/gh"
             || (o.cmd == "/usr/bin/git" && o.args.first().is_some_and(|arg| arg == "ls-remote"))
         {
-            assert!(!o.env.values().any(|value| value.contains(super::TOKEN)));
+            use base64::Engine as _;
+            let encoded = base64::engine::general_purpose::STANDARD
+                .encode(format!("x-access-token:{}", super::TOKEN));
+            for secret in [super::TOKEN, encoded.as_str()] {
+                assert!(!o.env.values().any(|value| value.contains(secret)));
+                assert!(!o.stdin.as_ref().is_some_and(|bytes| {
+                    bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes())
+                }));
+            }
             assert_ne!(o.cwd.as_deref(), Some("/workspace"));
             if o.cmd == "/usr/bin/git" {
                 assert!(o.env["GIT_EXEC_PATH"].starts_with('/'));

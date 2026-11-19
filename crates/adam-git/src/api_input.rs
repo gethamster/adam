@@ -3,7 +3,7 @@ use adam_definitions::BoxError;
 
 pub(crate) fn validate_api_command(argv: &[String]) -> Result<(), BoxError> {
     if argv.len() < 3 || argv[0] != "gh" || argv[1] != "api" {
-        return Err("Use a supported literal gh api, explicit gh pr list/view/create, git ls-remote, or gh-signed-commit command; arbitrary gh and git execution are unavailable.".into());
+        return Err("Use a supported literal gh api, explicit gh pr list/view/create, git ls-remote, explicit git fetch, or gh-signed-commit command; arbitrary gh and git execution are unavailable.".into());
     }
     let endpoint = &argv[2];
     if endpoint.is_empty()

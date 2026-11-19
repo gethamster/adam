@@ -16,6 +16,7 @@ pub struct Journey {
     pub pull_requests: Arc<AtomicBool>,
     pub pr_approval: Arc<AtomicBool>,
     pub remote_refs: Arc<AtomicBool>,
+    pub fetch: Arc<AtomicBool>,
     pub token_principals: Arc<parking_lot::Mutex<Vec<String>>>,
     pub require_sign_in: Arc<AtomicBool>,
     pub hold: Arc<AtomicBool>,
@@ -117,7 +118,13 @@ impl Journey {
         let state = self.clone();
         let result =
             std::panic::AssertUnwindSafe(adam_context::scoped(context.clone(), async move {
-                if state.pr_approval.load(Ordering::SeqCst) {
+                if state.fetch.load(Ordering::SeqCst) {
+                    if state.pr_approval.load(Ordering::SeqCst) {
+                        state.run_fetch_approval(context, bundle).await;
+                    } else {
+                        state.run_fetch(context, bundle).await;
+                    }
+                } else if state.pr_approval.load(Ordering::SeqCst) {
                     state.run_pr_approval(context, bundle).await;
                 } else if state.remote_refs.load(Ordering::SeqCst) {
                     state.run_remote_refs(context, bundle).await;
@@ -358,6 +365,7 @@ impl Journey {
         context: &SharedContext,
         input: serde_json::Value,
     ) {
+        let closes_before = self.counts.closes.load(Ordering::SeqCst);
         self.hold.store(true, Ordering::SeqCst);
         let entered = self.entered.notified();
         let lease = journal
@@ -387,7 +395,7 @@ impl Journey {
         })
         .await
         .expect("retained exact close must acknowledge after waiter drops");
-        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 2);
+        assert_eq!(self.counts.closes.load(Ordering::SeqCst), closes_before + 1);
     }
     async fn api(
         &self,

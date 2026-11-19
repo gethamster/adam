@@ -101,6 +101,26 @@ mod pr_approval;
 #[path = "native_isolated_api/remote_refs.rs"]
 mod remote_refs;
 
+#[path = "native_isolated_api/fetch.rs"]
+mod fetch;
+
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; fixed GitHub synthetic refusal and zero shared import"]
+async fn native_mounted_fetch_keeps_target_caller_source_and_cleanup_boundaries() {
+    let state = journey::Journey::default();
+    state.fetch.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires task-owned Docker/image; real cold approval and fixed GitHub synthetic refusal"]
+async fn native_mounted_fetch_cold_approval_retains_requester_and_never_replays_work() {
+    let state = journey::Journey::default();
+    state.fetch.store(true, Ordering::SeqCst);
+    state.pr_approval.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
 #[tokio::test]
 #[ignore = "requires task-owned Docker/image; real approval park/resume and synthetic fixed401"]
 async fn native_mounted_pr_approval_resume_retains_requester_against_ambient_caller() {
@@ -204,7 +224,8 @@ async fn qualify_with_state(state: journey::Journey, network: bool) {
     let signed = state.signed_commit.load(Ordering::SeqCst)
         || state.pull_requests.load(Ordering::SeqCst)
         || state.pr_approval.load(Ordering::SeqCst)
-        || state.remote_refs.load(Ordering::SeqCst);
+        || state.remote_refs.load(Ordering::SeqCst)
+        || state.fetch.load(Ordering::SeqCst);
     let before = if signed {
         use adam_definitions::sandbox::SandboxRunOptions;
         let source = handle.session();
