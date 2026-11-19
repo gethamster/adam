@@ -11,7 +11,18 @@
   "source_patch_sha256": "741604b29b0b7010708b1d333eabcca9733e6bd178696043d6955e6541f68bbd",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_original_accepted_source_build"
+    "status": "qualified",
+    "accepted_source": "341b689ba55f763faa7da3357030a4bf9038a899",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-git-signed-working-directory/managed-adam-publication-proof.json",
+    "proof_sha256": "d770ea338a0a2337ad7e2decd4c75d397199e94d0668122140d252ddcda68bf5",
+    "observed_feed_generation": 6341,
+    "publication_receipt_generation": 6341,
+    "artifact_sha256": "41a27cea8d5ad5ebe81f97d192a893e0d8a11bfae227511a0698089a0a10812b",
+    "artifact_bytes": 23087423,
+    "verified_at": "2026-11-19T10:32:39.315583+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 289.316,
+    "runtime_sdk_deployed": false,
+    "gap_closures": 0
   },
   "verification_limits": [
     "Broad brokered-github-shell gap remains OPEN; zero closure credit.",
