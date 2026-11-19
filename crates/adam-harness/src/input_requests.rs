@@ -247,10 +247,7 @@ pub(crate) fn resolve_pending_input_with_policies(
     )? {
         // Typed answers accumulate without retiring an unanswered sibling or exposing the
         // withheld assistant transcript. Keep each original wrapper, not just its plain copy.
-        let deferred = resolved_step_input
-            .as_ref()
-            .map(|r| r.input.clone())
-            .unwrap_or_default();
+        let deferred = compact_step_input(resolved_step_input.as_ref()).input;
         let mut result = ResolvePendingInputResult::simple(
             ResolutionOutcome::Unresolved,
             base_history,

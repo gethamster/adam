@@ -48,6 +48,55 @@ async fn deliver(session: &HarnessSession, input: &StepInput) -> (HarnessSession
 
 #[tokio::test]
 async fn partial_typed_questions_preserve_original_provenance_and_advance_after_reopen() {
+    let runtime_result =
+        adam_protocol::RuntimeActionResult::ToolResult(adam_protocol::ToolResultActionResult {
+            call_id: "workflow-owned".into(),
+            parent_call_id: None,
+            is_error: None,
+            kind: Default::default(),
+            output: json!({"committed":true}),
+            tool_name: "workflow".into(),
+        });
+    let input_with_result = StepInput {
+        runtime_action_results: Some(vec![runtime_result.clone()]),
+        ..raw("alice", "source-a")
+    };
+    let queued = queue_deferred_step_input(
+        &pending(),
+        &StepInput {
+            message: Some("Existing deferred work".into()),
+            ..Default::default()
+        },
+    );
+    let (prepared_session, prepared) = prepare_fresh_typed_input(
+        InputTextPolicy::HumanResponses,
+        &queued,
+        Some(&input_with_result),
+    )
+    .unwrap();
+    assert_eq!(
+        get_deferred_step_input(&prepared_session).unwrap().message,
+        Some("Existing deferred work".into())
+    );
+    let prepared = prepared.unwrap();
+    assert_eq!(prepared.runtime_action_results, Some(vec![runtime_result]));
+    let compacted = crate::hitl::pending_input_resolution::compact_step_input(Some(
+        &crate::hitl::pending_input_resolution::ResolvedStepInput {
+            input: prepared,
+            message_consumed: true,
+        },
+    ))
+    .input;
+    assert!(
+        compacted.runtime_action_results.is_none(),
+        "an already coordinated runtime result is not queued for replay"
+    );
+    assert_eq!(
+        compacted.attributed_input_responses.as_ref().unwrap()[0]
+            .source_delivery_id
+            .as_deref(),
+        Some("source-a")
+    );
     let (session, input) = deliver(&pending(), &raw("alice", "source-a")).await;
     let first =
         resolve_pending_input(false, None, None, None, false, &session, Some(&input)).unwrap();

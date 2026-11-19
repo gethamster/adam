@@ -1050,7 +1050,15 @@ impl<'a> StepExecution<'a> {
             || (!is_harness_between_turns(&session)
                 && awaits_provider_tool_result(&session.history))
         {
-            (input.clone(), session.clone())
+            // Do not coalesce a workflow/provider result, but still classify this fresh human
+            // answer before its typed carrier is consumed by approval coordination.
+            let (prepared_session, prepared_input) =
+                crate::prompt_selection::prepare_fresh_typed_input(
+                    config.input_text_policy,
+                    &session,
+                    input.as_ref(),
+                )?;
+            (prepared_input, prepared_session)
         } else {
             let answered = crate::input_requests::answer_session_limit_before_deferred_input(
                 config.input_text_policy,
