@@ -158,6 +158,8 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         let stream = stream.clone();
         let session_id = session_id.clone();
         Box::pin(async move {
+            // The display view includes this native event before adapter callbacks run.
+            adam_channel::next_prompt::observe_prompt_event(&mut ctx.lock(), &event);
             // eve's `activityCohort.updateActivityBlockers(ctx, event)`, before any forwarding.
             crate::activity_cohort::update_activity_blockers(&mut ctx.lock(), &event);
             // A task child's HITL/authorization transitions go to the parent's session callback

@@ -436,6 +436,7 @@ async fn run_session_step_with_completion_journal(
             memory_instrumentation: None,
         },
     ));
+    adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &initial_session)?;
     let sink = create_session_event_sink(SessionEventSinkInput {
         adapter: adapter.clone(),
         ctx: ctx.clone(),

@@ -92,12 +92,14 @@ async fn typed_delivery_only_hook_replaces_public_fields_and_preserves_original_
         move |payload, _| {
             *calls.lock() += 1;
             async move {
+                assert_eq!(payload.answer_text.as_deref(), Some("yes"));
                 assert_eq!(payload.state.unwrap()["increment"], 2);
                 Ok(Some(ChannelDeliveryReplacement {
                     message: Some(UserContent::text("Transformed display")),
                     context: Some(vec!["Replacement context".into()]),
                     input_responses: payload.input_responses,
                     output_schema: payload.output_schema,
+                    answer_text: None,
                 }))
             }
         },
@@ -136,6 +138,7 @@ async fn typed_delivery_nonstring_original_cannot_acquire_answer_authority_from_
         ChannelDefinition::<()>::new(Vec::new()).deliver(|_, _| async {
             Ok(Some(ChannelDeliveryReplacement {
                 message: Some(UserContent::text("yes")),
+                answer_text: Some("yes".into()),
                 ..Default::default()
             }))
         }),
@@ -157,4 +160,60 @@ async fn typed_delivery_nonstring_original_cannot_acquire_answer_authority_from_
         assert!(result.input_text.is_none());
         assert!(result.text_responses_disabled);
     }
+}
+
+#[tokio::test]
+async fn typed_delivery_explicit_raw_replacement_does_not_change_model_text_or_private_context() {
+    for answer in ["no", ""] {
+        let channel = define_channel(ChannelDefinition::<()>::new(Vec::new()).deliver(
+            move |payload, _| async move {
+                assert_eq!(payload.answer_text.as_deref(), Some("yes"));
+                Ok(Some(ChannelDeliveryReplacement {
+                    answer_text: Some(answer.into()),
+                    ..payload.into_replacement()
+                }))
+            },
+        ));
+        let ctx = build_adapter_context(&channel.adapter, session_context("typed-override", None));
+        let payload = original();
+        let result = channel
+            .adapter
+            .behavior
+            .deliver(&payload, &ctx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.message, payload.message);
+        assert_eq!(result.input_text.as_deref(), Some(answer));
+        assert_eq!(result.answer_text(), Some(answer));
+        assert_eq!(
+            result.client_context,
+            Some(vec!["Turn-only context".into()])
+        );
+        assert!(result.message_auth.is_none());
+        assert!(result.attributed_input_responses.is_none());
+        assert!(result.native_approval_receipts.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn typed_delivery_raw_text_alone_does_not_revive_an_explicit_drop() {
+    let channel = define_channel(
+        ChannelDefinition::<()>::new(Vec::new()).deliver(|_, _| async {
+            Ok(Some(ChannelDeliveryReplacement {
+                answer_text: Some("yes".into()),
+                ..Default::default()
+            }))
+        }),
+    );
+    let ctx = build_adapter_context(&channel.adapter, session_context("typed-raw-drop", None));
+    assert!(
+        channel
+            .adapter
+            .behavior
+            .deliver(&original(), &ctx)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

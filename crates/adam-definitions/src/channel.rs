@@ -17,6 +17,9 @@ pub struct ChannelDelivery {
     pub input_responses: Option<Vec<adam_protocol::InputResponse>>,
     pub context: Option<Vec<String>>,
     pub output_schema: Option<adam_protocol::JsonObject>,
+    /// What the person typed when `message` wraps it for the model. Pending questions and
+    /// approvals match this text; the model still reads `message`.
+    pub answer_text: Option<String>,
     /// Per-delivery patch. The hook chooses which entries to apply to channel state.
     pub state: Option<adam_protocol::JsonObject>,
 }
@@ -29,18 +32,22 @@ impl ChannelDelivery {
             input_responses: self.input_responses,
             context: self.context,
             output_schema: self.output_schema,
+            answer_text: self.answer_text,
         }
     }
 }
 
 /// Public replacement returned by an authored delivery hook. An empty replacement drops the
 /// delivery; returning no replacement preserves the original input and its private context.
+/// Omitting `answer_text` preserves the original raw text; `Some("")` explicitly answers nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChannelDeliveryReplacement {
     pub message: Option<adam_protocol::UserContent>,
     pub input_responses: Option<Vec<adam_protocol::InputResponse>>,
     pub context: Option<Vec<String>>,
     pub output_schema: Option<adam_protocol::JsonObject>,
+    /// Replaces the raw answer while keeping the model-facing `message` separate.
+    pub answer_text: Option<String>,
 }
 
 /// Native admission for effects owned by one actual channel event callback. The session seals

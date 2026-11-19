@@ -32,6 +32,7 @@ fn defined(kind: &'static str) -> adam_channel::compiled_channel::Channel {
 }
 
 pub(super) fn register_adapters() {
+    raw_channel_answer::register_adapters();
     for kind in MODES {
         adam_runtime::compiled_agent_cache::register_framework_adapter(
             defined(kind).adapter.clone(),
@@ -155,3 +156,6 @@ async fn typed_channel_delivery_preserves_or_drops_input_before_the_actual_next_
         }
     }
 }
+
+#[path = "raw_channel_answer.rs"]
+mod raw_channel_answer;

@@ -34,6 +34,7 @@ mod nested_actions;
 mod open_turn;
 mod prompt_cache_layout;
 mod provider_search;
+mod raw_channel_answer;
 mod recovery;
 mod runtime_context;
 mod signed_compaction;

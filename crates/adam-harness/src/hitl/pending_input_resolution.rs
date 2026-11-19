@@ -188,7 +188,11 @@ pub fn compact_step_input(input: Option<&ResolvedStepInput>) -> ResolvedStepInpu
     let Some(input) = input else {
         return ResolvedStepInput::default();
     };
-    let mut result = StepInput::default();
+    let mut result = StepInput {
+        attributed_input_responses: input.input.attributed_input_responses.clone(),
+        native_approval_receipts: input.input.native_approval_receipts.clone(),
+        ..Default::default()
+    };
     if let Some(context) = &input.input.context
         && !context.is_empty()
     {

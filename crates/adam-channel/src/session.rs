@@ -373,6 +373,11 @@ impl std::fmt::Debug for SessionHandle {
 }
 
 impl SessionHandle {
+    /// The pending request a typed reply addresses, without exposing native approval state.
+    pub fn next_prompt(&self) -> Result<Option<adam_protocol::InputRequest>, BoxError> {
+        crate::next_prompt::next_prompt(&*self.ctx.lock())
+    }
+
     pub fn id(&self) -> String {
         self.ctx
             .lock()

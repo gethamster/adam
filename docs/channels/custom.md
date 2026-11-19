@@ -104,17 +104,36 @@ to the accepted delivery's caller; raw text grants no approval authority. Custom
 authorizers and channels that require authenticated controls still apply.
 
 The raw shortcut applies only to string messages. An authored delivery replacement preserves
-what the person originally typed; replacement text cannot turn a file or structured input into
-a typed answer. Combining two messages drops the raw shortcut so one message's answer cannot
+what the person originally typed unless it explicitly replaces `answer_text`. Replacement text
+cannot turn a file or structured input into a typed answer. Combining two messages drops the raw shortcut so one message's answer cannot
 stand for the combined input.
 
 An authored `ChannelDefinition::deliver` hook receives `ChannelDelivery`: `message`,
-`input_responses`, `context`, `output_schema`, and the delivery's `state` patch. It returns
+`input_responses`, `context`, `output_schema`, `answer_text`, and the delivery's `state` patch.
+It returns
 `Option<ChannelDeliveryReplacement>`, containing only those public input fields except `state`.
 This replaces the earlier Rust hook signature that returned `StepInput`. Change durable state
 through the channel context, and return `Ok(None)` to preserve the original delivery. Return
 `Ok(Some(ChannelDeliveryReplacement::default()))` to drop it. A meaningful replacement keeps
 the original private answer text and ephemeral client context; an empty replacement drops both.
+Set `answer_text: Some(text)` to replace the matching text, including `Some(String::new())`
+to answer nothing. Omission preserves the original. This field does not change the displayed
+message, caller, response authorization, or durable channel state.
+
+Within an authored event or delivery callback, `channel.session.next_prompt()?` returns the
+public `InputRequest` a typed reply addresses: the budget prompt first, then the oldest open
+request without an answer already waiting. It returns `None` for a known empty queue and an
+error when the native read view is unavailable. The view includes the event whose callback is
+running and survives provider context refresh. `ChannelEvents::input_resolved` observes the
+existing `input.resolved` event alongside `input_requested`, `approval_candidate`,
+`approval_settled`, and `session_waiting`; this adds no wire event or protocol version.
+
+A typed reply answers one request. Partial typed question answers retain their original
+responder and delivery source while siblings wait, including across checkpoint reopen.
+Explicit structured responses keep their own target and precedence. The prompt view is
+read-only display metadata: native pending state and the current response authorizer decide
+whether a reply may settle a request. Custom channels still own how they show or retry a
+prompt; this helper does not install platform prompt rendering.
 
 ```rust
 use adam::channel::{ChannelDefinition, ChannelDeliveryReplacement, define_channel};

@@ -2291,6 +2291,8 @@ async fn dispatch_slack_message(
         message,
         operations,
         result,
+        resolves_typed_input: input.config.on_input_response.is_none()
+            && input.config.approval_channel.is_none(),
         thread: binding.thread,
         thread_context: input.config.thread_context.clone(),
         upload_policy: input.upload_policy,
@@ -2307,6 +2309,7 @@ struct DeliverSlackMessageInput {
     message: SlackMessage,
     operations: SlackSessionOperations,
     result: SlackMentionOutcome,
+    resolves_typed_input: bool,
     thread: SlackThread,
     thread_context: Option<LoadThreadContextMessagesOptions>,
     upload_policy: adam_channel::upload_policy::UploadPolicy,
@@ -2367,6 +2370,15 @@ async fn deliver_slack_message(input: DeliverSlackMessageInput) {
             Some(thread_context) => format!("{thread_context}\n\n{attributed_message}"),
             None => attributed_message,
         };
+        let answer_text = file_parts.is_empty().then(|| {
+            // A rejected attachment still makes this a file message. Preserve its text for
+            // the model without letting the policy's filtering turn it into a typed answer.
+            if input.resolves_typed_input && input.message.attachments.is_empty() {
+                slack_typed_text(&input.message.text, input.bot_user_id.as_deref())
+            } else {
+                String::new()
+            }
+        });
         let turn_message = crate::attachments::build_slack_turn_message(&turn_text, file_parts);
 
         let title = if input.is_private_conversation {
@@ -2379,6 +2391,7 @@ async fn deliver_slack_message(input: DeliverSlackMessageInput) {
                 .unwrap_or_else(|| input.message.markdown.clone())
         };
         let send_options = crate::session_operations::SlackSendOptions {
+            answer_text,
             auth: Some(input.result.auth.clone()),
             context: (!input.result.context.is_empty()).then(|| input.result.context.clone()),
             title: Some(title),
@@ -2404,6 +2417,37 @@ async fn deliver_slack_message(input: DeliverSlackMessageInput) {
             input.kind.as_str()
         );
     }
+}
+
+// The raw typed answer excludes this app's explicit mention but leaves the attributed display
+// intact. Other users' mentions remain part of the person's answer.
+fn slack_typed_text(text: &str, bot_user_id: Option<&str>) -> String {
+    let Some(bot_user_id) = bot_user_id else {
+        return text.to_string();
+    };
+    let mention = format!("<@{bot_user_id}");
+    let mut remaining = text;
+    let mut answer = String::with_capacity(text.len());
+    while let Some(start) = remaining.find(&mention) {
+        answer.push_str(&remaining[..start]);
+        let suffix = &remaining[start + mention.len()..];
+        let end = if suffix.starts_with('>') {
+            Some(0)
+        } else if suffix.starts_with('|') {
+            suffix.find('>')
+        } else {
+            None
+        };
+        match end {
+            Some(end) => remaining = &suffix[end + 1..],
+            None => {
+                answer.push_str(&mention);
+                remaining = suffix;
+            }
+        }
+    }
+    answer.push_str(remaining);
+    answer.trim().to_string()
 }
 
 /// Runs a generic Events API handler with an imperative Slack operation surface.

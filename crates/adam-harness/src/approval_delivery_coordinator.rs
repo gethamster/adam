@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use adam_channel::resolve_text::resolve_text_to_responses;
+use adam_channel::resolve_text::resolve_text_to_response;
 use adam_context::build_callback_context;
 use adam_context::keys::{AUTH_KEY, SESSION_KEY};
 use adam_context::{ContextReaderExt, SharedContext, current_context};
@@ -23,8 +23,7 @@ use adam_definitions::approval::{
 };
 use adam_definitions::context::SessionContext;
 use adam_protocol::{
-    InputRequest, InputResponse, ModelMessage, SessionAuthContext, StepStartedData,
-    TurnStartedData, UserContent,
+    InputRequest, InputResponse, ModelMessage, SessionAuthContext, StepStartedData, TurnStartedData,
 };
 
 #[cfg(test)]
@@ -155,8 +154,7 @@ fn approval_replay_responses(
     let mut responses = all_responses(step_input);
     if input_text_policy.allows_responses(step_input)
         && batches.len() == 1
-        && let Some(UserContent::Text(message)) =
-            step_input.and_then(|input| input.message.as_ref())
+        && let Some(message) = step_input.and_then(StepInput::answer_text)
         && !responses.iter().any(|response| {
             batches[0]
                 .requests
@@ -164,13 +162,14 @@ fn approval_replay_responses(
                 .any(|r| r.request_id == response.request_id)
         })
     {
-        let text_requests: Vec<InputRequest> = batches[0]
-            .requests
-            .iter()
-            .filter(|request| !batches[0].requires_response_auth(&request.request_id))
-            .cloned()
-            .collect();
-        responses.extend(resolve_text_to_responses(message, &text_requests));
+        // Preparation can fail closed here; the actual native selection reports malformed
+        // ownership before any response or executor is admitted.
+        if let Ok(Some(request)) = crate::prompt_selection::next_request(session)
+            && !batches[0].requires_response_auth(&request.request_id)
+            && let Some(response) = resolve_text_to_response(message, &request)
+        {
+            responses.push(response);
+        }
     }
     responses
 }
@@ -1046,7 +1045,10 @@ fn project_nonapproval_responses(
     let plain = input.input_responses.get_or_insert_with(Vec::new);
     for entry in attributed {
         if nonapproval_ids.contains(entry.response.request_id.as_str()) {
-            plain.push(entry.response);
+            if !plain.contains(&entry.response) {
+                plain.push(entry.response.clone());
+            }
+            retained.push(entry);
         } else {
             retained.push(entry);
         }
@@ -1126,6 +1128,7 @@ fn _assert_error(_: HarnessError) {}
 /// eve `harness/approval-delivery-coordinator.test.ts`, "text approval replay preparation".
 #[cfg(test)]
 mod replay_preparation_tests {
+    use adam_protocol::UserContent;
     use serde_json::json;
 
     use super::*;

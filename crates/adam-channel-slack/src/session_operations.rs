@@ -23,6 +23,8 @@ pub struct SlackSendOptions {
     pub auth: Option<Option<SessionAuthContext>>,
     /// Context strings appended as user messages before the delivery message.
     pub context: Option<Vec<String>>,
+    /// Raw typed answer when the model-facing message includes attribution or other wrapping.
+    pub answer_text: Option<String>,
     /// Structured-output schema.
     pub output_schema: Option<JsonObject>,
     /// Workflow run title.
@@ -125,6 +127,7 @@ impl SlackSessionOperations {
                 ChannelSendOptions {
                     auth,
                     context: options.context,
+                    answer_text: options.answer_text,
                     output_schema: options.output_schema,
                     title: options.title,
                     turn_policy: options.turn_policy,

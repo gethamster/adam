@@ -1,6 +1,6 @@
 //! Pending-input resolution at the start of a harness step (`harness/input-requests.ts`).
 
-use adam_channel::resolve_text::resolve_text_to_responses;
+use adam_channel::resolve_text::resolve_text_to_response;
 use adam_protocol::{InputRequest, InputResponse, ModelMessage};
 
 use crate::current_messages::has_tail_approval_response;
@@ -215,18 +215,23 @@ pub(crate) fn resolve_pending_input_with_policies(
         ));
     }
     let defer_turn_input = has_tail_approval_response(&base_history);
-    let text_resolution_batch = match &route {
-        _ if !allow_text_responses => None,
-        PendingInputRoute::SessionLimit(batch) => Some(*batch),
-        _ if batches.len() == 1 => batches.first(),
-        _ => None,
+    let selected_request = if allow_text_responses {
+        crate::prompt_selection::next_request(session)?
+    } else {
+        None
     };
+    let text_resolution_batch = selected_request.as_ref().and_then(|request| {
+        batches
+            .iter()
+            .find(|batch| batch.request_ids().any(|id| id == request.request_id))
+            .map(|batch| (batch, request))
+    });
     let resolved_step_input: Option<ResolvedStepInput> = match text_resolution_batch {
         None => step_input.map(|input| ResolvedStepInput {
             input: input.clone(),
             message_consumed: false,
         }),
-        Some(batch) => resolve_text_message_input(batch, step_input),
+        Some((batch, request)) => resolve_text_message_for_request(batch, request, step_input),
     };
     let responses = canonicalize_input_responses(
         resolved_step_input
@@ -234,6 +239,26 @@ pub(crate) fn resolve_pending_input_with_policies(
             .and_then(|r| r.input.input_responses.as_deref())
             .unwrap_or(&[]),
     );
+
+    if crate::prompt_selection::hold_partial_questions(
+        session,
+        resolved_step_input.as_ref().map(|r| &r.input),
+        &responses,
+    )? {
+        // Typed answers accumulate without retiring an unanswered sibling or exposing the
+        // withheld assistant transcript. Keep each original wrapper, not just its plain copy.
+        let deferred = resolved_step_input
+            .as_ref()
+            .map(|r| r.input.clone())
+            .unwrap_or_default();
+        let mut result = ResolvePendingInputResult::simple(
+            ResolutionOutcome::Unresolved,
+            base_history,
+            queue_deferred_step_input(session, &deferred),
+        );
+        result.consumed_message = true;
+        return Ok(result);
+    }
 
     if internal_step
         && can_continue_past_historical_input(active_turn_id, &batches, &responses, &route)
@@ -472,6 +497,16 @@ fn resolve_text_message_input(
     pending_batch: &PendingInputBatch,
     step_input: Option<&StepInput>,
 ) -> Option<ResolvedStepInput> {
+    let request =
+        adam_channel::next_prompt::select_next_prompt(&pending_batch.requests, |_| false)?;
+    resolve_text_message_for_request(pending_batch, request, step_input)
+}
+
+fn resolve_text_message_for_request(
+    pending_batch: &PendingInputBatch,
+    request: &InputRequest,
+    step_input: Option<&StepInput>,
+) -> Option<ResolvedStepInput> {
     let step_input = step_input?;
     let Some(message) = step_input.answer_text() else {
         return Some(ResolvedStepInput {
@@ -494,13 +529,11 @@ fn resolve_text_message_input(
             message_consumed: false,
         });
     }
-    let text_requests: Vec<InputRequest> = pending_batch
-        .requests
-        .iter()
-        .filter(|request| !pending_batch.requires_response_auth(&request.request_id))
-        .cloned()
+    let responses: Vec<_> = (!pending_batch.requires_response_auth(&request.request_id))
+        .then(|| resolve_text_to_response(message, request))
+        .flatten()
+        .into_iter()
         .collect();
-    let responses = resolve_text_to_responses(message, &text_requests);
     if responses.is_empty() {
         return Some(ResolvedStepInput {
             input: step_input.clone(),
@@ -588,32 +621,32 @@ pub(crate) fn promote_authenticated_typed_answers(
         return Ok(Some(result));
     };
     let batches = try_get_pending_input_batches(session.state.as_ref())?;
-    let batch = match route_pending_input(&batches)? {
-        PendingInputRoute::SessionLimit(batch) => batch,
-        _ if batches.len() == 1 => &batches[0],
-        _ => return Ok(Some(result)),
-    };
-    if input
-        .input_responses
+    // Explicit structured answers keep their own routing. Text never adds a second answer.
+    if input.input_responses.iter().flatten().any(|response| {
+        batches
+            .iter()
+            .any(|batch| batch.request_ids().any(|id| id == response.request_id))
+    }) || input
+        .attributed_input_responses
         .iter()
         .flatten()
-        .any(|response| batch.request_ids().any(|id| id == response.request_id))
-        || input
-            .attributed_input_responses
-            .iter()
-            .flatten()
-            .any(|entry| {
+        .any(|entry| {
+            batches.iter().any(|batch| {
                 batch
                     .request_ids()
                     .any(|id| id == entry.response.request_id)
             })
+        })
     {
         return Ok(Some(result));
     }
-    let responses = resolve_text_to_responses(text, &batch.requests);
-    if responses.is_empty() {
+    let Some(request) = crate::prompt_selection::next_request(session)? else {
         return Ok(Some(result));
-    }
+    };
+    let Some(response) = resolve_text_to_response(text, &request) else {
+        return Ok(Some(result));
+    };
+    let responses = [response];
     result
         .attributed_input_responses
         .get_or_insert_with(Vec::new)

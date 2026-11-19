@@ -68,6 +68,7 @@ pub mod model_call_recovery;
 pub mod ordered_stream_emitter;
 pub mod pending_input_batches;
 pub mod presentation_text;
+pub mod prompt_selection;
 pub mod provider_safety;
 pub mod provider_tool_history;
 pub mod provider_tools;

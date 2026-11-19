@@ -1,0 +1,258 @@
+use super::*;
+use crate::approval_delivery_coordinator::coordinate_approval_delivery;
+use crate::input_requests::resolve_pending_input;
+use crate::pending_input_batches::{
+    append_pending_input_batch, consume_deferred_step_input, get_deferred_step_input,
+    set_pending_input_batches,
+};
+use serde_json::json;
+
+fn request(id: &str) -> InputRequest {
+    serde_json::from_value(json!({"kind":"question","requestId":id,"prompt":id,
+        "allowFreeform":false,"options":[{"id":"yes","label":"Yes"},{"id":"no","label":"No"}],
+        "action":{"kind":"tool-call","callId":id,"toolName":"ask","input":{"id":id}}}))
+    .unwrap()
+}
+fn pending() -> HarnessSession {
+    append_pending_input_batch(
+        &HarnessSession {
+            session_id: "native-questions".into(),
+            ..Default::default()
+        },
+        Some(crate::pending_input_batches::PendingInputBatchEvent {
+            sequence: 2,
+            step_index: 3,
+            turn_id: "turn_2".into(),
+        }),
+        None,
+        vec![request("a"), request("b")],
+        None,
+        Vec::new(),
+    )
+}
+fn raw(actor: &str, source: &str) -> StepInput {
+    StepInput {message:Some("DISPLAY is not a choice".into()),input_text:Some("yes".into()),
+        message_source_delivery_id:Some(source.into()),
+        message_auth:Some(Some(serde_json::from_value(json!({"authenticator":"fixture","principalId":actor,"principalType":"user","attributes":{}})).unwrap())),
+        ..Default::default()}
+}
+async fn deliver(session: &HarnessSession, input: &StepInput) -> (HarnessSession, StepInput) {
+    let (session, fresh) =
+        prepare_fresh_typed_input(InputTextPolicy::HumanResponses, session, Some(input)).unwrap();
+    let (input, session) = consume_deferred_step_input(&session, fresh, false);
+    let result = coordinate_approval_delivery(1, &session, input.as_ref(), &Default::default())
+        .await
+        .unwrap();
+    (result.session, result.step_input.unwrap())
+}
+
+#[tokio::test]
+async fn partial_typed_questions_preserve_original_provenance_and_advance_after_reopen() {
+    let (session, input) = deliver(&pending(), &raw("alice", "source-a")).await;
+    let first =
+        resolve_pending_input(false, None, None, None, false, &session, Some(&input)).unwrap();
+    assert_eq!(
+        first.outcome,
+        crate::hitl::pending_input_resolution::ResolutionOutcome::Unresolved
+    );
+    assert_eq!(
+        next_request(&first.session).unwrap().unwrap().request_id,
+        "b"
+    );
+    let stored = get_deferred_step_input(&first.session).unwrap();
+    let wrappers = stored.attributed_input_responses.as_ref().unwrap();
+    assert_eq!(wrappers.len(), 1);
+    assert_eq!(wrappers[0].auth.as_ref().unwrap().principal_id, "alice");
+    assert_eq!(wrappers[0].source_delivery_id.as_deref(), Some("source-a"));
+    let classification = first
+        .session
+        .state_value(TYPED_QUESTIONS)
+        .unwrap()
+        .to_string();
+    assert!(!classification.contains("alice"));
+    assert!(!classification.contains("source-a"));
+    let reopened: HarnessSession =
+        serde_json::from_value(serde_json::to_value(first.session).unwrap()).unwrap();
+    let (session, input) = deliver(&reopened, &raw("bob", "source-b")).await;
+    let wrappers = input.attributed_input_responses.as_ref().unwrap();
+    assert_eq!(wrappers.len(), 2);
+    assert_eq!(wrappers[0].auth.as_ref().unwrap().principal_id, "alice");
+    assert_eq!(wrappers[1].auth.as_ref().unwrap().principal_id, "bob");
+    let done =
+        resolve_pending_input(false, None, None, None, false, &session, Some(&input)).unwrap();
+    assert!(next_request(&done.session).unwrap().is_none());
+    assert_eq!(
+        done.resolved_inputs
+            .iter()
+            .map(|batch| batch.inputs.len())
+            .sum::<usize>(),
+        2
+    );
+    assert!(
+        prune(&done.session)
+            .unwrap()
+            .state_value(TYPED_QUESTIONS)
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn structured_answers_keep_precedence_and_their_existing_partial_batch_behavior() {
+    let mut input = raw("alice", "source");
+    input.input_responses = Some(vec![InputResponse {
+        request_id: "b".into(),
+        option_id: Some("no".into()),
+        text: None,
+    }]);
+    let (session, fresh) =
+        prepare_fresh_typed_input(InputTextPolicy::HumanResponses, &pending(), Some(&input))
+            .unwrap();
+    assert_eq!(fresh, Some(input.clone()));
+    assert!(session.state_value(TYPED_QUESTIONS).is_none());
+    let result =
+        resolve_pending_input(false, None, None, None, false, &session, Some(&input)).unwrap();
+    assert!(next_request(&result.session).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn stale_owner_and_foreign_wrappers_cannot_replace_a_waiting_typed_answer() {
+    let (session, input) = deliver(&pending(), &raw("alice", "source-a")).await;
+    let first =
+        resolve_pending_input(false, None, None, None, false, &session, Some(&input)).unwrap();
+    let mut foreign = get_deferred_step_input(&first.session).unwrap();
+    foreign.attributed_input_responses.as_mut().unwrap()[0].source_delivery_id =
+        Some("foreign".into());
+    assert!(
+        hold_partial_questions(
+            &first.session,
+            Some(&foreign),
+            foreign.input_responses.as_deref().unwrap()
+        )
+        .is_err()
+    );
+    let mut duplicate = get_deferred_step_input(&first.session).unwrap();
+    let wrapper = duplicate.attributed_input_responses.as_ref().unwrap()[0].clone();
+    duplicate
+        .attributed_input_responses
+        .as_mut()
+        .unwrap()
+        .push(wrapper);
+    assert!(
+        hold_partial_questions(
+            &first.session,
+            Some(&duplicate),
+            duplicate.input_responses.as_deref().unwrap()
+        )
+        .is_err()
+    );
+    let mut replacement = batches(&first.session).unwrap();
+    replacement[0].event.as_mut().unwrap().turn_id = "turn_99".into();
+    let changed = set_pending_input_batches(&first.session, replacement);
+    let changed = prune(&changed).unwrap();
+    assert!(changed.state_value(TYPED_QUESTIONS).is_none());
+    let deferred = get_deferred_step_input(&changed).unwrap();
+    assert!(deferred.input_responses.as_ref().unwrap().is_empty());
+    assert!(
+        deferred
+            .attributed_input_responses
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(next_request(&changed).unwrap().unwrap().request_id, "a");
+}
+
+#[test]
+fn public_display_metadata_cannot_retarget_native_matching_and_invalid_owners_fail_closed() {
+    let session = pending();
+    let mut context = adam_context::ContextContainer::new();
+    adam_channel::next_prompt::bind_prompt_view(
+        &mut context,
+        vec![request("forged")],
+        BTreeSet::new(),
+        BTreeMap::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        adam_channel::next_prompt(&context)
+            .unwrap()
+            .unwrap()
+            .request_id,
+        "forged"
+    );
+    assert_eq!(next_request(&session).unwrap().unwrap().request_id, "a");
+    let bad = session.with_state_entry(PENDING_INPUT_BATCHES_KEY, json!({"not":"an owner"}));
+    assert!(next_request(&bad).is_err());
+    let bad = session.with_state_entry(APPROVAL_STATE_KEY, json!({"activeCandidates":"invalid"}));
+    assert!(next_request(&bad).is_err());
+    let empty = StepInput {
+        input_text: Some(String::new()),
+        ..raw("alice", "filtered-file")
+    };
+    let (_, prepared) =
+        prepare_fresh_typed_input(InputTextPolicy::HumanResponses, &session, Some(&empty)).unwrap();
+    let prepared = prepared.unwrap();
+    assert!(prepared.input_responses.is_none());
+    assert!(prepared.attributed_input_responses.is_none());
+    assert_eq!(prepared.answer_text(), Some(""));
+    for (policy, disabled) in [
+        (InputTextPolicy::DelegatedMessages, false),
+        (InputTextPolicy::HumanResponses, true),
+    ] {
+        let input = StepInput {
+            text_responses_disabled: disabled,
+            ..raw("alice", "source")
+        };
+        let (_, prepared) = prepare_fresh_typed_input(policy, &session, Some(&input)).unwrap();
+        assert_eq!(prepared, Some(input));
+    }
+}
+
+#[test]
+fn native_waiting_candidates_and_budget_prompts_choose_the_same_display_head() {
+    use crate::approval_candidates::{CreateApprovalCandidateInput, create_approval_candidate};
+    use crate::hitl::session_limit_input_requests::clear_pending_session_limit_prompt;
+    use crate::session_limit_continuation::create_session_limit_continuation_request;
+    use crate::session_usage_limits::SessionUsageLimitViolation;
+    let mut approvals = batches(&pending()).unwrap();
+    for request in &mut approvals[0].requests {
+        request.kind = InputRequestKind::ToolApproval;
+    }
+    let session = set_pending_input_batches(&pending(), approvals);
+    let transition = create_approval_candidate(CreateApprovalCandidateInput {
+        candidate_id_prefix: "candidate-a".into(),
+        created_at: 1,
+        expires_at: 50,
+        request_id: "a".into(),
+        responder: raw("alice", "source").message_auth.unwrap().unwrap(),
+        state: session.state.as_ref(),
+    })
+    .unwrap();
+    let session = session.with_state(transition.state);
+    assert_eq!(next_request(&session).unwrap().unwrap().request_id, "b");
+    let limit = create_session_limit_continuation_request(
+        "native-questions",
+        3,
+        &SessionUsageLimitViolation::Input {
+            limit: 10,
+            used_tokens: 10,
+        },
+    );
+    let with_limit =
+        append_pending_input_batch(&session, None, None, vec![limit.clone()], None, Vec::new());
+    assert_eq!(
+        next_request(&with_limit).unwrap().unwrap().request_id,
+        limit.request_id
+    );
+    let context = adam_context::share(adam_context::ContextContainer::new());
+    publish_prompt_view_in(&context, &with_limit).unwrap();
+    assert_eq!(
+        adam_channel::next_prompt(&*context.lock()).unwrap(),
+        next_request(&with_limit).unwrap()
+    );
+    let without_limit = clear_pending_session_limit_prompt(&with_limit);
+    assert_eq!(
+        next_request(&without_limit).unwrap().unwrap().request_id,
+        "b"
+    );
+}

@@ -76,6 +76,9 @@ mod slack_mention_upstream_route_tests;
 #[path = "slack_message_subtypes_tests.rs"]
 mod slack_message_subtypes_tests;
 
+#[path = "raw_typed_answer_route_tests.rs"]
+mod raw_typed_answer_route_tests;
+
 #[derive(Default)]
 struct MentionOverrides {
     channel: Option<&'static str>,

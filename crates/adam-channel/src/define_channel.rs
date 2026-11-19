@@ -13,10 +13,10 @@ use adam_protocol::{
     ActionPartialData, ActionResultData, ActionsRequestedData, ApprovalCandidateData,
     ApprovalSettledData, AuthorizationCompletedData, AuthorizationRequiredData, ChannelAudience,
     CompactionCompletedData, CompactionRequestedData, ContextClearedData, DeliverPayload,
-    InputRequestedData, JsonObject, JsonValue, MessageAppendedData, MessageCompletedData,
-    ReasoningAppendedData, ReasoningCompletedData, SessionFailedData, SessionWaitingData,
-    StepInput, StreamEventBody, TurnCancelledData, TurnCompletedData, TurnFailedData, TurnPolicy,
-    TurnStartedData,
+    InputRequestedData, InputResolvedData, JsonObject, JsonValue, MessageAppendedData,
+    MessageCompletedData, ReasoningAppendedData, ReasoningCompletedData, SessionFailedData,
+    SessionWaitingData, StepInput, StreamEventBody, TurnCancelledData, TurnCompletedData,
+    TurnFailedData, TurnPolicy, TurnStartedData,
 };
 
 use crate::BoxError;
@@ -216,6 +216,7 @@ channel_events! {
     reasoning_appended: "reasoning.appended" => ReasoningAppended(ReasoningAppendedData),
     reasoning_completed: "reasoning.completed" => ReasoningCompleted(ReasoningCompletedData),
     input_requested: "input.requested" => InputRequested(InputRequestedData),
+    input_resolved: "input.resolved" => InputResolved(InputResolvedData),
     turn_failed: "turn.failed" => TurnFailed(TurnFailedData),
     turn_completed: "turn.completed" => TurnCompleted(TurnCompletedData),
     turn_cancelled: "turn.cancelled" => TurnCancelled(TurnCancelledData),
@@ -450,6 +451,7 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
                             input_responses: payload.input_responses.clone(),
                             context: payload.context.clone(),
                             output_schema: payload.output_schema.clone(),
+                            answer_text: adam_protocol::read_input_text(&payload.extra),
                             state: payload.state.clone(),
                         },
                         channel,
@@ -458,6 +460,10 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
                 }
                 None => None,
             };
+            let answer_text = replacement
+                .as_ref()
+                .and_then(|replacement| replacement.answer_text.clone())
+                .or_else(|| adam_protocol::read_input_text(&payload.extra));
             let public_payload = replacement.map(|replacement| DeliverPayload {
                 message: replacement.message,
                 input_responses: replacement.input_responses,
@@ -478,7 +484,7 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
             let delivered_is_text =
                 matches!(delivered.message, Some(adam_protocol::UserContent::Text(_)));
             delivered.input_text = (original_is_text && delivered_is_text)
-                .then(|| adam_protocol::read_input_text(&payload.extra))
+                .then_some(answer_text)
                 .flatten();
             delivered.text_responses_disabled |= !original_is_text && delivered_is_text;
             Ok(Some(delivered))

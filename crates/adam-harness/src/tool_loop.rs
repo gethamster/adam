@@ -191,6 +191,8 @@ impl ToolLoopHarness {
             crate::terminal_sign_in::prepare_terminal_sign_in_turn(&mut ctx.lock(), &turn_id);
         }
         let session = crate::approval_tool_bindings::prune(&session)?;
+        let session = crate::prompt_selection::prune(&session)?;
+        crate::prompt_selection::publish_prompt_view(&session)?;
         let generation = GenerationSteering::new(
             self.config.abort.clone(),
             self.config.steering.clone(),
@@ -208,6 +210,8 @@ impl ToolLoopHarness {
             result = result.without_model_call();
         }
         result.session = crate::approval_tool_bindings::prune(&result.session)?;
+        result.session = crate::prompt_selection::prune(&result.session)?;
+        crate::prompt_selection::publish_prompt_view(&result.session)?;
         Ok(result)
     }
 }
@@ -1053,7 +1057,12 @@ impl<'a> StepExecution<'a> {
                 &session,
                 input.as_ref(),
             )?;
-            consume_deferred_step_input(&session, answered, prefer_current)
+            let (prepared_session, answered) = crate::prompt_selection::prepare_fresh_typed_input(
+                config.input_text_policy,
+                &session,
+                answered.as_ref(),
+            )?;
+            consume_deferred_step_input(&prepared_session, answered, prefer_current)
         };
         session = next_session;
         let resolved_coordination = resolve_pending_coordination(
@@ -1184,6 +1193,7 @@ impl<'a> StepExecution<'a> {
             Err(error) => return Err(error),
         };
         session = coordinated.session.clone();
+        crate::prompt_selection::publish_prompt_view(&session)?;
         if !coordinated.unavailable_requests.is_empty() {
             let retired = crate::hitl::approval_input_requests::retire_unavailable_approvals(
                 &session,
@@ -1505,6 +1515,7 @@ impl<'a> StepExecution<'a> {
             &session,
             coordinated.step_input.as_ref(),
         )?;
+        crate::prompt_selection::publish_prompt_view(&pending.session)?;
         crate::applied_session::record(
             pending.session.with_history(pending.messages.clone()),
             if pending.consumed_message || pending.deferred_message {
@@ -1620,7 +1631,9 @@ impl<'a> StepExecution<'a> {
                 }
                 return Ok(StepResult::park(parked_session));
             }
-            if completed_approval_response
+            if (completed_approval_response
+                || (pending.consumed_message
+                    && crate::prompt_selection::has_typed_question_waiting(&pending.session)?))
                 && get_pending_authorization(pending.session.state.as_ref()).is_none()
                 && let Some(emit) = &emit
                 && config.mode == RunMode::Conversation
@@ -4149,6 +4162,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &parked,
             &result.pending_workflow_calls,
         );
+        crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {
             emit(
                 StreamEventBody::InputRequested(InputRequestedData {
@@ -4183,6 +4197,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &parked,
             &result.pending_workflow_calls,
         );
+        crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {
             emit(
                 StreamEventBody::InputRequested(InputRequestedData {
