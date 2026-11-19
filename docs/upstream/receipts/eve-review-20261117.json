@@ -7083,9 +7083,10 @@
       "source_merge_commit": "bf82cfa8837ddc97de24ea34e00b24fcdcee847a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native connection lifecycle failures become plain errors and rehydrate propagates them before harness execution; the recoverable boundary-hook path does not catch this error family. Current Eve evaluates connections as definitions and routes reaction failure through failTurn, preserving session availability; the original dedicated recovery class was replaced, but its first/resumed-turn recovery contract remains absent. Confirmed remaining behavior: Convert connection resolver failures during initial, turn and resumed preparation into a recoverable failed turn; leave registry unchanged and require a new message.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-connection-forwarded-identity-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-runtime/src/lifecycles/dynamic_connection_lifecycle.rs:237",
           "crates/adam-session/src/session/turn_step.rs:769",
@@ -7093,7 +7094,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/connections.ts#L34",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/context.ts#L152"
         ],
-        "adam_commit": null,
+        "adam_commit": "2013daecc92e6d83108b2a6a86f8a7c8da0348d9",
         "release": null
       }
     },
@@ -20406,9 +20407,10 @@
       "source_merge_commit": "b09515223dda6f601866a6210b0c6d7e58b17309",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native forwards delivery metadata only when an entire payload goes to descendants and only to child index zero. A parent-retained state field or a second child therefore loses the source delivery identity. Current Eve unconditionally assigns each forwarded child share a stable id and maps child response outcomes back to the original answer, preserving responder and requester authorization. Confirmed remaining behavior: Always forward metadata even when state stays with the parent, derive stable distinct child share ids, and correlate returned settlements to their source answer.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-connection-forwarded-identity-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:206",
           "crates/adam-subagents/src/proxied_deliver.rs:278",
@@ -20416,7 +20418,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/relays.ts#L18",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L554"
         ],
-        "adam_commit": null,
+        "adam_commit": "2013daecc92e6d83108b2a6a86f8a7c8da0348d9",
         "release": null
       }
     },

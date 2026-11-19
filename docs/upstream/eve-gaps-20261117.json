@@ -5399,7 +5399,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/connections.ts#L34",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/context.ts#L152"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "2013daecc92e6d83108b2a6a86f8a7c8da0348d9",
+        "verification": "1123 distinct tests pass: fullHarness1060 includes3 new typed connection controls, Runtime15, actualSession connection3, Subagents proxy22, real local HITL6 and pure proxy17. Native resolver failures yield one recoverable failed turn and park without automatic resolver/model retry or registry replacement; fresh delivery recovers, original input survives once through native checkpoint JSON reopen, cancellation wins, Task parent notification remains valid. Storage/critical cleanup errors retain original meanings and forged JSON is not native error authority. Every forwarded child receives indexed metadata and a bounded stable per-child share, preserving original requester and actual responder, replay/sibling order/token rotation, valid parent state and foreign-state rejection. Actual two-child parked approval/refusal/repeated-envelope journey executes each call once. Found and fixed one real emptiness predicate omission that discarded legitimate state-only remainder. Strict four production libraries and selected Session/Subagents native target lint,10-file formatting/diff pass. Parent verified28 raw artifacts andall10 exact integrated source hashes.",
+        "evidence": "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "dynamic-skill-subagent-event-isolation",
@@ -5580,7 +5589,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L197",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/relays.ts#L18",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L554"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "2013daecc92e6d83108b2a6a86f8a7c8da0348d9",
+        "verification": "1123 distinct tests pass: fullHarness1060 includes3 new typed connection controls, Runtime15, actualSession connection3, Subagents proxy22, real local HITL6 and pure proxy17. Native resolver failures yield one recoverable failed turn and park without automatic resolver/model retry or registry replacement; fresh delivery recovers, original input survives once through native checkpoint JSON reopen, cancellation wins, Task parent notification remains valid. Storage/critical cleanup errors retain original meanings and forged JSON is not native error authority. Every forwarded child receives indexed metadata and a bounded stable per-child share, preserving original requester and actual responder, replay/sibling order/token rotation, valid parent state and foreign-state rejection. Actual two-child parked approval/refusal/repeated-envelope journey executes each call once. Found and fixed one real emptiness predicate omission that discarded legitimate state-only remainder. Strict four production libraries and selected Session/Subagents native target lint,10-file formatting/diff pass. Parent verified28 raw artifacts andall10 exact integrated source hashes.",
+        "evidence": "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "mcp-forwarded-user-tools",
@@ -22259,15 +22277,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "bdff39f49762be62e4753563b319fc6baa73449b",
-    "implemented_gap_entries": 80,
-    "open_gap_entries": 568,
-    "evidence": "docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json",
+    "source_commit": "2013daecc92e6d83108b2a6a86f8a7c8da0348d9",
+    "implemented_gap_entries": 82,
+    "open_gap_entries": 566,
+    "evidence": "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22746,6 +22764,15 @@
           "github-sandbox-credential-serialization"
         ],
         "evidence": "docs/upstream/integration/eve-shared-docker-credential-authority-20261118.json"
+      },
+      {
+        "source_commit": "2013daecc92e6d83108b2a6a86f8a7c8da0348d9",
+        "gap_entries": 2,
+        "gap_keys": [
+          "dynamic-connection-failure-recovery",
+          "forwarded-child-delivery-identity"
+        ],
+        "evidence": "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json"
       }
     ],
     "partial_batches": [
