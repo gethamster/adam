@@ -84,7 +84,7 @@
     "Legacy reconciliation tests use real Engine/MemoryStore-owned sealed stream and native Session helpers; checkpoint tests use native serialized restore. No new SQLite OS-process restart/fencing/remote-protocol version/cross-process atomicity claim.",
     "Actual local child policy/settlement and Session callback proofs are composed with current unit/MemoryStore/native source controls; no real external channel/provider/network/credential/deployment operation.",
     "Explicit new direct ToolLoopHarness.run_step(None) may legitimately open a model; no new owner-idleness/input-dedup/retry/model/pricing policy.",
-    "Final local-only rows/capture change qualified by focused true RED2→GREEN2 and full current Harness1177 plus strict4 production/owning test lint. Unchanged Channel295/Subagents362/selected Session/native proof and source paths reused; no repeat broad run solely for local-only implementation.",
+    "Final local-only rows/capture change qualified by focused true RED2\u2192GREEN2 and full current Harness1177 plus strict4 production/owning test lint. Unchanged Channel295/Subagents362/selected Session/native proof and source paths reused; no repeat broad run solely for local-only implementation.",
     "Aggregate Session --lib --tests Clippy remains unclaimed for existing accepted canonical exclusion. Subagents aggregate unit-test lint remains unclaimed for byte-equal existing unused cancel_with_retry; source-equality proof is subagents-existing-test-lint-baseline.json. Strict four production libs, Harness+Channel lib/tests and selected actual Session/Subagents targets pass without suppression.",
     "Full #4411 platform defaults/task readiness remains open. No broad remote-protocol, Git, credential, accounting or abandoned-call closure claimed."
   ],
@@ -99,10 +99,44 @@
   },
   "root_count_clarification": "Immutable worker map narrative said Slack2/539. Actual bound raw logs are focused5 within owning544; Root verified both and corrected this integration copy. Current1848 and original2054 counts unchanged.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
-    "source_revision": null,
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "3ce38be8941758c40a18b431fbd03a4707fcc4dc",
+    "product_source": "39a7e528f92d30bf27e110a42f5d851881a830be",
+    "build_id": "d2d972f37118497177abfcdac1cd6c75c49764275f7e9046e980a22a51516566",
+    "publication_generation": 6479,
+    "observed_signed_feed_generation": 6484,
+    "artifact": {
+      "bytes": 23086338,
+      "sha256": "23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/3ce38be8941758c40a18b431fbd03a4707fcc4dc/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "d38255ee3c5d8829595bd398f62db72088f8c538e4c57bb0c57c2c5bef98c356",
+      "signature_verified": true,
+      "preview_generation": 6484,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "3ce38be8941758c40a18b431fbd03a4707fcc4dc",
+        "version": "3ce38be8941758c40a18b431fbd03a4707fcc4dc"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "8b42678f52af0718b8ba785a9c9c51b8ac58bc684fe818a8ef8f9305d45b03fc",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/3ce38be8941758c40a18b431fbd03a4707fcc4dc/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-proxy-prompt-head/managed-adam-publication-proof.json",
+    "proof_sha256": "02b76a7fddbdb49442e426ceb9a44c6175f904294da144a954636922f64f3907",
+    "fresh_packaging_smoke_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-proxy-prompt-head/managed-adam-packaging-smoke.json",
+    "fresh_packaging_smoke_proof_sha256": "8345dc03bc84865856fee0250971e60819b432c4f6ad8b5e25837c5a4f68b6f3",
+    "packaging_smoke_completed_at": "2026-11-19T16:06:48.235666+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1359.236,
+    "queue_wait_seconds": 13,
+    "build_execution_seconds": 1251,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
