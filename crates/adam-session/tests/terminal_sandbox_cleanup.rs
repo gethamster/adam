@@ -26,6 +26,7 @@ use adam_session::session::finalization::{
 };
 use adam_session::session::turn_step_types::TurnOutcome;
 use adam_workflow::{Engine, EventData, WorkflowCtx, WorkflowError};
+use futures::TryFutureExt;
 use serde_json::json;
 
 // The compiled root bundle is shared inside this test binary. Serialize registry overrides;
@@ -201,7 +202,7 @@ async fn terminal(
     outcome: SessionTerminalOutcome,
     calls: Arc<Calls>,
     children_terminated: bool,
-) -> Result<JsonValue, WorkflowError> {
+) -> Result<JsonValue, Box<WorkflowError>> {
     let children = StepChildSessionRuntime::new(ctx.clone(), calls);
     let writable = ctx.writable(None);
     let result = finalize_session(
@@ -243,6 +244,7 @@ async fn run_case(
             calls.clone(),
             false,
         )
+        .map_err(|error| *error)
     })
     .await;
     world.drive(id, 200).await;
@@ -288,19 +290,20 @@ async fn terminal_done_expired_and_failed_use_the_persisted_target_after_existin
         let calls = Arc::new(Calls::default());
         let (engine, result) = run_case(id, calls.clone(), outcome, true, false).await;
         assert!(result.get("error").is_none(), "{result:?}");
-        let targets = calls.targets.lock().unwrap();
-        assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].session_id, id);
-        assert_eq!(
-            targets[0].state,
-            checkpoint(id, true)
-                .session()
-                .sandbox_state
-                .clone()
-                .unwrap()
-        );
-        assert_eq!(targets[0].reason, reason);
-        drop(targets);
+        {
+            let targets = calls.targets.lock().unwrap();
+            assert_eq!(targets.len(), 1);
+            assert_eq!(targets[0].session_id, id);
+            assert_eq!(
+                targets[0].state,
+                checkpoint(id, true)
+                    .session()
+                    .sandbox_state
+                    .clone()
+                    .unwrap()
+            );
+            assert_eq!(targets[0].reason, reason);
+        }
         let log = calls.events();
         assert_eq!(log, ["children", "callback", "parent", "cleanup", "ack"]);
         let steps = created_steps(&engine, id).await;
@@ -419,41 +422,118 @@ async fn terminal_upgrade_preserves_prior_notification_ids_and_inputs_on_unfinis
     let calls = Arc::new(Calls::default());
     let serialized = context(id, &calls, false).await;
     let state = checkpoint(id, true);
-    let world = support::World::new();
-    let handle = support::start_ctx(&world.engine, id, |ctx| async move {
-        let input = json!({"output":"original-output","isError":false});
-        ctx.step("fireSessionCallback", input.clone(), |_, _| async {
-            Ok(json!({"ok":null}))
-        })
-        .await?;
-        ctx.step("notifyDelegatedParent", input, |_, _| async {
-            Err(adam_workflow::StepError::failed(
-                "interrupted old notification",
-            ))
-        })
-        .await?;
-        Ok(JsonValue::Null)
-    })
-    .await;
-    world.drive_frozen(id, 50).await;
+    let mut world = support::World::new();
+    support::start_ctx(&world.engine, id, |_| async { Ok(JsonValue::Null) }).await;
+    // Model interruption after the old notification was admitted but before its first attempt.
+    // Do not execute a failing old body: its retries use Tokio time, even with a frozen clock.
+    let first = format!("step_{id}_000001");
+    let second = format!("step_{id}_000002");
+    let input = json!({"output":"original-output","isError":false});
+    for (correlation, data) in [
+        (None, EventData::RunStarted {}),
+        (
+            Some(first.clone()),
+            EventData::StepCreated {
+                step_name: "fireSessionCallback".into(),
+                input: input.clone(),
+            },
+        ),
+        (
+            Some(first.clone()),
+            EventData::StepStarted {
+                step_name: Some("fireSessionCallback".into()),
+                attempt: Some(1),
+                owner_message_id: None,
+            },
+        ),
+        (
+            Some(first),
+            EventData::StepCompleted {
+                step_name: Some("fireSessionCallback".into()),
+                result: json!({"ok":null}),
+            },
+        ),
+        (
+            Some(second),
+            EventData::StepCreated {
+                step_name: "notifyDelegatedParent".into(),
+                input,
+            },
+        ),
+    ] {
+        world
+            .engine
+            .store()
+            .create_event(
+                Some(id),
+                adam_workflow::CreateEvent::new(correlation.as_deref(), data),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        world.engine.get_run(id).status().await.unwrap(),
+        adam_workflow::RunStatus::Running
+    );
+    let steps = world.engine.store().list_steps(id).await.unwrap();
+    let callback = steps
+        .iter()
+        .find(|step| step.step_name == "fireSessionCallback")
+        .unwrap();
+    let parent = steps
+        .iter()
+        .find(|step| step.step_name == "notifyDelegatedParent")
+        .unwrap();
+    assert_eq!(callback.status, adam_workflow::StepStatus::Completed);
+    assert_eq!(parent.status, adam_workflow::StepStatus::Pending);
+    assert_eq!(parent.attempt, 0);
+    assert!(
+        !world
+            .engine
+            .store()
+            .list_events(id, 0, 1000)
+            .await
+            .unwrap()
+            .iter()
+            .any(|event| {
+                matches!(
+                    event.data,
+                    EventData::RunFailed { .. } | EventData::StepFailed { .. }
+                )
+            })
+    );
     let before = created_steps(&world.engine, id).await;
     assert_eq!(before.len(), 2);
+    world.engine = Engine::with_clock(
+        world.store.clone(),
+        adam_workflow::WorkflowRegistry::new(),
+        adam_workflow::EngineConfig {
+            park_after: std::time::Duration::ZERO,
+            ..adam_workflow::EngineConfig::for_deployment("adam-session-tests")
+        },
+        world.clock.clone(),
+    );
+    let observed = calls.clone();
     world.engine.registry().register_fn(
         format!("workflow//adam-session-tests//{id}"),
         move |ctx, _| {
-            Box::pin(terminal(
-                ctx,
-                serialized.clone(),
-                state.clone(),
-                done(),
-                calls.clone(),
-                true,
-            ))
+            Box::pin(
+                terminal(
+                    ctx,
+                    serialized.clone(),
+                    state.clone(),
+                    done(),
+                    calls.clone(),
+                    true,
+                )
+                .map_err(|error| *error),
+            )
         },
     );
     world.drive(id, 200).await;
     assert_eq!(
-        handle.return_value().await.unwrap()["result"]["output"],
+        world.engine.get_run(id).return_value().await.unwrap()["result"]["output"],
         "original-output"
     );
     let after = created_steps(&world.engine, id).await;
@@ -463,6 +543,7 @@ async fn terminal_upgrade_preserves_prior_notification_ids_and_inputs_on_unfinis
         "existing positional IDs, step names and exact inputs survive upgrade"
     );
     assert_eq!(after[2].1, "endSessionSandbox");
+    assert_eq!(observed.events(), ["parent", "cleanup", "ack"]);
 }
 
 #[tokio::test]
@@ -490,14 +571,17 @@ async fn terminal_upgrade_does_not_backfill_completed_workflow_histories() {
     engine.registry().register_fn(
         format!("workflow//adam-session-tests//{id}"),
         move |ctx, _| {
-            Box::pin(terminal(
-                ctx,
-                serialized.clone(),
-                state.clone(),
-                done(),
-                observed.clone(),
-                true,
-            ))
+            Box::pin(
+                terminal(
+                    ctx,
+                    serialized.clone(),
+                    state.clone(),
+                    done(),
+                    observed.clone(),
+                    true,
+                )
+                .map_err(|error| *error),
+            )
         },
     );
     engine.execute_once(id).await.unwrap();

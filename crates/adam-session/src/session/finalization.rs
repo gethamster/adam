@@ -130,15 +130,13 @@ async fn finalize_session_inner(
 ) -> SessionResult<WorkflowEntryResult> {
     if !context.children_terminated
         && let Some(session_state) = context.session_state
-    {
-        if context
+        && context
             .children
             .terminate_child_sessions(context.serialized_context, session_state)
             .await
             .is_err()
-        {
-            tracing::error!("failed to terminate children during session finalization");
-        }
+    {
+        tracing::error!("failed to terminate children during session finalization");
     }
     match outcome {
         SessionTerminalOutcome::Expired => {

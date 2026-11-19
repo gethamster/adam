@@ -259,12 +259,12 @@ impl DockerEgress {
                         .remove_volume(&record.workspace, Some(RemoveVolumeOptions::default()))
                         .await?;
                 }
-                if let Some((name, _)) = &control {
-                    if control_exists {
-                        self.docker
-                            .remove_volume(name, Some(RemoveVolumeOptions::default()))
-                            .await?;
-                    }
+                if let Some((name, _)) = &control
+                    && control_exists
+                {
+                    self.docker
+                        .remove_volume(name, Some(RemoveVolumeOptions::default()))
+                        .await?;
                 }
                 self.restore_requirements.lock().remove(&container);
                 self.current_base.lock().remove(&container);
