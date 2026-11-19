@@ -14,7 +14,9 @@ use adam_channel::adapter::ChannelAdapter;
 use adam_channel::adapter_context::{AdapterContext, build_adapter_context};
 use adam_context::SharedContext;
 use adam_definitions::BoxFuture;
+use adam_harness::session_stream_write_error::SessionStreamWriteError;
 use adam_harness::types::HarnessEmitFn;
+use adam_harness::{HarnessError, HarnessResult};
 use adam_protocol::{
     JsonObject, ModelMessage, StreamEvent, StreamEventBody, encode_message_stream_event,
     stamp_message_stream_event,
@@ -52,7 +54,68 @@ impl SessionEventSinkExtensions for NoSessionEventSinkExtensions {}
 pub struct SessionEventSink {
     pub adapter_ctx: AdapterContext,
     pub handle_event: HarnessEmitFn,
+    writer: Arc<SessionWriter>,
+}
+
+/// The sink owns failure, while the run's append handle remains usable by a fresh retry.
+#[derive(Clone)]
+struct SessionWriter {
     writable: RunWritable,
+    failure: Arc<parking_lot::Mutex<Option<SessionStreamWriteError>>>,
+    append: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl SessionWriter {
+    fn new(writable: RunWritable) -> Self {
+        Self {
+            writable,
+            failure: Arc::default(),
+            append: Arc::default(),
+        }
+    }
+
+    fn ensure_live(&self) -> HarnessResult<()> {
+        match self.failure.lock().as_ref() {
+            Some(error) => Err(HarnessError::SessionStreamWrite(error.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn guard(self: &Arc<Self>, dispatch: HarnessEmitFn) -> HarnessEmitFn {
+        let writer = self.clone();
+        Arc::new(move |event, messages| {
+            let (writer, dispatch) = (writer.clone(), dispatch.clone());
+            Box::pin(async move {
+                writer.ensure_live()?;
+                let outcome = dispatch(event, messages).await;
+                // A reentrant callback may catch/flatten its nested write error. The actual
+                // sink still owns the first failure and cannot report callback success.
+                writer.ensure_live()?;
+                outcome
+            })
+        })
+    }
+
+    async fn write(&self, bytes: bytes::Bytes) -> HarnessResult<u64> {
+        // No authored or adapter callback runs under this gate; only physical append does.
+        let _append = self.append.lock().await;
+        self.ensure_live()?;
+        match self.writable.write(bytes).await {
+            Ok(position) => Ok(position),
+            Err(cause) => {
+                let failure = SessionStreamWriteError::from_writer(Box::new(cause));
+                *self.failure.lock() = Some(failure.clone());
+                Err(HarnessError::SessionStreamWrite(failure))
+            }
+        }
+    }
+
+    async fn close(&self) -> SessionResult<()> {
+        let _append = self.append.lock().await;
+        self.ensure_live()?;
+        self.writable.close().await?;
+        Ok(())
+    }
 }
 
 /// Inputs to [`create_session_event_sink`].
@@ -76,17 +139,17 @@ pub struct SessionEventSinkInput {
 /// Builds the event sink for one durable step.
 pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSink {
     let adapter_ctx = build_adapter_context(&input.adapter, input.ctx.clone());
-    let writable = input.session_writable.clone();
+    let writer = Arc::new(SessionWriter::new(input.session_writable.clone()));
     let adapter = input.adapter.clone();
     let ctx = input.ctx.clone();
     let emit_adapter_ctx = adapter_ctx.clone();
     let hook_registry = input.hook_registry.clone();
     let extensions = input.extensions.clone();
-    let stream = writable.clone();
+    let stream = writer.clone();
     let is_first_turn = input.is_first_turn;
     let session_id = input.session_id.clone();
 
-    let handle_event: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
+    let dispatch: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
         let adapter = adapter.clone();
         let adapter_ctx = emit_adapter_ctx.clone();
         let ctx = ctx.clone();
@@ -103,6 +166,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                 crate::task_event_callback::forward_task_event_to_session_callback(&ctx, &event)
                     .await
                     .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
+            stream.ensure_live()?;
             let deliverable = if forwarded {
                 None
             } else {
@@ -142,6 +206,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                         failure.event
                     }
                 };
+                stream.ensure_live()?;
                 let state = adapter_ctx.state_snapshot();
                 let delivery_ids = {
                     let mut guard = ctx.lock();
@@ -153,10 +218,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                     .cloned()
                 };
                 let stamped = stamp_message_stream_event(to_emit, delivery_ids.as_deref());
-                let position = stream
-                    .write(encode_message_stream_event(&stamped))
-                    .await
-                    .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
+                let position = stream.write(encode_message_stream_event(&stamped)).await?;
                 adam_context::dynamic_resolve_context::record_dynamic_commit(
                     &mut ctx.lock(),
                     &stamped,
@@ -186,6 +248,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
             // around `dispatchDynamicModelEvent` and friends): a `session.started` model
             // resolver that fails must surface as the turn's `MODEL_SELECTION_FAILED` with its
             // own cause, not as a later "selection is required" from an empty context slot.
+            stream.ensure_live()?;
             extensions
                 .observe(&ctx, &stamped, messages.as_deref())
                 .await
@@ -195,6 +258,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                     }
                     other => adam_harness::HarnessError::message(other.to_string()),
                 })?;
+            stream.ensure_live()?;
             // Best-effort activity presentation (`void observeSessionActivity(...)`): projected
             // from the context as it stands now, submitted without holding up the turn.
             if let Some(submitter) = crate::tasks::child::notify::task_activity_submitter()
@@ -232,18 +296,18 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         })
     });
 
+    let handle_event = writer.guard(dispatch);
     SessionEventSink {
         adapter_ctx,
         handle_event,
-        writable,
+        writer,
     }
 }
 
 impl SessionEventSink {
     /// Closes the session stream; only a terminal `done` step does this.
     pub async fn close(&self) -> SessionResult<()> {
-        self.writable.close().await?;
-        Ok(())
+        self.writer.close().await
     }
 }
 

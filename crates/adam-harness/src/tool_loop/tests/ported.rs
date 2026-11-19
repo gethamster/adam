@@ -18,6 +18,7 @@ mod compaction_accounting;
 mod compaction_context;
 mod compaction_failure_containment;
 mod context_limit;
+mod dead_session_writer;
 mod deferred_provider_results;
 mod discarded_usage;
 mod dynamic_model;

@@ -1,0 +1,324 @@
+//! Pending usage from one failed native Session step attempt, separate from its dead public sink.
+//!
+//! Successful `StepCompleted` is the acknowledgement: every retry has the same original input,
+//! and a later step ID never reads this step's private namespace. Totals remain TurnUsageState.
+use std::collections::BTreeMap;
+
+use adam_harness::turn_tag_state::{
+    TokenUsageDelta, accumulate_turn_usage, get_turn_usage_state, set_turn_usage_state,
+};
+use adam_harness::types::HarnessSession;
+use adam_harness::usage_handoff::{
+    MAX_CONTRIBUTIONS, MAX_OWNER_BYTES, MAX_RECORD_BYTES, UsageHandoffCapture,
+};
+use adam_protocol::JsonValue;
+use adam_workflow::{DEFAULT_STEP_MAX_RETRIES, RunWritable, StepCtx, StepStatus, WorkflowCtx};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::durable_session_store::{
+    DurableSessionState, read_durable_session, replace_durable_session_snapshot,
+};
+use crate::error::{SessionError, SessionResult};
+
+const VERSION: u32 = 1;
+const MAX_ATTEMPTS: u32 = DEFAULT_STEP_MAX_RETRIES + 1;
+const MAX_CHUNKS: usize = MAX_ATTEMPTS as usize * 2;
+const NAMESPACE: &str = "eve.internal.session-usage-handoff.v1";
+
+fn invalid() -> SessionError {
+    SessionError::message(
+        "The prior Session usage handoff could not be verified; new execution is blocked.",
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    ordinal: u32,
+    turn_id: String,
+    step_index: u64,
+    attempt_index: u32,
+    summary_ordinal: Option<u32>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_read_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+    cost_usd: Option<f64>,
+}
+
+impl Observation {
+    fn delta(&self) -> TokenUsageDelta {
+        TokenUsageDelta {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+            cost_usd: self.cost_usd,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u32,
+    run_id: String,
+    session_id: String,
+    step_id: String,
+    input_sha256: String,
+    attempt: u32,
+    reserved: u32,
+    observations: Vec<Observation>,
+}
+
+/// Only the native Session owner creates a handoff, after verifying the actual stored step.
+pub(crate) struct UsageHandoff {
+    step: StepCtx,
+    writable: RunWritable,
+    input_sha256: String,
+    capture: UsageHandoffCapture,
+    prior: BTreeMap<u32, Record>,
+}
+
+impl UsageHandoff {
+    pub(crate) async fn open(
+        workflow: &WorkflowCtx,
+        step: &StepCtx,
+        input: &JsonValue,
+        session_id: &str,
+    ) -> SessionResult<Self> {
+        if workflow.run_id() != step.run_id
+            || session_id != step.run_id
+            || step.step_name != "turnStep"
+            || step.step_id.is_empty()
+            || step.step_id.len() > MAX_OWNER_BYTES
+            || step.run_id.len() > MAX_OWNER_BYTES
+            || !(1..=MAX_ATTEMPTS).contains(&step.attempt)
+        {
+            return Err(invalid());
+        }
+        let native = step
+            .engine()
+            .store()
+            .get_step(&step.run_id, &step.step_id)
+            .await?;
+        if native.status != StepStatus::Running
+            || native.attempt != step.attempt
+            || native.step_name != step.step_name
+            || native.input != *input
+        {
+            return Err(invalid());
+        }
+        let input_sha256 = input_digest(input)?;
+        let writable = workflow.writable(Some(&format!("{NAMESPACE}.{}", step.step_id)));
+        let mut handoff = Self {
+            step: step.clone(),
+            writable,
+            input_sha256,
+            capture: UsageHandoffCapture::new(session_id)?,
+            prior: BTreeMap::new(),
+        };
+        let records = handoff.records().await?;
+        // Reserve one immutable append before a provider can incur paid usage. The production
+        // owner appends at most once per attempt; uncertain results are reread, never reappended.
+        if handoff.writable.tail_index().await? >= MAX_CHUNKS as i64 - 1 {
+            return Err(invalid());
+        }
+        // StepStarted is committed before the body and the engine recovers by counting those
+        // starts. A crash without a complete receipt is unknown, never an empty observation.
+        for attempt in 1..step.attempt {
+            if !records.contains_key(&attempt) {
+                return Err(invalid());
+            }
+        }
+        if records.contains_key(&step.attempt) {
+            return Err(invalid());
+        }
+        handoff.prior = records;
+        Ok(handoff)
+    }
+
+    pub(crate) fn capture(&self) -> &UsageHandoffCapture {
+        &self.capture
+    }
+
+    /// Only the selected original checkpoint's usage slot changes; no failed history is adopted.
+    pub(crate) fn adopt(&self, state: &DurableSessionState) -> SessionResult<DurableSessionState> {
+        let mut durable = read_durable_session(state)?;
+        if state.session_id != self.step.run_id || durable.session_id != self.step.run_id {
+            return Err(invalid());
+        }
+        let mut usage = HarnessSession {
+            session_id: durable.session_id.clone(),
+            state: durable.state.clone(),
+            ..Default::default()
+        };
+        for record in self.prior.values() {
+            for observation in &record.observations {
+                let next = accumulate_turn_usage(
+                    get_turn_usage_state(usage.state.as_ref()).as_ref(),
+                    &observation.turn_id,
+                    Some(&observation.delta()),
+                );
+                usage = set_turn_usage_state(&usage, &next);
+            }
+        }
+        durable.state = usage.state;
+        Ok(replace_durable_session_snapshot(state, &durable))
+    }
+
+    /// Await this before returning a failed step. An unknown append cannot grant a retry.
+    pub(crate) async fn persist_failure(&self) -> SessionResult<()> {
+        self.ensure_current().await?;
+        let snapshot = self.capture.snapshot();
+        let record = Record {
+            version: VERSION,
+            run_id: self.step.run_id.clone(),
+            session_id: self.step.run_id.clone(),
+            step_id: self.step.step_id.clone(),
+            input_sha256: self.input_sha256.clone(),
+            attempt: self.step.attempt,
+            reserved: snapshot.reserved,
+            observations: snapshot
+                .observations
+                .into_iter()
+                .map(|value| Observation {
+                    ordinal: value.ordinal,
+                    turn_id: value.turn_id,
+                    step_index: value.step_index,
+                    attempt_index: value.attempt_index,
+                    summary_ordinal: value.summary_ordinal,
+                    input_tokens: value.delta.input_tokens,
+                    output_tokens: value.delta.output_tokens,
+                    cache_read_tokens: value.delta.cache_read_tokens,
+                    cache_write_tokens: value.delta.cache_write_tokens,
+                    cost_usd: value.delta.cost_usd,
+                })
+                .collect(),
+        };
+        self.validate(&record)?;
+        let bytes = serde_json::to_vec(&record)?;
+        if bytes.len() > MAX_RECORD_BYTES {
+            return Err(invalid());
+        }
+        let before = self.records().await?;
+        if let Some(existing) = before.get(&self.step.attempt) {
+            return if existing == &record {
+                Ok(())
+            } else {
+                Err(invalid())
+            };
+        }
+        // A failed result can be after-commit. Verify the exact immutable record in either case;
+        // do not retry the append blindly and do not turn a missing receipt into zero usage.
+        let _append = self.writable.write(bytes).await;
+        let after = self.records().await?;
+        if after.get(&self.step.attempt) == Some(&record) {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
+    }
+
+    async fn ensure_current(&self) -> SessionResult<()> {
+        let native = self
+            .step
+            .engine()
+            .store()
+            .get_step(&self.step.run_id, &self.step.step_id)
+            .await?;
+        if native.status != StepStatus::Running
+            || native.attempt != self.step.attempt
+            || input_digest(&native.input)? != self.input_sha256
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    async fn records(&self) -> SessionResult<BTreeMap<u32, Record>> {
+        let tail = self.writable.tail_index().await?;
+        let count = tail
+            .checked_add(1)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(invalid)?;
+        if count > MAX_CHUNKS {
+            return Err(invalid());
+        }
+        let mut result = BTreeMap::new();
+        if count == 0 {
+            return Ok(result);
+        }
+        let page = self.writable.read_chunks(0, count).await?;
+        if page.start_index != 0 || page.chunks.len() != count {
+            return Err(invalid());
+        }
+        for bytes in page.chunks {
+            if bytes.len() > MAX_RECORD_BYTES {
+                return Err(invalid());
+            }
+            let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            self.validate(&record)?;
+            match result.get(&record.attempt) {
+                Some(existing) if existing != &record => return Err(invalid()),
+                Some(_) => {}
+                None => {
+                    result.insert(record.attempt, record);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn validate(&self, record: &Record) -> SessionResult<()> {
+        if record.version != VERSION
+            || record.run_id != self.step.run_id
+            || record.session_id != self.step.run_id
+            || record.step_id != self.step.step_id
+            || record.input_sha256 != self.input_sha256
+            || !(1..=self.step.attempt).contains(&record.attempt)
+            || record.reserved as usize > MAX_CONTRIBUTIONS
+            || record.observations.len() > record.reserved as usize
+        {
+            return Err(invalid());
+        }
+        let mut previous = None;
+        for value in &record.observations {
+            if value.ordinal >= record.reserved
+                || previous.is_some_and(|old| old >= value.ordinal)
+                || value.turn_id.is_empty()
+                || value.turn_id.len() > MAX_OWNER_BYTES
+                || value.delta().is_empty()
+                || value.cost_usd.is_some_and(|cost| !cost.is_finite())
+            {
+                return Err(invalid());
+            }
+            previous = Some(value.ordinal);
+        }
+        Ok(())
+    }
+}
+
+fn input_digest(input: &JsonValue) -> SessionResult<String> {
+    fn canonical(value: &JsonValue) -> JsonValue {
+        match value {
+            JsonValue::Object(map) => {
+                let ordered: BTreeMap<_, _> = map
+                    .iter()
+                    .map(|(key, value)| (key.clone(), canonical(value)))
+                    .collect();
+                JsonValue::Object(ordered.into_iter().collect())
+            }
+            JsonValue::Array(values) => JsonValue::Array(values.iter().map(canonical).collect()),
+            other => other.clone(),
+        }
+    }
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(
+        &canonical(input),
+    )?)))
+}
+
+#[cfg(test)]
+#[path = "usage_handoff_tests.rs"]
+mod tests;

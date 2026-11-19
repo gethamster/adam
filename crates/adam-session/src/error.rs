@@ -33,6 +33,15 @@ impl SessionError {
     /// Keeps native boundaries and turn cancellations typed across Rust error wrappers.
     /// A trusted boundary takes precedence over a cancellation in its cause chain.
     pub fn from_box(error: BoxError) -> Self {
+        if let Some(writer) =
+            adam_harness::session_stream_write_error::find_session_stream_write_error(
+                error.as_ref(),
+            )
+        {
+            return SessionError::Other(Box::new(adam_harness::HarnessError::SessionStreamWrite(
+                writer,
+            )));
+        }
         if let Some(boundary) = adam_harness::error::find_boundary_hook(error.as_ref()) {
             return SessionError::Other(Box::new(adam_harness::HarnessError::boundary_hook(
                 adam_harness::HarnessError::message(boundary.to_string()),

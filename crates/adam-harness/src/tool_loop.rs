@@ -130,6 +130,7 @@ use crate::semantic_errors::{SemanticErrorSummary, SemanticErrorTag, summarize_k
 use crate::session_limit_enforcement::{
     apply_session_limit_continuation, enforce_session_usage_limit, request_allowance_top_up,
 };
+use crate::session_stream_write_error::throw_if_session_stream_dead;
 use crate::stale_input_responses::{
     StaleResponseConversion, convert_stale_responses_to_user_message,
     drop_stale_session_limit_continuation_responses,
@@ -1017,6 +1018,7 @@ impl<'a> StepExecution<'a> {
                 match outcome {
                     Ok(next) => session = next,
                     Err(error) => {
+                        throw_if_session_stream_dead(&error)?;
                         tracing::error!(error = %error, session_id = %session.session_id, "manual session compaction failed");
                     }
                 }
@@ -2153,6 +2155,7 @@ impl<'a> StepExecution<'a> {
             let result = match outcome {
                 Ok(result) => result,
                 Err(error) => {
+                    throw_if_session_stream_dead(&error)?;
                     throw_if_turn_aborted(config.abort.as_ref())?;
                     if self.generation.interrupted() {
                         return call.finish_steered_step();
@@ -2219,6 +2222,7 @@ impl<'a> StepExecution<'a> {
                 Ok(result) => break result,
                 Err(error) => error,
             };
+            throw_if_session_stream_dead(&error)?;
             if error.is_boundary_hook() {
                 return call.fail_model_call(error).await;
             }
@@ -2354,6 +2358,7 @@ impl<'a> StepExecution<'a> {
                 Ok(step_result)
             }
             Err(error) => {
+                throw_if_session_stream_dead(&error)?;
                 throw_if_turn_aborted(config.abort.as_ref())?;
                 if self.generation.interrupted() {
                     return call.finish_steered_step();
@@ -2389,6 +2394,7 @@ impl<'a> StepExecution<'a> {
         session: HarnessSession,
         has_delegated_caller: bool,
     ) -> HarnessResult<StepResult> {
+        throw_if_session_stream_dead(&error)?;
         if is_turn_cancellation(&error) {
             return Err(error);
         }
@@ -2430,6 +2436,7 @@ impl<'a> StepExecution<'a> {
         session: HarnessSession,
         has_delegated_caller: bool,
     ) -> HarnessResult<StepResult> {
+        throw_if_session_stream_dead(&error)?;
         throw_if_turn_aborted(self.config.abort.as_ref())?;
         if is_turn_cancellation(&error) {
             return Err(error);
@@ -3209,19 +3216,24 @@ impl<'a> ModelCallState<'a> {
         });
 
         // Freeze the actual owner before opening the provider or invoking stream callbacks.
-        let usage_observation = (!opts.accepted_work_only).then(|| {
-            crate::attempt_usage::AttemptUsage::new(crate::attempt_usage::AttemptUsageOwner {
-                purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
-                session_id: self.session.session_id.clone(),
-                turn_id: active_turn_id(&self.emission_state),
-                step_index: self.emission_state.step_index,
-                attempt_index,
+        let usage_observation = (!opts.accepted_work_only)
+            .then(|| {
+                crate::attempt_usage::AttemptUsage::reserve(
+                    crate::attempt_usage::AttemptUsageOwner {
+                        purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
+                        session_id: self.session.session_id.clone(),
+                        turn_id: active_turn_id(&self.emission_state),
+                        step_index: self.emission_state.step_index,
+                        attempt_index,
+                    },
+                )
             })
-        });
+            .transpose()?;
         let applied = crate::applied_session::current();
         if let (Some(applied), Some(observation)) = (&applied, &usage_observation) {
             applied.observe_usage(observation.clone());
         }
+        let writer_stop = CancelToken::new();
         let settings = ModelCallSettings {
             usage_observation: usage_observation.clone(),
             inline_completion_journal: self.inline_completion_journal.clone(),
@@ -3234,7 +3246,7 @@ impl<'a> ModelCallState<'a> {
             reasoning: model_reference.reasoning.or(self.session.agent.reasoning),
             provider_options,
             max_output_tokens: model_reference.model.max_output_tokens,
-            abort: self.generation.signal.clone(),
+            abort: CancelToken::any([self.generation.signal.clone(), writer_stop.clone()]),
             approvals_enabled: true,
         };
         let background_batch = prepared.background_batch.clone();
@@ -3375,6 +3387,12 @@ impl<'a> ModelCallState<'a> {
         if let Some(applied) = &applied {
             applied.credit_usage();
         }
+        if let Err(error) = &outcome
+            && crate::session_stream_write_error::find_session_stream_write_error(error).is_some()
+        {
+            writer_stop.cancel();
+            throw_if_session_stream_dead(error)?;
+        }
         let mut outcome = outcome;
         if let Some(emit) = &self.emit {
             match &outcome {
@@ -3394,6 +3412,12 @@ impl<'a> ModelCallState<'a> {
                     }
                 }
             }
+        }
+        if let Err(error) = &outcome
+            && crate::session_stream_write_error::find_session_stream_write_error(error).is_some()
+        {
+            writer_stop.cancel();
+            throw_if_session_stream_dead(error)?;
         }
         match outcome {
             Ok(result) => {
@@ -3472,6 +3496,7 @@ impl<'a> ModelCallState<'a> {
             match self.run_single_model_call(&call_opts, attempt_index).await {
                 Ok(result) => return Ok(result),
                 Err(error) => {
+                    throw_if_session_stream_dead(&error)?;
                     if signal.is_cancelled() {
                         return Err(error);
                     }
@@ -3563,6 +3588,7 @@ impl<'a> ModelCallState<'a> {
     /// for the next message, whatever the failure: a failed model call never ends a session.
     /// A task run has nobody to ask, so the task fails with the failure envelope as its output.
     async fn fail_model_call(&mut self, final_error: HarnessError) -> HarnessResult<StepResult> {
+        throw_if_session_stream_dead(&final_error)?;
         let config = self.config;
         if let Some(instrumentation) = &config.instrumentation {
             instrumentation.record_error(&final_error);

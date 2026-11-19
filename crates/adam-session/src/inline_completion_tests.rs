@@ -394,3 +394,46 @@ async fn missing_bundle_and_failed_hydration_cannot_bypass_the_session_journal()
 
 #[path = "inline_completion_http_tests.rs"]
 mod http;
+
+#[tokio::test]
+async fn dead_session_writer_does_not_acknowledge_or_hide_an_existing_pending_inline_operation() {
+    let store: SharedStore = Arc::new(MemoryStore::new());
+    let log = log(store.clone(), "cold-session");
+    log.append(Record::Begin {
+        binding: binding("cold-session", "pending-before-writer-failure"),
+    })
+    .await
+    .unwrap();
+    let public = RunWritable::new(store, "cold-session".into(), None);
+    public.close().await.unwrap();
+    let sink = crate::session::event_sink::create_session_event_sink(
+        crate::session::event_sink::SessionEventSinkInput {
+            adapter: adam_channel::ChannelAdapter::bare("dead-writer-journal"),
+            ctx: share(ContextContainer::default()),
+            agent_id: "fixture".into(),
+            agent_name: None,
+            hook_registry: Arc::new(adam_runtime::hook_registry::create_runtime_hook_registry(
+                &[],
+            )),
+            session_writable: public,
+            session_id: "cold-session".into(),
+            extensions: Arc::new(crate::session::event_sink::NoSessionEventSinkExtensions),
+            is_first_turn: false,
+        },
+    );
+    let error = (sink.handle_event)(
+        adam_harness::emission::session_waiting_event("fixture"),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        adam_harness::session_stream_write_error::find_session_stream_write_error(&error).is_some()
+    );
+    assert_eq!(
+        log.check_admission().await.unwrap_err().to_string(),
+        PENDING_MESSAGE
+    );
+    assert_eq!(log.records().await.unwrap().len(), 1);
+    harness_admission(log, true, false).await;
+}

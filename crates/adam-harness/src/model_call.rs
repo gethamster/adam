@@ -514,7 +514,9 @@ async fn abort_tools(
     let error = failure
         .or_else(|| executed_boundary_error(completed).cloned())
         .unwrap_or_else(|| HarnessError::from(adam_model::ModelError::Aborted));
-    if error.is_boundary_hook() {
+    if error.is_boundary_hook()
+        || crate::session_stream_write_error::find_session_stream_write_error(&error).is_some()
+    {
         let _ = parts.send(HarnessStreamPart::Error(error.clone()));
     } else {
         let _ = parts.send(HarnessStreamPart::Abort { reason: None });
@@ -543,6 +545,11 @@ fn trusted_tool_boundary(error: &ToolError) -> Option<HarnessError> {
     let ToolError::Other(error) = error else {
         return None;
     };
+    if let Some(writer) =
+        crate::session_stream_write_error::find_session_stream_write_error(error.as_ref())
+    {
+        return Some(HarnessError::SessionStreamWrite(writer));
+    }
     let boundary = crate::error::find_boundary_hook(error.as_ref())?;
     Some(HarnessError::boundary_hook(HarnessError::message(
         boundary.to_string(),
@@ -745,7 +752,9 @@ fn spawn_tool(
                 tool_call_id,
             );
         }
-        if let Some(applied) = &task.applied {
+        let writer_failed = matches!(&finished, Executed::Boundary { error, .. }
+            if crate::session_stream_write_error::find_session_stream_write_error(error).is_some());
+        if !writer_failed && let Some(applied) = &task.applied {
             let output = match &finished {
                 Executed::Result(result) => project_output(task.project.as_ref(), result).await,
                 Executed::Error(error) | Executed::Boundary { result: error, .. } => {
@@ -776,6 +785,9 @@ fn spawn_tool(
         match &finished {
             Executed::Result(result) => {
                 let _ = part_tx.send(HarnessStreamPart::ToolResult(result.clone()));
+            }
+            Executed::Boundary { error, .. } if writer_failed => {
+                let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
             }
             Executed::Error(error) | Executed::Boundary { result: error, .. } => {
                 let _ = part_tx.send(HarnessStreamPart::ToolError(error.clone()));

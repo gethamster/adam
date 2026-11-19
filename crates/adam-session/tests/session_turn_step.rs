@@ -3589,3 +3589,59 @@ async fn same_owner_refreshes_claims_during_an_open_turn() {
     ));
     turn_step(step).await.expect("same owner refresh");
 }
+
+#[tokio::test]
+async fn native_dead_session_writer_remains_the_error_when_parent_cancels_before_session_catch() {
+    use adam_harness::session_stream_write_error::find_session_stream_write_error;
+    use adam_session::session::event_sink::{
+        NoSessionEventSinkExtensions, SessionEventSinkInput, create_session_event_sink,
+    };
+    let store = Arc::new(adam_workflow::MemoryStore::new());
+    let writable = adam_workflow::RunWritable::new(store, "closed-native-writer".into(), None);
+    writable.close().await.unwrap();
+    let abort = adam_definitions::context::CancelToken::new();
+    let signal = abort.clone();
+    let observed = Arc::new(Mutex::new(None));
+    let retained = observed.clone();
+    let mut step = Step::new(
+        serialized_context(RunMode::Conversation).await,
+        durable_state(&stub_session()),
+        script_call(move |_| {
+            let (writable, signal, retained) = (writable.clone(), signal.clone(), retained.clone());
+            async move {
+                let sink = create_session_event_sink(SessionEventSinkInput {
+                    adapter: ChannelAdapter::bare("native-writer"),
+                    ctx: adam_context::current_context().unwrap(),
+                    agent_id: "fixture".into(),
+                    agent_name: None,
+                    hook_registry: Arc::new(create_runtime_hook_registry(&[])),
+                    session_writable: writable,
+                    session_id: "closed-native-writer".into(),
+                    extensions: Arc::new(NoSessionEventSinkExtensions),
+                    is_first_turn: false,
+                });
+                let error = (sink.handle_event)(
+                    adam_harness::emission::session_waiting_event("failure"),
+                    None,
+                )
+                .await
+                .unwrap_err();
+                *retained.lock() = find_session_stream_write_error(&error);
+                signal.cancel();
+                Err(Box::new(error) as BoxError)
+            }
+        }),
+    );
+    step.abort = Some(abort.clone());
+    step.input = Some(deliver(json!({"payloads":[{"message":"original input"}]})));
+    let error = turn_step(step)
+        .await
+        .expect_err("native sink failure must not become cancellation adoption");
+    assert!(abort.is_cancelled());
+    assert!(!error.is_turn_cancellation());
+    assert!(
+        find_session_stream_write_error(&error)
+            .unwrap()
+            .same_failure(observed.lock().as_ref().unwrap())
+    );
+}

@@ -74,6 +74,7 @@ pub mod task_input_capability;
 pub mod tasks;
 pub mod terminal_session_event;
 pub mod tools;
+mod usage_handoff;
 pub mod workflow_callback_url;
 pub mod workflow_errors;
 pub mod workflow_registry;

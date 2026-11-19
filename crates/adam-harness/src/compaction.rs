@@ -243,7 +243,9 @@ pub(crate) async fn compact_messages_with_start(
         if let Some(start) = &start {
             start().await?;
         }
-        let observation = summary_usage.map(crate::attempt_usage::SummaryUsage::begin);
+        let observation = summary_usage
+            .map(crate::attempt_usage::SummaryUsage::begin)
+            .transpose()?;
         let result = model.generate(request).await?;
         // Credit only a completed native receipt, before blank/fit validation can fail.
         if let (Some(usage), Some(observation)) = (summary_usage, observation) {

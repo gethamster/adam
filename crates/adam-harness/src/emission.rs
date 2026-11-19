@@ -382,6 +382,14 @@ pub async fn emit_stream_content(
     provider_batch.cancel();
     let drained = emitter.close_and_drain().await;
     match (result, drained) {
+        // The pump owns the physical failure. Its native cause takes precedence over
+        // the interruption placeholder generated while stopping stream consumption.
+        (_, Err(error))
+            if crate::session_stream_write_error::find_session_stream_write_error(&error)
+                .is_some() =>
+        {
+            Err(error)
+        }
         (Ok(content), Ok(())) => Ok(content),
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),

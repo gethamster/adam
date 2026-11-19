@@ -50,6 +50,38 @@ impl AttemptUsage {
         }
     }
 
+    /// Reserve durable handoff capacity before any provider can report billable usage.
+    pub(crate) fn reserve(owner: AttemptUsageOwner) -> crate::HarnessResult<Self> {
+        let observation = Self::new(owner);
+        crate::usage_handoff::reserve(&observation)?;
+        Ok(observation)
+    }
+
+    pub(crate) fn handoff_value(
+        &self,
+        ordinal: u32,
+    ) -> Option<crate::usage_handoff::ObservedUsage> {
+        let mut state = self.state.lock();
+        state.sealed = true;
+        state
+            .latest
+            .map(|delta| crate::usage_handoff::ObservedUsage {
+                ordinal,
+                turn_id: self.owner.turn_id.clone(),
+                step_index: self.owner.step_index,
+                attempt_index: self.owner.attempt_index,
+                summary_ordinal: match &self.owner.purpose {
+                    AttemptUsagePurpose::Model => None,
+                    AttemptUsagePurpose::CompactionSummary { ordinal } => Some(*ordinal),
+                },
+                delta,
+            })
+    }
+
+    pub(crate) fn owner(&self) -> &AttemptUsageOwner {
+        &self.owner
+    }
+
     pub(crate) fn same_attempt(&self, other: &Self) -> bool {
         self.owner == other.owner
     }
@@ -160,11 +192,11 @@ impl SummaryUsage {
         }
     }
 
-    pub(crate) fn begin(&self) -> AttemptUsage {
+    pub(crate) fn begin(&self) -> crate::HarnessResult<AttemptUsage> {
         let ordinal = self
             .next_ordinal
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        AttemptUsage::new(AttemptUsageOwner {
+        AttemptUsage::reserve(AttemptUsageOwner {
             purpose: AttemptUsagePurpose::CompactionSummary { ordinal },
             ..self.owner.clone()
         })
@@ -354,10 +386,10 @@ mod tests {
             };
             crate::applied_session::record(baseline.clone(), None);
             let summaries = SummaryUsage::new(owner());
-            let missing = summaries.begin();
+            let missing = summaries.begin().unwrap();
             drop(missing); // Failed/unfinished generate has no observable receipt.
             for n in [2, 3] {
-                let observation = summaries.begin();
+                let observation = summaries.begin().unwrap();
                 assert_ne!(*observation.owner, owner());
                 summaries.complete(
                     observation,

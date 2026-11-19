@@ -331,8 +331,24 @@ impl SessionExecution {
                 let steering = steering.clone();
                 let workflow_ctx = workflow_ctx.clone();
                 async move {
-                    let journal: TurnStepJournalInput = serde_json::from_value(payload)
+                    let mut journal: TurnStepJournalInput = serde_json::from_value(payload.clone())
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    let handoff = crate::usage_handoff::UsageHandoff::open(
+                        &workflow_ctx,
+                        &step,
+                        &payload,
+                        &journal.session_state.session_id,
+                    )
+                    .await
+                    .map_err(|_| {
+                        adam_workflow::StepError::fatal(
+                            "The prior Session usage handoff could not be verified.",
+                        )
+                    })?;
+                    journal.session_state = handoff.adopt(&journal.session_state)
+                        .map_err(|_| adam_workflow::StepError::fatal(
+                            "The prior Session usage handoff does not belong to this checkpoint."
+                        ))?;
                     let prior_title = journal
                         .serialized_context
                         .get(SESSION_TITLE_CONTEXT_KEY)
@@ -344,11 +360,27 @@ impl SessionExecution {
                         serialized_context: journal.serialized_context,
                         session_state: journal.session_state,
                     };
-                    let result = match &deps.step_runner {
-                        Some(runner) => runner(input).await,
-                        None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
+                    let result = handoff
+                        .capture()
+                        .scope(async {
+                            match &deps.step_runner {
+                                Some(runner) => runner(input).await,
+                                None => {
+                                    Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await
+                                }
+                            }
+                        })
+                        .await;
+                    if let Err(error) = &result
+                        && let Err(handoff_error) = handoff.persist_failure().await
+                    {
+                        tracing::error!(original_error = %error, error = %handoff_error,
+                            "Session usage handoff could not be confirmed before retry");
+                        return Err(adam_workflow::StepError::fatal(
+                            "The failed Session step's usage handoff could not be verified.",
+                        ));
                     }
-                    .map_err(|error| turn_step_failure(&error, &step))?;
+                    let result = result.map_err(|error| turn_step_failure(&error, &step))?;
                     // eve's turn step tags the run with the title it derived for a top-level
                     // session's first message (`setEveAttributes({ "$eve.title": title })`), which
                     // swallows a tag-write failure and only warns once per process rather than
@@ -1046,3 +1078,7 @@ mod tests {
         assert_eq!(ready[1].call_id(), "b");
     }
 }
+
+#[cfg(test)]
+#[path = "turn/usage_handoff_tests.rs"]
+mod usage_handoff_tests;

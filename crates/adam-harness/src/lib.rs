@@ -78,6 +78,7 @@ pub mod runtime_action_settlement_state;
 pub mod semantic_errors;
 pub mod session_limit_continuation;
 pub mod session_limit_enforcement;
+pub mod session_stream_write_error;
 pub mod session_usage_limits;
 pub mod stale_input_responses;
 pub mod step_hooks;
@@ -106,3 +107,6 @@ pub use error::*;
 pub use execute_tool::*;
 pub use tool_loop::*;
 pub use types::*;
+
+#[doc(hidden)]
+pub mod usage_handoff;

@@ -14,6 +14,9 @@ mod requester;
 #[path = "deferred_workflow_approval_3983/native_runtime.rs"]
 mod native_runtime;
 
+#[path = "deferred_workflow_approval_3983/dead_writer.rs"]
+mod dead_writer;
+
 use std::sync::{Arc, Mutex};
 
 use adam_compiler::manifest::CompiledRuntimeModelReference;

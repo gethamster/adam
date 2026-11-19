@@ -1025,6 +1025,13 @@ async fn run_session_step_with_completion_journal(
     let step_result = match outcome {
         Ok(result) => result,
         Err(error) => {
+            // The native dead sink owns this failure even if its caller cancelled meanwhile.
+            // Its usage-only handoff and fresh writer retry cannot be replaced by rollback.
+            if adam_harness::session_stream_write_error::find_session_stream_write_error(&error)
+                .is_some()
+            {
+                return Err(error);
+            }
             // A trusted cleanup failure must never become cancellation rollback of effects.
             if error.is_boundary_hook()
                 || (!error.is_turn_cancellation()

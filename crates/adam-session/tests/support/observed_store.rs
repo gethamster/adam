@@ -50,6 +50,8 @@ pub struct ObservedStore {
     read_fault: parking_lot::Mutex<Option<String>>,
     run_read_fault: parking_lot::Mutex<Option<String>>,
     stream_write_fault: parking_lot::Mutex<Option<String>>,
+    stream_read_fault: parking_lot::Mutex<Option<String>>,
+    observed_stream_fault: parking_lot::Mutex<Option<(FaultPredicate, String, bool)>>,
     stream_reads: parking_lot::Mutex<Option<Vec<(u64, usize)>>>,
 }
 
@@ -63,6 +65,8 @@ impl ObservedStore {
             read_fault: parking_lot::Mutex::new(None),
             run_read_fault: parking_lot::Mutex::new(None),
             stream_write_fault: parking_lot::Mutex::new(None),
+            stream_read_fault: parking_lot::Mutex::new(None),
+            observed_stream_fault: parking_lot::Mutex::new(None),
             stream_reads: parking_lot::Mutex::new(None),
         })
     }
@@ -111,12 +115,41 @@ impl ObservedStore {
         *self.read_fault.lock() = None;
         *self.fault.lock() = None;
         *self.stream_write_fault.lock() = None;
+        *self.stream_read_fault.lock() = None;
+        *self.observed_stream_fault.lock() = None;
     }
 
     /// Fails stream writes before commit until [`ObservedStore::disarm`].
     #[allow(dead_code)]
     pub fn fail_stream_writes(&self, message: impl Into<String>) {
         *self.stream_write_fault.lock() = Some(message.into());
+    }
+
+    /// Makes receipt lookup genuinely unknown, rather than an absent/empty stream.
+    #[allow(dead_code)]
+    pub fn fail_stream_reads(&self, message: impl Into<String>) {
+        *self.stream_read_fault.lock() = Some(message.into());
+    }
+
+    /// Observes physical appends and faults only matching writes; private journal namespaces
+    /// can stay live while the public Session writer fails. Inactive unless explicitly installed.
+    #[allow(dead_code)]
+    pub fn observe_stream_writes_with_fault(
+        &self,
+        message: impl Into<String>,
+        predicate: impl Fn(&Observed) -> bool + Send + Sync + 'static,
+    ) {
+        *self.observed_stream_fault.lock() = Some((Box::new(predicate), message.into(), false));
+    }
+
+    /// Simulates an append whose acknowledgement is lost after the native store committed it.
+    #[allow(dead_code)]
+    pub fn observe_stream_writes_with_after_fault(
+        &self,
+        message: impl Into<String>,
+        predicate: impl Fn(&Observed) -> bool + Send + Sync + 'static,
+    ) {
+        *self.observed_stream_fault.lock() = Some((Box::new(predicate), message.into(), true));
     }
 
     /// Appends a test-owned marker (e.g. an injected double's call) to the ordered log.
@@ -287,10 +320,46 @@ impl WorldStore for ObservedStore {
         name: &'a str,
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
+        let mut after_fault = None;
+        if let Some((predicate, message, after_commit)) = self.observed_stream_fault.lock().as_ref()
+        {
+            let mut entry = Observed {
+                kind: "stream_write".into(),
+                run_id: Some(run_id.into()),
+                token: Some(name.into()),
+                payload: Some(JsonValue::Array(
+                    chunks
+                        .iter()
+                        .map(|chunk| {
+                            serde_json::from_slice::<JsonValue>(chunk).unwrap_or(JsonValue::Null)
+                        })
+                        .collect(),
+                )),
+                faulted: false,
+            };
+            entry.faulted = predicate(&entry);
+            let faulted = entry.faulted;
+            self.log.lock().push(entry);
+            if faulted {
+                let message = message.clone();
+                if *after_commit {
+                    after_fault = Some(message);
+                } else {
+                    return Box::pin(async move { Err(WorldError::Storage(message)) });
+                }
+            }
+        }
         if let Some(message) = self.stream_write_fault.lock().clone() {
             return Box::pin(async move { Err(WorldError::Storage(message)) });
         }
-        self.inner.stream_write(run_id, name, chunks)
+        let write = self.inner.stream_write(run_id, name, chunks);
+        Box::pin(async move {
+            let position = write.await?;
+            match after_fault {
+                Some(message) => Err(WorldError::Storage(message)),
+                None => Ok(position),
+            }
+        })
     }
     fn stream_close<'a>(
         &'a self,
@@ -315,6 +384,9 @@ impl WorldStore for ObservedStore {
     ) -> BoxFuture<'a, StoreResult<StreamChunks>> {
         if let Some(reads) = self.stream_reads.lock().as_mut() {
             reads.push((start_index, limit));
+        }
+        if let Some(message) = self.stream_read_fault.lock().clone() {
+            return Box::pin(async move { Err(WorldError::Storage(message)) });
         }
         self.inner.stream_chunks(run_id, name, start_index, limit)
     }

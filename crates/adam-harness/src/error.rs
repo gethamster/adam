@@ -82,6 +82,7 @@ pub enum HarnessError {
         cause: Option<Box<HarnessError>>,
     },
     /// The durable event stream rejected a write (`Stream write failed: HTTP ...`).
+    SessionStreamWrite(crate::session_stream_write_error::SessionStreamWriteError),
     StreamWrite {
         message: String,
     },
@@ -133,6 +134,11 @@ impl HarnessError {
     /// Marks only an authored connection preparation failure, retaining its native cause.
     /// Cancellation and critical cleanup failures keep their existing control meaning.
     pub fn dynamic_connection_resolution(error: BoxError) -> Self {
+        if let Some(writer) =
+            crate::session_stream_write_error::find_session_stream_write_error(error.as_ref())
+        {
+            return Self::SessionStreamWrite(writer);
+        }
         if let Some(boundary) = find_boundary_hook(error.as_ref()) {
             return boundary.clone();
         }
@@ -163,6 +169,11 @@ impl HarnessError {
     }
     /// Wraps a boxed error, keeping a `HarnessError` payload intact when it is one.
     pub fn from_box(error: BoxError) -> Self {
+        if let Some(writer) =
+            crate::session_stream_write_error::find_session_stream_write_error(error.as_ref())
+        {
+            return Self::SessionStreamWrite(writer);
+        }
         match error.downcast::<HarnessError>() {
             Ok(harness) => *harness,
             Err(error) => match error.downcast::<ModelError>() {
@@ -270,6 +281,11 @@ impl HarnessError {
             HarnessError::BoundaryHook { message, .. } => ErrorLink {
                 name: Some("BoundaryHookError".into()),
                 message: message.clone(),
+                ..Default::default()
+            },
+            HarnessError::SessionStreamWrite(writer) => ErrorLink {
+                name: Some("SessionStreamWriteError".into()),
+                message: writer.to_string(),
                 ..Default::default()
             },
             HarnessError::StreamWrite { message } => ErrorLink {
@@ -474,6 +490,7 @@ impl fmt::Display for HarnessError {
 impl std::error::Error for HarnessError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            HarnessError::SessionStreamWrite(writer) => Some(writer),
             HarnessError::DynamicConnectionResolution { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }
