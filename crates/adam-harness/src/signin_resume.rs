@@ -185,6 +185,8 @@ pub(crate) fn capture(
     session: &HarnessSession,
     results: &[StepToolResult],
     tools: &HarnessToolMap,
+    authored_tools: &HarnessToolMap,
+    retained_tools: &HarnessToolMap,
     origin: &PendingInputBatchEvent,
 ) -> HarnessResult<HarnessSession> {
     let mut calls = read(session)?;
@@ -200,36 +202,74 @@ pub(crate) fn capture(
                 "A provider call cannot suspend for native sign-in.",
             ));
         }
-        let tool = tools
-            .get(&result.tool_name)
-            .ok_or_else(|| HarnessError::type_error("The interrupted tool is unavailable."))?;
-        let (requester, metadata) = context
-            .as_ref()
-            .map(|context| {
-                let guard = context.lock();
-                (
-                    guard.get(&AUTH_KEY).cloned().flatten(),
-                    crate::approval_tool_bindings::capture_tool_metadata(&guard, &result.tool_name),
-                )
-            })
-            .unwrap_or_default();
+        // The incoming native execution owns this new interrupt, while a resumed call's
+        // original attribution and selected executable remain immutable.
+        let execution_owner = origin.clone();
+        let previous = calls.get(&result.tool_call_id);
+        if previous
+            .is_some_and(|call| call.tool_name != result.tool_name || call.input != result.input)
+        {
+            return Err(HarnessError::type_error(
+                "The retained sign-in call changed.",
+            ));
+        }
         let approval =
             crate::approval_tool_bindings::retained_execution(session, &result.tool_call_id)?;
-        let (origin, requester, responder, metadata) =
-            match (calls.get(&result.tool_call_id), approval) {
-                (Some(previous), _) => (
+        let (origin, requester, responder, metadata, selected_definition, publications) =
+            if let Some(previous) = previous {
+                (
                     previous.origin.clone(),
                     previous.requester.snapshot(),
                     previous.responder.clone(),
                     previous.metadata.clone(),
-                ),
-                (_, Some(approval)) => (
+                    previous.definition.clone(),
+                    previous.publications.clone(),
+                )
+            } else if let Some(approval) = approval {
+                let selected = match approval.metadata.as_ref() {
+                    Some(_) => retained_tools.get(&result.tool_call_id),
+                    None => authored_tools.get(&result.tool_name),
+                }
+                .ok_or_else(|| HarnessError::type_error("The interrupted tool is unavailable."))?;
+                (
                     approval.origin,
                     approval.requester,
                     approval.responder,
-                    approval.metadata.or(metadata),
-                ),
-                _ => (origin.clone(), requester, None, metadata),
+                    approval.metadata,
+                    definition(selected),
+                    BTreeMap::new(),
+                )
+            } else {
+                let selected = tools.get(&result.tool_name).ok_or_else(|| {
+                    HarnessError::type_error("The interrupted tool is unavailable.")
+                })?;
+                let (requester, metadata) = context
+                    .as_ref()
+                    .map(|context| {
+                        let guard = context.lock();
+                        (
+                            guard.get(&AUTH_KEY).cloned().flatten(),
+                            // Static authored tools win over same-name dynamic entries, even
+                            // when their serializable definitions happen to be identical.
+                            (!authored_tools.contains_key(&result.tool_name))
+                                .then(|| {
+                                    crate::approval_tool_bindings::capture_tool_metadata(
+                                        &guard,
+                                        &result.tool_name,
+                                    )
+                                })
+                                .flatten(),
+                        )
+                    })
+                    .unwrap_or_default();
+                (
+                    origin.clone(),
+                    requester,
+                    None,
+                    metadata,
+                    definition(selected),
+                    BTreeMap::new(),
+                )
             };
         calls.insert(
             result.tool_call_id.clone(),
@@ -240,11 +280,11 @@ pub(crate) fn capture(
                 origin,
                 authorization_origin: execution_owner.clone(),
                 execution_owner,
-                publications: BTreeMap::new(),
+                publications,
                 requester: Requester::capture(requester),
                 responder,
                 metadata,
-                definition: definition(tool),
+                definition: selected_definition,
                 challenges: signal.challenges,
             },
         );

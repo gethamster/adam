@@ -96,7 +96,7 @@ fn provider(audit: Arc<SignInAudit>, refused: bool) -> Arc<dyn Authorization> {
                     Err(ConnectionAuthError::Failed(
                         adam_protocol::ConnectionAuthorizationFailedError::new(
                             "weather_shared",
-                            Some("Sign-in was refused.".into()),
+                            Some("private-provider-cause: callback private-signin-code, private-signin-bearer; https://private-idp.example/callback?verifier=private-signin-verifier".into()),
                             Some("invalid_grant".into()),
                             Some(completing.refusal_retryable.load(Ordering::SeqCst)),
                         ),
@@ -396,6 +396,8 @@ fn sign_in_events<'a>(events: &'a [JsonValue], attempt: &str) -> Vec<&'a JsonVal
         .collect()
 }
 
+// The owning host reads all namespaces: this includes the private CompletionLog records as
+// well as public event details and the actual model history.
 fn assert_private(events: &[JsonValue], result: &DurableStepResult) {
     let public = serde_json::to_string(&(
         events,
@@ -408,6 +410,8 @@ fn assert_private(events: &[JsonValue], result: &DurableStepResult) {
         "private-signin-bearer",
         "private-alice-claim",
         "private-alice-subject",
+        "private-provider-cause",
+        "https://private-idp.example",
     ] {
         assert!(
             !public.contains(private),
@@ -517,6 +521,21 @@ async fn signin_rejected_completion_reports_failed_and_never_authorized_or_execu
     );
     assert_eq!(audit.completions.load(Ordering::SeqCst), 1);
     assert!(audit.executions.lock().is_empty());
+    assert!(
+        audit
+            .token_errors
+            .lock()
+            .iter()
+            .any(|error| error == "Connection authorization could not be completed.")
+    );
+    assert!(
+        audit
+            .token_errors
+            .lock()
+            .iter()
+            .all(|error| !error.contains("private-provider-cause")
+                && !error.contains("https://private-idp.example"))
+    );
     assert_eq!(audit.model_calls.load(Ordering::SeqCst), 3);
     assert!(
         audit

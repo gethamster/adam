@@ -398,8 +398,22 @@ async fn complete_scoped_authorization_for(
             completed
         }
     };
-    let token = completed
-        .inspect_err(|error| remember_sign_in_failure(input, &principal, error, purpose))?;
+    let token = completed.map_err(|error| {
+        // Completion errors may echo the callback, verifier, or provider response. Keep the
+        // original only in this invocation's native cache; the protected tool receives the
+        // same typed disposition with a fixed-safe display message.
+        remember_sign_in_failure(input, &principal, &error, purpose);
+        match error {
+            ConnectionAuthError::Failed(mut failed) => {
+                failed.message = "Connection authorization could not be completed.".into();
+                ConnectionAuthError::Failed(failed)
+            }
+            ConnectionAuthError::Other(_) => ConnectionAuthError::Other(
+                "Connection authorization could not be completed.".into(),
+            ),
+            other => other,
+        }
+    })?;
 
     if let Some(ctx) = current_context() {
         let mut guard = ctx.lock();

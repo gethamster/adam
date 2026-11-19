@@ -2306,6 +2306,7 @@ impl<'a> StepExecution<'a> {
                 result: &result,
                 session: call.session.clone(),
                 coordination_tools: call.model_call_coordination_tools.clone(),
+                retained_tools: call.approval_replay_tools.clone(),
             })
             .await
             .map(StepResult::without_model_call);
@@ -2470,6 +2471,7 @@ impl<'a> StepExecution<'a> {
                 result: &result,
                 session: session.clone(),
                 coordination_tools: call.model_call_coordination_tools.clone(),
+                retained_tools: call.approval_replay_tools.clone(),
             })
             .await
         }
@@ -4034,6 +4036,7 @@ struct HandleStepResultInput<'a> {
     result: &'a HarnessStepResult,
     session: HarnessSession,
     coordination_tools: HarnessToolMap,
+    retained_tools: HarnessToolMap,
 }
 
 /// Processes the step result: extracts input requests, decides whether to park, continue the
@@ -4049,6 +4052,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
         result,
         session,
         coordination_tools,
+        retained_tools,
     } = input;
     let resolved_step_output =
         resolve_assistant_step_text(&result.response_messages, Some(&result.text));
@@ -4431,6 +4435,8 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &base_session,
             &result.tool_results,
             &coordination_tools,
+            &config.tools,
+            &retained_tools,
             &authorization_origin,
         )?;
         let parked = HarnessSession {
