@@ -217,7 +217,7 @@ impl ToolLoopHarness {
             crate::task_prompt_publication::prune(&result.session, self.config.clock.now_ms())?;
         result.session = crate::held_turn::prune(
             &result.session,
-            result.settled_turn.is_some() || result.next.is_done(),
+            result.settled_turn.is_some() || matches!(result.next, StepNext::Done(_)),
         );
         crate::prompt_selection::publish_prompt_view(&result.session)?;
         Ok(result)

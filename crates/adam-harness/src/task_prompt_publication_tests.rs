@@ -234,8 +234,10 @@ async fn held_answer_is_owner_bound_once_only_and_preserves_unrelated_deferred_w
     assert!(candidate_for(&taken, &forged).unwrap().is_none());
     let remaining = get_deferred_step_input(&taken).unwrap();
     assert_eq!(
-        remaining.message.as_deref(),
-        Some("unrelated queued follow-up")
+        remaining.message,
+        Some(adam_protocol::UserContent::text(
+            "unrelated queued follow-up"
+        ))
     );
     assert_eq!(remaining.context, Some(vec!["unrelated context".into()]));
     assert!(

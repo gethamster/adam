@@ -84,7 +84,10 @@ fn gate(
             let policies = policies.clone();
             Box::pin(async move {
                 policies.lock().push((
-                    ctx.requester.as_ref().map(|a| a.principal_id.clone()),
+                    ctx.request
+                        .principal
+                        .as_ref()
+                        .map(|a| a.principal_id.clone()),
                     ctx.responder.principal_id.clone(),
                 ));
                 Ok(if ctx.responder.principal_id == approver {
@@ -106,7 +109,7 @@ fn gate(
 fn fixture() -> (
     ToolLoopHarness,
     StdArc<ScriptedModel>,
-    EventCollector,
+    StdArc<EventCollector>,
     StdArc<AtomicUsize>,
     StdArc<PlMutex<Vec<(Option<String>, String)>>>,
 ) {

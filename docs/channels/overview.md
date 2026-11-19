@@ -61,6 +61,9 @@ after an answer settles. A prompt parked beside workflow tasks becomes visible a
 finish; unrelated runtime controls may still be pending. Answer authorization and tool execution
 continue to wait for the complete native coordination result.
 
+Direct Slack, Teams, and Telegram channels can show all open requests through request-specific
+controls. Ordinary chat text still answers the selected prompt.
+
 Only an acknowledged send marks a prompt as shown. A definite rejection can be retried on a later
 refresh; an uncertain send stays held to avoid duplicate messages. Chunked sends retain positive
 acknowledgements and resume at the rejected chunk. This bookkeeping survives channel-state
