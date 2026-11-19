@@ -5,7 +5,9 @@ use adam_definitions::tool::ToolOutcome;
 use adam_harness::approval_candidates::get_approval_audit_state;
 use adam_harness::coordination::{get_pending_coordination_batch, has_pending_coordination_batch};
 use adam_harness::execute_tool::HarnessRuntimeActionDefinition;
-use adam_harness::pending_input_batches::{get_deferred_step_input, get_pending_input_batches};
+use adam_harness::pending_input_batches::{
+    get_deferred_step_input, get_pending_input_batches, queue_deferred_step_input,
+};
 use adam_harness::{HarnessToolDefinition, HarnessToolMap, ToolLoopHarness, ToolLoopHarnessConfig};
 use adam_model::mock::{MockModel, MockModelResponse, MockModelToolCall};
 use adam_protocol::{AcceptedDeliveryReceipt, DeliverHookPayload, RuntimeActionResult};
@@ -200,7 +202,7 @@ async fn admitted_answer(request: &str) -> (TurnStepPayload, AcceptedDeliveryRec
     engine.drive(run.run_id()).await.unwrap();
     let delivery:DeliverHookPayload=serde_json::from_value(json!({"kind":"deliver","auth":correction_auth(),"deliveryId":"task-approval-source",
         "deliveryMetadata":[{"payloadIndex":0,"channelKind":"test","channelName":"task-receipt","deliveryId":"task-approval-source"}],
-        "payloads":[{"inputResponses":[{"requestId":request,"optionId":"approve"}],"context":["queued-after-task-approval"]}]
+        "payloads":[{"inputResponses":[{"requestId":request,"optionId":"approve"}]}]
     })).unwrap();
     let ack = resume_session_inbox(
         &engine,
@@ -252,6 +254,42 @@ async fn phase(
     (result.unwrap(), events)
 }
 
+fn harness_snapshot(result: &DurableStepResult) -> HarnessSession {
+    let durable = &result.fields.session_state.snapshot.session;
+    HarnessSession {
+        session_id: durable.session_id.clone(),
+        state: durable.state.clone(),
+        history: durable.history.clone(),
+        ..Default::default()
+    }
+}
+
+// Establish unrelated queued work using its native owner, independently of the foreign
+// responder's answer. A button responder cannot inject context into the original caller's turn.
+fn with_queued_context(result: DurableStepResult) -> DurableStepResult {
+    let queued = queue_deferred_step_input(
+        &harness_snapshot(&result),
+        &StepInput {
+            context: Some(vec!["queued-after-task-approval".into()]),
+            ..Default::default()
+        },
+    );
+    let durable = adam_session::durable_session_store::DurableSession {
+        state: queued.state,
+        ..result.fields.session_state.snapshot.session.clone()
+    };
+    DurableStepResult {
+        fields: adam_session::session::turn_step_types::DurableStepResultFields {
+            session_state: adam_session::durable_session_store::replace_durable_session_snapshot(
+                &result.fields.session_state,
+                &durable,
+            ),
+            ..result.fields.clone()
+        },
+        ..result
+    }
+}
+
 #[tokio::test]
 async fn task_ready_approval_keeps_native_receipt_until_runtime_sibling_completes_warm_and_cold() {
     for cold in [false, true] {
@@ -291,6 +329,7 @@ async fn task_ready_approval_keeps_native_receipt_until_runtime_sibling_complete
         );
         assert_eq!(audit.models.load(Ordering::SeqCst), 1);
         assert!(audit.policies.lock().is_empty());
+        let ready = with_queued_context(ready);
         let requests =
             get_pending_input_batches(ready.fields.session_state.snapshot.session.state.as_ref());
         let request = requests[0].requests[0].request_id.clone();
@@ -309,8 +348,12 @@ async fn task_ready_approval_keeps_native_receipt_until_runtime_sibling_complete
             Some(receipt.receipt_id.as_str())
         );
         assert_eq!(approvals.active_candidates[0].responder, correction_auth());
-        let deferred =
-            get_deferred_step_input(held_session).expect("native attributed answer retained");
+        let deferred = get_deferred_step_input(&harness_snapshot(&held))
+            .expect("native attributed answer retained");
+        assert_eq!(
+            deferred.context,
+            Some(vec!["queued-after-task-approval".into()])
+        );
         let wrappers = deferred
             .attributed_input_responses
             .as_ref()
@@ -366,13 +409,35 @@ async fn task_ready_approval_keeps_native_receipt_until_runtime_sibling_complete
                 .count(),
             1
         );
-        let prompts = audit.prompts.lock();
-        assert_eq!(prompts.len(), 2);
-        assert_eq!(prompts[1].matches("queued-after-task-approval").count(), 1);
+        assert_eq!(audit.prompts.lock().len(), 2);
+        assert_eq!(
+            get_deferred_step_input(&harness_snapshot(&finished))
+                .unwrap()
+                .context,
+            Some(vec!["queued-after-task-approval".into()])
+        );
         let history = serde_json::to_value(&finished.fields.session_state.snapshot.session.history)
             .unwrap()
             .to_string();
         assert_eq!(history.matches("finished-worker").count(), 1);
         assert_eq!(history.matches("finished-task_cancel").count(), 1);
+        let (followup, _) = phase(
+            Some(&finished),
+            deliver(
+                json!({"auth":original_auth(),"payloads":[{"message":"continue queued work"}]}),
+            ),
+            audit.clone(),
+        )
+        .await;
+        assert_eq!(audit.models.load(Ordering::SeqCst), 3);
+        assert_eq!(audit.effects.load(Ordering::SeqCst), 1);
+        assert_eq!(audit.policies.lock().len(), 1);
+        assert_eq!(
+            audit.prompts.lock()[2]
+                .matches("queued-after-task-approval")
+                .count(),
+            1
+        );
+        assert!(get_deferred_step_input(&harness_snapshot(&followup)).is_none());
     }
 }
