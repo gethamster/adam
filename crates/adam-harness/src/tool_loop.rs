@@ -205,7 +205,8 @@ impl ToolLoopHarness {
             generation,
             attempt_index: 0,
         };
-        let mut result = step.execute(session, input).await?;
+        // Keep the executor's large future off the caller's stack as prompt state grows.
+        let mut result = Box::pin(step.execute(session, input)).await?;
         if step.attempt_index == 0 {
             result = result.without_model_call();
         }
