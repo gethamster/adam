@@ -10,7 +10,27 @@
   "source_patch_sha256": "3dff5e67779db47c7021ed53cb1cd9e36ffae4c1dc8be70c948034c7fcfb0555",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified_through_descendant",
+    "accepted_source": "b16fa8b45df19029be9a143e5fd7d5f3382ddd2c",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-git-explicit-fetch/forward-publication-proof.json",
+    "proof_sha256": "de8b93745b004377365ade27b271871c54ecddb3b00ca228065d45105a329d35",
+    "observed_feed_generation": 6265,
+    "publication_receipt_generation": 6265,
+    "artifact_sha256": "50db524dedfe3a510007d68b9d17160e420abe60f6655dc23ea0c1114eea5e29",
+    "artifact_bytes": 23087841,
+    "verified_at": "2026-11-19T07:44:09.948096+00:00",
+    "runtime_sdk_deployed": false,
+    "qualified_source": "ece5dd4c42d85d2470558210e2d3944b9fc9dd40",
+    "source_identity_proof_sha256": "46f72080565833188533c06fd6e27e97fb42ea4beb4772eb125e4d599f1d80fd",
+    "qualification_through_descendant_at": "2026-11-19T07:45:35.696700+00:00",
+    "accepted_commit_to_forward_cli_packaging_smoke_seconds": 1047.948,
+    "source_revalidation": "All20 fetch files unchanged from qualified worker/accepted source; original74 and current1122 native scopes separate, no rerun/recount or live authenticated GitHub claim.",
+    "original_build_observation": {
+      "state": "running",
+      "own_artifact_claimed": false,
+      "independent_signed_point_claimed": false,
+      "final_outcome_watch": "read-only bounded followup"
+    }
   },
   "verification_limits": [
     "No successful authenticated fixed-GitHub fetch/import or publication claim. Mounted fixed target uses synthetic refusal; successful pack+local import are separate honest layers.",

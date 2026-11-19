@@ -10,7 +10,17 @@
   "source_patch_sha256": "cc9fc40ebeaecdb8203405b80bf22cd459e4361fa1a751035ca38f3be49b98e0",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "ece5dd4c42d85d2470558210e2d3944b9fc9dd40",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-local-history-repair/managed-adam-publication-proof.json",
+    "proof_sha256": "be5d66ccfa6c90b485a009901d6ea193045ddd5e0db4b45948c4bd13488205f6",
+    "observed_feed_generation": 6265,
+    "publication_receipt_generation": 6265,
+    "artifact_sha256": "50db524dedfe3a510007d68b9d17160e420abe60f6655dc23ea0c1114eea5e29",
+    "artifact_bytes": 23087841,
+    "verified_at": "2026-11-19T07:44:09.948096+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 313.948,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Repair is model-history data only. It never executes a tool, publishes ActionResult, claims no effects, creates new approval authority or changes provider/model selection or retry budget.",
