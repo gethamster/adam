@@ -55,6 +55,9 @@ use crate::session::turn_step_types::{
 /// Extra wiring one turn step needs that never crosses the durable boundary.
 #[derive(Clone)]
 pub struct TurnStepDependencies {
+    /// Native per-attempt publication recorder. This handle is never restored from JSON.
+    #[doc(hidden)]
+    pub held_request_admission: Option<HeldRequestAdmission>,
     /// New messages withdraw unanswered approvals unless the runtime intentionally joins their wait.
     pub approval_wait_message_policy: adam_harness::types::ApprovalWaitMessagePolicy,
     /// Model calls this step may run before committing
@@ -114,6 +117,7 @@ pub type TurnStepRunner = Arc<
 impl TurnStepDependencies {
     pub fn new(session_writable: adam_workflow::RunWritable) -> Self {
         TurnStepDependencies {
+            held_request_admission: None,
             approval_wait_message_policy: Default::default(),
             model_calls_per_step: 1,
             extensions: Arc::new(NoSessionEventSinkExtensions),
@@ -128,12 +132,19 @@ impl TurnStepDependencies {
     }
 }
 
+#[doc(hidden)]
+pub use super::held_request_admission::HeldRequestAdmission;
+
 /// Runs a bounded batch of harness model calls inside one durable step boundary.
 pub async fn run_session_step(
     input: &TurnStepInput,
     deps: &TurnStepDependencies,
     workflow_ctx: &adam_workflow::WorkflowCtx,
 ) -> SessionResult<DurableStepResult> {
+    let _held_admission = deps
+        .held_request_admission
+        .as_ref()
+        .map(HeldRequestAdmission::guard);
     let journal = crate::inline_completion::CompletionLog::for_workflow(workflow_ctx);
     // This private stream exists independently of the deployment's current mounts or checkpoint.
     journal.validate().await?;
@@ -357,6 +368,10 @@ async fn run_session_step_with_completion_journal(
     }
 
     let ctx = share(container);
+    if let Some(recorder) = &deps.held_request_admission {
+        ctx.lock()
+            .set_virtual_context(&super::held_request_admission::RECORDER, recorder.clone());
+    }
     crate::inline_completion::install_inline_completion_journal(&ctx, workflow_ctx);
     let background_tool_execution_provider =
         crate::tasks::parent::tool_execution::BackgroundToolExecutionProvider {
@@ -1068,6 +1083,10 @@ async fn run_session_step_with_completion_journal(
     let aliased = {
         let guard = ctx.lock();
         reconcile_session_continuation_token(&*guard, &step_result.session)
+    };
+    let aliased = match &deps.held_request_admission {
+        Some(recorder) => recorder.fold(&aliased)?,
+        None => aliased,
     };
     let next_serialized_context = serialize_context(&ctx.lock())?;
     let step_result = step_result.with_session(aliased);

@@ -330,6 +330,7 @@ impl SessionExecution {
         let abort = input.abort.clone();
         let steering = input.steering.clone();
         let workflow_ctx = self.ctx.clone();
+        let session_id = self.session_id.clone();
         let value = self
             .inbox
             .with_pump(self.ctx.step("turnStep", payload, move |step, payload| {
@@ -337,7 +338,16 @@ impl SessionExecution {
                 let abort = abort.clone();
                 let steering = steering.clone();
                 let workflow_ctx = workflow_ctx.clone();
+                let session_id = session_id.clone();
                 async move {
+                    let deps = TurnStepDependencies {
+                        held_request_admission: Some(
+                            super::held_request_admission::HeldRequestAdmission::new(
+                                session_id, &step,
+                            ),
+                        ),
+                        ..deps
+                    };
                     let mut journal: TurnStepJournalInput = serde_json::from_value(payload.clone())
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
                     let handoff = crate::usage_handoff::UsageHandoff::open(
@@ -765,6 +775,11 @@ impl SessionExecution {
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
     ) -> SessionResult<Option<TurnStepPayload>> {
+        queue.bind_current_hold(&adam_harness::types::HarnessSession {
+            session_id: cursor.session_state().session_id.clone(),
+            state: cursor.session_state().session().state.clone(),
+            ..Default::default()
+        });
         loop {
             let admitted = turn.admitted.lock().clone();
             let Some(selection) = queue.take_steering(

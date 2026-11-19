@@ -50,6 +50,10 @@ use crate::child_session_runtime::{
 use crate::durable_session_store::DurableSessionState;
 use crate::error::{SessionError, SessionResult};
 
+#[cfg(test)]
+#[path = "child_session_steps_held_admission_tests.rs"]
+mod held_admission_tests;
+
 /// A [`ChildSessionRuntime`] whose I/O runs inside durable steps of one workflow run.
 pub struct StepChildSessionRuntime {
     ctx: WorkflowCtx,
@@ -89,6 +93,36 @@ impl StepChildSessionRuntime {
                 }
             })
             .await?;
+        decode_envelope(recorded)
+    }
+
+    /// The same journal operation/envelope, with a native recorder only for actual parent
+    /// prompt publication. The inner runtime builds its existing sink inside this scope.
+    async fn publication_step<F, Fut>(
+        &self,
+        name: &str,
+        input: JsonValue,
+        session_id: String,
+        op: F,
+    ) -> SessionResult<SessionStateTransition>
+    where
+        F: Fn(Arc<dyn ChildSessionRuntime>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = SessionResult<SessionStateTransition>> + Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        let op = Arc::new(op);
+        let recorded = self.ctx.step(name, input, move |step, _input| {
+            let (inner, op, session_id) = (inner.clone(), op.clone(), session_id.clone());
+            async move {
+                let recorder = crate::session::held_request_admission::HeldRequestAdmission::new(session_id, &step);
+                let _guard = recorder.guard();
+                let result = recorder.scope(op(inner)).await.and_then(|transition| recorder.fold_transition(transition));
+                Ok(match result {
+                    Ok(value) => serde_json::json!({"ok":serde_json::to_value(value).map_err(|e| StepError::fatal(e.to_string()))?}),
+                    Err(error) => serde_json::json!({"error":encode_error(&error)}),
+                })
+            }
+        }).await?;
         decode_envelope(recorded)
     }
 }
@@ -435,15 +469,25 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             "answerHook": to_json(&answer_hook),
             "hookPayload": to_json(&payload),
         });
-        Box::pin(self.step("runProxySubagentEvent", input, move |inner| {
-            let (context, state) = (context.clone(), state.clone());
-            let (payload, answer_hook) = (payload.clone(), answer_hook.clone());
-            async move {
-                inner
-                    .proxy_subagent_input_request(&context, &state, &payload, answer_hook.as_ref())
-                    .await
-            }
-        }))
+        Box::pin(self.publication_step(
+            "runProxySubagentEvent",
+            input,
+            state.session_id.clone(),
+            move |inner| {
+                let (context, state) = (context.clone(), state.clone());
+                let (payload, answer_hook) = (payload.clone(), answer_hook.clone());
+                async move {
+                    inner
+                        .proxy_subagent_input_request(
+                            &context,
+                            &state,
+                            &payload,
+                            answer_hook.as_ref(),
+                        )
+                        .await
+                }
+            },
+        ))
     }
 
     fn proxy_subagent_authorization_event<'a>(
@@ -458,14 +502,19 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             payload.clone(),
         );
         let input = serde_json::json!({ "hookPayload": to_json(&payload) });
-        Box::pin(self.step("runProxySubagentEvent", input, move |inner| {
-            let (context, state, payload) = (context.clone(), state.clone(), payload.clone());
-            async move {
-                inner
-                    .proxy_subagent_authorization_event(&context, &state, &payload)
-                    .await
-            }
-        }))
+        Box::pin(self.publication_step(
+            "runProxySubagentEvent",
+            input,
+            state.session_id.clone(),
+            move |inner| {
+                let (context, state, payload) = (context.clone(), state.clone(), payload.clone());
+                async move {
+                    inner
+                        .proxy_subagent_authorization_event(&context, &state, &payload)
+                        .await
+                }
+            },
+        ))
     }
 
     fn answer_allowance_top_up<'a>(
@@ -551,16 +600,19 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             request.clone(),
         );
         let input = serde_json::json!({ "request": to_json(&request) });
-        Box::pin(
-            self.step("emitRecordedTaskInputRequest", input, move |inner| {
+        Box::pin(self.publication_step(
+            "emitRecordedTaskInputRequest",
+            input,
+            state.session_id.clone(),
+            move |inner| {
                 let (context, state, request) = (context.clone(), state.clone(), request.clone());
                 async move {
                     inner
                         .emit_task_input_request(&context, &state, &request)
                         .await
                 }
-            }),
-        )
+            },
+        ))
     }
 
     fn apply_task_authorization_event<'a>(
@@ -575,16 +627,19 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             delivery.clone(),
         );
         let input = serde_json::json!({ "delivery": to_json(&delivery) });
-        Box::pin(
-            self.step("acceptTaskAuthorizationEvent", input, move |inner| {
+        Box::pin(self.publication_step(
+            "acceptTaskAuthorizationEvent",
+            input,
+            state.session_id.clone(),
+            move |inner| {
                 let (context, state, delivery) = (context.clone(), state.clone(), delivery.clone());
                 async move {
                     inner
                         .apply_task_authorization_event(&context, &state, &delivery)
                         .await
                 }
-            }),
-        )
+            },
+        ))
     }
 
     fn cancel_task_owned_work<'a>(

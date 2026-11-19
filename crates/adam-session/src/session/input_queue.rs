@@ -14,7 +14,12 @@ use adam_protocol::{
     TurnPolicy,
 };
 
+use super::held_request_admission::{HeldAdmission, InboxPosition};
 use crate::error::SessionResult;
+
+#[cfg(test)]
+#[path = "input_queue_held_admission_tests.rs"]
+mod held_admission_tests;
 
 /// Control inputs that do not start a model turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +128,8 @@ pub struct TakeNextOptions {
 /// The owner's ordered input queue.
 #[derive(Debug, Default)]
 pub struct SessionInputQueue {
+    native_positions: BTreeMap<u64, InboxPosition>,
+    held_admission: HeldAdmission,
     accepted_receipts: BTreeMap<u64, Vec<super::delivery_receipts::DeliveryReceiptEvidence>>,
     entries: Vec<QueuedSessionInput>,
     cancelled_task_ids: BTreeSet<String>,
@@ -139,6 +146,34 @@ impl SessionInputQueue {
 
     pub fn pending_count(&self) -> usize {
         self.entries.len()
+    }
+
+    pub(crate) fn bind_native_position(&mut self, sequence: u64, position: InboxPosition) {
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.sequence() == sequence)
+        {
+            self.native_positions.insert(sequence, position);
+        }
+    }
+    pub(crate) fn bind_current_hold(&mut self, session: &adam_harness::types::HarnessSession) {
+        self.held_admission = HeldAdmission::for_session(session);
+        let live = self
+            .entries
+            .iter()
+            .map(QueuedSessionInput::sequence)
+            .collect::<BTreeSet<_>>();
+        self.native_positions
+            .retain(|sequence, _| live.contains(sequence));
+    }
+    fn blocks_queued_text(&self, delivery: &DeliverHookPayload, sequence: u64) -> bool {
+        delivery.turn_policy == Some(TurnPolicy::Queue)
+            && delivery.task_delivery_id.is_none()
+            && self.held_admission.is_held()
+            && !self
+                .held_admission
+                .permits(self.native_positions.get(&sequence))
     }
 
     pub(crate) fn bind_native_receipt(
@@ -405,8 +440,16 @@ impl SessionInputQueue {
                     .as_ref()
                     .is_some_and(|responses| !responses.is_empty())
             });
+            let held_later = self.held_admission.is_held()
+                && self
+                    .held_admission
+                    .permits(self.native_positions.get(&sequence));
             if !admitted.contains(&sequence)
-                || !is_steering_delivery(delivery, caller_call_id)
+                || !is_steering_delivery_with_hold(
+                    delivery,
+                    caller_call_id,
+                    held_later || (self.held_admission.is_held() && has_answers),
+                )
                 || (!same_principal && !has_answers)
                 || (!selected.is_empty() && (selected_foreign || !same_principal))
                 || selected
@@ -418,7 +461,7 @@ impl SessionInputQueue {
                 keep.push(entry.clone());
                 continue;
             }
-            if same_principal {
+            if same_principal && !self.blocks_queued_text(delivery, sequence) {
                 selected.push((delivery.clone(), sequence));
                 continue;
             }
@@ -502,9 +545,14 @@ impl SessionInputQueue {
         ) else {
             return Ok(None);
         };
-        if let Some(owner) = &options.held_principal
-            && let Some((delivery, sequence)) = self.entries[index].as_delivery()
-            && !super::turn_principal::delivery_matches_turn_principal(owner.as_ref(), delivery)
+        if let Some((delivery, sequence)) = self.entries[index].as_delivery()
+            && (self.blocks_queued_text(delivery, sequence)
+                || options.held_principal.as_ref().is_some_and(|owner| {
+                    !super::turn_principal::delivery_matches_turn_principal(
+                        owner.as_ref(),
+                        delivery,
+                    )
+                }))
         {
             let (answer, later) = split_foreign_answers(delivery);
             self.replace_delivery(sequence, later);
@@ -546,8 +594,20 @@ impl SessionInputQueue {
         self.entries.iter().position(|entry| match entry {
             QueuedSessionInput::Control { .. } => true,
             QueuedSessionInput::Authorization { .. } => false,
-            QueuedSessionInput::Delivery { delivery, .. } => {
+            QueuedSessionInput::Delivery { delivery, sequence } => {
                 if defer_deliveries {
+                    return false;
+                }
+                if self.blocks_queued_text(delivery, *sequence)
+                    && !delivery.payloads.iter().any(|payload| {
+                        payload
+                            .input_responses
+                            .as_ref()
+                            .is_some_and(|responses| !responses.is_empty())
+                            || authorization_attempt_id(payload)
+                                .is_some_and(|attempt| expected_attempt_ids.contains(&attempt))
+                    })
+                {
                     return false;
                 }
                 if let Some(owner) = held_principal
@@ -671,6 +731,7 @@ impl SessionInputQueue {
                         || first.auth != next.auth
                         || first.workflow_responder != next.workflow_responder
                         || (caller.is_some() && next.caller.is_some())
+                        || self.blocks_queued_text(next, next_sequence)
                     {
                         break;
                     }
@@ -712,8 +773,15 @@ impl SessionInputQueue {
 
 /// Whether a delivery may interrupt the generation in flight.
 pub fn is_steering_delivery(delivery: &DeliverHookPayload, caller_call_id: Option<&str>) -> bool {
+    is_steering_delivery_with_hold(delivery, caller_call_id, false)
+}
+fn is_steering_delivery_with_hold(
+    delivery: &DeliverHookPayload,
+    caller_call_id: Option<&str>,
+    held_later: bool,
+) -> bool {
     delivery.task_delivery_id.is_none()
-        && delivery.turn_policy.unwrap_or(TurnPolicy::Steer) == TurnPolicy::Steer
+        && (held_later || delivery.turn_policy.unwrap_or(TurnPolicy::Steer) == TurnPolicy::Steer)
         && match &delivery.caller {
             None => true,
             Some(caller) => Some(caller.call_id.as_str()) == caller_call_id,
