@@ -97,7 +97,7 @@ pub fn deserialize_runtime_adapter(
         Some(JsonValue::Object(state)) => state.clone(),
         _ => Default::default(),
     };
-    let mut rehydrated = config.with_state(state);
+    let mut rehydrated = config.merge_state(&state);
     copy_channel_activity_presentation(config, &mut rehydrated);
     Ok(rehydrated)
 }
@@ -160,6 +160,120 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.starts_with("Unknown adapter kind: \"nope\"."));
+    }
+
+    #[test]
+    fn restores_missing_seed_fields_while_stored_values_replace_top_level_defaults() {
+        let config = ChannelAdapter::bare("channel:state").with_state(
+            serde_json::json!({
+                "addedLater": "default", "mode": "seed",
+                "nested": {"first": "seed", "second": "seed"},
+                "items": ["seed"], "cleared": "seed",
+                "flag": true, "count": 7, "label": "seed"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let registry =
+            create_runtime_adapter_registry(&[], &[channel_with(config.clone())]).unwrap();
+        let restored = deserialize_runtime_adapter(
+            &registry,
+            &serde_json::json!({"kind": "channel:state", "state": {
+                "mode": "stored", "nested": {"first": "stored"}, "items": [],
+                "cleared": null, "flag": false, "count": 0, "label": "", "extra": null
+            }}),
+        )
+        .unwrap();
+
+        assert_eq!(
+            restored.state.as_ref().unwrap(),
+            serde_json::json!({
+                "addedLater": "default", "mode": "stored", "nested": {"first": "stored"},
+                "items": [], "cleared": null, "flag": false, "count": 0, "label": "",
+                "extra": null
+            })
+            .as_object()
+            .unwrap()
+        );
+        assert!(std::sync::Arc::ptr_eq(&restored.behavior, &config.behavior));
+    }
+
+    #[test]
+    fn restoring_an_adapter_without_a_seed_preserves_its_stored_state() {
+        let registry = create_runtime_adapter_registry(
+            &[],
+            &[channel_with(ChannelAdapter::bare("channel:state"))],
+        )
+        .unwrap();
+        let serialized = serde_json::json!({
+            "kind": "channel:state", "state": {"mode": "stored", "cleared": null}
+        });
+        let restored = deserialize_runtime_adapter(&registry, &serialized).unwrap();
+
+        assert_eq!(
+            restored.state.as_ref().unwrap(),
+            serialized["state"].as_object().unwrap()
+        );
+    }
+
+    #[test]
+    fn a_json_boundary_restores_deleted_seed_fields_but_preserves_explicit_null() {
+        let config = ChannelAdapter::bare("channel:state").with_state(
+            serde_json::json!({"cursor": "default", "cleared": "default"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let registry = create_runtime_adapter_registry(&[], &[channel_with(config)]).unwrap();
+        let restored = deserialize_runtime_adapter(
+            &registry,
+            &serde_json::json!({"kind": "channel:state", "state": {}}),
+        )
+        .unwrap();
+        let live = restored.with_state(
+            serde_json::json!({"cleared": null})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(!live.state.as_ref().unwrap().contains_key("cursor"));
+        let serialized = serde_json::to_string(&live.serialize()).unwrap();
+        let next =
+            deserialize_runtime_adapter(&registry, &serde_json::from_str(&serialized).unwrap())
+                .unwrap();
+
+        assert_eq!(
+            next.state.unwrap(),
+            serde_json::json!({"cursor": "default", "cleared": null})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+    }
+
+    #[test]
+    fn restored_nested_defaults_are_independent_of_the_seed_and_other_sessions() {
+        let seed = serde_json::json!({"nested": {"items": []}});
+        let config =
+            ChannelAdapter::bare("channel:state").with_state(seed.as_object().unwrap().clone());
+        let registry = create_runtime_adapter_registry(&[], &[channel_with(config)]).unwrap();
+        let serialized = serde_json::json!({"kind": "channel:state", "state": {}});
+        let mut first = deserialize_runtime_adapter(&registry, &serialized).unwrap();
+        first.state.as_mut().unwrap().get_mut("nested").unwrap()["items"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("changed"));
+        let second = deserialize_runtime_adapter(&registry, &serialized).unwrap();
+
+        assert_eq!(second.state.as_ref().unwrap(), seed.as_object().unwrap());
+        assert_eq!(
+            registry.adapters_by_kind["channel:state"]
+                .state
+                .as_ref()
+                .unwrap(),
+            seed.as_object().unwrap()
+        );
     }
 
     #[test]
