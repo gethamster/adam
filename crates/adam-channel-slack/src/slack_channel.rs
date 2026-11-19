@@ -112,6 +112,8 @@ pub struct SlackChannelState {
     pub pending_approval_cards: BTreeMap<String, SlackPendingApprovalCard>,
     /// Admitted principal to verified Slack recipient, retained across later speakers in this thread.
     pub slack_users_by_principal: BTreeMap<String, String>,
+    /// A failed final reply is reported once to the model on the next message delivery.
+    pub undelivered_reply_error_id: Option<String>,
 }
 
 impl SlackChannelState {
@@ -132,6 +134,7 @@ impl SlackChannelState {
             "pendingAuthMessageTs": {},
             "pendingApprovalCards": {},
             "slackUsersByPrincipal": {},
+            "undeliveredReplyErrorId": JsonValue::Null,
         }))
         .expect("literal state object")
     }
@@ -1500,14 +1503,13 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                         .and_then(JsonValue::as_str),
                 );
             }
-            Ok(
-                adam_channel::adapter::default_deliver_result(&payload).map(|input| {
-                    adam_protocol::StepInput {
-                        text_responses_disabled,
-                        ..input
-                    }
-                }),
+            Ok(adam_channel::adapter::default_deliver_result(
+                &crate::reply_delivery::with_undelivered_reply_note(&channel.channel, payload),
             )
+            .map(|input| adam_protocol::StepInput {
+                text_responses_disabled,
+                ..input
+            }))
         })
         .receive(move |input, ctx| {
             let credentials = receive_credentials.clone();
@@ -1725,7 +1727,9 @@ fn merge_slack_events(
         actions_requested: Some(actions_handler),
         action_partial: events.action_partial.clone().or(defaults.action_partial),
         action_result: events.action_result.clone().or(defaults.action_result),
-        message_completed: Some(message_completed_handler),
+        message_completed: Some(crate::reply_delivery::with_final_reply_delivery(
+            message_completed_handler,
+        )),
         message_appended: events
             .message_appended
             .clone()

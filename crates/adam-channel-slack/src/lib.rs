@@ -52,6 +52,7 @@ pub mod model_context;
 pub mod mrkdwn;
 pub mod privacy;
 pub mod private_approval_delivery;
+pub mod reply_delivery;
 pub mod session_operations;
 pub mod slack_channel;
 #[cfg(test)]

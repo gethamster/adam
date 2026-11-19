@@ -15,12 +15,11 @@ use parking_lot::Mutex;
 use serde_json::json;
 
 use crate::action_status::describe_action_requests;
-use crate::api::{SlackPostInput, SlackUploadFilesOptions};
+use crate::api::SlackPostInput;
 use crate::auth::{
     SlackAuthContextInput, build_slack_auth_context, slack_user_id_for_principal,
     slack_user_id_from_auth_context,
 };
-use crate::card::FileUpload;
 use crate::clock::{SharedClock, now_ms};
 use crate::connections::{
     build_auth_completed_text, build_auth_ephemeral_blocks, build_auth_required_public_text,
@@ -32,10 +31,7 @@ use crate::hitl::{
     decode_hitl_action_id, render_input_request_post_parts,
 };
 use crate::inbound::SlackMessage;
-use crate::limits::{
-    SLACK_MARKDOWN_TEXT_MAX_LENGTH, SLACK_MAX_BLOCKS_PER_MESSAGE, truncate_message_text,
-    truncate_typing_status,
-};
+use crate::limits::{SLACK_MAX_BLOCKS_PER_MESSAGE, truncate_message_text, truncate_typing_status};
 use crate::private_approval_delivery::deliver_private_input_request;
 use crate::slack_channel::{
     SlackApprovalChannel, SlackApprovalChannelResolver, SlackChannelContext,
@@ -46,8 +42,6 @@ use crate::{BoxError, BoxFuture};
 
 const REASONING_TYPING_REFRESH_INTERVAL_MS: i64 = 5_000;
 const REASONING_TYPING_MIN_PROGRESS_CHARS: usize = 4;
-const LONG_RESPONSE_FILENAME: &str = "eve-response.md";
-const LONG_RESPONSE_NOTICE: &str = "Here's a snippet with the full response.";
 
 /// Accumulated reasoning text for the current reasoning block.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -448,50 +442,8 @@ fn group_input_request_post_parts(
         .collect()
 }
 
-/// Delivers a completed default Slack reply without sending content that exceeds Slack's native
-/// Markdown limit. Long replies stay intact as one Markdown snippet instead of being truncated or
-/// split across messages.
-pub async fn post_completed_slack_reply(
-    channel: &SlackChannelContext,
-    message: &str,
-) -> Result<(), BoxError> {
-    if crate::limits::js_length(message) <= SLACK_MARKDOWN_TEXT_MAX_LENGTH {
-        channel.thread.post(message.to_string()).await?;
-        return Ok(());
-    }
-
-    let file = FileUpload {
-        data: message.as_bytes().to_vec(),
-        filename: LONG_RESPONSE_FILENAME.to_string(),
-        mime_type: Some("text/markdown".to_string()),
-    };
-
-    let has_thread = !channel.slack.thread_ts().is_empty();
-    if !has_thread {
-        // Uploads cannot anchor proactive sessions; post the notice first.
-        let anchor = channel
-            .thread
-            .post(LONG_RESPONSE_NOTICE.to_string())
-            .await?;
-        if anchor.id.is_empty() || channel.slack.thread_ts().is_empty() {
-            return Err(
-                "Slack did not return a thread timestamp for the long response notice.".into(),
-            );
-        }
-    }
-    channel
-        .slack
-        .upload_files(
-            &[file],
-            Some(&SlackUploadFilesOptions {
-                initial_comment: has_thread.then(|| LONG_RESPONSE_NOTICE.to_string()),
-                snippet_type: Some("markdown".to_string()),
-                ..Default::default()
-            }),
-        )
-        .await?;
-    Ok(())
-}
+pub use crate::reply_delivery::post_completed_slack_reply;
+use crate::reply_delivery::{SlackCompletedReply, deliver_completed_slack_reply};
 
 macro_rules! handler {
     (|$data:ident, $channel:ident, $ctx:ident| $body:block) => {
@@ -757,7 +709,12 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
                 channel.channel.thread.start_typing(None).await;
                 return Ok(());
             };
-            post_completed_slack_reply(&channel.channel, message).await
+            deliver_completed_slack_reply(
+                &channel.channel,
+                SlackCompletedReply::from(message),
+                Some(&event.turn_id),
+            )
+            .await
         }),
 
         turn_failed: handler!(|event, channel, ctx| {
@@ -980,7 +937,12 @@ pub fn activity_owned_message_completed() -> SlackEventHandler<adam_protocol::Me
             if event.finish_reason != AssistantStepFinishReason::ToolCalls
                 && let Some(message) = event.message.as_deref().filter(|m| !m.is_empty())
             {
-                post_completed_slack_reply(&channel.channel, message).await?;
+                deliver_completed_slack_reply(
+                    &channel.channel,
+                    SlackCompletedReply::from(message),
+                    Some(&event.turn_id),
+                )
+                .await?;
             }
             Ok(())
         })

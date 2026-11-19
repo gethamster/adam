@@ -387,6 +387,22 @@ scope.
 Staged files live in the session sandbox under `/workspace/attachments`. Session history keeps a
 reference to that path, not a second copy of the Slack file.
 
+## Final replies
+
+The default renderer posts replies as native Markdown. If Slack rejects a payload as too large
+or malformed, Adam uploads the same reply as a Markdown snippet. Long replies go directly to a
+snippet; this requires the bot's `files:write` scope. Other failures do not trigger an automatic
+resend of the answer.
+
+Custom renderers can use
+`adam::channels::slack::reply_delivery::post_completed_slack_reply` with a string or
+`SlackCompletedReply::Blocks { markdown, blocks, text }`. The helper tries the supplied blocks,
+then the supplied Markdown, then a snippet. Fallbacks use only the content passed to the helper.
+
+If a final reply still fails, Adam posts a short notice with an error ID and tells the model on
+the next message that the user did not see the reply. The notice contains no answer text. The
+model note is consumed once, including when posting the notice itself failed.
+
 ## What to read next
 
 - [Channels overview](./overview): the channel contract and every built-in channel

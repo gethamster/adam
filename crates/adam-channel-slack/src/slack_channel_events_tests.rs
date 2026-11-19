@@ -2773,3 +2773,6 @@ async fn signed_connect_grid_messages_buttons_and_modals_share_installation_iden
     assert!(!public.contains("https://connect.example.com/a/sca_1"));
     assert!(!public.contains("AAA-BBB"));
 }
+
+#[path = "reply_delivery_tests.rs"]
+mod final_reply_delivery;
