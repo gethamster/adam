@@ -4929,7 +4929,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L88",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L375"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
+        "verification": "Evidence reuse closes duplicate #4600 criteria: original call.ts/errors.ts runtime hunks are byte-identical to #4598. The private ten-minute first/inter-output deadlines, native retry/backoff/exhaustion, cancellation ownership and slow-tool exclusion are covered by the existing 17 watchdog cases within the qualified 1096-test cohort. Root reverified both original diffs/hunks, all four current native file hashes and receipt/focused-log hashes. No new implementation or test count. Public timeout configuration was not an upstream requirement. Abandoned-call settlement and history ordering remain separate. Source/native proof and CLI publication remain separate; no runtime SDK or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-stalled-model-recovery-overlap-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "dynamic-schedule-creator-occurrences",
@@ -22296,9 +22305,9 @@
   ],
   "implementation_updates": {
     "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
-    "implemented_gap_entries": 84,
-    "open_gap_entries": 564,
-    "evidence": "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json",
+    "implemented_gap_entries": 85,
+    "open_gap_entries": 563,
+    "evidence": "docs/upstream/integration/eve-stalled-model-recovery-overlap-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22806,6 +22815,14 @@
           "dynamic-skill-subagent-event-isolation"
         ],
         "evidence": "docs/upstream/integration/eve-model-watchdog-skill-isolation-20261118.json"
+      },
+      {
+        "source_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
+        "gap_entries": 1,
+        "gap_keys": [
+          "stalled-model-stream-recovery"
+        ],
+        "evidence": "docs/upstream/integration/eve-stalled-model-recovery-overlap-20261118.json"
       }
     ],
     "partial_batches": [

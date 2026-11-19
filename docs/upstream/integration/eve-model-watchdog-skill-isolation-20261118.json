@@ -11,7 +11,17 @@
   "source_patch_sha256": "ef4ce6050cab22ff5a6505f195a204bc4c88156554e664345656403b81cc69ec",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "d9e9a404c14b6003694e2acb84f8fdced0216422",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-model-watchdog-skill-isolation/managed-adam-publication-proof.json",
+    "proof_sha256": "d5b485fffc055621080296119b13af1563bcabf3186248683e4cca1144149536",
+    "observed_feed_generation": 6256,
+    "publication_receipt_generation": 6256,
+    "artifact_sha256": "0136d1e5f417c00123750382c10f29b583ee02602b7b406ff118065aca143ff3",
+    "artifact_bytes": 23091071,
+    "verified_at": "2026-11-19T04:48:24.082164+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 257.082,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "No aggregate Subagents cfg-test Clippy pass claimed. Two previously recorded untouched test warnings remain outside this scoped gate; no suppression or unrelated edits.",

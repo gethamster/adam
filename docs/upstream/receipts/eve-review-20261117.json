@@ -8425,9 +8425,10 @@
       "source_merge_commit": "ff5adcbdb2207aa9089102e17bd4ef56ae5db227",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "First/inter-chunk ten-minute output deadlines and retry classification are absent in native model streaming. Native judging serializes any JSON state as one state value, so the array-state fix is adapted; AI SDK/pnpm lock churn and exclusion of its temporary max reasoning level are package-specific. Confirmed remaining behavior: Apply first-output and inter-output deadlines and retry stalled streams while excluding tool execution time. Native select waits only on cancellation and the stream.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-stalled-model-recovery-overlap-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-stalled-model-recovery-overlap-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/model_call.rs:713",
           "crates/adam-evals/src/judge.rs:201",
@@ -8435,7 +8436,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L88",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L375"
         ],
-        "adam_commit": null,
+        "adam_commit": "533738702073705f39f6bbfdf4ed32ba16fbf3ab",
         "release": null
       }
     },
