@@ -5501,7 +5501,7 @@
         "Human approval credit/refusal must identify the actual deciding response."
       ],
       "requirements": [
-        "Native forwarding retires routes immediately after transport acceptance and attributes all forwarded source payload indexes without knowing which answer the child applied. Current source stores validated same-child bounded receipt IDs per interaction/delivery, maps child settlement through exact receipts, and refuses to guess when one receipt spans several people or older children omit attribution. It retains malformed persisted routes without trusting bad receipts. These identity semantics are absent from native proxy state."
+        "Native approval routes already remain until validated child settlement; questions and limits retire after forwarding. Native forwarding still attributes accepted forwarded source payload indexes without exact evidence of which answer the child applied. Current source stores validated same-child bounded receipt IDs per interaction/delivery, maps child settlement through exact receipts, and refuses to guess when one receipt spans several people or older children omit attribution. It retains malformed persisted routes without trusting bad receipts. These identity semantics are absent from native proxy state."
       ],
       "consequences": [
         "Racing answers may credit or refuse the wrong participant."
@@ -5515,7 +5515,9 @@
       ],
       "native_evidence": [
         "crates/adam-subagents/src/proxied_deliver.rs:186",
-        "crates/adam-subagents/src/proxied_deliver.rs:287"
+        "crates/adam-subagents/src/proxied_deliver.rs:287",
+        "crates/adam-subagents/src/proxied_deliver.rs:458",
+        "crates/adam-subagents/src/event_proxy_step.rs:206"
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L1",
@@ -22238,7 +22240,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 2,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
