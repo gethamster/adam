@@ -38,7 +38,45 @@
     "narrative": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/terminal-sandbox-cleanup-native/native-b823ef82/acceptance-and-limits.md"
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "14f3d5080e2651c1cfa4185ba6a101773bff7150",
+    "product_source": "b823ef82537b7e8ffe23e5ae5533dacd389a01bc",
+    "build_id": "9fdb5c08ac162e6b5aeac9e104c7f4895c8e20a0236610ce41c94b049fbdd577",
+    "publication_generation": 6653,
+    "artifact": {
+      "bytes": 23172424,
+      "sha256": "33254af9a336db233b1b62f23194552806f7702fb5da548c63dd69df94c9bc6b",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/14f3d5080e2651c1cfa4185ba6a101773bff7150/33254af9a336db233b1b62f23194552806f7702fb5da548c63dd69df94c9bc6b/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "150ed3c0459f30fa6e165ce319e14f5641a1f55e994cc98da94c6d625037ec90",
+      "signature_verified": true,
+      "preview_generation": 6653,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "14f3d5080e2651c1cfa4185ba6a101773bff7150",
+        "version": "14f3d5080e2651c1cfa4185ba6a101773bff7150"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "3b9cbdfbba9dff9129e35bc1a9a2b41a257a0134b558faf3d812f1f73711d0f4",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/14f3d5080e2651c1cfa4185ba6a101773bff7150/33254af9a336db233b1b62f23194552806f7702fb5da548c63dd69df94c9bc6b.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-terminal-sandbox-cleanup/managed-adam-publication-proof.json",
+    "proof_sha256": "473095c8a515977caf52505dd914c65919b116e444ad4a37b12fa59075113070",
+    "fresh_packaging_smoke_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-terminal-sandbox-cleanup/managed-adam-packaging-smoke.json",
+    "fresh_packaging_smoke_proof_sha256": "63e356372440df41b45a2d73ea85ce17dcd2806ddbafb5b749a32fb536e4cd92",
+    "packaging_smoke_completed_at": "2026-11-19T23:16:57.314351+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 383.314351,
+    "queue_wait_seconds": 136,
+    "build_execution_seconds": 188,
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-terminal-sandbox-cleanup/root-verification-14f3d508.json",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made.",
+    "whole_gap_credit": 0
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
