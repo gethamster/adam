@@ -43,6 +43,7 @@ hex = { workspace = true }
 testing = []
 
 [dev-dependencies]
+bytes.workspace = true
 adam-discover.workspace = true
 tempfile.workspace = true
 indexmap = { workspace = true }

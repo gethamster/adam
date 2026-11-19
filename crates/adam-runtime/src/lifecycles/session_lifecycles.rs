@@ -162,9 +162,8 @@ impl SessionLifecycles {
         }
     }
 
-    /// Dispatches one stream event to every resolver-driven lifecycle, in eve's order:
-    /// memory, dynamic model (except on `step.started`, which the tool loop drives directly),
-    /// connections, subagents, tools, skills, instructions.
+    /// Dispatches the stream boundaries observed by authored memory providers. Ordinary dynamic
+    /// definitions are evaluated separately by the harness's model-preparation callback.
     ///
     /// Returns the message history the memory lifecycle produced, which the caller hands to the
     /// harness in place of the messages it passed in.

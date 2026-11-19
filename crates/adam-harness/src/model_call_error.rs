@@ -257,7 +257,7 @@ pub fn classify_model_call_error(error: &HarnessError) -> ModelCallErrorClass {
             (FailureEffect::Unknown | FailureEffect::Done, _) => ModelCallErrorClass::Recoverable,
         };
     }
-    if has_retryable_flag(error) {
+    if error.is_model_stream_stalled() || has_retryable_flag(error) {
         return ModelCallErrorClass::Retry;
     }
     if let Some(summary) = summarize_known_error(error) {
@@ -378,6 +378,14 @@ pub fn describe_model_call_failure(error: &HarnessError) -> ModelCallFailure {
     }
     if error.is_empty_model_response() {
         return ModelCallFailure::new(Code::ModelReplyEmpty, Effect::None, true, Recovery::Reissue);
+    }
+    if error.is_model_stream_stalled() {
+        return ModelCallFailure::new(
+            Code::ModelCallOutcomeUnknown,
+            Effect::Unknown,
+            true,
+            Recovery::Reissue,
+        );
     }
     if error.is_content_filtered() {
         return ModelCallFailure::new(

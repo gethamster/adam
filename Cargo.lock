@@ -1741,6 +1741,7 @@ dependencies = [
  "adam-tools",
  "adam-workflow",
  "async-trait",
+ "bytes",
  "chrono",
  "futures",
  "hex",

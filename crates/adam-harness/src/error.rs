@@ -51,6 +51,8 @@ pub enum HarnessError {
     GenerationSteered,
     /// A model provider failure from `adam-model`.
     Model(Arc<ModelError>),
+    /// The native provider-output watchdog expired (`ModelStreamStalledError`).
+    ModelStreamStalled,
     /// A model call that produced no content (`EmptyModelResponseError`).
     EmptyModelResponse {
         cause: Option<Box<HarnessError>>,
@@ -183,6 +185,10 @@ impl HarnessError {
     pub fn is_empty_model_response(&self) -> bool {
         matches!(self, HarnessError::EmptyModelResponse { .. })
     }
+    pub fn is_model_stream_stalled(&self) -> bool {
+        self.chain()
+            .any(|error| matches!(error, HarnessError::ModelStreamStalled))
+    }
     pub fn is_content_filtered(&self) -> bool {
         matches!(self, HarnessError::ContentFiltered { .. })
     }
@@ -221,6 +227,11 @@ impl HarnessError {
                 ..Default::default()
             },
             HarnessError::Model(error) => model_error_link(error),
+            HarnessError::ModelStreamStalled => ErrorLink {
+                name: Some("ModelStreamStalledError".into()),
+                message: "The model stopped responding. Please try again.".into(),
+                ..Default::default()
+            },
             HarnessError::EmptyModelResponse { .. } => ErrorLink {
                 name: Some("EmptyModelResponseError".into()),
                 message: "The model did not return a response. Please try again.".into(),

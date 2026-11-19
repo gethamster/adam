@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
 
 use adam_context::{current_context, scoped};
 use adam_definitions::approval::ApprovalStatus;
@@ -30,6 +31,9 @@ use crate::execute_tool::ToolExecuteOptions;
 use crate::step_hooks::{
     HarnessStepResult, StepContentPart, StepToolCall, StepToolError, StepToolResult,
 };
+
+// Frozen provider-output inactivity interval; local inline execution is excluded.
+const MODEL_OUTPUT_TIMEOUT: Duration = Duration::from_millis(600_000);
 
 /// The normalized outcome of one wrapped tool execution.
 pub enum NormalizedToolOutcome {
@@ -1035,7 +1039,9 @@ async fn drive(
     request.reasoning = settings.reasoning;
     request.provider_options = settings.provider_options.clone();
     request.max_output_tokens = settings.max_output_tokens;
-    request.abort = Some(settings.abort.clone());
+    let provider_abort = CancelToken::any([settings.abort.clone()]);
+    request.abort = Some(provider_abort.clone());
+    let mut output_deadline = tokio::time::Instant::now() + MODEL_OUTPUT_TIMEOUT;
 
     // The call is abandoned as soon as its signal fires (turn cancellation or a steering
     // correction), whether or not the provider observes `request.abort` itself: the AI SDK's
@@ -1046,7 +1052,11 @@ async fn drive(
         () = settings.abort.cancelled() => {
             return Err(HarnessError::from(adam_model::ModelError::Aborted));
         }
-        opened = settings.model.stream(request) => opened,
+        opened = settings.model.stream(request) => opened.map_err(HarnessError::from),
+        () = tokio::time::sleep_until(output_deadline) => {
+            provider_abort.cancel();
+            Err(HarnessError::ModelStreamStalled)
+        },
     };
     let mut stream = match opened {
         Ok(stream) => stream,
@@ -1068,11 +1078,11 @@ async fn drive(
                 response_messages,
                 tool_results,
                 finish_reason: FinishReason::ToolCalls,
-                interrupted: Some(crate::step_hooks::InterruptedModelCall(error.into())),
+                interrupted: Some(crate::step_hooks::InterruptedModelCall(error)),
                 ..Default::default()
             });
         }
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(error),
     };
 
     let mut text_blocks: IndexMap<String, (String, Option<JsonObject>)> = IndexMap::new();
@@ -1237,6 +1247,7 @@ async fn drive(
                     denied.push((approval_id, call.clone(), reason));
                 }
             }
+            output_deadline = tokio::time::Instant::now() + MODEL_OUTPUT_TIMEOUT;
             continue;
         }
         if stream_done {
@@ -1272,20 +1283,52 @@ async fn drive(
             }
             continue;
         }
-        // Like the pending call above, an open stream is abandoned as soon as its signal fires,
-        // even while the provider stalls between parts (`streamText` rejects on `abortSignal`).
+        // Only provider output is timed. Tool completions must be consumed here as well:
+        // otherwise pending_tools would stay nonzero forever while the provider is silent.
+        enum Next {
+            Part(Option<adam_model::ModelResult<ModelStreamPart>>),
+            Tool(Executed),
+            Stalled,
+            Cancelled,
+        }
         let next = tokio::select! {
             biased;
-            () = settings.abort.cancelled() => None,
-            part = stream.next() => Some(part),
+            () = settings.abort.cancelled() => Next::Cancelled,
+            Some(result) = done_rx.recv(), if pending_tools > 0 => Next::Tool(result),
+            part = stream.next() => Next::Part(part),
+            () = tokio::time::sleep_until(output_deadline), if pending_tools == 0 => Next::Stalled,
         };
         let part = match next {
-            Some(Some(part)) => part,
-            Some(None) => {
+            Next::Part(Some(part)) => {
+                output_deadline = tokio::time::Instant::now() + MODEL_OUTPUT_TIMEOUT;
+                part
+            }
+            Next::Part(None) => {
                 stream_done = true;
                 continue;
             }
-            None => {
+            Next::Tool(result) => {
+                selected.remove(executed_call_id(&result));
+                pending_tools -= 1;
+                if let Executed::Boundary { error, .. } = &result {
+                    provider_abort.cancel();
+                    stream_error = Some(error.clone());
+                    stream_done = true;
+                }
+                executed.push(result);
+                output_deadline = tokio::time::Instant::now() + MODEL_OUTPUT_TIMEOUT;
+                continue;
+            }
+            Next::Stalled => {
+                provider_abort.cancel();
+                // A previously reported provider refusal keeps its own recovery meaning.
+                if stream_error.is_none() {
+                    stream_error = Some(HarnessError::ModelStreamStalled);
+                }
+                stream_done = true;
+                continue;
+            }
+            Next::Cancelled => {
                 return Err(abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await);
             }
         };
@@ -1617,9 +1660,18 @@ async fn drive(
         let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
         return Err(error.clone());
     }
+    // A native watchdog must not discard a provider tool result that actually completed.
+    // Unanswered provider calls, text/JSON lookalikes and other failures keep their handling.
+    let keep_completed_work = inline_work_ran
+        || (stream_error
+            .as_ref()
+            .is_some_and(HarnessError::is_model_stream_stalled)
+            && executed.iter().any(
+                |result| matches!(result, Executed::Result(result) if result.provider_executed),
+            ));
     let failure = match (stream_error, &finish) {
         (Some(error), _) => {
-            if !inline_work_ran {
+            if !keep_completed_work {
                 let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
             }
             Some(error)
@@ -1640,8 +1692,8 @@ async fn drive(
         (None, Some((finish_reason, usage, provider_metadata))) => {
             (finish_reason, Some(usage), provider_metadata, None)
         }
-        (Some(error), _) if !inline_work_ran => return Err(error),
-        // The call failed after its inline tools ran. Returning the failure alone would lose
+        (Some(error), _) if !keep_completed_work => return Err(error),
+        // The call failed after completed work. Returning the failure alone would lose
         // their results, and the next model call would ask for the same tools again. The step
         // keeps what the provider completed instead, and reports the failure beside it.
         (Some(error), finish) => {
@@ -1962,6 +2014,10 @@ pub fn merge_system_instructions(instructions: &[SystemMessage]) -> Option<Syste
 }
 
 #[cfg(test)]
+#[path = "model_output_watchdog_tests.rs"]
+mod watchdog_tests;
+
+#[cfg(test)]
 mod tests {
     //! Covers `run_model_step`, the inline-execution half of eve's AI SDK `ToolLoopAgent`
     //! (`harness/model-call.ts` plus the SDK behavior eve relies on in `tool-loop.test.ts`).
@@ -1981,7 +2037,7 @@ mod tests {
         }
     }
 
-    fn settings(model: MockModel, tools: ModelToolSet) -> ModelCallSettings {
+    pub(super) fn settings(model: MockModel, tools: ModelToolSet) -> ModelCallSettings {
         ModelCallSettings {
             approval_resume_tools: Default::default(),
             approval_resume_contexts: Default::default(),
@@ -1998,12 +2054,12 @@ mod tests {
         }
     }
 
-    fn user(text: &str) -> ModelMessage {
+    pub(super) fn user(text: &str) -> ModelMessage {
         ModelMessage::user_text(text)
     }
 
     /// Drains the stream and returns (parts, step result).
-    async fn run(
+    pub(super) async fn run(
         settings: ModelCallSettings,
         messages: Vec<ModelMessage>,
     ) -> (Vec<HarnessStreamPart>, HarnessResult<HarnessStepResult>) {

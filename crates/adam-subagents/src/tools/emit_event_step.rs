@@ -63,6 +63,8 @@ mod tests {
     //! (`adam-subagents/src/runtime.rs`) — already ported as the corrupted-checkpoint case at the
     //! end of `workflow_agent_invocation.rs`'s big dispatch/settle test.
 
+    mod skill_event_isolation;
+
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex};
 
