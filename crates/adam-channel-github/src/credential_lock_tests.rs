@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use adam_definitions::sandbox::{
     SandboxNetworkPolicy, SandboxProcess, SandboxReadTextFileOptions, SandboxRemovePathOptions,
-    SandboxSpawnOptions,
+    SandboxRunOptions, SandboxSpawnOptions,
 };
 use adam_definitions::{BoxFuture, BoxStream};
 use bytes::Bytes;
@@ -38,6 +38,27 @@ fn unavailable<'a, T: 'a>() -> BoxFuture<'a, Result<T, BoxError>> {
 }
 
 impl SandboxSession for ProcessSession {
+    fn run_credential_control(
+        &self,
+        command: SandboxCredentialControlCommand,
+        abort: Option<CancelToken>,
+    ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+        Box::pin(async move {
+            let options = adam_sandbox::credential_control::credential_control_options(
+                command,
+                &self.root.display().to_string(),
+                abort.as_ref(),
+            )?;
+            match options {
+                Some(options) => self.run(options).await,
+                None => Ok(SandboxCommandResult {
+                    exit_code: 0,
+                    stdout: self.root.display().to_string(),
+                    stderr: String::new(),
+                }),
+            }
+        })
+    }
     fn id(&self) -> &str {
         "independent-process-session"
     }
@@ -162,7 +183,7 @@ async fn immutable_bootstrap_ignores_model_startup_files_and_hostile_path() {
 
 fn settings(root: &Path) -> LockSettings {
     LockSettings {
-        path: root.join("credential.lock").display().to_string(),
+        path: root.join(LEASE_LOCK_FILE).display().to_string(),
         wait: Duration::from_secs(3),
         poll: Duration::from_millis(10),
     }
@@ -468,7 +489,16 @@ async fn pre_cancelled_wait_runs_no_command_and_owner_is_never_script_syntax() {
     );
     assert_eq!(session.calls.load(Ordering::SeqCst), 0);
     let owner = "opaque'$(touch OWNER_INJECTION)";
-    assert!(!acquire_command().contains(owner));
+    let options = adam_sandbox::credential_control::credential_control_options(
+        SandboxCredentialControlCommand::Acquire {
+            lease_id: owner.into(),
+        },
+        &root.path().display().to_string(),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!options.args.last().unwrap().contains(owner));
     with_lock_at(
         &session,
         owner,

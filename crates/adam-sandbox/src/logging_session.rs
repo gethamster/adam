@@ -45,6 +45,25 @@ impl LoggingSandboxSession {
 }
 
 impl SandboxSession for LoggingSandboxSession {
+    fn run_credential_control(
+        &self,
+        command: adam_definitions::sandbox::SandboxCredentialControlCommand,
+        abort: Option<adam_definitions::context::CancelToken>,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxCommandResult, BoxError>> {
+        let action = match &command {
+            adam_definitions::sandbox::SandboxCredentialControlCommand::Probe => "probe",
+            adam_definitions::sandbox::SandboxCredentialControlCommand::Acquire { .. } => "acquire",
+            adam_definitions::sandbox::SandboxCredentialControlCommand::BeginRelease { .. } => {
+                "begin-release"
+            }
+            adam_definitions::sandbox::SandboxCredentialControlCommand::FinishRelease {
+                ..
+            } => "finish-release",
+        };
+        tracing::debug!(action, "sandbox native credential control");
+        self.session.run_credential_control(command, abort)
+    }
+
     fn current_base_network_policy(
         &self,
     ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {

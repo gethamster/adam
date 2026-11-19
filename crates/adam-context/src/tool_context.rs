@@ -142,6 +142,23 @@ impl AbortBoundSandboxSession {
 }
 
 impl SandboxSession for AbortBoundSandboxSession {
+    fn run_credential_control(
+        &self,
+        command: adam_definitions::sandbox::SandboxCredentialControlCommand,
+        abort: Option<CancelToken>,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxCommandResult, BoxError>> {
+        // Revocation/release must survive cancellation of the ordinary tool command.
+        // Acquire/probe still inherit this call's abort; cleanup actions use their retained caller.
+        let abort = match &command {
+            adam_definitions::sandbox::SandboxCredentialControlCommand::Probe
+            | adam_definitions::sandbox::SandboxCredentialControlCommand::Acquire { .. } => {
+                Some(self.bind(abort))
+            }
+            _ => abort,
+        };
+        self.sandbox.run_credential_control(command, abort)
+    }
+
     fn current_base_network_policy(
         &self,
     ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {

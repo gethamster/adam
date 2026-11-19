@@ -22,6 +22,7 @@
 
 pub mod active_handles;
 pub mod backend_registry;
+pub mod credential_control;
 pub mod definition;
 pub mod development;
 pub mod ensure;

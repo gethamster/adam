@@ -26,8 +26,10 @@ tokio-stream = "0.1"
 futures.workspace = true
 bollard.workspace = true
 parking_lot.workspace = true
+libc.workspace = true
 
 [dev-dependencies]
+adam-channel-github.workspace = true
 pretty_assertions.workspace = true
 tempfile = "3"
 async-stream = "0.3"

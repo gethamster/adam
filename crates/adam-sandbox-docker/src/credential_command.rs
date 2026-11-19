@@ -26,7 +26,7 @@ const WORKSPACE_OWNER_LABEL: &str = "adam.sandbox.workspace-owner";
 pub(crate) const CONTROL_OWNER_LABEL: &str = "adam.sandbox.credential-control-owner";
 pub(crate) const CREDENTIAL_OWNER_LABEL: &str = "adam.sandbox.credential-owner-generation";
 const CONTROL_ROOT: &str = "/run/adam-credential-control";
-const CONTROL_PATH: &str = "/run/adam-credential-control/leases";
+pub(crate) const CONTROL_PATH: &str = "/run/adam-credential-control/leases";
 
 pub(crate) fn volume_mount(name: &str, target: &str) -> Mount {
     Mount {
@@ -153,74 +153,125 @@ fn eligible_source(info: &ContainerInspectResponse) -> bool {
         })
 }
 
+pub(crate) async fn verify_control(session: &DockerInternalSession) -> Result<String, BoxError> {
+    if !matches!(session.execution_profile, ExecutionProfile::Credential) {
+        return Err("Native credential controls require an isolated command handle.".into());
+    }
+    session
+        .egress
+        .ensure_credential_source_owner(&session.container_id)
+        .await?;
+    let info = session
+        .docker
+        .inspect_container(&session.container_id, None)
+        .await?;
+    let labels = info
+        .config
+        .as_ref()
+        .and_then(|c| c.labels.as_ref())
+        .ok_or("Credential control owner is unknown.")?;
+    let parent = labels
+        .get("adam.sandbox.session-container")
+        .ok_or("Credential control source is unknown.")?;
+    let volume = format!("adam-credential-control-{parent}");
+    let control = session.docker.inspect_volume(&volume).await?;
+    if labels.get("adam.sandbox.role").map(String::as_str) != Some("credential-command")
+        || control.labels.get(CONTROL_OWNER_LABEL) != Some(parent)
+        || control
+            .labels
+            .get(CREDENTIAL_OWNER_LABEL)
+            .map(String::as_str)
+            != Some(session.egress.credential_owner().await?)
+        || !info.mounts.as_ref().is_some_and(|mounts| {
+            mounts
+                .iter()
+                .filter(|m| m.destination.as_deref() == Some(CONTROL_ROOT))
+                .count()
+                == 1
+                && mounts.iter().any(|m| {
+                    m.destination.as_deref() == Some(CONTROL_ROOT)
+                        && m.name.as_deref() == Some(volume.as_str())
+                        && m.rw == Some(true)
+                })
+        })
+    {
+        return Err("Credential control volume ownership is unproven.".into());
+    }
+    Ok(parent.clone())
+}
+
 pub(crate) async fn open(
     source: &DockerInternalSession,
 ) -> Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError> {
-    let Some(image) = &source.credential_image else {
-        return Ok(None);
-    };
-    let admission = source.egress.workspace_mutations.admission.lock().await;
     source
         .egress
-        .workspace_mutations
-        .ensure_source_unfenced(&source.container_id)?;
-    source
-        .egress
-        .ensure_credential_source_owner(&source.container_id)
-        .await?;
-    let Some(workspace) = workspace_volume(&source.docker, &source.container_id).await? else {
-        return Ok(None);
-    };
-    if !eligible_source(
-        &source
-            .docker
-            .inspect_container(&source.container_id, None)
-            .await?,
-    ) {
-        return Ok(None);
-    }
-    // Resolve the authored image through the host daemon, then use only its immutable content ID.
-    // The model's mutable session layer never supplies the command binaries or security config.
-    let image = source.docker.inspect_image(image).await?;
-    let user = image
-        .config
-        .as_ref()
-        .and_then(|config| config.user.as_deref())
-        .unwrap_or_default();
-    let Some(_) = numeric_command_uid(user).filter(|uid| *uid > 0) else {
-        return Ok(None);
-    };
-    if image.config.as_ref().is_some_and(|config| {
-        config
-            .volumes
-            .as_ref()
-            .is_some_and(|volumes| !volumes.is_empty())
-    }) {
-        return Err("Credential command images must not declare additional volumes.".into());
-    }
-    let image_id = image
-        .id
-        .ok_or("Credential command image content identity is missing.")?;
-    if !source
-        .egress
-        .initialize_credential_control(&source.container_id)
-        .await?
-    {
-        return Ok(None);
-    }
-    let control = format!("adam-credential-control-{}", source.container_id);
-    let name = format!(
-        "adam-credential-command-{}",
-        adam_sandbox_egress::random_token()?
-    );
-    let created = source
-        .docker
-        .create_container(
-            Some(CreateContainerOptions {
-                name: Some(name),
-                platform: String::new(),
-            }),
-            command_config(
+        .with_authority(async {
+            let Some(image) = &source.credential_image else {
+                return Ok(None);
+            };
+            let admission = source.egress.workspace_mutations.admission.lock().await;
+            source
+                .egress
+                .shared_source_idle(&source.container_id)
+                .await?;
+            source
+                .egress
+                .workspace_mutations
+                .ensure_source_unfenced(&source.container_id)?;
+            source
+                .egress
+                .ensure_credential_source_owner(&source.container_id)
+                .await?;
+            let Some(workspace) = workspace_volume(&source.docker, &source.container_id).await?
+            else {
+                return Ok(None);
+            };
+            if !eligible_source(
+                &source
+                    .docker
+                    .inspect_container(&source.container_id, None)
+                    .await?,
+            ) {
+                return Ok(None);
+            }
+            // Resolve the authored image through the host daemon, then use only its immutable content ID.
+            // The model's mutable session layer never supplies the command binaries or security config.
+            let image = source.docker.inspect_image(image).await?;
+            let user = image
+                .config
+                .as_ref()
+                .and_then(|config| config.user.as_deref())
+                .unwrap_or_default();
+            let Some(_) = numeric_command_uid(user).filter(|uid| *uid > 0) else {
+                return Ok(None);
+            };
+            if image.config.as_ref().is_some_and(|config| {
+                config
+                    .volumes
+                    .as_ref()
+                    .is_some_and(|volumes| !volumes.is_empty())
+            }) {
+                return Err(
+                    "Credential command images must not declare additional volumes.".into(),
+                );
+            }
+            let image_id = image
+                .id
+                .ok_or("Credential command image content identity is missing.")?;
+            if !source
+                .egress
+                .initialize_credential_control(&source.container_id)
+                .await?
+            {
+                return Ok(None);
+            }
+            let control = format!("adam-credential-control-{}", source.container_id);
+            let name = format!(
+                "adam-credential-command-{}",
+                adam_sandbox_egress::random_token()?
+            );
+            let shared_epoch = source.egress.shared_epoch()?;
+            let mut config = command_config(
                 &image_id,
                 user,
                 &workspace,
@@ -232,61 +283,92 @@ pub(crate) async fn open(
                     .as_ref()
                     .and_then(|config| config.env.as_deref())
                     .unwrap_or_default(),
-            ),
-        )
-        .await?;
-    let state = Arc::new(CommandState {
-        docker: source.docker.clone(),
-        egress: source.egress.clone(),
-        container_id: created.id,
-        closed: tokio::sync::Mutex::new(false),
-        closing: Arc::new(AtomicBool::new(false)),
-    });
-    // From this point every error and future cancellation owns immutable-ID cleanup.
-    let handle = DockerCredentialCommandSession {
-        state: state.clone(),
-        parent_scope_id: source.container_id.clone(),
-        session: build_sandbox_session(Arc::new(DockerInternalSession {
-            docker: source.docker.clone(),
-            egress: source.egress.clone(),
-            container_id: state.container_id.clone(),
-            id: state.container_id.clone(),
-            credential_image: None,
-            execution_profile: ExecutionProfile::Credential,
-        })),
-    };
-    let prepared: Result<(), BoxError> = async {
-        source
-            .docker
-            .start_container(&state.container_id, None)
-            .await?;
-        // This host-requested root operation initializes only the private volume, before any lease.
-        // Commands and all app tools still run as the image's positively verified nonroot user.
-        let script = format!("set -e; mkdir -p {CONTROL_PATH}; chmod 1777 {CONTROL_PATH}");
-        let (status, _, _) = exec_collect_as(
-            &source.docker,
-            &state.container_id,
-            vec!["/bin/sh".to_string(), "-c".to_string(), script],
-            None,
-            Some("0"),
-        )
-        .await?;
-        if status != 0 {
-            return Err("Credential command control volume initialization failed.".into());
-        }
-        source
-            .egress
-            .register_credential_child(&source.container_id, &state.container_id)
-            .await?;
-        Ok(())
-    }
-    .await;
-    drop(admission);
-    if let Err(error) = prepared {
-        handle.close().await?;
-        return Err(error);
-    }
-    Ok(Some(Box::new(handle)))
+            );
+            if let Some(epoch) = &shared_epoch {
+                let labels = config.labels.as_mut().expect("command labels");
+                labels.insert(crate::shared_authority::EPOCH_LABEL.into(), epoch.clone());
+                labels.insert(WORKSPACE_VOLUME_LABEL.into(), workspace.clone());
+            }
+            let created = source
+                .docker
+                .create_container(
+                    Some(CreateContainerOptions {
+                        name: Some(name),
+                        platform: String::new(),
+                    }),
+                    config,
+                )
+                .await?;
+            if let Some(epoch) = &shared_epoch {
+                let base = source
+                    .egress
+                    .current_base_network_policy(&source.container_id)
+                    .await?
+                    .ok_or("Shared Docker source base is unknown.")?;
+                source.egress.create_shared_record(
+                    &created.id,
+                    &workspace,
+                    Some(source.container_id.clone()),
+                    epoch,
+                    base,
+                )?;
+            }
+            let state = Arc::new(CommandState {
+                docker: source.docker.clone(),
+                egress: source.egress.clone(),
+                container_id: created.id,
+                closed: tokio::sync::Mutex::new(false),
+                closing: Arc::new(AtomicBool::new(false)),
+            });
+            // From this point every error and future cancellation owns immutable-ID cleanup.
+            let handle = DockerCredentialCommandSession {
+                state: state.clone(),
+                parent_scope_id: source.container_id.clone(),
+                session: build_sandbox_session(Arc::new(DockerInternalSession {
+                    docker: source.docker.clone(),
+                    egress: source.egress.clone(),
+                    container_id: state.container_id.clone(),
+                    id: state.container_id.clone(),
+                    credential_image: None,
+                    execution_profile: ExecutionProfile::Credential,
+                })),
+            };
+            let prepared: Result<(), BoxError> = async {
+                source
+                    .docker
+                    .start_container(&state.container_id, None)
+                    .await?;
+                // This host-requested root operation initializes only the private volume, before any lease.
+                // Commands and all app tools still run as the image's positively verified nonroot user.
+                let script = format!("set -e; mkdir -p {CONTROL_PATH}; chmod 1777 {CONTROL_PATH}");
+                let (status, _, _) = exec_collect_as(
+                    &source.docker,
+                    &state.container_id,
+                    vec!["/bin/sh".to_string(), "-c".to_string(), script],
+                    None,
+                    Some("0"),
+                )
+                .await?;
+                if status != 0 {
+                    return Err("Credential command control volume initialization failed.".into());
+                }
+                source
+                    .egress
+                    .register_credential_child(&source.container_id, &state.container_id)
+                    .await?;
+                Ok(())
+            }
+            .await;
+            drop(admission);
+            if let Err(error) = prepared {
+                handle.close().await?;
+                return Err(error);
+            }
+            Ok(Some(
+                Box::new(handle) as Box<dyn SandboxCredentialCommandSession>
+            ))
+        })
+        .await
 }
 
 fn command_config(
@@ -373,30 +455,36 @@ impl CommandState {
             .workspace_mutations
             .close_for_worker(&self.container_id)
             .await?;
-        let _admission = self.egress.workspace_mutations.admission.lock().await;
         self.egress
-            .workspace_mutations
-            .ensure_worker_unfenced(&self.container_id)?;
-        self.egress.forget(&self.container_id).await;
-        match self
-            .docker
-            .remove_container(
-                &self.container_id,
-                Some(RemoveContainerOptions {
-                    force: true,
-                    ..Default::default()
-                }),
-            )
+            .with_authority(async {
+                let _admission = self.egress.workspace_mutations.admission.lock().await;
+                self.egress
+                    .workspace_mutations
+                    .ensure_worker_unfenced(&self.container_id)?;
+                self.egress.forget(&self.container_id).await?;
+                match self
+                    .docker
+                    .remove_container(
+                        &self.container_id,
+                        Some(RemoveContainerOptions {
+                            force: true,
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                {
+                    Ok(())
+                    | Err(bollard::errors::Error::DockerResponseServerError {
+                        status_code: 404,
+                        ..
+                    }) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                self.egress.finish_shared_delete(&self.container_id).await?;
+                *closed = true;
+                Ok(())
+            })
             .await
-        {
-            Ok(())
-            | Err(bollard::errors::Error::DockerResponseServerError {
-                status_code: 404, ..
-            }) => {}
-            Err(error) => return Err(error.into()),
-        }
-        *closed = true;
-        Ok(())
     }
 }
 

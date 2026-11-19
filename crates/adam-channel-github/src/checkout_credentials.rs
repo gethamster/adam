@@ -19,6 +19,15 @@ use crate::credential_lock::with_sandbox_lease_lock;
 pub const GITHUB_CREDENTIAL_OVERLAY_OWNER: &str = "adam.github.checkout";
 
 pub(super) async fn require_checkout_sandbox(sandbox: &dyn SandboxSession) -> Result<(), BoxError> {
+    let control = sandbox
+        .run_credential_control(
+            adam_definitions::sandbox::SandboxCredentialControlCommand::Probe,
+            None,
+        )
+        .await?;
+    if control.exit_code != 0 {
+        return Err("This sandbox does not support native credential controls.".into());
+    }
     if !sandbox.supports_conditional_header_transforms()
         || !sandbox.supports_ephemeral_credential_overlays()
     {

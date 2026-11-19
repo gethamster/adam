@@ -341,6 +341,27 @@ pub trait SandboxCredentialCommandSession: Send + Sync {
     fn close(&self) -> BoxFuture<'_, Result<(), BoxError>>;
 }
 
+/// Basename of the provider-attested shared Git credential lock directory.
+pub const CREDENTIAL_LEASE_LOCK_FILE: &str = "github-lease.lock";
+
+/// Closed native credential-control operations. These values are not reconnect or wire
+/// authority. The provider chooses its attested private directory; no script/path is accepted.
+#[derive(Clone)]
+pub enum SandboxCredentialControlCommand {
+    Probe,
+    Acquire {
+        lease_id: String,
+    },
+    BeginRelease {
+        lease_id: String,
+    },
+    FinishRelease {
+        lease_id: String,
+        guarded: bool,
+        cleanup_confirmed: bool,
+    },
+}
+
 /// Public sandbox session exposed to authored lifecycle hooks and tools. Relative paths resolve
 /// from `/workspace`; absolute paths pass through.
 pub trait SandboxSession: Send + Sync {
@@ -359,6 +380,16 @@ pub trait SandboxSession: Send + Sync {
         &self,
     ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Runs only the provider's fixed credential-control operation against its private storage.
+    /// Unsupported providers refuse before effects. Ordinary run/spawn is never a fallback.
+    fn run_credential_control(
+        &self,
+        _command: SandboxCredentialControlCommand,
+        _abort: Option<CancelToken>,
+    ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+        Box::pin(async { Err("This sandbox does not support native credential controls.".into()) })
     }
 
     /// Host-attested Unix identity used for ordinary sandbox commands; unknown is conservative.
@@ -471,6 +502,16 @@ pub trait InternalSandboxSession: Send + Sync {
         &self,
     ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Runs only the provider's fixed credential-control operation against its private storage.
+    /// Unsupported providers refuse before effects. Ordinary run/spawn is never a fallback.
+    fn run_credential_control(
+        &self,
+        _command: SandboxCredentialControlCommand,
+        _abort: Option<CancelToken>,
+    ) -> BoxFuture<'_, Result<SandboxCommandResult, BoxError>> {
+        Box::pin(async { Err("This sandbox does not support native credential controls.".into()) })
     }
 
     /// Host-attested Unix identity used for ordinary sandbox commands; unknown is conservative.

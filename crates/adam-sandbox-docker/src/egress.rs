@@ -131,6 +131,8 @@ struct SessionEgress {
 
 #[path = "credential_restore.rs"]
 mod restore;
+#[path = "shared_egress.rs"]
+mod shared;
 #[path = "network_snapshot.rs"]
 mod snapshot;
 #[path = "workspace_mutation.rs"]
@@ -153,6 +155,10 @@ pub struct DockerEgress {
     /// Isolated children inherit live base policy from their same-owner source session.
     credential_children: parking_lot::Mutex<HashMap<String, HashSet<String>>>,
     credential_owner: tokio::sync::OnceCell<String>,
+    pub(crate) shared_authority: Option<crate::shared_authority::SharedAuthority>,
+    shared_epochs: parking_lot::Mutex<HashMap<String, String>>,
+    pub(crate) control_op_lock: tokio::sync::Mutex<()>,
+    control_state: parking_lot::Mutex<shared::ControlState>,
     pub(crate) workspace_mutations: workspace_mutation::WorkspaceMutations,
     restore_requirements: parking_lot::Mutex<
         HashMap<String, adam_definitions::sandbox::SandboxCredentialRestoreRequirement>,
@@ -172,6 +178,10 @@ impl DockerEgress {
             current_base: parking_lot::Mutex::new(HashMap::new()),
             credential_children: parking_lot::Mutex::new(HashMap::new()),
             credential_owner: tokio::sync::OnceCell::new(),
+            shared_authority: None,
+            shared_epochs: Default::default(),
+            control_op_lock: Default::default(),
+            control_state: Default::default(),
             workspace_mutations: Default::default(),
             restore_requirements: parking_lot::Mutex::new(HashMap::new()),
         }
@@ -179,7 +189,16 @@ impl DockerEgress {
 
     pub(crate) async fn credential_owner(&self) -> Result<&str, BoxError> {
         self.credential_owner
-            .get_or_try_init(|| async { adam_sandbox_egress::random_token() })
+            .get_or_try_init(|| async {
+                match &self.shared_authority {
+                    Some(authority) => {
+                        authority
+                            .run(&self.docker, async { Ok(authority.owner()?.to_string()) })
+                            .await
+                    }
+                    None => adam_sandbox_egress::random_token(),
+                }
+            })
             .await
             .map(String::as_str)
     }
@@ -203,14 +222,26 @@ impl DockerEgress {
                 ..Default::default()
             })
             .await?;
-        Ok(
-            volume.labels.get(CONTROL_OWNER_LABEL).map(String::as_str) == Some(source)
-                && volume
-                    .labels
-                    .get(CREDENTIAL_OWNER_LABEL)
-                    .map(String::as_str)
-                    == Some(generation),
-        )
+        let verified = volume.labels.get(CONTROL_OWNER_LABEL).map(String::as_str) == Some(source)
+            && volume
+                .labels
+                .get(CREDENTIAL_OWNER_LABEL)
+                .map(String::as_str)
+                == Some(generation);
+        if verified && let Some(authority) = &self.shared_authority {
+            let mut record = authority.read(source)?;
+            let expected = format!("adam-credential-control-{source}");
+            if record
+                .control_volume
+                .as_ref()
+                .is_some_and(|name| name != &expected)
+            {
+                return Err("Shared Docker control volume identity changed.".into());
+            }
+            record.control_volume = Some(expected);
+            authority.write(&record)?;
+        }
+        Ok(verified)
     }
 
     /// Opt-in sources retain their creation owner for their complete lifetime.
@@ -226,6 +257,9 @@ impl DockerEgress {
             .config
             .and_then(|config| config.labels)
             .unwrap_or_default();
+        if self.shared_authority.is_some() {
+            self.shared_record(source).await?;
+        }
         if (labels.contains_key(WORKSPACE_VOLUME_LABEL)
             || labels.contains_key(CREDENTIAL_OWNER_LABEL))
             && labels.get(CREDENTIAL_OWNER_LABEL).map(String::as_str)
@@ -253,8 +287,11 @@ impl DockerEgress {
         container_id: &str,
         policy: &SandboxNetworkPolicy,
     ) -> Result<(), BoxError> {
-        let _guard = self.op_lock.lock().await;
-        self.apply_initialized_locked(container_id, policy).await
+        self.with_authority(async {
+            let _guard = self.op_lock.lock().await;
+            self.apply_initialized_locked(container_id, policy).await
+        })
+        .await
     }
 
     pub(super) async fn apply_initialized_locked(
@@ -262,7 +299,7 @@ impl DockerEgress {
         container_id: &str,
         policy: &SandboxNetworkPolicy,
     ) -> Result<(), BoxError> {
-        self.ensure_credential_source_owner(container_id).await?;
+        Box::pin(self.ensure_credential_source_owner(container_id)).await?;
         self.workspace_mutations
             .ensure_base_allowed(container_id, policy)?;
         if let Some(requirement) = self.restore_requirements.lock().get(container_id).copied() {
@@ -279,8 +316,9 @@ impl DockerEgress {
                     .into(),
             );
         }
+        Box::pin(self.shared_begin_policy(container_id, policy)).await?;
         self.current_base.lock().remove(container_id);
-        let result = self.apply_locked(container_id, policy).await;
+        let result = Box::pin(self.apply_locked(container_id, policy)).await;
         if result.is_ok() {
             self.current_base
                 .lock()
@@ -295,7 +333,8 @@ impl DockerEgress {
                 &SandboxNetworkPolicy::DENY_ALL
             },
         );
-        result
+        result?;
+        Box::pin(self.finish_shared_policy(container_id, policy)).await
     }
 
     fn propagate_child_policy(&self, source: &str, policy: &SandboxNetworkPolicy) {
@@ -320,23 +359,30 @@ impl DockerEgress {
         source: &str,
         child: &str,
     ) -> Result<(), BoxError> {
-        let _guard = self.op_lock.lock().await;
-        let policy = self
-            .current_base_locked(source)
-            .await?
-            .ok_or("The sandbox current base policy is unproven for credential commands.")?;
-        let session = self.start(child, &policy).await?;
-        self.sessions.lock().insert(child.to_string(), session);
-        self.remembered
-            .lock()
-            .insert(child.to_string(), policy.clone());
-        self.current_base.lock().insert(child.to_string(), policy);
-        self.credential_children
-            .lock()
-            .entry(source.to_string())
-            .or_default()
-            .insert(child.to_string());
-        Ok(())
+        self.with_authority(async {
+            let _guard = self.op_lock.lock().await;
+            let policy = self
+                .current_base_locked(source)
+                .await?
+                .ok_or("The sandbox current base policy is unproven for credential commands.")?;
+            let session = self.start(child, &policy).await?;
+            self.sessions.lock().insert(child.to_string(), session);
+            self.remembered
+                .lock()
+                .insert(child.to_string(), policy.clone());
+            self.current_base
+                .lock()
+                .insert(child.to_string(), policy.clone());
+            self.finish_shared_policy(child, &policy).await?;
+            self.link_shared_child(source, child).await?;
+            self.credential_children
+                .lock()
+                .entry(source.to_string())
+                .or_default()
+                .insert(child.to_string());
+            Ok(())
+        })
+        .await
     }
 
     async fn apply_locked(
@@ -396,28 +442,46 @@ impl DockerEgress {
         container_id: &str,
         overlay: SandboxCredentialOverlay,
     ) -> Result<(), BoxError> {
-        overlay.validate()?;
-        let _guard = self.op_lock.lock().await;
-        self.workspace_mutations
-            .ensure_worker_unfenced(container_id)?;
-        self.ensure_credential_source_owner(container_id).await?;
-        let base = self.base_policy(container_id).await?;
-        if !self.is_active(container_id) {
-            let session = self.start(container_id, &base).await?;
+        self.with_authority(async {
+            overlay.validate()?;
+            let _guard = self.op_lock.lock().await;
+            self.workspace_mutations
+                .ensure_worker_unfenced(container_id)?;
+            self.ensure_credential_source_owner(container_id).await?;
+            self.admit_shared_overlay(container_id, &overlay).await?;
+            let base = self.base_policy(container_id).await?;
+            if !self.is_active(container_id) {
+                let session = self.start(container_id, &base).await?;
+                self.sessions
+                    .lock()
+                    .insert(container_id.to_string(), session);
+            }
+            self.remembered
+                .lock()
+                .entry(container_id.to_string())
+                .or_insert(base);
+            let owner = overlay.owner.clone();
+            let lease = overlay.lease_id.clone();
             self.sessions
                 .lock()
-                .insert(container_id.to_string(), session);
-        }
-        self.remembered
-            .lock()
-            .entry(container_id.to_string())
-            .or_insert(base);
-        self.sessions
-            .lock()
-            .get(container_id)
-            .expect("proxy installed")
-            .proxy
-            .install_credential_overlay(overlay)
+                .get(container_id)
+                .expect("proxy installed")
+                .proxy
+                .install_credential_overlay(overlay)?;
+            if let Err(error) = self
+                .confirm_shared_overlay(container_id, &owner, &lease)
+                .await
+            {
+                if let Some(session) = self.sessions.lock().get(container_id) {
+                    session.proxy.remove_credential_overlay(&owner, &lease);
+                }
+                self.release_shared_overlay(container_id, &owner, &lease)
+                    .await?;
+                return Err(error);
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn remove_credential_overlay(
@@ -426,23 +490,38 @@ impl DockerEgress {
         owner: &str,
         lease_id: &str,
     ) -> Result<(), BoxError> {
-        let _guard = self.op_lock.lock().await;
-        if let Some(session) = self.sessions.lock().get(container_id) {
-            session.proxy.remove_credential_overlay(owner, lease_id);
-        }
-        // No coarse-network or relay teardown: a local empty map is not global ownership proof.
-        Ok(())
+        self.with_authority(async {
+            let _guard = self.op_lock.lock().await;
+            if let Some(session) = self.sessions.lock().get(container_id) {
+                session.proxy.remove_credential_overlay(owner, lease_id);
+            }
+            // No coarse-network or relay teardown: a local empty map is not global ownership proof.
+            self.release_shared_overlay(container_id, owner, lease_id)
+                .await
+        })
+        .await
     }
 
     /// Stops the proxy and removes the relay and session network, leaving the container on the
     /// deny network (fail closed). The remembered policy survives so a reopen can restore it.
     pub async fn suspend(&self, container_id: &str) -> Result<(), BoxError> {
-        let _guard = self.op_lock.lock().await;
-        self.suspend_locked(container_id).await
+        self.with_authority(async {
+            let _guard = self.op_lock.lock().await;
+            self.suspend_locked(container_id).await
+        })
+        .await
     }
 
     pub(super) async fn suspend_locked(&self, container_id: &str) -> Result<(), BoxError> {
         self.ensure_credential_source_owner(container_id).await?;
+        let shared_resume = self
+            .shared_record(container_id)
+            .await?
+            .map(|record| record.resume_base.unwrap_or(record.base));
+        if shared_resume.is_some() {
+            self.shared_begin_policy(container_id, &SandboxNetworkPolicy::DENY_ALL)
+                .await?;
+        }
         self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
         let previous = self.current_base.lock().remove(container_id);
         let attached_to_egress = self.teardown_locked(container_id).await?;
@@ -457,25 +536,37 @@ impl DockerEgress {
                 .lock()
                 .insert(container_id.to_string(), policy);
         }
+        if let Some(resume) = shared_resume {
+            apply_network_policy(&self.docker, container_id, &SandboxNetworkPolicy::DENY_ALL)
+                .await?;
+            self.finish_shared_policy(container_id, &SandboxNetworkPolicy::DENY_ALL)
+                .await?;
+            let authority = self.shared_authority.as_ref().expect("shared suspend");
+            let mut record = authority.read(container_id)?;
+            record.resume_base = Some(resume);
+            authority.write(&record)?;
+        }
         Ok(())
     }
 
     /// Tears everything down for a container that is about to be deleted.
-    pub async fn forget(&self, container_id: &str) {
-        let _guard = self.op_lock.lock().await;
-        self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
-        self.current_base.lock().remove(container_id);
-        {
-            let mut children = self.credential_children.lock();
-            children.remove(container_id);
-            for children in children.values_mut() {
+    pub async fn forget(&self, container_id: &str) -> Result<(), BoxError> {
+        self.with_authority(async {
+            let _guard = self.op_lock.lock().await;
+            self.propagate_child_policy(container_id, &SandboxNetworkPolicy::DENY_ALL);
+            self.current_base.lock().remove(container_id);
+            {
+                let mut children = self.credential_children.lock();
                 children.remove(container_id);
+                for children in children.values_mut() {
+                    children.remove(container_id);
+                }
             }
-        }
-        if let Err(error) = self.teardown_locked(container_id).await {
-            tracing::warn!(%error, "Sandbox egress resources retained because ownership was not verified");
-        }
-        self.remembered.lock().remove(container_id);
+            self.teardown_locked(container_id).await?;
+            self.remembered.lock().remove(container_id);
+            Ok(())
+        })
+        .await
     }
 
     /// Returns only resources whose current generation is proven to belong to this handle.
@@ -529,12 +620,23 @@ impl DockerEgress {
 
     async fn teardown_locked(&self, container_id: &str) -> Result<bool, BoxError> {
         let session = self.sessions.lock().remove(container_id);
-        let resources = self
-            .owned_resources(
-                container_id,
-                session.as_ref().map(|session| session.owner.as_str()),
-            )
-            .await;
+        let shared_record = self.shared_record(container_id).await?;
+        let expected_owner = match &shared_record {
+            Some(record) => record.relay.as_ref().map(|relay| relay.owner.as_str()),
+            None => session.as_ref().map(|session| session.owner.as_str()),
+        };
+        let resources = self.owned_resources(container_id, expected_owner).await;
+        let resources = resources.and_then(|(network, relay)| {
+            if let Some(expected) = shared_record.as_ref().and_then(|r| r.relay.as_ref())
+                && (network
+                    .as_ref()
+                    .is_some_and(|id| id != &expected.network_id)
+                    || relay.as_ref().is_some_and(|id| id != &expected.relay_id))
+            {
+                return Err("Shared Docker teardown resource generation changed.".into());
+            }
+            Ok((network, relay))
+        });
         // Always revoke this handle's own proxy, even when foreign resources must remain.
         if let Some(session) = session {
             session.proxy.shutdown().await;

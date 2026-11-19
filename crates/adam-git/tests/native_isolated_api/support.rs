@@ -98,6 +98,13 @@ impl SandboxSession for Tracked {
     fn supports_ephemeral_credential_overlays(&self) -> bool {
         self.inner.supports_ephemeral_credential_overlays()
     }
+    fn run_credential_control(
+        &self,
+        command: adam_definitions::sandbox::SandboxCredentialControlCommand,
+        abort: Option<adam_definitions::context::CancelToken>,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxCommandResult, BoxError>> {
+        self.inner.run_credential_control(command, abort)
+    }
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError>> {

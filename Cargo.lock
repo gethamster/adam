@@ -320,6 +320,7 @@ dependencies = [
  "adam-model",
  "adam-protocol",
  "adam-runtime",
+ "adam-sandbox",
  "adam-sandbox-docker",
  "adam-session",
  "adam-tasks",
@@ -1411,6 +1412,7 @@ dependencies = [
 name = "adam-sandbox-docker"
 version = "0.1.30"
 dependencies = [
+ "adam-channel-github",
  "adam-context",
  "adam-definitions",
  "adam-protocol",
@@ -1425,6 +1427,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "inventory",
+ "libc",
  "parking_lot",
  "pretty_assertions",
  "rustls",

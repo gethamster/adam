@@ -129,75 +129,106 @@ async fn acquire_retained(
     worker: String,
     closing: Arc<AtomicBool>,
 ) -> Result<Option<Box<dyn SandboxWorkspaceMutationLease>>, BoxError> {
-    let admission = egress.workspace_mutations.admission.lock().await;
-    if closing.load(Ordering::Acquire) {
-        return Err("Credential command is closing.".into());
-    }
-    egress.workspace_mutations.ensure_source_unfenced(&parent)?;
-    egress.ensure_credential_source_owner(&parent).await?;
-    let owner = egress.credential_owner().await?.to_string();
-    let source = docker.inspect_container(&parent, None).await?;
-    let command = docker.inspect_container(&worker, None).await?;
-    let started_at = verify_source(&source, &parent, &owner, false)?;
-    verify_worker(&command, &worker, &parent, &owner)?;
-    let workspace = workspace_volume(&docker, &parent)
-        .await?
-        .ok_or("Workspace mutation requires a host-attested named workspace volume.")?;
-    if !worker_has_workspace(&command, &workspace) {
-        return Err("Credential command workspace identity is unproven.".into());
-    }
-    refuse_other_writers(&docker, &workspace, &parent, &worker).await?;
-    let base = egress
-        .current_base_network_policy(&parent)
-        .await?
-        .ok_or("Workspace mutation requires a proven current base network policy.")?;
-    SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms.ensure_policy(&base)?;
-    let state = Arc::new(MutationState {
-        docker,
-        egress: egress.clone(),
-        parent: parent.clone(),
-        worker,
-        workspace,
-        owner,
-        started_at,
-        id: adam_sandbox_egress::random_token()?,
-        phase: Mutex::new(Phase {
-            pause_attempted: false,
-            closed: false,
-        }),
-    });
-    // The fence exists before checking the overlay under the egress operation lock: a concurrent
-    // install either finishes before that check or observes the fence and is rejected.
     egress
-        .workspace_mutations
-        .live
-        .lock()
-        .insert(parent, state.clone());
-    let lease = MutationLease {
-        state: state.clone(),
-    };
-    let prepared = async {
-        egress
-            .ensure_mutation_worker_unleased(&state.parent, &state.worker)
-            .await?;
-        let mut phase = state.phase.lock().await;
-        phase.pause_attempted = true;
-        state.docker.pause_container(&state.parent).await?;
-        let source = state.docker.inspect_container(&state.parent, None).await?;
-        let current_start = verify_source(&source, &state.parent, &state.owner, true)?;
-        if current_start != state.started_at {
-            return Err("Workspace source execution generation changed during pause.".into());
-        }
-        Ok::<_, BoxError>(())
-    }
-    .await;
-    drop(admission);
-    if let Err(error) = prepared {
-        // A failed pause request may already have committed. Never discard that uncertainty.
-        lease.close().await?;
-        return Err(error);
-    }
-    Ok(Some(Box::new(lease)))
+        .with_authority(async {
+            let admission = egress.workspace_mutations.admission.lock().await;
+            if closing.load(Ordering::Acquire) {
+                return Err("Credential command is closing.".into());
+            }
+            egress.shared_unleased(&parent, &worker).await?;
+            egress.workspace_mutations.ensure_source_unfenced(&parent)?;
+            egress.ensure_credential_source_owner(&parent).await?;
+            let owner = egress.credential_owner().await?.to_string();
+            let source = docker.inspect_container(&parent, None).await?;
+            let command = docker.inspect_container(&worker, None).await?;
+            let started_at = verify_source(&source, &parent, &owner, false)?;
+            verify_worker(&command, &worker, &parent, &owner)?;
+            let workspace = workspace_volume(&docker, &parent)
+                .await?
+                .ok_or("Workspace mutation requires a host-attested named workspace volume.")?;
+            if !worker_has_workspace(&command, &workspace) {
+                return Err("Credential command workspace identity is unproven.".into());
+            }
+            refuse_other_writers(&docker, &workspace, &parent, &worker).await?;
+            let base = egress
+                .current_base_network_policy(&parent)
+                .await?
+                .ok_or("Workspace mutation requires a proven current base network policy.")?;
+            SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms.ensure_policy(&base)?;
+            let state = Arc::new(MutationState {
+                docker,
+                egress: egress.clone(),
+                parent: parent.clone(),
+                worker,
+                workspace,
+                owner,
+                started_at,
+                id: adam_sandbox_egress::random_token()?,
+                phase: Mutex::new(Phase {
+                    pause_attempted: false,
+                    closed: false,
+                }),
+            });
+            // The fence exists before checking the overlay under the egress operation lock: a concurrent
+            // install either finishes before that check or observes the fence and is rejected.
+            egress
+                .workspace_mutations
+                .live
+                .lock()
+                .insert(parent, state.clone());
+            let lease = MutationLease {
+                state: state.clone(),
+            };
+            let prepared = async {
+                egress
+                    .shared_pause(
+                        &state.parent,
+                        crate::shared_authority::Pause {
+                            worker: state.worker.clone(),
+                            generation: state.id.clone(),
+                            started_at: state.started_at.clone(),
+                            attempted: false,
+                        },
+                    )
+                    .await?;
+                egress
+                    .ensure_mutation_worker_unleased(&state.parent, &state.worker)
+                    .await?;
+                let mut phase = state.phase.lock().await;
+                egress
+                    .shared_pause(
+                        &state.parent,
+                        crate::shared_authority::Pause {
+                            worker: state.worker.clone(),
+                            generation: state.id.clone(),
+                            started_at: state.started_at.clone(),
+                            attempted: true,
+                        },
+                    )
+                    .await?;
+                phase.pause_attempted = true;
+                state.docker.pause_container(&state.parent).await?;
+                let source = state.docker.inspect_container(&state.parent, None).await?;
+                let current_start = verify_source(&source, &state.parent, &state.owner, true)?;
+                if current_start != state.started_at {
+                    return Err(
+                        "Workspace source execution generation changed during pause.".into(),
+                    );
+                }
+                Ok::<_, BoxError>(())
+            }
+            .await;
+            drop(admission);
+            if let Err(error) = prepared {
+                // A failed pause request may already have committed. Never discard that uncertainty.
+                state.close().await?;
+                return Err(error);
+            }
+            Ok(Some(
+                Box::new(lease) as Box<dyn SandboxWorkspaceMutationLease>
+            ))
+        })
+        .await
 }
 
 fn verify_source(
@@ -333,48 +364,62 @@ struct MutationState {
 
 impl MutationState {
     async fn close(&self) -> Result<(), BoxError> {
-        let egress = &self.egress;
-        let _admission = egress.workspace_mutations.admission.lock().await;
-        let mut phase = self.phase.lock().await;
-        if phase.closed {
-            return Ok(());
-        }
-        if !egress
-            .workspace_mutations
-            .live
-            .lock()
-            .get(&self.parent)
-            .is_some_and(|current| current.id == self.id && current.worker == self.worker)
-        {
-            return Err("Workspace pause belongs to another mutation generation.".into());
-        }
-        let source = self.docker.inspect_container(&self.parent, None).await?;
-        let paused = source
-            .state
-            .as_ref()
-            .and_then(|s| s.paused)
-            .ok_or("Workspace pause state is unknown.")?;
-        if verify_source(&source, &self.parent, &self.owner, paused)? != self.started_at
-            || workspace_volume(&self.docker, &self.parent)
-                .await?
-                .as_deref()
-                != Some(self.workspace.as_str())
-        {
-            return Err("Workspace pause source generation no longer matches.".into());
-        }
-        if paused {
-            if !phase.pause_attempted {
-                return Err("Refusing to release a pause not owned by this mutation.".into());
-            }
-            self.docker.unpause_container(&self.parent).await?;
-        }
-        let source = self.docker.inspect_container(&self.parent, None).await?;
-        if verify_source(&source, &self.parent, &self.owner, false)? != self.started_at {
-            return Err("Workspace source did not positively resume its owned generation.".into());
-        }
-        phase.closed = true;
-        egress.workspace_mutations.live.lock().remove(&self.parent);
-        Ok(())
+        self.egress
+            .with_authority(async {
+                let egress = &self.egress;
+                let _admission = egress.workspace_mutations.admission.lock().await;
+                let mut phase = self.phase.lock().await;
+                if phase.closed {
+                    return Ok(());
+                }
+                if !egress
+                    .workspace_mutations
+                    .live
+                    .lock()
+                    .get(&self.parent)
+                    .is_some_and(|current| current.id == self.id && current.worker == self.worker)
+                {
+                    return Err("Workspace pause belongs to another mutation generation.".into());
+                }
+                egress
+                    .verify_shared_pause(&self.parent, &self.worker, &self.id)
+                    .await?;
+                let source = self.docker.inspect_container(&self.parent, None).await?;
+                let paused = source
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.paused)
+                    .ok_or("Workspace pause state is unknown.")?;
+                if verify_source(&source, &self.parent, &self.owner, paused)? != self.started_at
+                    || workspace_volume(&self.docker, &self.parent)
+                        .await?
+                        .as_deref()
+                        != Some(self.workspace.as_str())
+                {
+                    return Err("Workspace pause source generation no longer matches.".into());
+                }
+                if paused {
+                    if !phase.pause_attempted {
+                        return Err(
+                            "Refusing to release a pause not owned by this mutation.".into()
+                        );
+                    }
+                    self.docker.unpause_container(&self.parent).await?;
+                }
+                let source = self.docker.inspect_container(&self.parent, None).await?;
+                if verify_source(&source, &self.parent, &self.owner, false)? != self.started_at {
+                    return Err(
+                        "Workspace source did not positively resume its owned generation.".into(),
+                    );
+                }
+                egress
+                    .clear_shared_pause(&self.parent, &self.worker, &self.id)
+                    .await?;
+                phase.closed = true;
+                egress.workspace_mutations.live.lock().remove(&self.parent);
+                Ok(())
+            })
+            .await
     }
 }
 

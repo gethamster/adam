@@ -66,6 +66,14 @@ impl CredentialRestoreGuard<'_> {
         container: &str,
         requirement: SandboxCredentialRestoreRequirement,
     ) -> Result<(), BoxError> {
+        if self.egress.shared_authority.is_some() {
+            let base = self
+                .egress
+                .shared_snapshot(container, false)
+                .await?
+                .ok_or("Shared Docker current base policy is unknown before restoration.")?;
+            return requirement.ensure_policy(&base);
+        }
         let info = self
             .egress
             .docker

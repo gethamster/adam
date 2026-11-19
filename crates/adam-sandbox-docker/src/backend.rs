@@ -145,7 +145,10 @@ impl DockerBackend {
         let options = resolve_docker_sandbox_options(options);
         let options_hash = create_docker_sandbox_options_hash(&options);
         Self {
-            egress: Arc::new(DockerEgress::new(docker.clone(), BASE_IMAGE)),
+            egress: Arc::new(
+                DockerEgress::new(docker.clone(), BASE_IMAGE)
+                    .with_shared_state_directory(options.shared_state_directory.clone()),
+            ),
             docker,
             linux_daemon: Arc::default(),
             options: Arc::new(options),
@@ -320,110 +323,132 @@ impl DockerBackend {
     /// Creates and starts one container (`startDockerContainer`): labelled with its role and
     /// tags, carrying the configured env, with a keepalive PID 1 that works on any image, on the
     /// coarse network matching `initial_policy`. A container that fails to start is removed.
-    async fn start_container(
-        &self,
-        name: &str,
-        image: &str,
-        initial_policy: &SandboxNetworkPolicy,
+    fn start_container<'a>(
+        &'a self,
+        name: &'a str,
+        image: &'a str,
+        initial_policy: &'a SandboxNetworkPolicy,
         role: ContainerRole,
         tags: Option<SandboxBackendTags>,
         credential_guarded: bool,
-    ) -> Result<(), BoxError> {
-        ensure_policy_networks(&self.docker).await?;
-        let mut labels = HashMap::from([
-            (DOCKER_SANDBOX_LABEL.to_string(), "1".to_string()),
-            (
-                format!("{DOCKER_SANDBOX_LABEL}.role"),
-                role.label().to_string(),
-            ),
-        ]);
-        for (key, value) in
-            with_development_sandbox_tags(tags, self.env.as_ref()).unwrap_or_default()
-        {
-            labels.insert(format!("{DOCKER_SANDBOX_LABEL}.tag.{key}"), value);
-        }
-        let workspace_volume =
-            if self.options.workspace_volume && matches!(role, ContainerRole::Session) {
-                Some(
-                    crate::credential_command::create_workspace_volume(
-                        &self.docker,
-                        self.egress.credential_owner().await?,
-                    )
-                    .await?,
-                )
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            ensure_policy_networks(&self.docker).await?;
+            let mut labels = HashMap::from([
+                (DOCKER_SANDBOX_LABEL.to_string(), "1".to_string()),
+                (
+                    format!("{DOCKER_SANDBOX_LABEL}.role"),
+                    role.label().to_string(),
+                ),
+            ]);
+            for (key, value) in
+                with_development_sandbox_tags(tags, self.env.as_ref()).unwrap_or_default()
+            {
+                labels.insert(format!("{DOCKER_SANDBOX_LABEL}.tag.{key}"), value);
+            }
+            let shared_epoch = if matches!(role, ContainerRole::Session) {
+                self.egress.shared_epoch()?
             } else {
                 None
             };
-        if let Some(volume) = &workspace_volume {
-            labels.insert(
-                crate::credential_command::WORKSPACE_VOLUME_LABEL.to_string(),
-                volume.clone(),
-            );
-            labels.insert(
-                crate::credential_command::CREDENTIAL_OWNER_LABEL.to_string(),
-                self.egress.credential_owner().await?.to_string(),
-            );
-        }
-        if credential_guarded {
-            labels.insert(
-                crate::credential_command::CREDENTIAL_OWNER_LABEL.to_string(),
-                self.egress.credential_owner().await?.to_string(),
-            );
-        }
-        let env: Vec<String> = self
-            .options
-            .env
-            .iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect();
+            if let Some(epoch) = &shared_epoch {
+                labels.insert(crate::shared_authority::EPOCH_LABEL.into(), epoch.clone());
+            }
+            let workspace_volume =
+                if self.options.workspace_volume && matches!(role, ContainerRole::Session) {
+                    Some(
+                        crate::credential_command::create_workspace_volume(
+                            &self.docker,
+                            self.egress.credential_owner().await?,
+                        )
+                        .await?,
+                    )
+                } else {
+                    None
+                };
+            if let Some(volume) = &workspace_volume {
+                labels.insert(
+                    crate::credential_command::WORKSPACE_VOLUME_LABEL.to_string(),
+                    volume.clone(),
+                );
+                labels.insert(
+                    crate::credential_command::CREDENTIAL_OWNER_LABEL.to_string(),
+                    self.egress.credential_owner().await?.to_string(),
+                );
+            }
+            if credential_guarded {
+                labels.insert(
+                    crate::credential_command::CREDENTIAL_OWNER_LABEL.to_string(),
+                    self.egress.credential_owner().await?.to_string(),
+                );
+            }
+            let env: Vec<String> = self
+                .options
+                .env
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
 
-        let created = self
-            .docker
-            .create_container(
-                Some(CreateContainerOptions {
-                    name: Some(name.to_string()),
-                    platform: String::new(),
-                }),
-                ContainerCreateBody {
-                    image: Some(image.to_string()),
-                    working_dir: Some(WORKSPACE_DIR.to_string()),
-                    entrypoint: Some(vec!["/bin/sh".to_string()]),
-                    cmd: Some(DOCKER_KEEPALIVE_ARGS.map(str::to_string).to_vec()),
-                    env: Some(env),
-                    tty: Some(false),
-                    labels: Some(labels),
-                    host_config: Some(bollard::models::HostConfig {
-                        network_mode: Some(initial_network_for(initial_policy).to_string()),
-                        mounts: workspace_volume.as_ref().map(|volume| {
-                            vec![crate::credential_command::volume_mount(
-                                volume,
-                                WORKSPACE_DIR,
-                            )]
+            let created = self
+                .docker
+                .create_container(
+                    Some(CreateContainerOptions {
+                        name: Some(name.to_string()),
+                        platform: String::new(),
+                    }),
+                    ContainerCreateBody {
+                        image: Some(image.to_string()),
+                        working_dir: Some(WORKSPACE_DIR.to_string()),
+                        entrypoint: Some(vec!["/bin/sh".to_string()]),
+                        cmd: Some(DOCKER_KEEPALIVE_ARGS.map(str::to_string).to_vec()),
+                        env: Some(env),
+                        tty: Some(false),
+                        labels: Some(labels),
+                        host_config: Some(bollard::models::HostConfig {
+                            network_mode: Some(initial_network_for(initial_policy).to_string()),
+                            mounts: workspace_volume.as_ref().map(|volume| {
+                                vec![crate::credential_command::volume_mount(
+                                    volume,
+                                    WORKSPACE_DIR,
+                                )]
+                            }),
+                            ..Default::default()
                         }),
                         ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            )
-            .await;
-        let created = match created {
-            Ok(created) => created,
-            Err(error) => {
+                    },
+                )
+                .await;
+            let created = match created {
+                Ok(created) => created,
+                Err(error) => {
+                    if let Some(volume) = &workspace_volume {
+                        crate::credential_command::remove_workspace_volume(&self.docker, volume)
+                            .await?;
+                    }
+                    return Err(error.into());
+                }
+            };
+            if let Some(epoch) = shared_epoch {
+                self.egress.create_shared_record(
+                    &created.id,
+                    workspace_volume
+                        .as_deref()
+                        .ok_or("Shared Docker sources require a named workspace volume.")?,
+                    None,
+                    &epoch,
+                    initial_policy.clone(),
+                )?;
+            }
+            if let Err(error) = self.docker.start_container(&created.id, None).await {
+                remove_container_quietly(&self.docker, &created.id).await;
                 if let Some(volume) = &workspace_volume {
                     crate::credential_command::remove_workspace_volume(&self.docker, volume)
                         .await?;
                 }
                 return Err(error.into());
             }
-        };
-        if let Err(error) = self.docker.start_container(&created.id, None).await {
-            remove_container_quietly(&self.docker, &created.id).await;
-            if let Some(volume) = &workspace_volume {
-                crate::credential_command::remove_workspace_volume(&self.docker, volume).await?;
-            }
-            return Err(error.into());
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Applies the framework base setup as root (`runDockerBaseSetup`).
@@ -558,181 +583,189 @@ impl DockerBackend {
         input: SandboxBackendCreateInput,
         requested_requirement: Option<SandboxCredentialRestoreRequirement>,
     ) -> Result<Box<dyn SandboxBackendHandle>, BoxError> {
-        if let Some(requirement) = requested_requirement {
-            self.validate_restore_candidates(&input, requirement)?;
-        }
-        self.ensure_linux_daemon().await?;
-        let docker = self.docker.clone();
-        let container_name = Self::container_name(&input.session_key);
-        let _workspace_admission = self.egress.workspace_mutations.admission.lock().await;
-        let admission = self.egress.lock_credential_restore().await;
-        let running = self.container_running(&container_name).await?;
-        let existing_id = if running.is_some() {
-            let id = self.container_id(&container_name).await?;
-            self.egress.ensure_credential_source_owner(&id).await?;
-            self.egress
-                .workspace_mutations
-                .ensure_source_unfenced(&id)?;
-            Some(id)
-        } else {
-            None
-        };
-        let requirement = requested_requirement.or_else(|| {
-            existing_id
-                .as_deref()
-                .and_then(|id| admission.remembered_requirement(id))
-        });
-        let restore_guard = if let Some(requirement) = requirement {
-            self.validate_restore_candidates(&input, requirement)?;
-            if let Some(id) = &existing_id {
-                self.validate_restore_identity(&input, id).await?;
-                admission.verify_existing(id, requirement).await?;
-                admission.retain_requirement(id, requirement);
+        self.egress.with_authority(async {
+            let requested_requirement = if self.options.shared_state_directory.is_some() {
+                if !self.options.workspace_volume { return Err("Shared Docker credential authority requires workspace_volume.".into()); }
+                SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms.ensure_policy(&self.options.network_policy)?;
+                Some(SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms)
+            } else { requested_requirement };
+            if let Some(requirement) = requested_requirement {
+                self.validate_restore_candidates(&input, requirement)?;
             }
-            Some(admission)
-        } else {
-            drop(admission);
-            None
-        };
-        let mut fresh_policy = None;
-        match running {
-            // A stopped session (`sandbox.stop()`, or a shutdown pause) reopens the same
-            // durable container: its workspace survives, only compute resumes.
-            Some(false) => {
-                docker
-                    .start_container(
-                        existing_id
-                            .as_deref()
-                            .ok_or("Stopped sandbox identity is missing.")?,
-                        None,
-                    )
-                    .await?
-            }
-            Some(true) => {}
-            None => match &input.template_key {
-                Some(template_key) => {
-                    let not_provisioned = || {
-                        Box::new(SandboxTemplateNotProvisionedError {
-                            backend_name: BACKEND_NAME.to_string(),
-                            template_key: template_key.clone(),
-                        }) as BoxError
-                    };
-                    let Some(base_id) = self.image_id(&self.options.image).await? else {
-                        return Err(not_provisioned());
-                    };
-                    let tag = self.template_tag(template_key, &base_id);
-                    let image = docker_template_image_reference_from_tag(&tag);
-                    if !self.image_exists(&image).await? {
-                        return Err(not_provisioned());
-                    }
-                    touch_docker_template_marker(
-                        &resolve_docker_template_marker_path(&input.runtime_context.app_root, &tag),
-                        &image,
-                    )?;
-                    // A template-backed container that fails to start means the template
-                    // is unusable: report it as not provisioned so the caller rebuilds it.
-                    if let Err(error) = self
+            Box::pin(self.ensure_linux_daemon()).await?;
+            let docker = self.docker.clone();
+            let container_name = Self::container_name(&input.session_key);
+            let _workspace_admission = self.egress.workspace_mutations.admission.lock().await;
+            let admission = self.egress.lock_credential_restore().await;
+            let running = Box::pin(self.container_running(&container_name)).await?;
+            let existing_id = if running.is_some() {
+                let id = Box::pin(self.container_id(&container_name)).await?;
+                Box::pin(self.egress.bind_shared(&id)).await?;
+                Box::pin(self.egress.shared_source_idle(&id)).await?;
+                Box::pin(self.egress.ensure_credential_source_owner(&id)).await?;
+                self.egress
+                    .workspace_mutations
+                    .ensure_source_unfenced(&id)?;
+                Some(id)
+            } else {
+                None
+            };
+            let requirement = requested_requirement.or_else(|| {
+                existing_id
+                    .as_deref()
+                    .and_then(|id| admission.remembered_requirement(id))
+            });
+            let restore_guard = if let Some(requirement) = requirement {
+                self.validate_restore_candidates(&input, requirement)?;
+                if let Some(id) = &existing_id {
+                    Box::pin(self.validate_restore_identity(&input, id)).await?;
+                    Box::pin(admission.verify_existing(id, requirement)).await?;
+                    admission.retain_requirement(id, requirement);
+                }
+                Some(admission)
+            } else {
+                drop(admission);
+                None
+            };
+            let mut fresh_policy = None;
+            match running {
+                // A stopped session (`sandbox.stop()`, or a shutdown pause) reopens the same
+                // durable container: its workspace survives, only compute resumes.
+                Some(false) => {
+                    docker
                         .start_container(
-                            &container_name,
+                            existing_id
+                                .as_deref()
+                                .ok_or("Stopped sandbox identity is missing.")?,
+                            None,
+                        )
+                        .await?
+                }
+                Some(true) => {}
+                None => match &input.template_key {
+                    Some(template_key) => {
+                        let not_provisioned = || {
+                            Box::new(SandboxTemplateNotProvisionedError {
+                                backend_name: BACKEND_NAME.to_string(),
+                                template_key: template_key.clone(),
+                            }) as BoxError
+                        };
+                        let Some(base_id) = Box::pin(self.image_id(&self.options.image)).await? else {
+                            return Err(not_provisioned());
+                        };
+                        let tag = self.template_tag(template_key, &base_id);
+                        let image = docker_template_image_reference_from_tag(&tag);
+                        if !Box::pin(self.image_exists(&image)).await? {
+                            return Err(not_provisioned());
+                        }
+                        touch_docker_template_marker(
+                            &resolve_docker_template_marker_path(&input.runtime_context.app_root, &tag),
                             &image,
-                            &self.options.network_policy,
+                        )?;
+                        // A template-backed container that fails to start means the template
+                        // is unusable: report it as not provisioned so the caller rebuilds it.
+                        if let Err(error) = self
+                            .start_container(
+                                &container_name,
+                                &image,
+                                &self.options.network_policy,
+                                ContainerRole::Session,
+                                input.tags.clone(),
+                                requirement.is_some(),
+                            )
+                            .await
+                        {
+                            tracing::warn!(%error, "template-backed sandbox container failed to start");
+                            return Err(not_provisioned());
+                        }
+                        fresh_policy = Some(self.options.network_policy.clone());
+                    }
+                    None => {
+                        let _ = Box::pin(self.ensure_base_image()).await?;
+                        self.start_container(
+                            &container_name,
+                            &self.options.image,
+                            if requirement.is_some() {
+                                &self.options.network_policy
+                            } else {
+                                &SandboxNetworkPolicy::ALLOW_ALL
+                            },
                             ContainerRole::Session,
                             input.tags.clone(),
                             requirement.is_some(),
                         )
-                        .await
-                    {
-                        tracing::warn!(%error, "template-backed sandbox container failed to start");
-                        return Err(not_provisioned());
+                        .await?;
+                        Box::pin(self.run_base_setup(&container_name)).await?;
+                        fresh_policy = Some(self.options.network_policy.clone());
                     }
-                    fresh_policy = Some(self.options.network_policy.clone());
+                },
+            }
+
+            // Bind the handle to the container's immutable id, not its session-derived name: a
+            // handle kept past `delete()` must never reach a later container that reuses the name.
+            let container_id = match existing_id {
+                Some(id) => id,
+                None => Box::pin(self.container_id(&container_name)).await?,
+            };
+            Box::pin(self.egress.ensure_credential_source_owner(&container_id))
+                .await?;
+            if let (Some(guard), Some(requirement)) = (&restore_guard, requirement) {
+                guard.retain_requirement(&container_id, requirement);
+            }
+
+            if let Some(expected) = input
+                .existing_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.get("workspaceVolume"))
+                .and_then(|value| value.as_str())
+            {
+                let actual =
+                    Box::pin(crate::credential_command::workspace_volume(&docker, &container_id)).await?;
+                if actual.as_deref() != Some(expected) {
+                    return Err("Captured sandbox workspace volume identity has changed.".into());
+                }
+            }
+
+            match fresh_policy {
+                // Template-less containers start on allow-all for base setup; the configured
+                // policy applies after it.
+                Some(policy) => {
+                    // Even permissive fresh state is explicitly initialized and verified by this owner.
+                    Box::pin(self.apply_restore_policy(&container_id, &policy, restore_guard.as_ref()))
+                        .await?;
                 }
                 None => {
-                    let _ = self.ensure_base_image().await?;
-                    self.start_container(
-                        &container_name,
-                        &self.options.image,
-                        if requirement.is_some() {
-                            &self.options.network_policy
-                        } else {
-                            &SandboxNetworkPolicy::ALLOW_ALL
-                        },
-                        ContainerRole::Session,
-                        input.tags.clone(),
-                        requirement.is_some(),
-                    )
-                    .await?;
-                    self.run_base_setup(&container_name).await?;
-                    fresh_policy = Some(self.options.network_policy.clone());
-                }
-            },
-        }
-
-        // Bind the handle to the container's immutable id, not its session-derived name: a
-        // handle kept past `delete()` must never reach a later container that reuses the name.
-        let container_id = match existing_id {
-            Some(id) => id,
-            None => self.container_id(&container_name).await?,
-        };
-        self.egress
-            .ensure_credential_source_owner(&container_id)
-            .await?;
-        if let (Some(guard), Some(requirement)) = (&restore_guard, requirement) {
-            guard.retain_requirement(&container_id, requirement);
-        }
-
-        if let Some(expected) = input
-            .existing_metadata
-            .as_ref()
-            .and_then(|metadata| metadata.get("workspaceVolume"))
-            .and_then(|value| value.as_str())
-        {
-            let actual =
-                crate::credential_command::workspace_volume(&docker, &container_id).await?;
-            if actual.as_deref() != Some(expected) {
-                return Err("Captured sandbox workspace volume identity has changed.".into());
-            }
-        }
-
-        match fresh_policy {
-            // Template-less containers start on allow-all for base setup; the configured
-            // policy applies after it.
-            Some(policy) => {
-                // Even permissive fresh state is explicitly initialized and verified by this owner.
-                self.apply_restore_policy(&container_id, &policy, restore_guard.as_ref())
-                    .await?;
-            }
-            None => {
-                // Reopen: restore an allow-listed session's egress; otherwise leave the
-                // container's coarse network as it was.
-                let policy = policy_from_metadata(input.existing_metadata.as_ref())
-                    .or_else(|| self.egress.remembered_policy(&container_id));
-                match policy {
-                    Some(policy)
-                        if is_domain_policy(&policy) && !self.egress.is_active(&container_id) =>
-                    {
-                        self.apply_restore_policy(&container_id, &policy, restore_guard.as_ref())
-                            .await?;
+                    // Reopen: restore an allow-listed session's egress; otherwise leave the
+                    // container's coarse network as it was.
+                    let shared_policy = Box::pin(self.egress.shared_resume_policy(&container_id)).await?;
+                    let policy = if self.options.shared_state_directory.is_some() { shared_policy.clone() } else { policy_from_metadata(input.existing_metadata.as_ref()).or_else(|| self.egress.remembered_policy(&container_id)) };
+                    match policy {
+                        Some(policy)
+                            if shared_policy.is_some() || (is_domain_policy(&policy) && !self.egress.is_active(&container_id)) =>
+                        {
+                            Box::pin(self.apply_restore_policy(&container_id, &policy, restore_guard.as_ref()))
+                                .await?;
+                        }
+                        Some(_) => {}
+                        None if restore_guard.is_some() => {
+                            // Preflight proved the current base; a headerless no-op must not disturb
+                            // separately scoped gh overlays or child command routes.
+                        }
+                        None => Box::pin(self.suspend_restore_source(&container_id, None)).await?,
                     }
-                    Some(_) => {}
-                    None if restore_guard.is_some() => {
-                        // Preflight proved the current base; a headerless no-op must not disturb
-                        // separately scoped gh overlays or child command routes.
-                    }
-                    None => self.suspend_restore_source(&container_id, None).await?,
                 }
             }
-        }
 
-        let session = self.internal_session(container_id.clone(), input.session_key.clone());
-        Ok(Box::new(DockerSandboxHandle {
-            docker,
-            egress: self.egress.clone(),
-            session,
-            container_id,
-            session_key: input.session_key,
-            workspace_volume: self.options.workspace_volume,
-        }) as Box<dyn SandboxBackendHandle>)
+            let session = self.internal_session(container_id.clone(), input.session_key.clone());
+            Ok(Box::new(DockerSandboxHandle {
+                docker,
+                egress: self.egress.clone(),
+                session,
+                container_id,
+                session_key: input.session_key,
+                workspace_volume: self.options.workspace_volume,
+            }) as Box<dyn SandboxBackendHandle>)
+        }).await
     }
 
     fn validate_restore_candidates(
@@ -903,7 +936,7 @@ impl SandboxBackend for DockerBackend {
                     });
                     bootstrap(SandboxBootstrapContext { use_template }).await?;
                 }
-                self.egress.forget(&build_id).await;
+                self.egress.forget(&build_id).await?;
 
                 // Quiesce before commit so the captured filesystem is stable.
                 log("stopping template build container");
@@ -936,7 +969,7 @@ impl SandboxBackend for DockerBackend {
             }
             .await;
 
-            self.egress.forget(&build_id).await;
+            self.egress.forget(&build_id).await?;
             remove_container_quietly(&docker, &build_id).await;
             built?;
             Ok(SandboxBackendPrewarmResult { reused: false })
@@ -988,76 +1021,115 @@ impl SandboxBackendHandle for DockerSandboxHandle {
         let backend_name = BACKEND_NAME.to_string();
         let session_key = self.session_key.clone();
         Box::pin(async move {
-            if self.workspace_volume
-                && let Some(volume) =
-                    crate::credential_command::workspace_volume(&self.docker, &self.container_id)
+            self.egress
+                .with_authority(async {
+                    if let Some(record) = self.egress.shared_record(&self.container_id).await? {
+                        metadata.remove(NETWORK_POLICY_METADATA_KEY);
+                        let policy = record.resume_base.as_ref().unwrap_or(&record.base);
+                        if is_domain_policy(policy) {
+                            metadata.insert(
+                                NETWORK_POLICY_METADATA_KEY.into(),
+                                serde_json::to_value(policy)?,
+                            );
+                        }
+                    }
+
+                    if self.workspace_volume
+                        && let Some(volume) = crate::credential_command::workspace_volume(
+                            &self.docker,
+                            &self.container_id,
+                        )
                         .await?
-            {
-                metadata.insert(
-                    "workspaceVolume".to_string(),
-                    serde_json::Value::String(volume),
-                );
-            }
-            Ok(SandboxBackendSessionState {
-                backend_name,
-                metadata,
-                session_key,
-            })
+                    {
+                        metadata.insert(
+                            "workspaceVolume".to_string(),
+                            serde_json::Value::String(volume),
+                        );
+                    }
+                    Ok(SandboxBackendSessionState {
+                        backend_name,
+                        metadata,
+                        session_key,
+                    })
+                })
+                .await
         })
     }
 
     fn delete(&self, _options: SandboxDeleteOptions) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
-            let _admission = self.egress.workspace_mutations.admission.lock().await;
             self.egress
-                .workspace_mutations
-                .ensure_source_unfenced(&self.container_id)?;
-            self.egress
-                .ensure_credential_source_owner(&self.container_id)
-                .await?;
-            let volume = if self.workspace_volume {
-                crate::credential_command::workspace_volume(&self.docker, &self.container_id)
-                    .await?
-            } else {
-                None
-            };
-            self.egress.forget(&self.container_id).await;
-            stop_container_now(&self.docker, &self.container_id)
+                .with_authority(async {
+                    self.egress
+                        .shared_lifecycle_allowed(&self.container_id)
+                        .await?;
+                    let _admission = self.egress.workspace_mutations.admission.lock().await;
+                    self.egress
+                        .workspace_mutations
+                        .ensure_source_unfenced(&self.container_id)?;
+                    self.egress
+                        .ensure_credential_source_owner(&self.container_id)
+                        .await?;
+                    let volume = if self.workspace_volume {
+                        crate::credential_command::workspace_volume(
+                            &self.docker,
+                            &self.container_id,
+                        )
+                        .await?
+                    } else {
+                        None
+                    };
+                    self.egress.forget(&self.container_id).await?;
+                    stop_container_now(&self.docker, &self.container_id)
+                        .await
+                        .ok();
+                    self.docker
+                        .remove_container(
+                            &self.container_id,
+                            Some(RemoveContainerOptions {
+                                force: true,
+                                ..Default::default()
+                            }),
+                        )
+                        .await?;
+                    self.egress
+                        .forget_deleted_restore_requirement(&self.container_id)
+                        .await;
+                    if let Some(volume) = volume {
+                        crate::credential_command::remove_workspace_volume(&self.docker, &volume)
+                            .await?;
+                        crate::credential_command::remove_control_volume(
+                            &self.docker,
+                            &self.container_id,
+                        )
+                        .await?;
+                    }
+                    self.egress.finish_shared_delete(&self.container_id).await?;
+                    Ok(())
+                })
                 .await
-                .ok();
-            self.docker
-                .remove_container(
-                    &self.container_id,
-                    Some(RemoveContainerOptions {
-                        force: true,
-                        ..Default::default()
-                    }),
-                )
-                .await?;
-            self.egress
-                .forget_deleted_restore_requirement(&self.container_id)
-                .await;
-            if let Some(volume) = volume {
-                crate::credential_command::remove_workspace_volume(&self.docker, &volume).await?;
-                crate::credential_command::remove_control_volume(&self.docker, &self.container_id)
-                    .await?;
-            }
-            Ok(())
         })
     }
 
     fn stop(&self) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
-            let _admission = self.egress.workspace_mutations.admission.lock().await;
             self.egress
-                .workspace_mutations
-                .ensure_source_unfenced(&self.container_id)?;
-            // The proxy lives in this process; park the container on the deny network until a
-            // reopen restores the allow-list.
-            self.egress.suspend(&self.container_id).await?;
-            stop_container_now(&self.docker, &self.container_id).await?;
-            self.egress
-                .ensure_credential_source_owner(&self.container_id)
+                .with_authority(async {
+                    self.egress
+                        .shared_lifecycle_allowed(&self.container_id)
+                        .await?;
+                    let _admission = self.egress.workspace_mutations.admission.lock().await;
+                    self.egress
+                        .workspace_mutations
+                        .ensure_source_unfenced(&self.container_id)?;
+                    // The proxy lives in this process; park the container on the deny network until a
+                    // reopen restores the allow-list.
+                    self.egress.suspend(&self.container_id).await?;
+                    stop_container_now(&self.docker, &self.container_id).await?;
+                    self.egress
+                        .ensure_credential_source_owner(&self.container_id)
+                        .await
+                })
                 .await
         })
     }
@@ -1078,6 +1150,30 @@ pub(crate) struct DockerInternalSession {
 }
 
 impl InternalSandboxSession for DockerInternalSession {
+    fn run_credential_control(
+        &self,
+        command: adam_definitions::sandbox::SandboxCredentialControlCommand,
+        abort: Option<adam_definitions::context::CancelToken>,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxCommandResult, BoxError>> {
+        Box::pin(async move {
+            self.egress.with_authority(async {
+                let parent=crate::credential_command::verify_control(self).await?;
+                let _control=self.egress.control_op_lock.lock().await;
+                let command=self.egress.prepare_native_control(&self.container_id,&parent,command)?;
+                if matches!(&command, adam_definitions::sandbox::SandboxCredentialControlCommand::Probe | adam_definitions::sandbox::SandboxCredentialControlCommand::Acquire {..}) {
+                    self.egress.shared_control_acquire_allowed(&self.container_id).await?;
+                }
+                let Some(options)=adam_sandbox::credential_control::credential_control_options(command.clone(),crate::credential_command::CONTROL_PATH,abort.as_ref())? else {
+                    return Ok(adam_definitions::sandbox::SandboxCommandResult {exit_code:0,stdout:crate::credential_command::CONTROL_PATH.into(),stderr:String::new()});
+                };
+                let process=spawn_exec_profile(self.docker.clone(),self.container_id.clone(),options,"/tmp",ExecutionProfile::Credential).await?;
+                let result=adam_sandbox::session_builder::capture_process(process.as_ref(),16*1024).await?;
+                self.egress.finish_native_control(&self.container_id,&parent,&command,&result)?;
+                Ok(result)
+            }).await
+        })
+    }
+
     fn current_base_network_policy(
         &self,
     ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
@@ -1102,14 +1198,19 @@ impl InternalSandboxSession for DockerInternalSession {
 
     fn command_uid(&self) -> BoxFuture<'_, Result<Option<u32>, BoxError>> {
         Box::pin(async move {
-            let user = self
-                .docker
-                .inspect_container(&self.container_id, None)
-                .await?
-                .config
-                .and_then(|config| config.user)
-                .unwrap_or_default();
-            Ok(numeric_command_uid(&user))
+            self.egress
+                .with_authority(async {
+                    self.egress.shared_io_allowed(&self.container_id).await?;
+                    let user = self
+                        .docker
+                        .inspect_container(&self.container_id, None)
+                        .await?
+                        .config
+                        .and_then(|config| config.user)
+                        .unwrap_or_default();
+                    Ok(numeric_command_uid(&user))
+                })
+                .await
         })
     }
 
@@ -1158,19 +1259,33 @@ impl InternalSandboxSession for DockerInternalSession {
         &self,
         mut options: SandboxSpawnOptions,
     ) -> BoxFuture<'_, Result<Box<dyn SandboxProcess>, BoxError>> {
-        if self.egress.is_active(&self.container_id) {
-            let mut env = egress_exec_env();
-            env.extend(std::mem::take(&mut options.env));
-            options.env = env;
-        }
-        if let Some(cwd) = options.cwd.take() {
-            options.cwd = Some(self.resolve_path(&cwd));
-        }
-        let docker = self.docker.clone();
-        let container_id = self.container_id.clone();
-        let profile = self.execution_profile;
         Box::pin(async move {
-            spawn_exec_profile(docker, container_id, options, WORKSPACE_DIR, profile).await
+            self.egress
+                .with_authority(async {
+                    self.egress.shared_io_allowed(&self.container_id).await?;
+                    let shared_proxy = self
+                        .egress
+                        .shared_record(&self.container_id)
+                        .await?
+                        .is_some_and(|record| record.relay.is_some());
+                    if self.egress.is_active(&self.container_id) || shared_proxy {
+                        let mut env = egress_exec_env();
+                        env.extend(std::mem::take(&mut options.env));
+                        options.env = env;
+                    }
+                    if let Some(cwd) = options.cwd.take() {
+                        options.cwd = Some(self.resolve_path(&cwd));
+                    }
+                    spawn_exec_profile(
+                        self.docker.clone(),
+                        self.container_id.clone(),
+                        options,
+                        WORKSPACE_DIR,
+                        self.execution_profile,
+                    )
+                    .await
+                })
+                .await
         })
     }
 
@@ -1180,6 +1295,8 @@ impl InternalSandboxSession for DockerInternalSession {
     ) -> BoxFuture<'_, Result<Option<BoxStream<'static, Result<Bytes, BoxError>>>, BoxError>> {
         let path = path.to_string();
         Box::pin(async move {
+            self.egress.with_authority(async {
+                self.egress.shared_io_allowed(&self.container_id).await?;
             let quoted = shell_quote(&path);
             // A sentinel exit code distinguishes "missing" from real read failures
             // (permissions, directories), which must surface.
@@ -1209,6 +1326,7 @@ impl InternalSandboxSession for DockerInternalSession {
             Ok(Some(
                 futures::stream::once(async move { Ok(stdout) }).boxed(),
             ))
+            }).await
         })
     }
 
@@ -1219,27 +1337,32 @@ impl InternalSandboxSession for DockerInternalSession {
     ) -> BoxFuture<'_, Result<(), BoxError>> {
         let path = path.to_string();
         Box::pin(async move {
-            let bytes = adam_sandbox::session_builder::stream_to_bytes(data).await?;
-            let script = format!(
-                "mkdir -p {} && cat > {}",
-                shell_quote(&parent_dir(&path)),
-                shell_quote(&path)
-            );
-            let (exit_code, _out, stderr) = exec_collect(
-                &self.docker,
-                &self.container_id,
-                vec!["bash".to_string(), "-c".to_string(), script],
-                Some(bytes),
-            )
-            .await?;
-            if exit_code != 0 {
-                return Err(format!(
-                    "write \"{path}\" into sandbox container failed: {}",
-                    String::from_utf8_lossy(&stderr).trim()
-                )
-                .into());
-            }
-            Ok(())
+            self.egress
+                .with_authority(async {
+                    self.egress.shared_io_allowed(&self.container_id).await?;
+                    let bytes = adam_sandbox::session_builder::stream_to_bytes(data).await?;
+                    let script = format!(
+                        "mkdir -p {} && cat > {}",
+                        shell_quote(&parent_dir(&path)),
+                        shell_quote(&path)
+                    );
+                    let (exit_code, _out, stderr) = exec_collect(
+                        &self.docker,
+                        &self.container_id,
+                        vec!["bash".to_string(), "-c".to_string(), script],
+                        Some(bytes),
+                    )
+                    .await?;
+                    if exit_code != 0 {
+                        return Err(format!(
+                            "write \"{path}\" into sandbox container failed: {}",
+                            String::from_utf8_lossy(&stderr).trim()
+                        )
+                        .into());
+                    }
+                    Ok(())
+                })
+                .await
         })
     }
 
@@ -1248,22 +1371,27 @@ impl InternalSandboxSession for DockerInternalSession {
         options: SandboxRemovePathOptions,
     ) -> BoxFuture<'_, Result<(), BoxError>> {
         Box::pin(async move {
-            let (exit_code, _out, stderr) = exec_collect(
-                &self.docker,
-                &self.container_id,
-                remove_path_argv(&options),
-                None,
-            )
-            .await?;
-            if exit_code != 0 {
-                return Err(format!(
-                    "remove \"{}\" from sandbox container failed: {}",
-                    options.path,
-                    String::from_utf8_lossy(&stderr).trim()
-                )
-                .into());
-            }
-            Ok(())
+            self.egress
+                .with_authority(async {
+                    self.egress.shared_io_allowed(&self.container_id).await?;
+                    let (exit_code, _out, stderr) = exec_collect(
+                        &self.docker,
+                        &self.container_id,
+                        remove_path_argv(&options),
+                        None,
+                    )
+                    .await?;
+                    if exit_code != 0 {
+                        return Err(format!(
+                            "remove \"{}\" from sandbox container failed: {}",
+                            options.path,
+                            String::from_utf8_lossy(&stderr).trim()
+                        )
+                        .into());
+                    }
+                    Ok(())
+                })
+                .await
         })
     }
 

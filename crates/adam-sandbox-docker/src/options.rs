@@ -45,6 +45,10 @@ pub struct DockerSandboxCreateOptions {
     /// to the creating backend owner; another SDK instance cannot reconnect, change policy,
     /// stop or delete them. Cross-owner recovery is unsupported.
     pub workspace_volume: bool,
+    /// Explicit same-host operator trust domain. The directory must already exist, be
+    /// canonical, owned by the host user and private (0700). Never use a sandbox mount.
+    /// All runtimes sharing this directory use one daemon-bound authority record.
+    pub shared_state_directory: Option<std::path::PathBuf>,
     /// Environment variables baked into every container the backend creates (template builds and
     /// sessions).
     pub env: Option<BTreeMap<String, String>>,
@@ -60,6 +64,7 @@ pub struct ResolvedDockerSandboxOptions {
     pub env: BTreeMap<String, String>,
     pub image: String,
     pub workspace_volume: bool,
+    pub shared_state_directory: Option<std::path::PathBuf>,
     pub network_policy: SandboxNetworkPolicy,
     pub pull_policy: DockerSandboxPullPolicy,
 }
@@ -77,6 +82,7 @@ pub fn resolve_docker_sandbox_options(
     ResolvedDockerSandboxOptions {
         env: options.env.unwrap_or_default(),
         workspace_volume: options.workspace_volume,
+        shared_state_directory: options.shared_state_directory,
         image: options
             .image
             .unwrap_or_else(|| DEFAULT_DOCKER_SANDBOX_IMAGE.to_string()),
@@ -126,6 +132,7 @@ mod tests {
                 env: BTreeMap::new(),
                 image: DEFAULT_DOCKER_SANDBOX_IMAGE.to_string(),
                 workspace_volume: false,
+                shared_state_directory: None,
                 network_policy: SandboxNetworkPolicy::ALLOW_ALL,
                 pull_policy: DockerSandboxPullPolicy::IfNotPresent,
             }
@@ -140,6 +147,7 @@ mod tests {
                 env: Some(env(&[("FOO", "bar")])),
                 image: Some("ubuntu:26.04".to_string()),
                 workspace_volume: false,
+                shared_state_directory: None,
                 network_policy: Some(SandboxNetworkPolicy::DENY_ALL),
                 pull_policy: Some(DockerSandboxPullPolicy::Never),
             }),
@@ -147,6 +155,7 @@ mod tests {
                 env: env(&[("FOO", "bar")]),
                 image: "ubuntu:26.04".to_string(),
                 workspace_volume: false,
+                shared_state_directory: None,
                 network_policy: SandboxNetworkPolicy::DENY_ALL,
                 pull_policy: DockerSandboxPullPolicy::Never,
             }
@@ -162,6 +171,7 @@ mod tests {
                     env: Some(env(pairs)),
                     image: Some("ubuntu:26.04".to_string()),
                     workspace_volume: false,
+                    shared_state_directory: None,
                     network_policy: Some(SandboxNetworkPolicy::ALLOW_ALL),
                     pull_policy: None,
                 },

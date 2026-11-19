@@ -95,6 +95,15 @@ async fn verify(
     verify_git: bool,
 ) -> Result<PreparedCommand, BoxError> {
     let sandbox = handle.session();
+    let control = sandbox
+        .run_credential_control(
+            adam_definitions::sandbox::SandboxCredentialControlCommand::Probe,
+            Some(abort.clone()),
+        )
+        .await?;
+    if control.exit_code != 0 {
+        return Err("This sandbox does not support native credential controls.".into());
+    }
     if !sandbox.supports_conditional_header_transforms()
         || !sandbox.supports_ephemeral_credential_overlays()
     {

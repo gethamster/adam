@@ -36,6 +36,14 @@ struct BuiltSandboxSession {
 }
 
 impl SandboxSession for BuiltSandboxSession {
+    fn run_credential_control(
+        &self,
+        command: adam_definitions::sandbox::SandboxCredentialControlCommand,
+        abort: Option<adam_definitions::context::CancelToken>,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxCommandResult, BoxError>> {
+        self.primitives.run_credential_control(command, abort)
+    }
+
     fn current_base_network_policy(
         &self,
     ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
@@ -231,7 +239,8 @@ pub fn bytes_to_stream(data: Bytes) -> BoxStream<'static, Result<Bytes, BoxError
     futures::stream::once(async move { Ok(data) }).boxed()
 }
 
-async fn capture_process(
+/// Captures a provider-owned process with the existing bounded output/cleanup behavior.
+pub async fn capture_process(
     process: &dyn SandboxProcess,
     limit: usize,
 ) -> Result<SandboxCommandResult, BoxError> {

@@ -35,6 +35,7 @@ base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+adam-sandbox.workspace = true
 adam-channel = { workspace = true, features = ["testing"] }
 adam-compiler.workspace = true
 adam-harness.workspace = true

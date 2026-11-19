@@ -160,6 +160,13 @@ impl SandboxSession for Session {
     ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxOperationLease>>, BoxError>> {
         self.inner.acquire_operation_lease()
     }
+    fn run_credential_control(
+        &self,
+        command: adam_definitions::sandbox::SandboxCredentialControlCommand,
+        abort: Option<adam_definitions::context::CancelToken>,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxCommandResult, BoxError>> {
+        self.inner.run_credential_control(command, abort)
+    }
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError>> {

@@ -84,98 +84,104 @@ struct Fault {
 #[tokio::test]
 #[ignore = "requires task-owned Docker daemon and immutable ADAM_GIT_SMOKE_IMAGE; local bundle only"]
 async fn native_channel_private_checkout_repairs_before_resume_and_model_admission() {
+    Box::pin(native_channel_checkout_journey()).await;
+}
+
+async fn native_channel_checkout_journey() {
     let image = std::env::var("ADAM_GIT_SMOKE_IMAGE").expect("immutable trusted image");
     assert!(image.starts_with("sha256:"));
     let bundles = Arc::new(bundles());
     let state = Arc::new(Observed::default());
-    let runtime = runtime(state.clone(), bundles.clone(), image).await;
+    let runtime = Box::pin(runtime(state.clone(), bundles.clone(), image)).await;
     let model = runtime.1;
     let runtime = runtime.0;
     let bundle = runtime.bundle().await;
     let token = format!("github:native-checkout-{}", uuid::Uuid::new_v4());
     let adapter =
         bundle.adapter_registry.adapters_by_kind["channel:checkout"].with_state(channel_state());
-    let outcome = std::panic::AssertUnwindSafe(async {
-        let mut input = RunInput::new(
-            adapter,
-            None,
-            RunInputMessage {
-                message: Some(UserContent::text("verify the checked out repository")),
-                ..Default::default()
-            },
-            RunMode::Conversation,
-        );
-        input.continuation_token = Some(token.clone());
-        input.channel_name = Some("checkout".into());
-        let mut session = runtime.create_session(input).await;
-        let first = session.next_turn().await;
-        assert!(
-            first.iter().any(|event| event["type"] == "turn.completed"),
-            "phase {}: {first:?}",
-            state.phase.load(Ordering::SeqCst)
-        );
-        assert_eq!(model.calls().len(), 1);
-        assert_eq!(
-            read(&state, "/workspace/README.md").await,
-            "first owned target\n"
-        );
-        admission(&state).await.unwrap();
-        state.target.store(1, Ordering::SeqCst);
-        state.mode.store(1, Ordering::SeqCst);
-        let interrupted = send(&runtime, &mut session, &token).await;
-        assert!(
-            interrupted
-                .iter()
-                .any(|event| event["type"] == "turn.failed"),
-            "{interrupted:?}"
-        );
-        assert_eq!(
-            model.calls().len(),
-            1,
-            "verified rollback still settles the original failed turn"
-        );
-        assert_eq!(
-            read(&state, "/workspace/README.md").await,
-            "first owned target\n"
-        );
-        assert!(!paused(state.parent.lock().as_deref().unwrap()));
-        admission(&state).await.unwrap();
-        state.mode.store(2, Ordering::SeqCst);
-        let unknown = send(&runtime, &mut session, &token).await;
-        assert!(
-            unknown.iter().any(|event| event["type"] == "turn.failed"),
-            "{unknown:?}"
-        );
-        assert_eq!(model.calls().len(), 1);
-        assert!(paused(state.parent.lock().as_deref().unwrap()));
-        assert!(admission(&state).await.is_err());
-        restore_exact_fault(&state).await;
-        let identity = state.session.lock().clone().unwrap();
-        operation::recover_session(&identity).await.unwrap();
-        *state.operation.lock() = None;
-        assert!(!paused(state.parent.lock().as_deref().unwrap()));
-        admission(&state).await.unwrap();
-        state.mode.store(0, Ordering::SeqCst);
-        let recovered = send(&runtime, &mut session, &token).await;
-        assert!(
-            recovered
-                .iter()
-                .any(|event| event["type"] == "turn.completed"),
-            "{recovered:?}"
-        );
-        assert_eq!(model.calls().len(), 2);
-        assert_eq!(
-            read(&state, "/workspace/README.md").await,
-            "second owned target\n"
-        );
-        assert_eq!(
-            state.mints.load(Ordering::SeqCst),
-            0,
-            "local bundle path has no credential acquisition"
-        );
-        session.cancel().await;
-    })
-    .catch_unwind()
+    let outcome = Box::pin(
+        std::panic::AssertUnwindSafe(async {
+            let mut input = RunInput::new(
+                adapter,
+                None,
+                RunInputMessage {
+                    message: Some(UserContent::text("verify the checked out repository")),
+                    ..Default::default()
+                },
+                RunMode::Conversation,
+            );
+            input.continuation_token = Some(token.clone());
+            input.channel_name = Some("checkout".into());
+            let mut session = runtime.create_session(input).await;
+            let first = session.next_turn().await;
+            assert!(
+                first.iter().any(|event| event["type"] == "turn.completed"),
+                "phase {}: {first:?}",
+                state.phase.load(Ordering::SeqCst)
+            );
+            assert_eq!(model.calls().len(), 1);
+            assert_eq!(
+                read(&state, "/workspace/README.md").await,
+                "first owned target\n"
+            );
+            admission(&state).await.unwrap();
+            state.target.store(1, Ordering::SeqCst);
+            state.mode.store(1, Ordering::SeqCst);
+            let interrupted = send(&runtime, &mut session, &token).await;
+            assert!(
+                interrupted
+                    .iter()
+                    .any(|event| event["type"] == "turn.failed"),
+                "{interrupted:?}"
+            );
+            assert_eq!(
+                model.calls().len(),
+                1,
+                "verified rollback still settles the original failed turn"
+            );
+            assert_eq!(
+                read(&state, "/workspace/README.md").await,
+                "first owned target\n"
+            );
+            assert!(!paused(state.parent.lock().as_deref().unwrap()));
+            admission(&state).await.unwrap();
+            state.mode.store(2, Ordering::SeqCst);
+            let unknown = send(&runtime, &mut session, &token).await;
+            assert!(
+                unknown.iter().any(|event| event["type"] == "turn.failed"),
+                "{unknown:?}"
+            );
+            assert_eq!(model.calls().len(), 1);
+            assert!(paused(state.parent.lock().as_deref().unwrap()));
+            assert!(admission(&state).await.is_err());
+            restore_exact_fault(&state).await;
+            let identity = state.session.lock().clone().unwrap();
+            operation::recover_session(&identity).await.unwrap();
+            *state.operation.lock() = None;
+            assert!(!paused(state.parent.lock().as_deref().unwrap()));
+            admission(&state).await.unwrap();
+            state.mode.store(0, Ordering::SeqCst);
+            let recovered = send(&runtime, &mut session, &token).await;
+            assert!(
+                recovered
+                    .iter()
+                    .any(|event| event["type"] == "turn.completed"),
+                "{recovered:?}"
+            );
+            assert_eq!(model.calls().len(), 2);
+            assert_eq!(
+                read(&state, "/workspace/README.md").await,
+                "second owned target\n"
+            );
+            assert_eq!(
+                state.mints.load(Ordering::SeqCst),
+                0,
+                "local bundle path has no credential acquisition"
+            );
+            session.cancel().await;
+        })
+        .catch_unwind(),
+    )
     .await;
     restore_exact_fault(&state).await;
     let cleanup_session = state.session.lock().clone();
@@ -222,7 +228,8 @@ async fn runtime_with_policy(
                 let bundles = bundles.clone();
                 async move {
                     let session = ctx.session().id.clone();
-                    let callback = native_callback(&state, &bundles, &channel.ctx, &session);
+                    let callback =
+                        Box::pin(native_callback(&state, &bundles, &channel.ctx, &session));
                     if state.mode.load(Ordering::SeqCst) == 5 {
                         // Test only: drop the real callback waiter after the provider has
                         // installed a credential lease. The session command inbox is not
@@ -306,7 +313,7 @@ async fn native_callback(
     *state.session.lock() = Some(session.into());
     *state.journal.lock() = Some(current_journal().ok_or_else(checkout_boundary_error)?);
     *state.access.lock() = context.lock().get(&SANDBOX_KEY).cloned();
-    let source = noop::clean_source(context, session).await?;
+    let source = Box::pin(noop::clean_source(context, session)).await?;
     state.phase.store(2, Ordering::SeqCst);
     *state.source.lock() = Some(source.clone());
     let mode = state.mode.load(Ordering::SeqCst);
@@ -346,7 +353,13 @@ async fn native_callback(
     let body_state = state.clone();
     let target = bundles[state.target.load(Ordering::SeqCst)].clone();
     let result = isolated::retain_actor(context.clone(), operation.clone(), async move {
-        stage_and_apply(&body_operation, &body_state, &target, source).await?;
+        Box::pin(stage_and_apply(
+            &body_operation,
+            &body_state,
+            &target,
+            source,
+        ))
+        .await?;
         Ok(GitHubCheckout {
             path: "/workspace".into(),
             sha: target.sha.clone(),

@@ -11,8 +11,11 @@ impl DockerEgress {
         &self,
         container: &str,
     ) -> Result<Option<SandboxNetworkPolicy>, BoxError> {
-        let _guard = self.op_lock.lock().await;
-        self.current_base_locked(container).await
+        self.with_authority(async {
+            let _guard = self.op_lock.lock().await;
+            self.current_base_locked(container).await
+        })
+        .await
     }
 
     /// The caller holds the provider operation lock across this read and host verification.
@@ -28,6 +31,9 @@ impl DockerEgress {
         container: &str,
         require_running: bool,
     ) -> Result<Option<SandboxNetworkPolicy>, BoxError> {
+        if self.shared_authority.is_some() {
+            return self.shared_snapshot(container, require_running).await;
+        }
         let expected = { self.current_base.lock().get(container).cloned() };
         let Some(expected) = expected else {
             return Ok(None);

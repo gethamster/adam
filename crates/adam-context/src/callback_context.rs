@@ -113,6 +113,14 @@ impl RuntimeSandboxLifecycle {
 }
 
 impl SandboxSession for RuntimeSandboxLifecycle {
+    fn run_credential_control(
+        &self,
+        command: adam_definitions::sandbox::SandboxCredentialControlCommand,
+        abort: Option<adam_definitions::context::CancelToken>,
+    ) -> BoxFuture<'_, Result<adam_definitions::sandbox::SandboxCommandResult, BoxError>> {
+        self.sandbox.run_credential_control(command, abort)
+    }
+
     fn current_base_network_policy(
         &self,
     ) -> BoxFuture<'_, Result<Option<SandboxNetworkPolicy>, BoxError>> {
