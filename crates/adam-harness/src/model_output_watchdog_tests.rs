@@ -2,7 +2,7 @@
 use super::tests::{run, settings, user};
 use super::*;
 use adam_model::{LanguageModel, ModelResult, ModelStream, mock::MockModel};
-use adam_protocol::{FailureCode, FailureEffect, RunMode, UserContent};
+use adam_protocol::{FailureCode, FailureEffect, RunMode, StreamEventBody, UserContent};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -665,6 +665,81 @@ async fn watchdog_does_not_promote_an_unanswered_provider_call_to_completed_work
     assert_eq!(observed.provider_results.load(Ordering::SeqCst), 0);
     assert_eq!(local.load(Ordering::SeqCst), 0);
     assert_released(&observed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn abandoned_provider_call_settles_before_actual_watchdog_replacement() {
+    let mut model = tool_model(true);
+    model.recover = true;
+    if let ModelStreamPart::ToolCall {
+        provider_executed, ..
+    } = &mut model.parts[0].1
+    {
+        *provider_executed = true;
+    }
+    // A real ordering barrier publishes the provider batch before the stream stalls.
+    model.parts.push((Duration::ZERO, delta("partial report")));
+    let (original, observed, _, events) = harness(model, RunMode::Conversation, Default::default());
+    let mut config = original.config().clone();
+    let sink = config.handle_event.clone().unwrap();
+    let before_replacement = observed.clone();
+    config.handle_event = Some(Arc::new(move |event, messages| {
+        let sink = sink.clone();
+        let before_replacement = before_replacement.clone();
+        Box::pin(async move {
+            if matches!(&event, StreamEventBody::ActionResult(data) if data.error.as_ref().is_some_and(|error| error.code == "MODEL_CALL_ATTEMPT_ABANDONED"))
+            {
+                assert_eq!(before_replacement.calls.load(Ordering::SeqCst), 1);
+            }
+            sink(event, messages).await
+        })
+    }));
+    let result = tokio::time::timeout(
+        MODEL_OUTPUT_TIMEOUT * 4,
+        Box::pin(crate::ToolLoopHarness::new(config).run_step(
+            session(),
+            Some(crate::types::StepInput {
+                message: Some(UserContent::text("Continue safely.")),
+                ..Default::default()
+            }),
+        )),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(observed.calls.load(Ordering::SeqCst), 2);
+    let events = events.lock();
+    let settled: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEventBody::ActionResult(data) if data.result.call_id() == "one-effect" => {
+                Some(data)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].status, adam_protocol::ActionResultStatus::Failed);
+    assert_eq!(
+        settled[0].error.as_ref().unwrap().code,
+        "MODEL_CALL_ATTEMPT_ABANDONED"
+    );
+    assert!(
+        !serde_json::to_string(&result.session.history)
+            .unwrap()
+            .contains("one-effect")
+    );
+    assert_eq!(observed.active.load(Ordering::SeqCst), 0);
+    let signals = observed.signals.lock();
+    assert_eq!(
+        signals.len(),
+        2,
+        "both actual provider attempts are observed"
+    );
+    assert!(
+        signals[0].is_cancelled(),
+        "the stalled attempt released its ownership"
+    );
 }
 
 #[tokio::test(start_paused = true)]

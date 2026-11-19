@@ -10,6 +10,8 @@ use crate::model_call_recovery::{MODEL_CALL_RECOVERY_MAX_FAILURES, MODEL_CALL_RE
 use crate::types::{HarnessInstrumentation, PrepareAttemptInput};
 use adam_definitions::context::CancelToken;
 use adam_protocol::FailureEffect;
+
+mod abandoned_calls;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "failed_call_recovery/input_retention.rs"]

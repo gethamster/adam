@@ -26,6 +26,18 @@ a settled result, and pending human-input requests surfaced separately from ordi
 isolation, and `crates/adam-client/src/eve_agent_store.rs`'s `AgentStore` for the stateful wrapper
 that keeps a session's tree up to date as new events arrive.
 
+## Initialize or restore the Rust message view
+
+Start a fresh view with the reducer's `initial()` or `EveMessageData::default()`.
+For a saved rendered message list, use `EveMessageData::from_messages(messages)`;
+replace older `EveMessageData { messages }` struct literals with this constructor.
+It preserves the messages and starts with unknown call lifecycle facts. Rendered tool
+outputs, labels, or pending-looking controls do not establish live task ownership.
+
+Keep the complete reducer value in memory, or replay typed server events, to preserve
+live approval and background-task state across updates. This source API change does
+not change the event wire format or make the rendered message list a durable execution state.
+
 ## Where UI logic runs today
 
 Since there's no browser-side WASM client, "drive the agent from the UI" currently means one of:

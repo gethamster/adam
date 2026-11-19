@@ -24,6 +24,21 @@ async fn public_http_stream_cannot_select_the_private_namespace() {
         WorkflowRegistry::new(),
         EngineConfig::for_deployment("inline-journal-http"),
     );
+    engine.registry().register_fn("journal-http", |_, _| {
+        Box::pin(async { Ok(serde_json::Value::Null) })
+    });
+    let run = engine
+        .start(
+            "journal-http",
+            serde_json::Value::Null,
+            adam_workflow::StartOptions {
+                run_id: Some("http-session".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(run.run_id(), "http-session");
     let log = log(store, "http-session");
     log.append(Record::Begin {
         binding: binding("http-session", "private-completion-marker"),

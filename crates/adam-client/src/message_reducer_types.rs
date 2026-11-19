@@ -1,5 +1,9 @@
 //! UIMessage-compatible eve message projection types (`client/message-reducer-types.ts`).
 
+#[path = "message_call_work.rs"]
+mod call_work;
+pub(crate) use call_work::CallWork;
+
 use adam_protocol::connection::ConnectionAuthorizationChallenge;
 use adam_protocol::input::{InputRequestKind, InputResponse};
 use adam_protocol::message::AuthorizationOutcome;
@@ -8,6 +12,21 @@ use adam_protocol::message::AuthorizationOutcome;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EveMessageData {
     pub messages: Vec<EveMessage>,
+    pub(crate) call_work: CallWork,
+}
+
+impl EveMessageData {
+    /// Restores a rendered snapshot without inferring live call ownership from its contents.
+    /// Use `Default` or the reducer's `initial()` for a new view. Preserve the complete
+    /// reducer value or replay typed server events when resuming live call lifecycle state.
+    /// This replaces external `EveMessageData { messages }` struct literals now that the
+    /// reducer keeps private lifecycle facts alongside the public message projection.
+    pub fn from_messages(messages: Vec<EveMessage>) -> Self {
+        Self {
+            messages,
+            ..Self::default()
+        }
+    }
 }
 
 /// eve-owned message shape that follows the AI SDK `UIMessage` convention.

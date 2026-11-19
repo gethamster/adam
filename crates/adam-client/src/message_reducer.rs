@@ -79,14 +79,31 @@ fn reduce_message_data(data: EveMessageData, event: &EveAgentReducerEvent) -> Ev
         ),
         // Submission is an authorization candidate, not acceptance of the pending request.
         EveAgentReducerEvent::ClientInputResponded(_) => data,
-        EveAgentReducerEvent::Server(event) => reduce_server_event(data, event),
+        EveAgentReducerEvent::Server(event) => {
+            let mut data = reduce_server_event(data, event);
+            data.call_work.retire(&event.body, &data.messages);
+            data
+        }
     }
 }
 
 fn reduce_server_event(
-    data: EveMessageData,
+    mut data: EveMessageData,
     event: &adam_protocol::message::StreamEvent,
 ) -> EveMessageData {
+    // Derive lifecycle facts before presentation; ordinary output JSON grants no task lifetime.
+    let prior_work = if matches!(
+        event.body,
+        StreamEventBody::ActionResult(_)
+            | StreamEventBody::TurnCompleted(_)
+            | StreamEventBody::TurnCancelled(_)
+            | StreamEventBody::SessionFailed(_)
+    ) {
+        data.call_work.clone()
+    } else {
+        Default::default()
+    };
+    data.call_work.observe(&event.body);
     let event_id = event.id().map(str::to_string);
     match &event.body {
         StreamEventBody::InputResolved(d) => d.resolutions.iter().fold(data, resolve_input_request),
@@ -263,6 +280,32 @@ fn reduce_server_event(
             )
         }
         StreamEventBody::ActionResult(d) => {
+            if d.status == adam_protocol::ActionResultStatus::Failed
+                && d.error
+                    .as_ref()
+                    .is_some_and(|error| error.code == "MODEL_CALL_ATTEMPT_ABANDONED")
+                && !prior_work.unresolved(&d.turn_id, d.result.parent_call_id(), d.result.call_id())
+            {
+                data.call_work = prior_work;
+                return data;
+            }
+            // Older streams report a known unstarted retry. Never erase live/settled work.
+            if d.status == adam_protocol::ActionResultStatus::Failed
+                && d.error
+                    .as_ref()
+                    .is_some_and(|error| error.code == "MODEL_CALL_ATTEMPT_RETRIED")
+            {
+                if !prior_work.unresolved(&d.turn_id, d.result.parent_call_id(), d.result.call_id())
+                {
+                    data.call_work = prior_work;
+                    return data;
+                }
+                return update_assistant_message(data, &d.turn_id, |mut message| {
+                    message.parts.retain(|part| !matches!(part, EveMessagePart::DynamicTool(tool)
+                        if tool.tool_call_id == d.result.call_id() && tool.parent_call_id.as_deref() == d.result.parent_call_id()));
+                    message
+                });
+            }
             let descriptor = normalize_action_result(&d.result);
             let call_id = d.result.call_id().to_string();
             let existing =
@@ -304,7 +347,14 @@ fn reduce_server_event(
                     error_text: d
                         .error
                         .as_ref()
-                        .map(|e| e.message.clone())
+                        .map(|e| {
+                            if e.code == "MODEL_CALL_ATTEMPT_ABANDONED" {
+                                "The model attempt ended without a confirmed outcome for this call."
+                                    .into()
+                            } else {
+                                e.message.clone()
+                            }
+                        })
                         .unwrap_or_else(|| stringify_unknown(d.result.output())),
                 }
             } else {
@@ -422,7 +472,7 @@ fn reduce_server_event(
         }
         StreamEventBody::TurnCompleted(d) => update_assistant_message(data, &d.turn_id, |mut m| {
             m.metadata.status = Some(MessageStatus::Complete);
-            m.parts = remove_streaming_tool_parts(m.parts);
+            m.parts = remove_unsettled_tool_parts(m.parts, &prior_work, &d.turn_id);
             m
         }),
         StreamEventBody::TurnCancelled(d) => update_assistant_message(data, &d.turn_id, |mut m| {
@@ -452,19 +502,36 @@ fn reduce_server_event(
                     other => other,
                 })
                 .collect();
-            m.parts = remove_streaming_tool_parts(m.parts);
+            m.parts = remove_unsettled_tool_parts(m.parts, &prior_work, &d.turn_id);
             m
         }),
         StreamEventBody::TurnFailed(d) => remove_streaming_tool_parts_for_turn(data, &d.turn_id),
-        StreamEventBody::SessionFailed(_) => data,
+        StreamEventBody::SessionFailed(_) => {
+            for message in &mut data.messages {
+                if let Some(turn) = message.metadata.turn_id.as_deref() {
+                    message.parts = remove_unsettled_tool_parts(
+                        std::mem::take(&mut message.parts),
+                        &prior_work,
+                        turn,
+                    );
+                }
+            }
+            data
+        }
         _ => data,
     }
 }
 
-fn remove_streaming_tool_parts(parts: Vec<EveMessagePart>) -> Vec<EveMessagePart> {
+pub(crate) fn remove_unsettled_tool_parts(
+    parts: Vec<EveMessagePart>,
+    work: &crate::message_reducer_types::CallWork,
+    turn: &str,
+) -> Vec<EveMessagePart> {
     parts
         .into_iter()
-        .filter(|part| !matches!(part, EveMessagePart::DynamicTool(t) if matches!(t.state, ToolPartState::InputStreaming { .. })))
+        .filter(|part| !matches!(part, EveMessagePart::DynamicTool(t)
+            if matches!(t.state, ToolPartState::InputStreaming { .. }) && !work.live(turn, t.parent_call_id.as_deref(), &t.tool_call_id)
+                || matches!(t.state, ToolPartState::InputAvailable { .. }) && work.unresolved(turn, t.parent_call_id.as_deref(), &t.tool_call_id)))
         .collect()
 }
 
@@ -755,6 +822,7 @@ fn find_latest_pending_authorization_part<'a>(
 
 #[cfg(test)]
 mod tests {
+    mod abandoned_calls;
     use super::*;
     use adam_protocol::message::{
         MessageAppendedData, MessageCompletedData, StreamEvent, TurnStartedData,

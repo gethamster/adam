@@ -1,5 +1,8 @@
 //! Stream event emission for one harness step (`harness/emission.ts`).
 
+mod attempt_calls;
+pub use attempt_calls::AttemptCalls;
+
 use adam_context::ContextReaderExt;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -338,6 +341,7 @@ pub struct EmittedStreamContent {
 }
 
 pub struct StreamActionEmissionOptions {
+    pub attempt_calls: Option<AttemptCalls>,
     pub excluded_action_tool_names: HashSet<String>,
     pub tools: HarnessToolMap,
 }
@@ -351,7 +355,13 @@ pub async fn emit_stream_content(
     full_stream: BoxStream<'static, HarnessStreamPart>,
     options: Option<&StreamActionEmissionOptions>,
 ) -> HarnessResult<EmittedStreamContent> {
-    let emitter = OrderedStreamEmitter::new(emit_fn.clone());
+    let acknowledged_emit = options
+        .and_then(|options| options.attempt_calls.as_ref())
+        .map_or_else(
+            || emit_fn.clone(),
+            |calls| calls.acknowledged_by(emit_fn.clone()),
+        );
+    let emitter = OrderedStreamEmitter::new(acknowledged_emit);
     let ordered_emit = emitter.emit_fn();
     let mut provider_batch = ProviderStreamActionBatch::new(ordered_emit.clone(), state);
     let failure = emitter.failure_signal.clone();
@@ -1163,6 +1173,7 @@ mod tests {
 
     fn options(tools: HarnessToolMap) -> StreamActionEmissionOptions {
         StreamActionEmissionOptions {
+            attempt_calls: None,
             excluded_action_tool_names: HashSet::new(),
             tools,
         }
@@ -1660,6 +1671,7 @@ mod tests {
                 },
             ]),
             Some(&StreamActionEmissionOptions {
+                attempt_calls: None,
                 excluded_action_tool_names: HashSet::from(["hidden".to_string()]),
                 tools: HarnessToolMap::new(),
             }),

@@ -1993,6 +1993,7 @@ impl<'a> StepExecution<'a> {
             .as_ref()
             .and_then(|store| store.lock().get(&AUTH_KEY).cloned().flatten());
         let mut call = ModelCallState {
+            attempt_calls: crate::emission::AttemptCalls::default(),
             inline_completion_journal: self.inline_completion_journal.clone(),
             config,
             emit: emit.clone(),
@@ -2616,6 +2617,7 @@ fn drain_store(
 
 /// Per-step model call state shared by attempts and recovery stages.
 struct ModelCallState<'a> {
+    attempt_calls: crate::emission::AttemptCalls,
     inline_completion_journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     config: &'a ToolLoopHarnessConfig,
     emit: Option<HarnessEmitFn>,
@@ -2888,6 +2890,10 @@ impl<'a> ModelCallState<'a> {
         attempt_index: u32,
     ) -> HarnessResult<HarnessStepResult> {
         let config = self.config;
+        // A failed settlement write cannot let the replacement model run first.
+        if let Some(emit) = &self.emit {
+            self.attempt_calls.settle(emit).await?;
+        }
         let mut prepared = self.prepare_model_tools(opts)?;
         let mut current = self.create_request_messages();
         let mut instructions =
@@ -3101,6 +3107,7 @@ impl<'a> ModelCallState<'a> {
                     &self.emission_state,
                     stream,
                     Some(&StreamActionEmissionOptions {
+                        attempt_calls: Some(self.attempt_calls.clone()),
                         excluded_action_tool_names: excluded.clone(),
                         tools: advertised_harness_tools.clone(),
                     }),
@@ -3187,6 +3194,26 @@ impl<'a> ModelCallState<'a> {
             Ok(step_result)
         }
         .await;
+        let mut outcome = outcome;
+        if let Some(emit) = &self.emit {
+            match &outcome {
+                Ok(result) if result.interrupted.is_none() => self.attempt_calls.clear(),
+                _ => {
+                    if let Ok(result) = &outcome {
+                        self.attempt_calls.retain_step(result);
+                    }
+                    let critical = outcome
+                        .as_ref()
+                        .err()
+                        .is_some_and(HarnessError::is_boundary_hook);
+                    if let Err(error) = self.attempt_calls.settle(emit).await
+                        && !critical
+                    {
+                        outcome = Err(error);
+                    }
+                }
+            }
+        }
         match outcome {
             Ok(result) => {
                 if let Some(attempt) = &attempt {

@@ -104,13 +104,11 @@ pub fn remove_streaming_tool_parts_for_turn(data: EveMessageData, turn_id: &str)
         return data;
     };
     let mut message = data.messages[index].clone();
-    message.parts.retain(|part| {
-        !matches!(
-            part,
-            EveMessagePart::DynamicTool(tool)
-                if matches!(tool.state, crate::message_reducer_types::ToolPartState::InputStreaming { .. })
-        )
-    });
+    message.parts = crate::message_reducer::remove_unsettled_tool_parts(
+        message.parts,
+        &data.call_work,
+        turn_id,
+    );
     upsert_message(data, message)
 }
 
