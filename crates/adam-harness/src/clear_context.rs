@@ -14,7 +14,7 @@ use crate::types::{HarnessEmitFn, HarnessSession};
 use crate::{HarnessError, HarnessResult};
 use adam_protocol::{
     AuthorizationCompletedData, AuthorizationOutcome, InputResolution, InputResolutionOutcome,
-    InputResolvedData, JsonObject, JsonValue, StreamEventBody,
+    InputResolvedData, JsonObject, StreamEventBody,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -461,16 +461,18 @@ mod tests {
             .await
             .unwrap();
         assert!(get_pending_authorization(cleared.state.as_ref()).is_none());
-        let events = events.lock().unwrap();
-        let [StreamEventBody::AuthorizationCompleted(data)] = events.as_slice() else {
-            panic!("exact authorization withdrawal")
-        };
-        assert_eq!(data.attempt_id.as_deref(), Some("original"));
-        assert_eq!(data.outcome, AuthorizationOutcome::Declined);
-        assert_eq!(
-            (data.sequence, data.step_index, data.turn_id.as_str()),
-            (17, 4, "child-turn")
-        );
+        {
+            let events = events.lock().unwrap();
+            let [StreamEventBody::AuthorizationCompleted(data)] = events.as_slice() else {
+                panic!("exact authorization withdrawal")
+            };
+            assert_eq!(data.attempt_id.as_deref(), Some("original"));
+            assert_eq!(data.outcome, AuthorizationOutcome::Declined);
+            assert_eq!(
+                (data.sequence, data.step_index, data.turn_id.as_str()),
+                (17, 4, "child-turn")
+            );
+        }
         let replacement = AuthorizationChallenge {
             attempt_id: Some("new".into()),
             ..challenge

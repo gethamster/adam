@@ -365,3 +365,52 @@ async fn ended_run_can_still_forward_and_acknowledge_authorization_cleanup() {
     }).await;
     result.unwrap();
 }
+
+#[tokio::test]
+async fn cleared_task_requests_cannot_reintroduce_questions_authorization_or_agent_work() {
+    let (_, result) = support::run_ctx("cleared-task-requests", |ctx| async move {
+        let mut session = read_durable_session(&background_state(true)).unwrap();
+        session.state = adam_tasks::workflow_tool_runs::discard_task_results_for_clear(session.state.as_ref())
+            .map_err(|e| WorkflowError::failed(e.to_string()))?;
+        let durable = adam_session::durable_session_store::replace_durable_session_snapshot(
+            &background_state(true), &session,
+        );
+        let durable: DurableSessionState = serde_json::from_slice(&serde_json::to_vec(&durable).unwrap()).unwrap();
+        let before = durable.clone();
+        let mut cursor = SessionStateCursor::new(SessionInbox::new(ctx.clone(), "parent-session"),
+            ctx.writable(None), JsonObject::new(), durable);
+        let children = RecordingChildren::default();
+        for kind in ["ask", "input", "input-batch", "authorization", "agent"] {
+            let WorkflowToolRunMessage::Request(mut request) = question("ask") else { unreachable!() };
+            request.from.task_id = Some("task".into());
+            request.from.execution = adam_protocol::WorkflowToolExecution::Background;
+            match kind {
+                "ask" => {},
+                "input" | "input-batch" => {
+                    let WorkflowToolRunMessage::Request(other) = question(kind) else { unreachable!() };
+                    request.request = other.request;
+                },
+                "authorization" => request.request = adam_protocol::WorkflowToolRequest::Authorization {
+                    event: serde_json::from_value(json!({"callId":"call","childSessionId":"run","subagentName":"agent",
+                        "event":{"type":"authorization.completed","data":{"name":"account","outcome":"declined","sequence":1,"stepIndex":0,"turnId":"turn"}}})).unwrap(),
+                },
+                "agent" => request.request = serde_json::from_value(json!({"kind":"agent-settled","result":{
+                    "callId":"call","kind":"subagent-result","origin":"child","subagentName":"agent","output":"late",
+                    "outcome":{"kind":"parked","result":{"kind":"succeeded","output":"late"},
+                    "usageDelta":{"inputTokens":2,"outputTokens":3,"cacheReadTokens":0,"cacheWriteTokens":0}}}})).unwrap(),
+                _ => unreachable!(),
+            }
+            let result = handle_workflow_tool_run_message(&ctx, &mut cursor, &children,
+                &WorkflowToolRunMessage::Request(request)).await.map_err(|e| WorkflowError::failed(e.to_string()))?;
+            assert!(matches!(result, WorkflowMessageOutcome::None));
+            assert_eq!(cursor.session_state(), &before);
+        }
+        assert_eq!(*children.authorization_events.lock().unwrap(), 0);
+        assert_eq!(*children.input_requests.lock().unwrap(), 0);
+        assert_eq!(*children.agent_requests.lock().unwrap(), 0);
+        assert_eq!(*children.cancels.lock().unwrap(), 0);
+        assert_eq!(*children.releases.lock().unwrap(), 0);
+        Ok(json!(null))
+    }).await;
+    result.unwrap();
+}

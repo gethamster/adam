@@ -281,7 +281,7 @@ async fn run_turn_full(
     let body_calls = calls.clone();
     let body_failures = failures.clone();
     let body_children = children.clone();
-    let handle = support::start_ctx(&world.engine, "owner-1", move |ctx| {
+    let handle = support::start_ctx(&world.engine, "session-1", move |ctx| {
         let script = script.clone();
         let calls = body_calls.clone();
         let failures = body_failures.clone();
@@ -396,7 +396,7 @@ async fn run_turn_full(
         }
     })
     .await;
-    world.drive("owner-1", 200).await;
+    world.drive("session-1", 200).await;
     // A run that parks waiting for a payload a spawned task delivers later (rather than one the
     // step under test itself accepts inline) leaves the store's event count unchanged for the
     // whole call above, so `drive`'s own "nothing changed" exit returns long before that task
@@ -412,17 +412,17 @@ async fn run_turn_full(
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        world.drive("owner-1", 200).await;
+        world.drive("session-1", 200).await;
     }
     let result = handle.return_value().await;
     // A completed owner replay must not reissue its already-settled turn step.
     let settled_calls = calls.load(Ordering::SeqCst);
-    world.drive("owner-1", 200).await;
+    world.drive("session-1", 200).await;
     assert_eq!(calls.load(Ordering::SeqCst), settled_calls);
     let diagnostics = world
         .engine
         .store()
-        .list_events("owner-1", 0, 1_000)
+        .list_events("session-1", 0, 1_000)
         .await
         .expect("durable turn diagnostics")
         .into_iter()

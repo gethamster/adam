@@ -481,15 +481,13 @@ pub async fn route_task_envelope(
         // Authorization is display-only: the callback completes against the child, so the
         // parent re-emits the event without recording a proxy input request.
         for event in task.authorization_events.iter().flatten() {
-            let Some(entry) = find_background_workflow_tool_run(
+            if let Some(entry) = find_background_workflow_tool_run(
                 cursor.session_state().session_state(),
                 &event.task_id,
             )
             .map_err(task_error)?
-            else {
-                continue;
-            };
-            if task_results_discarded(&entry.task).map_err(task_error)? {
+                && task_results_discarded(&entry.task).map_err(task_error)?
+            {
                 continue;
             }
             if is_authorization_required(&event.hook_payload) && settling.contains(&event.task_id) {
@@ -584,7 +582,14 @@ async fn handle_workflow_tool_run_request(
     children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunRequestMessage,
 ) -> SessionResult<()> {
-    if recorded_request_run(cursor.session_state(), message)?.is_none() {
+    // Clear retires every delivery from that task; unrelated ended runs must still be able
+    // to acknowledge their existing authorization/agent cleanup through the original paths.
+    if let Some(task_id) = &message.from.task_id
+        && let Some(entry) =
+            find_background_workflow_tool_run(cursor.session_state().session_state(), task_id)
+                .map_err(task_error)?
+        && task_results_discarded(&entry.task).map_err(task_error)?
+    {
         return Ok(());
     }
     match &message.request {
@@ -720,10 +725,7 @@ fn recorded_request_run(
         .map(WorkflowToolRun::Blocking),
     };
     if let Some(WorkflowToolRun::Background(run)) = &recorded
-        && (task_results_discarded(&run.task).map_err(task_error)?
-            || read_workflow_task_view(&run.task)
-                .map_err(task_error)?
-                .is_some())
+        && task_results_discarded(&run.task).map_err(task_error)?
     {
         return Ok(None);
     }

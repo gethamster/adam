@@ -113,7 +113,7 @@ async fn exhausted_turn_diagnostics_preserve_classes_and_retry_control_without_r
         for (index, log) in logs.iter().enumerate() {
             assert_eq!(log["error_name"], name);
             assert_eq!(log["error_id"], DIAGNOSTIC);
-            assert_eq!(log["run_id"], "owner-1");
+            assert_eq!(log["run_id"], "session-1");
             assert!(!log["step_id"].is_empty());
             assert_eq!(log["attempt"], (index + 1).to_string());
             assert!(!format!("{log:?}").contains(PRIVATE));

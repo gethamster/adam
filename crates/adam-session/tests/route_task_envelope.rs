@@ -703,3 +703,47 @@ async fn reindexes_ordinary_metadata_after_consuming_task_only_payloads() {
         Some("call-parent")
     );
 }
+
+#[tokio::test]
+async fn clear_discards_old_task_envelopes_but_preserves_truth_and_unrelated_user_input() {
+    let mut old = run("task-1", "tool", "research");
+    old["task"]["outcome"] = json!({"status":"cancelled"});
+    let mut session = session_with_runs(vec![old]);
+    session.state =
+        adam_tasks::workflow_tool_runs::discard_task_results_for_clear(session.state.as_ref())
+            .unwrap();
+    let original = create_durable_session_state(&session);
+    let reopened = serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+    let children = Arc::new(RecordingChildren::default());
+    let input = delivery(
+        json!({"kind":"deliver","taskDeliveryId":"task-1:ready:completed", "payloads":[
+            {"message":"old task output","task":{
+                "inputRequests":[{"taskId":"task-1","replyTo":"old-reply","sequence":1,"stepIndex":0,"turnId":"turn-1",
+                    "request":{"action":{"callId":"old-call","toolName":"ask","input":{},"kind":"tool-call"},
+                    "kind":"question","prompt":"Old question","requestId":"old-question"}}],
+                "agentRequests":[{"taskId":"task-1","replyTo":"old-agent","request":{"kind":"agent-invoke",
+                    "invocationId":"old-invocation","input":{"target":"research","message":"Old work"}}}],
+                "authorizationEvents":[{"taskId":"task-1","hookPayload":{"callId":"old-call","childSessionId":"old-child","subagentName":"research",
+                    "event":{"type":"authorization.required","data":{"description":"Authorize Linear","name":"linear","sequence":1,"stepIndex":0,"turnId":"turn-1"}}}}],
+                "views":[{"taskId":"task-1","metadata":{"kind":"tool","name":"research"},"status":"completed",
+                    "lastOutput":{"type":"result","data":{"old":"result"}}}]
+            }},
+            {"message":"fresh unrelated human"}
+        ]}),
+    );
+    let (routed, state, _) = route(reopened, children.clone(), input).await;
+    assert_eq!(state, original);
+    assert_eq!(
+        recorded_outcome(&state, "task-1"),
+        Some(json!({"status":"cancelled"}))
+    );
+    assert!(children.input_requests.lock().is_empty());
+    assert!(children.agent_requests.lock().is_empty());
+    assert!(children.authorization_events.lock().is_empty());
+    assert_eq!(routed.payloads.len(), 1);
+    assert_eq!(
+        routed.payloads[0].message,
+        Some(UserContent::text("fresh unrelated human"))
+    );
+    assert!(routed.payloads[0].task.is_none());
+}

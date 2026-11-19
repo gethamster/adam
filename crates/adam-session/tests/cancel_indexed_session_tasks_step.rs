@@ -316,6 +316,7 @@ async fn clear_stops_owned_task_then_reopened_state_suppresses_late_reports_and_
     let children = Arc::new(RecordingChildren::default());
     let order = children.order.clone();
     let handle=support::start_ctx(&world.engine,"clear-reopen-task",move |ctx| {let children=children.clone();async move {
+        let children = adam_session::child_session_steps::StepChildSessionRuntime::new(ctx.clone(), children);
         let inbox=SessionInbox::new(ctx.clone(),"clear-reopen-task");
         inbox.claim_session_hook(&adam_protocol::inbox::session_command_hook_token("clear-reopen-task")).await.map_err(|e|WorkflowError::failed(e.to_string()))?;
         inbox.dispose();
