@@ -6277,7 +6277,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/session-projection/public-view.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/channel.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
+        "verification": "2054 distinct functional tests: full Harness1169,Channel285,Slack544,SessionTurnStep53,normal production deciding-child1 and downstream task/ACK race2;17 new functions included once. Root verified25 exact source files,69 artifacts,whole patch and raw2054 count. Public answer_text omission/override/empty/drop and shared budget-first/oldest-unanswered native matching preserve actual caller/receipts; partial typed questions retain owner-bound provenance through native serde reopen with no interim model/false settlement. Actual Session callbacks observe updated head before InputRequested/Resolved/Waiting and Clear reset, with authored yes-to-no override, original requester and no model. Signed Slack preserves exact mentions/edit/config guards; filtered-all original attachments send explicit empty raw carrier and block fallback. Strict five production libraries,Harness/Channel tests,selected Session native target,fmt/diff pass. Baseline-confirmed default-stack regression fixed by one-line boxing of owning StepExecution future; unchanged connection fixture passes with no stack-limit/API/policy change.",
+        "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "discord-hitl-responder-authentication",
@@ -22463,15 +22472,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f59abab35effccee4c8b07eedb7b5ca7db8cd5aa",
-    "implemented_gap_entries": 102,
-    "open_gap_entries": 546,
-    "evidence": "docs/upstream/integration/eve-clear-turn-tasks-20261118.json",
+    "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
+    "implemented_gap_entries": 103,
+    "open_gap_entries": 545,
+    "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23134,6 +23143,14 @@
           "clear-cancels-turn-tasks-and-unread-results"
         ],
         "evidence": "docs/upstream/integration/eve-clear-turn-tasks-20261118.json"
+      },
+      {
+        "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
+        "gap_entries": 1,
+        "gap_keys": [
+          "custom-channel-raw-typed-answer"
+        ],
+        "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23275,35 +23292,32 @@
       "gap_closures": 0
     },
     "active_source_batches": {
-      "custom-channel-raw-typed-answer": {
-        "status": "source127bfa59_root_verified_native_qualification_in_progress",
-        "base": "043ba080cc59fa2ba26263a83e0f3080bc7e6127",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/custom-channel-raw-typed-answer-plan/plan.md",
-        "plan_sha256": "bdc0767437f4ee97ffa274b64219a01d599838bc58a7fea87a2b6104189f422f",
-        "gap_closures": 0,
-        "source_candidate": "127bfa593204a7fc2267338e3a3627cd0e6a89fc",
-        "source_receipt_sha256": "284ce1804b716023b8358590d30b30c75a7365795e7286f6d3276e0f7f18b65f"
-      },
       "standalone-authored-tool-invocation": {
-        "status": "coherent_mcp_candidate_source_only_native_pending",
+        "status": "source280190c3_root_verified_native_queued",
         "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
         "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
-        "closure_credit": 0
+        "closure_credit": 0,
+        "source_candidate": "280190c3b827d5edc9010182b35fb94483e20f33",
+        "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
       },
       "mcp-authored-tool-publication": {
-        "status": "coherent_mcp_candidate_source_only_native_pending",
+        "status": "source280190c3_root_verified_native_queued",
         "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
         "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
-        "closure_credit": 0
+        "closure_credit": 0,
+        "source_candidate": "280190c3b827d5edc9010182b35fb94483e20f33",
+        "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
       },
       "mcp-forwarded-user-tools": {
-        "status": "coherent_mcp_candidate_source_only_native_pending",
+        "status": "source280190c3_root_verified_native_queued",
         "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
         "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
-        "closure_credit": 0
+        "closure_credit": 0,
+        "source_candidate": "280190c3b827d5edc9010182b35fb94483e20f33",
+        "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
       }
     }
   }

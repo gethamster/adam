@@ -22394,9 +22394,10 @@
       "source_merge_commit": "a9a5e9a464097c4a97395c98a0b35053982b4aff",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native public ChannelSendOptions/SendPayload have message/explicit input responses but no separate raw answerText or public nextPrompt projection helper. Source threads raw answerText through address/operations/delivery hook replacement while model-visible wrapped message remains unchanged, then uses current nextPrompt queue head for ordered typed responses. Slack sends stripped raw typed text only without files and excludes edits. Public internal-channel helper exports support custom channels; docs/research/tests validate selective replacement and preserved trusted carrier context rather than matching text by presentation string. Confirmed remaining behavior: Accept raw answerText on custom-channel sends/deliveries and expose nextPrompt, preserving/replacing the private carrier across delivery hooks while retaining attributed message text for model input.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-raw-channel-answer-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/channel_operations.rs:21",
           "crates/adam-channel/src/runtime.rs:1",
@@ -22407,7 +22408,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/channel.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
         "release": null
       }
     },

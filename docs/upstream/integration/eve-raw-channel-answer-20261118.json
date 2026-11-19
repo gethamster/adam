@@ -1,0 +1,87 @@
+{
+  "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
+  "gap_keys": [
+    "custom-channel-raw-typed-answer"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/raw-channel-answer-native/native-9297c085/worker-qualified.json",
+  "worker_receipt_sha256": "70ab2788d8d95f9440a61679fede7e4aa84f4617a2133e29609441b4461d7237",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/raw-channel-answer-native/native-9297c085/qualified.patch",
+  "source_patch_sha256": "dff496b98e819ed2761cd6f958a9bc427176234bf14b71ea2fc4ae4ed8dad692",
+  "verification_limits": [
+    "Whole #4411 platform display/retry remains OPEN. No platform-wide redisplay/redelivery, older remote protocol, cross-process atomicity, new billing/pricing/retry/model/provider policy or arbitrary JSON authority claim.",
+    "Question/approval cold controls use native serde checkpoint reload; actual Session callback uses real Workflow/Session sink, not a new SQLite/OS-process channel wrapper claim. Accepted older SQLite ingress evidence is composed only across unchanged owners, not added to test counts.",
+    "Slack signed local HTTP fixtures, actual Session/model callbacks and native child/task attribution are separate qualified layers; no real Slack/GitHub/provider/credential/external messaging/deployment action.",
+    "Explicit new direct Harness invocation can call model; no owner-idle or fresh-input deduplication claim. Source strings/display DTOs never mint receipt authority; native acknowledged child decides actual receipt credit.",
+    "Aggregate Slack/Session test lint unclaimed for unchanged accepted canonical exclusions; strict5 production, Harness/Channel tests and selected actual Session target pass without suppression/selector."
+  ],
+  "public_contract": "Existing docs/channels/custom.md documents optional Rust answer_text and channel.session.next_prompt /input_resolved; supported protocol wire vocabulary unchanged.",
+  "observed_corrections": {
+    "production_fix_during_qualification": "Only owning executor future heap boundary for observed default-stack regression; raw-answer matching logic remains integrated source.",
+    "corrections": [
+      {
+        "raw": "harness-raw-first.log",
+        "kind": "new fixture future footprint",
+        "observed": "default-stack process abort in new multi-call raw Harness fixture",
+        "correction": "Box only its10 awaited run_step futures, no stack override/logic/assertion removal."
+      },
+      {
+        "raw": "harness-raw-boxed.log",
+        "kind": "new fixture direct Harness reentry",
+        "observed": "All partial/cold/order/outsider/effect checks pass up to final explicit new run_step(None); approval call3 is legitimate, question mock rejected index2 and invoked existing retry budget (total8).",
+        "correction": "Normal mock response for legitimate new call3; retain no interim model checks, strengthen every call/result exactly once; final reentry adds no old input.resolved/approval.settled/pending request/credit/effect. No idle/deduplication/retry-policy claim."
+      },
+      {
+        "raw": [
+          "session-raw-first.log",
+          "session-first-hung-test-stop.json"
+        ],
+        "kind": "new fixture native caller",
+        "observed": "Fixture seeded pending turn with AUTH=None then delivered Alice; existing turn-principal guard removed foreign raw message, scripted call inputNone panicked. Memory Engine helper hung after panic.",
+        "correction": "Seed actual original Alice AUTH/INITIATOR Context and native pending requester before constructing pending batch; preserve guards/caller assertions. Stop only verified hung test PID; no model/effect before assertion."
+      },
+      {
+        "raw": [
+          "session-raw-owner-corrected.log",
+          "session-raw-path-diagnostic.log"
+        ],
+        "kind": "new fixture overly broad serialization assertion",
+        "observed": "Only retained DISPLAY path /serializedContext/eve.sessionTitle from existing first-title fallback (turn_step.rs327-345); no history or prompt-view path.",
+        "correction": "Allow exactly that existing title path, preserve model/history/public-view/provenance privacy assertions, no title policy or accepted-input erasure. Actual event sink now also checks native ContextCleared then waiting headNone."
+      },
+      {
+        "raw": "slack-raw-first.log",
+        "kind": "new fixture macro import",
+        "observed": "13 compile E0659 ambiguous assert_eq from super glob versus std prelude",
+        "correction": "Explicit existing pretty_assertions::assert_eq import; no production change."
+      },
+      {
+        "raw": [
+          "session-turn-owning-current.log",
+          "connection-default-stack-baseline.log",
+          "connection-executor-boxed.log"
+        ],
+        "kind": "production future stack regression",
+        "observed": "Candidate full Session target aborts unchanged connection-recovery case; exact accepted0631 same fixture/default-stack filter PASS. New public future footprint caused stack pressure, not a pre-existing baseline failure.",
+        "correction": "Approved one-line Box::pin(StepExecution::execute) at ToolLoopHarness::run_step, API/logic/default stack unchanged; connection fixture unmodified; fixed filter1/fullSession53/fullHarness1169 and actual deciding child1 pass.",
+        "source_equality": "connection-default-stack-source.json"
+      },
+      {
+        "raw": "strict-session-native.log",
+        "kind": "new fixture type complexity",
+        "observed": "Prompt observation LazyLock/Mutex/Vec tuple triggered type_complexity",
+        "correction": "Name identical PromptObservation tuple type; strict target passes, no suppression."
+      }
+    ]
+  },
+  "cli_component_publication": {
+    "status": "pending_accepted_source"
+  },
+  "scope_complete": true,
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "2054 distinct functional tests: full Harness1169,Channel285,Slack544,SessionTurnStep53,normal production deciding-child1 and downstream task/ACK race2;17 new functions included once. Root verified25 exact source files,69 artifacts,whole patch and raw2054 count. Public answer_text omission/override/empty/drop and shared budget-first/oldest-unanswered native matching preserve actual caller/receipts; partial typed questions retain owner-bound provenance through native serde reopen with no interim model/false settlement. Actual Session callbacks observe updated head before InputRequested/Resolved/Waiting and Clear reset, with authored yes-to-no override, original requester and no model. Signed Slack preserves exact mentions/edit/config guards; filtered-all original attachments send explicit empty raw carrier and block fallback. Strict five production libraries,Harness/Channel tests,selected Session native target,fmt/diff pass. Baseline-confirmed default-stack regression fixed by one-line boxing of owning StepExecution future; unchanged connection fixture passes with no stack-limit/API/policy change."
+}
