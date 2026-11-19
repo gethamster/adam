@@ -6712,7 +6712,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/audience.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/instrumentation.ts#L43",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/channel-delivery.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "b4c9a6da011b1c940fd22ec05ccb8a6126d8aed4",
+        "verification": "1205 distinct functional tests: Channel281,Chat33,Slack539,Teams120,Telegram77,Twilio76,Session turn52,Session runtime26,actual SQLite ingress1. Seven new functions included once. Root verified18 source hashes,39 artifacts,exact patch and raw count1205. Actual defined-wrapper/Session/MockModel matrix proves no-op preserves original; empty replacement drops before private context; meaningful public replacement retains original raw answer/client context/caller/structured attribution without minting receipts; deliver-only hook executes. Lower native AdapterBehavior None=drop and private Slack controls remain. Strict seven affected production libraries, six package test groups,three selected Session integration targets and formatting pass.",
+        "evidence": "docs/upstream/integration/eve-typed-channel-delivery-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "continuation-capability-log-redaction",
@@ -22436,15 +22445,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "ad14fac7a7a36a5c0384a32435295508dc88fe0d",
-    "implemented_gap_entries": 99,
-    "open_gap_entries": 549,
-    "evidence": "docs/upstream/integration/eve-compaction-5352-overlap-20261118.json",
+    "source_commit": "b4c9a6da011b1c940fd22ec05ccb8a6126d8aed4",
+    "implemented_gap_entries": 100,
+    "open_gap_entries": 548,
+    "evidence": "docs/upstream/integration/eve-typed-channel-delivery-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23083,6 +23092,14 @@
           "eve-5352-189"
         ],
         "evidence": "docs/upstream/integration/eve-compaction-5352-overlap-20261118.json"
+      },
+      {
+        "source_commit": "b4c9a6da011b1c940fd22ec05ccb8a6126d8aed4",
+        "gap_entries": 1,
+        "gap_keys": [
+          "typed-channel-delivery-preservation"
+        ],
+        "evidence": "docs/upstream/integration/eve-typed-channel-delivery-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23230,14 +23247,8 @@
         "plan_sha256": "c7968dbccb89482f9f30a28a3000b174d0a9689e4c90978c79e2ee3e596d5237",
         "closure_credit": 0
       },
-      "typed-channel-delivery-preservation": {
-        "status": "source82402_verified_native_qualification_in_progress",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/typed-channel-delivery-source/plan.md",
-        "plan_sha256": "d0390800a8531c0590451be9820a74cc94a18204624f7fd2afcfed9d07aa7db3",
-        "closure_credit": 0
-      },
       "budget-answer-before-deferred-message-coalescing": {
-        "status": "source_in_progress_native_pending",
+        "status": "source3d017880_root_verified_native_queued",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-answer-before-deferred-coalescing-plan/plan.md",
         "plan_sha256": "5b7772d2f60545dfac1af9920b499021a83c7f42d1dd81043a3fdb462bcaad48",
         "closure_credit": 0
