@@ -59,6 +59,11 @@ use axum::http::Request;
 use serde_json::{Value as JsonValue, json};
 use tower::ServiceExt;
 
+#[path = "mcp_invocation_lifecycle/nested.rs"]
+mod nested;
+
+static MCP_FIXTURE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct MockResolver(MockModel);
 
 impl ModelResolver for MockResolver {
@@ -111,6 +116,10 @@ fn lifecycle_model() -> MockModel {
 
 /// Installs a single-agent compiled bundle as this process's bundled snapshot.
 fn install_bundle_snapshot() {
+    install_bundle_snapshot_with_background(None);
+}
+
+fn install_bundle_snapshot_with_background(background: Option<Arc<nested::NestedWork>>) {
     let config = CompiledAgentDefinition {
         has_approval: false,
         build: None,
@@ -171,6 +180,12 @@ fn install_bundle_snapshot() {
         APPROVAL_TOOL.to_string(),
         binding("tools/delegate_work.rs", true),
     );
+    if background.is_some() {
+        bindings.insert(
+            nested::TOOL.into(),
+            binding("tools/nested_background.rs", true),
+        );
+    }
     let manifest = create_compiled_agent_manifest(
         CreateCompiledAgentResourcesInput {
             agent_root: "/app/agent".into(),
@@ -187,23 +202,29 @@ fn install_bundle_snapshot() {
                 source_id: "sandbox".into(),
                 source_kind: Default::default(),
             }),
-            tools: vec![adam_compiler::manifest::CompiledToolDefinition {
-                available_in_subagents: None,
-                behavior: None,
-                description: "Proceeds with the delegated work.".into(),
-                execution: None,
-                export_name: None,
-                has_execute: true,
-                has_model_output_projection: false,
-                input_schema: Some(empty_object_schema()),
-                logical_path: "tools/delegate_work.rs".into(),
-                name: APPROVAL_TOOL.into(),
-                output_schema: None,
-                requires_approval: true,
-                source_id: APPROVAL_TOOL.into(),
-                workflow_program: None,
-                web_search_layout: false,
-            }],
+            tools: {
+                let mut tools = vec![adam_compiler::manifest::CompiledToolDefinition {
+                    available_in_subagents: None,
+                    behavior: None,
+                    description: "Proceeds with the delegated work.".into(),
+                    execution: None,
+                    export_name: None,
+                    has_execute: true,
+                    has_model_output_projection: false,
+                    input_schema: Some(empty_object_schema()),
+                    logical_path: "tools/delegate_work.rs".into(),
+                    name: APPROVAL_TOOL.into(),
+                    output_schema: None,
+                    requires_approval: true,
+                    source_id: APPROVAL_TOOL.into(),
+                    workflow_program: None,
+                    web_search_layout: false,
+                }];
+                if background.is_some() {
+                    tools.push(nested::compiled_tool());
+                }
+                tools
+            },
             ..Default::default()
         },
         config,
@@ -245,6 +266,14 @@ fn install_bundle_snapshot() {
             Arc::new(tool),
         )),
     );
+    if let Some(background) = background {
+        modules.insert(
+            nested::TOOL.into(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Tool(Arc::new(nested::definition(background))),
+            ),
+        );
+    }
     let mut nodes = indexmap::IndexMap::new();
     nodes.insert(
         adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.to_string(),
@@ -388,10 +417,8 @@ async fn poll_until(
     panic!("invocation never reached {statuses:?}; last state: {last}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn runs_a_durable_input_lifecycle_through_the_mcp_channel() {
-    install_bundle_snapshot();
-    install_default_model_resolver(Arc::new(MockResolver(lifecycle_model())));
+async fn mcp_host(model: MockModel) -> (axum::Router, Arc<Engine>, adam_workflow::WorkerHandle) {
+    install_default_model_resolver(Arc::new(MockResolver(model)));
     let registry = WorkflowRegistry::new();
     register_session_workflows(&registry);
     let engine = Engine::new(
@@ -444,6 +471,15 @@ async fn runs_a_durable_input_lifecycle_through_the_mcp_channel() {
     });
     let router = adam_host::dispatch::mount(state);
     let worker = engine.spawn_worker();
+
+    (router, engine, worker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runs_a_durable_input_lifecycle_through_the_mcp_channel() {
+    let _guard = MCP_FIXTURE_LOCK.lock().await;
+    install_bundle_snapshot();
+    let (router, engine, worker) = mcp_host(lifecycle_model()).await;
 
     let started = call_tool(
         &router,
