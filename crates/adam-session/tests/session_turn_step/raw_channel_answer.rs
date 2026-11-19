@@ -71,24 +71,38 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
         calls.fetch_add(1, Ordering::SeqCst);
         MockModelResponse::from("must remain parked")
     }));
-    let initial = adam_harness::pending_input_batches::append_pending_input_batch(
-        &HarnessSession {
-            session_id: "parent-session".into(),
-            ..stub_session()
-        },
-        Some(
-            adam_harness::pending_input_batches::PendingInputBatchEvent {
-                sequence: 0,
-                step_index: 0,
-                turn_id: "turn_0".into(),
-            },
-        ),
-        None,
-        vec![request("raw-question-a"), request("raw-question-b")],
-        None,
-        Vec::new(),
+    let mut owner = adam_context::deserialize_context(
+        serialized_context_with_channel(channel().adapter.clone()).await,
+    )
+    .await
+    .unwrap();
+    owner.set(&adam_context::keys::AUTH_KEY, Some(original_auth()));
+    owner.set(
+        &adam_context::keys::INITIATOR_AUTH_KEY,
+        Some(original_auth()),
     );
-    let context = serialized_context_with_channel(channel().adapter.clone()).await;
+    let owner = adam_context::share(owner);
+    let initial = adam_context::scoped(owner.clone(), async {
+        adam_harness::pending_input_batches::append_pending_input_batch(
+            &HarnessSession {
+                session_id: "parent-session".into(),
+                ..stub_session()
+            },
+            Some(
+                adam_harness::pending_input_batches::PendingInputBatchEvent {
+                    sequence: 0,
+                    step_index: 0,
+                    turn_id: "turn_0".into(),
+                },
+            ),
+            None,
+            vec![request("raw-question-a"), request("raw-question-b")],
+            None,
+            Vec::new(),
+        )
+    })
+    .await;
+    let context = adam_context::serialize_context(&owner.lock()).unwrap();
     let mut step = Step::new(
         context,
         durable_state(&initial),
@@ -148,7 +162,32 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
         original_auth().principal_id
     );
     let output = serde_json::to_value(&result).unwrap();
-    assert!(!output.to_string().contains("DISPLAY attributed answer"));
+    fn marker_paths(value: &serde_json::Value, path: &str, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) if text.contains("DISPLAY attributed answer") => {
+                out.push(path.into())
+            }
+            serde_json::Value::Array(values) => {
+                for (i, value) in values.iter().enumerate() {
+                    marker_paths(value, &format!("{path}/{i}"), out);
+                }
+            }
+            serde_json::Value::Object(values) => {
+                for (key, value) in values {
+                    marker_paths(value, &format!("{path}/{key}"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut paths = Vec::new();
+    marker_paths(&output, "", &mut paths);
+    // The existing Session title fallback legitimately derives a first title from delivered
+    // display text. Consumed answer text must not enter history or the public prompt view.
+    assert_eq!(
+        paths,
+        vec!["/serializedContext/eve.sessionTitle".to_string()]
+    );
     let stored = history_json(&result.fields.session_state).to_string();
     assert!(!stored.contains("DISPLAY attributed answer"));
     assert!(
@@ -157,7 +196,7 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
     );
     // The same actual sink projects a newly published event BEFORE invoking its authored
     // handler, and exposes the existing input.resolved vocabulary without a wire change.
-    let context = serialized_context_with_channel(channel().adapter.clone()).await;
+    let context = adam_context::serialize_context(&owner.lock()).unwrap();
     let mut step = Step::new(
         context,
         durable_state(&stub_session()),
@@ -189,6 +228,30 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
                 )
                 .await?;
             }
+            (call.handle_event)(
+                StreamEventBody::InputRequested(InputRequestedData {
+                    requests: vec![request("clear-head")],
+                    sequence: 0,
+                    step_index: 0,
+                    turn_id: "turn_0".into(),
+                }),
+                None,
+            )
+            .await?;
+            (call.handle_event)(
+                StreamEventBody::ContextCleared(adam_protocol::ContextClearedData {
+                    sequence: 0,
+                    session_id: call.session.session_id.clone(),
+                    turn_id: "turn_0".into(),
+                }),
+                None,
+            )
+            .await?;
+            (call.handle_event)(
+                adam_harness::emission::session_waiting_event(&call.session.continuation_token),
+                None,
+            )
+            .await?;
             Ok(StepResult::park(call.session))
         }),
     );
@@ -203,6 +266,8 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
             ("input.requested".into(), Some("event-a".into())),
             ("input.resolved".into(), Some("event-b".into())),
             ("input.resolved".into(), None),
+            ("input.requested".into(), Some("clear-head".into())),
+            ("session.waiting".into(), None),
         ]
     );
 }

@@ -1,5 +1,6 @@
 //! Raw typed answers and displayed Slack messages travel separately through signed ingress.
 use super::*;
+use pretty_assertions::assert_eq;
 
 fn answer_event(text: &str, files: JsonValue) -> String {
     event_body(

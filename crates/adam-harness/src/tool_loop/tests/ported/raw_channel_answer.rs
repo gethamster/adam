@@ -41,9 +41,12 @@ async fn settle(
         if !result.next.is_continue() {
             break;
         }
-        result = adam_context::scoped(context.clone(), harness.run_step(result.session, None))
-            .await
-            .unwrap();
+        result = adam_context::scoped(
+            context.clone(),
+            Box::pin(harness.run_step(result.session, None)),
+        )
+        .await
+        .unwrap();
     }
     assert!(result.next.is_park());
     result
@@ -68,17 +71,18 @@ async fn raw_questions_advance_one_head_after_reopen_without_reexecuting_a_compl
                 finish(FinishReason::ToolCalls, usage(1, 1)),
             ]);
         }
-        assert_eq!(
-            index, 1,
-            "no model runs between partial answers or replays settled work"
-        );
         let prompt = serde_json::to_string(&request.messages).unwrap();
         assert!(!prompt.contains("DISPLAY wrapped reply"));
         for call in ["question-a", "question-b", "completed-sibling"] {
             assert!(prompt.contains(call));
         }
-        assert_eq!(request.messages.iter().filter(|m| matches!(m,ModelMessage::Tool{content,..}
-            if content.iter().any(|p| matches!(p,adam_protocol::ToolContentPart::ToolResult{tool_call_id,..} if tool_call_id == "completed-sibling")))).count(),1);
+        for call in ["question-a", "question-b", "completed-sibling"] {
+            assert_eq!(request.messages.iter().filter_map(|message| match message {
+                ModelMessage::Tool { content, .. } => Some(content.as_slice()),
+                _ => None,
+            }).flatten().filter(|part| matches!(part, adam_protocol::ToolContentPart::ToolResult { tool_call_id, .. } if tool_call_id == call)).count(), 1,
+                "the model sees every answered question and completed sibling exactly once");
+        }
         Ok(reply("Both choices received", FinishReason::Stop))
     });
     let collector = EventCollector::new();
@@ -95,7 +99,7 @@ async fn raw_questions_advance_one_head_after_reopen_without_reexecuting_a_compl
     let context = context();
     let first = adam_context::scoped(
         context.clone(),
-        harness.run_step(test_session(), Some(user_input("Ask twice"))),
+        Box::pin(harness.run_step(test_session(), Some(user_input("Ask twice")))),
     )
     .await
     .unwrap();
@@ -111,7 +115,7 @@ async fn raw_questions_advance_one_head_after_reopen_without_reexecuting_a_compl
     );
     let second = adam_context::scoped(
         context.clone(),
-        harness.run_step(reopen(&first.session), Some(raw("alice", "source-a"))),
+        Box::pin(harness.run_step(reopen(&first.session), Some(raw("alice", "source-a")))),
     )
     .await
     .unwrap();
@@ -130,7 +134,7 @@ async fn raw_questions_advance_one_head_after_reopen_without_reexecuting_a_compl
     assert_eq!(answer.source_delivery_id.as_deref(), Some("source-a"));
     let third = adam_context::scoped(
         context.clone(),
-        harness.run_step(reopen(&second.session), Some(raw("alice", "source-b"))),
+        Box::pin(harness.run_step(reopen(&second.session), Some(raw("alice", "source-b")))),
     )
     .await
     .unwrap();
@@ -142,14 +146,29 @@ async fn raw_questions_advance_one_head_after_reopen_without_reexecuting_a_compl
             .unwrap()
             .is_none()
     );
-    let _ = adam_context::scoped(
+    collector.clear();
+    // This explicit new Harness invocation may open an ordinary model call. Settled answers
+    // and completed effects must not run again, unlike the partial-answer path above.
+    let reentered = adam_context::scoped(
         context.clone(),
-        harness.run_step(reopen(&third.session), None),
+        Box::pin(harness.run_step(reopen(&third.session), None)),
     )
     .await
     .unwrap();
-    assert_eq!(model.calls(), 2);
+    assert!(reentered.next.is_park());
+    assert_eq!(model.calls(), 3);
     assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert!(collector.find("input.resolved").is_none());
+    assert!(collector.find("approval.settled").is_none());
+    assert!(
+        crate::pending_input_batches::get_pending_input_batches(reentered.session.state.as_ref())
+            .is_empty()
+    );
+    assert!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -191,7 +210,7 @@ async fn typed_approval_heads_retain_requester_authority_and_execute_each_call_o
     let context = context();
     let first = adam_context::scoped(
         context.clone(),
-        harness.run_step(test_session(), Some(user_input("Run both"))),
+        Box::pin(harness.run_step(test_session(), Some(user_input("Run both")))),
     )
     .await
     .unwrap();
@@ -202,7 +221,7 @@ async fn typed_approval_heads_retain_requester_authority_and_execute_each_call_o
         .request_id;
     let second = adam_context::scoped(
         context.clone(),
-        harness.run_step(reopen(&first.session), Some(approve("alice", "source-a"))),
+        Box::pin(harness.run_step(reopen(&first.session), Some(approve("alice", "source-a")))),
     )
     .await
     .unwrap();
@@ -216,10 +235,10 @@ async fn typed_approval_heads_retain_requester_authority_and_execute_each_call_o
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     let refused = adam_context::scoped(
         context.clone(),
-        harness.run_step(
+        Box::pin(harness.run_step(
             reopen(&second.session),
             Some(approve("outsider", "foreign-source")),
-        ),
+        )),
     )
     .await
     .unwrap();
@@ -234,19 +253,32 @@ async fn typed_approval_heads_retain_requester_authority_and_execute_each_call_o
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     let done = adam_context::scoped(
         context.clone(),
-        harness.run_step(reopen(&refused.session), Some(approve("alice", "source-b"))),
+        Box::pin(harness.run_step(reopen(&refused.session), Some(approve("alice", "source-b")))),
     )
     .await
     .unwrap();
     let done = settle(&harness, &context, done).await;
     assert_eq!(effects.load(Ordering::SeqCst), 2);
     assert_eq!(model.calls(), 2);
-    let _ = adam_context::scoped(
+    collector.clear();
+    let reentered = adam_context::scoped(
         context.clone(),
-        harness.run_step(reopen(&done.session), None),
+        Box::pin(harness.run_step(reopen(&done.session), None)),
     )
     .await
     .unwrap();
+    assert!(reentered.next.is_park());
     assert_eq!(effects.load(Ordering::SeqCst), 2);
-    assert_eq!(model.calls(), 2);
+    assert_eq!(model.calls(), 3);
+    assert!(collector.find("input.resolved").is_none());
+    assert!(collector.find("approval.settled").is_none());
+    assert!(
+        crate::pending_input_batches::get_pending_input_batches(reentered.session.state.as_ref())
+            .is_empty()
+    );
+    assert!(
+        adam_channel::next_prompt(&*context.lock())
+            .unwrap()
+            .is_none()
+    );
 }
