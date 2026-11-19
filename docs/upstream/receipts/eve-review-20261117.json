@@ -5758,16 +5758,17 @@
       "source_merge_commit": "8ecfd4fc8bed0ac19d6a5e9bb519cd9cb9c3e29d",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The full source includes the turn sequence in budget-prompt IDs so re-raising the same usage violation on a later turn produces a new request. Native create_session_limit_continuation_request still derives the ID only from session, violation kind and usage, so distinct turns at unchanged usage reuse the same request ID. Confirmed remaining behavior: Include turn identity/sequence in repeated budget prompt IDs and preserve deterministic reuse only within the same turn.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-budget-prompt-identity-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-budget-prompt-identity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/session_limit_continuation.rs:27",
           "crates/adam-harness/src/session_limit_continuation.rs:36",
           "https://github.com/vercel/eve/commit/8ecfd4fc8bed0ac19d6a5e9bb519cd9cb9c3e29d.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/budget-request.ts#L19"
         ],
-        "adam_commit": null,
+        "adam_commit": "83628ba1c41d3dafbb6050c8a4cf772b09bdbac4",
         "release": null
       }
     },

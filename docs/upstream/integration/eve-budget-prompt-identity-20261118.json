@@ -1,0 +1,38 @@
+{
+  "source_commit": "83628ba1c41d3dafbb6050c8a4cf772b09bdbac4",
+  "gap_keys": [
+    "eve-4361-71"
+  ],
+  "worker_commit": "73827c3cc45a6224739885ccc893511c333925fe",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-prompt-identity-native/native-73827c3c/worker-qualified.json",
+  "worker_receipt_sha256": "30938d7281c261478038975d4910a25eac9039e46147f4a443c0eade010b37ee",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-prompt-identity-native/native-73827c3c/source.patch",
+  "source_patch_sha256": "32f7a10f9acf733457f32a222319297c8faf5497ef3345dc979a99e251309165",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_original_accepted_source_build"
+  },
+  "verification_limits": [
+    "No new budget/usage/pricing/window policy, model/provider choice, protocol field, workflow identity mechanism or consent policy. Pending requests keep saved IDs; no resume regeneration.",
+    "No native UI suppression claim; supported native request/action identity and stale/current matching are proven.",
+    "No zero-provider-call claim for direct Harness duplicate after no pending work. Its ordinary reported usage remains accounted; replay cannot grant budget.",
+    "No Docker, real provider HTTP, credentials/messages/deployment; Root owns canonical acceptance/register/component publication."
+  ],
+  "observed_corrections": [
+    {
+      "raw": "raw/budget-native-sqlite-first.log",
+      "cause": "New fixture asserted zero additional model calls for a direct stale-only ToolLoopHarness.run_step after all pending work ended. Harness supports empty-input model steps; Session runnable admission owns scheduling. No production gate added. Final fixture asserts unchanged entire granted window/no pending request/no new InputResolved or InputRequested, and actual extra reported1/1 usage only. Stale A while B pending remains strictly zero-model, and first current B answer remains exactly1 call."
+    },
+    {
+      "raw": "raw/budget-session-test-clippy.log",
+      "cause": "New fixture helper Result<_,HarnessError> triggered result_large_err; test-only error is boxed without changing error classification. Owning6 reran after correction and selected strict lint passes."
+    }
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "97 distinct cases pass:87 focused Harness union, actual Session SQLite/cancellation6, approval/nonapproval siblings3 and deferred workflow admission1. Strict Harness/Session production, Harness tests and three owning Session native test targets, formatting and diff checks pass. Root verified35 immutable artifacts,8 exact source hashes and whole patch. Deterministic budget prompt and synthetic action IDs include actual native emission turn sequence; same-turn replay remains stable while unchanged-usage later turns and other sessions differ. Two actual SQLite Engine/pool reopen cycles preserve pending request and original requester. Stop/new turn produces fresh ID; stale attributed Continue/Stop cannot answer its successor under changed ambient caller. Current answer grants one existing budget window; replay cannot regrant. Direct Harness empty-input replay legitimately runs another model step and charges its real usage; no new admission policy was added to satisfy the fixture. Required fixture identities migrated, wrong duplicate-model assumption and test-helper large error lint corrected with diagnostics retained."
+}
