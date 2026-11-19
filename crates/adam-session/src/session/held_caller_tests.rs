@@ -328,3 +328,32 @@ fn held_cohort_keeps_own_working_sibling_but_excludes_older_work_in_the_same_glo
         .unwrap()
     );
 }
+
+#[test]
+fn task_mode_receipt_yield_keeps_usage_unreported_without_a_conversation_caller_binding() {
+    let session = usage(&HarnessSession::default(), 100);
+    let (_, session) = take_session_usage_delta(&session);
+    let session = usage(&session, 150);
+    let session = add_task(session, "working", "task-opening", None);
+    let result = StepResult::park(session).with_settled_turn(SettledTurn {
+        output: json!("partial receipt"),
+        is_error: None,
+        usage: None,
+        notify_caller: None,
+    });
+    let durable = resolve_session_step_result_for_turn(
+        &result,
+        JsonObject::new(),
+        RunMode::Task,
+        &JsonObject::new(),
+        Some("later-receipt"),
+    )
+    .unwrap();
+    assert_eq!(durable.settled().unwrap().notify_caller, Some(false));
+    assert!(durable.settled().unwrap().usage.is_none());
+    let session = HarnessSession {
+        state: durable.fields.session_state.session_state().cloned(),
+        ..Default::default()
+    };
+    assert_eq!(take_session_usage_delta(&session).0.input_tokens, 150);
+}
