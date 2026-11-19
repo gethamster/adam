@@ -1,0 +1,40 @@
+{
+  "source_commit": "b86ef85bcf582893d0ef21417d8b81d96dbaff38",
+  "gap_keys": [],
+  "partial_gap_keys": [
+    "brokered-github-shell"
+  ],
+  "worker_commit": "bafd698d6d56703c9f3f47e7fc3e5df27860626a",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-working-directory-native/native-bafd698d/worker-qualified.json",
+  "worker_receipt_sha256": "c08059fd301c87dc8c598c4d7518543abeadb8a2e8b7a6ee703c3018440b0e59",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-working-directory-native/native-bafd698d/source.patch",
+  "source_patch_sha256": "e8e165e7afaebed5498d1caed88c62b8b9abc6cf99d66d6fe3e28f8891ebc554",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_original_accepted_source_build"
+  },
+  "verification_limits": [
+    "Only explicit fetch gains nested source selection; generalGit/gh commands, pull/push, signed-new-branch and broadercwd/crossSDK serialization remain Open. Zero broadgap closure credit.",
+    "Positive graph/import/repair uses test-only localbundle; production keeps fixedGitHub HTTPS URL. Mounted fixedGitHub synthetic401 is refusal, not successful authenticatedGitHub fetch/publication. Signed native uses local synthetic GraphQL/filebundle, no external writes.",
+    "No real credentials, GitHub writes, model/provider choice, Dockerglobalcontext/image/networkprune or Hamster/System/tenant/consumer deployment. Root owns canonical/register/publication."
+  ],
+  "observed_corrections": [
+    {
+      "raw": "raw/git-workdir-private-first.log",
+      "cause": "Qualifier supplied known image tag but fixture requires immutable sha256. Assertion failed before container/effect creation; corrected environment to exact b13 ID, no source workaround."
+    },
+    {
+      "raw": "raw/git-workdir-private-second.log",
+      "cause": "Native root4 branches passed, first nested seed copied remote-only directory nested after reset --hard old had correctly removed it. Removed only that nonexistent entry from fixture copy. Bundle retains accepted nested/new graph; all8 branches reran/passed. One parent+workspace left before any worker/journal creation; immutableCID/image/generation/volumeowner checked and retired, proof JSON retained."
+    }
+  ],
+  "scope_complete": false,
+  "gap_closure": "Zero: broader Git/gh commands, nested signed publication and remaining directory/command contracts stay open.",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "81 distinct cases pass: host Git67, actual Docker private fetch1 with eight root/nested success/drift/lost-apply/unknown-repair branches, exact physical worker cleanup1, current shared-prefix signed native1 and all mounted11 including cold approval/refusals. Strict Git library/all test lint, formatting, diff and four Python AST checks pass. Root verified29 immutable artifacts,13 exact source hashes and whole patch. Optional workingDirectory is normalized and frozen with native caller/approval for explicit fetch only. Native workspace anchor remains distinct from selected source and private credentialed cwd; no-follow fd chain and exact root/ancestor/checkout/.git identity plus content CAS bind private dispatch, snapshot, apply and repair under whole-workspace lease. Default/actual-root behavior remains for all current commands; unsupported nondefault API/PR/refs/signed selection refuses before operation/credentials. Real nested graph import preserves root/sibling/HEAD/index/worktree; drift or replacement cannot import or repair foreign data. Prior WAL prevents uncertain apply from becoming positive read-only refusal; unknown repair stays paused/pending without refetch. Actual original-requester cold approval and synthetic fixed401 remain separate from local positive bundle/import; no authenticated fixed-GitHub success claim. Exact worker CID is removed before positive cleanup. All task containers/volumes cleaned; shared network identities/image/VM retained. Two diagnostics retained: pre-creation immutable-image assertion and root4/nested-seed failure. Only source correction removes a nonexistent remote-only directory from the old-state fixture copy; production candidate unchanged."
+}
