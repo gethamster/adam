@@ -284,6 +284,8 @@ the cleared sandbox checkpoint is saved. A separate step then retires that exact
 proof. Ordinary step retries and unfinished-run replay can continue partial
 cleanup. If retries are exhausted, the unresolved target is reported and the
 session may finish; completed workflow histories are not reopened automatically.
+The initial qualification covers fresh backend reconstruction within one process;
+it does not establish operating-system process restart recovery.
 
 Nonshared restart cleanup, legacy resources without creation generations,
 already-missing resources without private cleanup proof, and stale checkpoints
