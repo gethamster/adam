@@ -69,7 +69,7 @@
     },
     "integrations": {
       "title": "Installable integrations and registry resources",
-      "consequence": "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+      "consequence": "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
     }
   },
   "priority_counts": {
@@ -2992,7 +2992,7 @@
         "An old completed Telegram challenge can be reshown and long histories require unbounded scans; Teams can name the wrong sign-in participant."
       ],
       "acceptance": [
-        "Required→completed yields no pending reveal; interleaved attempts preserve only active matches; long history remains bounded and approval responder labels identify that responder."
+        "Required\u2192completed yields no pending reveal; interleaved attempts preserve only active matches; long history remains bounded and approval responder labels identify that responder."
       ],
       "depends_on": [],
       "source_records": [
@@ -4415,7 +4415,7 @@
         "Primary session correctness or client compatibility"
       ],
       "requirements": [
-        "Native normalizes v21–24 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion."
+        "Native normalizes v21\u201324 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion."
       ],
       "consequences": [
         "A current v27 client cannot attach to native older history; a protocol upgrade without this history path loses readable conversations and interactions."
@@ -5405,7 +5405,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "3769e281a8a677325c766b4ca8d87617ca51bdd8",
-        "verification": "70 focused native checks passed across real MCP HTTP/SSE/MRTR/concurrency/cancel/401, OpenAPI arguments/headers/Required/anonymous, same-provider/authKey principal cache isolation, no authorization memo/signal, private winning capture, off-wire forgery, lifetime and full SQLite partial Bob/Carol winners→actual headers. Strict five owning libraries/Connections tests/SQLite target Clippy and formatting passed.",
+        "verification": "70 focused native checks passed across real MCP HTTP/SSE/MRTR/concurrency/cancel/401, OpenAPI arguments/headers/Required/anonymous, same-provider/authKey principal cache isolation, no authorization memo/signal, private winning capture, off-wire forgery, lifetime and full SQLite partial Bob/Carol winners\u2192actual headers. Strict five owning libraries/Connections tests/SQLite target Clippy and formatting passed.",
         "evidence": "docs/upstream/integration/eve-connection-approver-20261118.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -7163,7 +7163,7 @@
         "A failed or cancelled operation can remain running or appear successful in client and ACP views."
       ],
       "acceptance": [
-        "Replay receipt→partial→task settlement, withdrawn approval, isError-only result, failed turn and disconnected stream through clients/ACP; states and final output agree without extra output events."
+        "Replay receipt\u2192partial\u2192task settlement, withdrawn approval, isError-only result, failed turn and disconnected stream through clients/ACP; states and final output agree without extra output events."
       ],
       "depends_on": [
         "v27-delivery-line-facts"
@@ -9811,7 +9811,7 @@
         "Start idempotent sandbox/skill preparation at turn start and optionally while waiting for first input; distinguish raw open from fully prepared get, drain before teardown, and guard concurrent state-delta adoption."
       ],
       "consequences": [
-        "Sandbox startup and skill hydration add avoidable first-tool latency; naïve background work could race teardown or overwrite newer durable state."
+        "Sandbox startup and skill hydration add avoidable first-tool latency; na\u00efve background work could race teardown or overwrite newer durable state."
       ],
       "acceptance": [
         "Use blocked sandbox startup and a model stub: model starts immediately, first tool waits for preparation, attachments use raw open, teardown drains work and concurrent turn state is not overwritten."
@@ -19273,7 +19273,7 @@
         "Provide a separately mountable desktop computer-use tool and its install/start helpers."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Provide a separately mountable desktop computer-use tool and its install/start helpers."
@@ -19303,7 +19303,7 @@
         "Installable Sanity MCP definition with initialize-only protocol mode and OAuth setup is missing."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Installable Sanity MCP definition with initialize-only protocol mode and OAuth setup is missing."
@@ -19333,7 +19333,7 @@
         "Installable, principal-scoped Hindsight memory provider is absent."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Provide an installable native Hindsight memory integration and verify the authored agent builds.",
@@ -19364,7 +19364,7 @@
         "Native registry/catalog adaptation for FLORA MCP registry connection with OAuth identity and always-approval at agents.flora.ai/mcp."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for FLORA MCP registry connection with OAuth identity and always-approval at agents.flora.ai/mcp."
@@ -19393,7 +19393,7 @@
         "Native registry/catalog adaptation for Oodle OTLP instrumentation registry entry with redacted inputs/outputs and instance/API-key headers; generic native OTLP primitives already exist."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Oodle OTLP instrumentation registry entry with redacted inputs/outputs and instance/API-key headers; generic native OTLP primitives already exist."
@@ -19422,7 +19422,7 @@
         "Native registry/catalog adaptation for Firecrawl MCP registry connection with server-side bearer API key and always-approval at mcp.firecrawl.dev/v2/mcp."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Firecrawl MCP registry connection with server-side bearer API key and always-approval at mcp.firecrawl.dev/v2/mcp."
@@ -19451,7 +19451,7 @@
         "Native registry/catalog adaptation for Sent MCP registry connection with user OAuth, reviewed tool allowlist, and per-operation write approval."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Sent MCP registry connection with user OAuth, reviewed tool allowlist, and per-operation write approval."
@@ -19480,7 +19480,7 @@
         "Native registry/catalog adaptation for Memanto external memory-provider integration and registry entry, scoped by principal with automatic capture explicitly disabled; the upstream adapter implementation is external to this patch."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Memanto external memory-provider integration and registry entry, scoped by principal with automatic capture explicitly disabled; the upstream adapter implementation is external to this patch."
@@ -19509,7 +19509,7 @@
         "Native registry/catalog adaptation for Waydock MCP registry connection with scoped bearer key, known read-only exceptions, and approval for writes/unknown tools."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Waydock MCP registry connection with scoped bearer key, known read-only exceptions, and approval for writes/unknown tools."
@@ -19538,7 +19538,7 @@
         "Native registry/catalog adaptation for Nimble external search/extraction/research extension registry mount with approval required for every billable agent_start; external extension implementation is not in this patch."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Nimble external search/extraction/research extension registry mount with approval required for every billable agent_start; external extension implementation is not in this patch."
@@ -19569,7 +19569,7 @@
         "No native curated Link extension supplies wallet tools/skills and application-owned per-user authorization setup."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog.",
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog.",
         "Users cannot discover/install the documented integration with its scoped configuration."
       ],
       "acceptance": [
@@ -22117,7 +22117,7 @@
         "Computer-use Firefox profile, including ESR153 address-bar styling"
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Computer-use extension and maintained Firefox ESR bootstrap/profile",
@@ -22148,7 +22148,7 @@
         "Installable code-extension registry item and corresponding discovery policy."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Installable code-extension registry item and corresponding discovery policy."
@@ -22375,7 +22375,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23041,6 +23041,14 @@
         "status": "verified_prerequisite_consumer_inactive",
         "closed_gap_entries": 0
       }
-    ]
+    ],
+    "budget_prompt_identity_in_progress": {
+      "gap_key": "eve-4361-71",
+      "source_base": "ca5e7f413338e18aad3b7d7118a7212c2da31c84",
+      "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-prompt-identity-plan/plan.json",
+      "plan_sha256": "1e3a9ecf850103362fdc647341978ec2a1cfa9e8c11f1e42dd697d186560c701",
+      "scope": "Turn-qualified deterministic budget prompt identity and stale answer rejection only; no usage policy change.",
+      "status": "source_only_implementation_no_native_verification_yet"
+    }
   }
 }

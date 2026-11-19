@@ -10,7 +10,17 @@
   "source_patch_sha256": "4474fea2b6733b58ec8a683b73d20b41a82b8985bae69f5421c0ece6bceb217a",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_original_accepted_source_build"
+    "status": "qualified",
+    "accepted_source": "ca5e7f413338e18aad3b7d7118a7212c2da31c84",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-forwarded-capture-ceiling/managed-adam-publication-proof.json",
+    "proof_sha256": "2146792a948010d85855a1585780bffe8d5f78effcaeb843c0a91e66f4fdc129",
+    "observed_feed_generation": 6268,
+    "publication_receipt_generation": 6268,
+    "artifact_sha256": "6ff091861f85279704a46a409d3982acca6a7dff030c18e1533a4e44571763be",
+    "artifact_bytes": 23087600,
+    "verified_at": "2026-11-19T08:24:03.685082+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 283.685,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Source/native SDK proof is separate from CLI packaging and SDK consumer deployment.",
