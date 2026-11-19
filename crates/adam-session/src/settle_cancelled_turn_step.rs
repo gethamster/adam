@@ -56,7 +56,14 @@ pub async fn settle_cancelled_turn_step(
     session_state: &DurableSessionState,
     session_writable: &RunWritable,
 ) -> SessionResult<CancelledTurnSettleResult> {
-    settle_cancelled_turn_for_owner_step(ctx, serialized_context, session_state, session_writable, None).await
+    settle_cancelled_turn_for_owner_step(
+        ctx,
+        serialized_context,
+        session_state,
+        session_writable,
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn settle_cancelled_turn_for_owner_step(
@@ -98,7 +105,9 @@ pub(crate) async fn settle_cancelled_turn_for_owner_step(
                         &session_state,
                         &writable,
                         Some(&completion_log),
-                        input.get("heldSignInTurnId").and_then(adam_protocol::JsonValue::as_str),
+                        input
+                            .get("heldSignInTurnId")
+                            .and_then(adam_protocol::JsonValue::as_str),
                     )
                     .await
                     .map_err(|error| fatal(error.to_string()))?;
@@ -147,7 +156,14 @@ pub async fn settle_cancelled_turn(
     session_state: &DurableSessionState,
     session_writable: &RunWritable,
 ) -> SessionResult<CancelledTurnSettleResult> {
-    settle_cancelled_turn_with_log(serialized_context, session_state, session_writable, None, None).await
+    settle_cancelled_turn_with_log(
+        serialized_context,
+        session_state,
+        session_writable,
+        None,
+        None,
+    )
+    .await
 }
 
 async fn settle_cancelled_turn_with_log(
@@ -185,13 +201,17 @@ async fn settle_cancelled_turn_with_log(
     // A descendant HITL wait already streamed this turn's waiting boundary (the proxy epilogue
     // clears the turn id); re-emitting would fabricate a turn id and duplicate the boundary.
     let already_epilogued = is_harness_between_turns(&session)
-        && (held_signin_turn_id.is_some() || has_proxy_input_requests(durable_session.state.as_ref()));
+        && (held_signin_turn_id.is_some()
+            || has_proxy_input_requests(durable_session.state.as_ref()));
     let owning_turn_id = if let Some(selected) = held_signin_turn_id {
-        adam_harness::clear_context::held_signin_cancel_turn(&session, Some(selected))?
-            .ok_or_else(|| SessionError::message("The held sign-in cancellation owner is no longer available."))?
-    } else { get_pending_coordination_batch(session.state.as_ref())
-        .map(|batch| batch.event.turn_id)
-        .unwrap_or_else(|| session_state.emission_state.turn_id.clone()) };
+        adam_harness::clear_context::held_signin_cancel_turn(&session, Some(selected))?.ok_or_else(
+            || SessionError::message("The held sign-in cancellation owner is no longer available."),
+        )?
+    } else {
+        get_pending_coordination_batch(session.state.as_ref())
+            .map(|batch| batch.event.turn_id)
+            .unwrap_or_else(|| session_state.emission_state.turn_id.clone())
+    };
     let has_signins =
         adam_harness::clear_context::has_cancelled_signins(&session, &owning_turn_id)?;
     if has_signins && completion_log.is_none() {
@@ -342,14 +362,19 @@ mod input_tests {
     #[test]
     fn ordinary_cancellation_preserves_the_existing_durable_step_input() {
         let context = serde_json::json!({"eve.sessionId":"ordinary-session"})
-            .as_object().unwrap().clone();
+            .as_object()
+            .unwrap()
+            .clone();
         let state = create_durable_session_state(&adam_harness::types::HarnessSession {
             session_id: "ordinary-session".into(),
             ..Default::default()
         });
         let old_input = serde_json::json!({"serializedContext":context,"sessionState":state});
         let ordinary = settlement_input(&context, &state, None);
-        assert_eq!(ordinary, old_input, "no null owner field may change strict replay input");
+        assert_eq!(
+            ordinary, old_input,
+            "no null owner field may change strict replay input"
+        );
         assert!(ordinary.get("heldSignInTurnId").is_none());
         let selected = settlement_input(&context, &state, Some("held-original"));
         assert_eq!(selected["heldSignInTurnId"], "held-original");

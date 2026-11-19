@@ -24,8 +24,11 @@ pub(crate) struct Target {
 impl Target {
     pub(crate) fn is_valid(&self) -> bool {
         fn component(value: &str, max_bytes: usize) -> bool {
-            !value.is_empty() && value.len() <= max_bytes
-                && !value.chars().any(|ch| ch == ':' || ch.is_control() || ch.is_whitespace())
+            !value.is_empty()
+                && value.len() <= max_bytes
+                && !value
+                    .chars()
+                    .any(|ch| ch == ':' || ch.is_control() || ch.is_whitespace())
         }
         component(&self.channel_id, MAX_CHANNEL_BYTES)
             && component(&self.thread_ts, MAX_THREAD_BYTES)
@@ -35,10 +38,15 @@ impl Target {
 
 fn parse_target(value: Option<&str>) -> Option<Target> {
     let encoded = value?;
-    if encoded.len() > MAX_TARGET_BYTES { return None; }
+    if encoded.len() > MAX_TARGET_BYTES {
+        return None;
+    }
     let value: JsonValue = serde_json::from_str(encoded).ok()?;
     // Code-channel addresses have no owner in the native Slack adapter.
-    if value.get("codeChannel").is_some_and(|value| value != &JsonValue::Bool(false)) {
+    if value
+        .get("codeChannel")
+        .is_some_and(|value| value != &JsonValue::Bool(false))
+    {
         return None;
     }
     let target: Target = serde_json::from_value(value).ok()?;
@@ -46,36 +54,48 @@ fn parse_target(value: Option<&str>) -> Option<Target> {
 }
 
 /// Consumes reserved controls before generic actions require outer message/thread metadata.
-pub(crate) fn dispatch(
-    raw: &JsonObject,
-    ctx: &InteractionRouteContext,
-) -> bool {
+pub(crate) fn dispatch(raw: &JsonObject, ctx: &InteractionRouteContext) -> bool {
     let Some(action) = raw
         .get("actions")
         .and_then(JsonValue::as_array)
-        .and_then(|actions| actions.iter().find(|action| action["action_id"] == ACTION_ID))
+        .and_then(|actions| {
+            actions
+                .iter()
+                .find(|action| action["action_id"] == ACTION_ID)
+        })
     else {
         return false;
     };
     let Some(target) = parse_target(action.get("value").and_then(JsonValue::as_str)) else {
         return true;
     };
-    let response_url = raw.get("response_url").and_then(JsonValue::as_str).map(str::to_owned);
+    let response_url = raw
+        .get("response_url")
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned);
     let from = ctx.from.clone();
     (ctx.wait_until)(Box::pin(async move {
-        let result = match from(&slack_continuation_token(&target.channel_id, &target.thread_ts)) {
+        let result = match from(&slack_continuation_token(
+            &target.channel_id,
+            &target.thread_ts,
+        )) {
             Ok(source) => source.cancel(Some(target.turn_id)).await,
             Err(error) => Err(error),
         };
         match result {
             Ok(CancelTurnResult::Accepted { .. } | CancelTurnResult::NoActiveTurn) => {}
-            Err(error) if adam_channel::inactive_prompt::is_unanswerable_response_error(error.as_ref()) => {}
+            Err(error)
+                if adam_channel::inactive_prompt::is_unanswerable_response_error(
+                    error.as_ref(),
+                ) => {}
             Err(_) => {
                 tracing::error!("sign-in cancel delivery failed");
                 return;
             }
         }
-        let Some(response_url) = response_url else { return };
+        let Some(response_url) = response_url else {
+            return;
+        };
         remove_prompt(&response_url).await;
     }));
     true
@@ -88,23 +108,33 @@ async fn remove_prompt(response_url: &str) {
         tracing::warn!("invalid private sign-in response URL");
         return;
     };
-    if !matches!(url.scheme(), "https" | "http") || !url.username().is_empty() || url.password().is_some() {
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         tracing::warn!("invalid private sign-in response URL");
         return;
     }
     let Ok(client) = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
-        .build() else {
+        .build()
+    else {
         tracing::warn!("failed to remove the cancelled sign-in prompt");
         return;
     };
     // The fixed JSON request is bounded; no response body or capability is read into logs.
-    match client.post(url)
-            .json(&serde_json::json!({"delete_original": true}))
-            .send().await {
-            Ok(response) if response.status().is_success() => {}
-            Ok(response) => tracing::warn!(status = response.status().as_u16(), "Slack refused to remove the cancelled sign-in prompt"),
-            Err(_) => tracing::warn!("failed to remove the cancelled sign-in prompt"),
+    match client
+        .post(url)
+        .json(&serde_json::json!({"delete_original": true}))
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => {}
+        Ok(response) => tracing::warn!(
+            status = response.status().as_u16(),
+            "Slack refused to remove the cancelled sign-in prompt"
+        ),
+        Err(_) => tracing::warn!("failed to remove the cancelled sign-in prompt"),
     }
 }

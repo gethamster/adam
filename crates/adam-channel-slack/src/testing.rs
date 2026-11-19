@@ -234,7 +234,10 @@ impl Runtime for FakeRuntime {
 impl FakeRuntime {
     /// Supplies a native cancellation result without creating a session.
     pub fn with_cancel_outcome(outcome: CancelOutcome) -> Self {
-        Self { cancel_outcome: Some(outcome), ..Self::default() }
+        Self {
+            cancel_outcome: Some(outcome),
+            ..Self::default()
+        }
     }
 
     /// A native admission outcome for signed interaction tests.

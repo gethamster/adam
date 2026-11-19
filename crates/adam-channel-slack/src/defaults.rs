@@ -22,8 +22,8 @@ use crate::auth::{
 };
 use crate::clock::{SharedClock, now_ms};
 use crate::connections::{
-    build_auth_completed_text, build_auth_ephemeral_blocks_for_turn, build_auth_required_public_text,
-    format_connection_display_name,
+    build_auth_completed_text, build_auth_ephemeral_blocks_for_turn,
+    build_auth_required_public_text, format_connection_display_name,
 };
 use crate::error_hint::{extract_error_id, format_error_hint};
 use crate::hitl::{

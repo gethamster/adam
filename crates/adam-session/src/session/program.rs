@@ -266,7 +266,8 @@ async fn run_loop_body(
             return Ok(SessionTerminalOutcome::Done(action));
         }
         if action.is_cancelled() {
-            let settled = settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor, None).await?;
+            let settled =
+                settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor, None).await?;
             let caller = progress.caller.take();
             execution
                 .children
@@ -370,12 +371,20 @@ async fn run_loop_body(
                 )
                 .await?;
             }
-            NextTurnInstruction::CancelTurn { held_signin_turn_id } => {
+            NextTurnInstruction::CancelTurn {
+                held_signin_turn_id,
+            } => {
                 execution
                     .children
                     .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
                     .await?;
-                settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor, held_signin_turn_id.as_deref()).await?;
+                settle_cancelled_turn_and_apply(
+                    &execution.ctx,
+                    boot,
+                    cursor,
+                    held_signin_turn_id.as_deref(),
+                )
+                .await?;
                 if let Some(timeout) = progress.timeout.as_mut() {
                     timeout.record_activity();
                 }
@@ -386,8 +395,14 @@ async fn run_loop_body(
                         _ if held_signin_turn_id.is_some() => {
                             adam_harness::authorization::get_pending_authorization(
                                 cursor.session_state().session_state(),
-                            ).map(|pending| pending.challenges.into_iter()
-                                .filter_map(|challenge| challenge.attempt_id).collect())
+                            )
+                            .map(|pending| {
+                                pending
+                                    .challenges
+                                    .into_iter()
+                                    .filter_map(|challenge| challenge.attempt_id)
+                                    .collect()
+                            })
                         }
                         TurnOutcome::Park {
                             authorization_attempt_ids,

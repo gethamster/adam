@@ -117,7 +117,8 @@ pub(crate) fn build_auth_ephemeral_blocks_for_turn(
     let mut blocks = build_auth_ephemeral_blocks(display_name, url, user_code);
     if target.is_valid() {
         blocks.last_mut().expect("sign-in actions")["elements"]
-            .as_array_mut().expect("sign-in elements")
+            .as_array_mut()
+            .expect("sign-in elements")
             .push(json!({
                 "type": "button",
                 "text": { "type": "plain_text", "text": "Cancel" },
