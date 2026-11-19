@@ -49,14 +49,20 @@ impl HeldCaller {
         Ok(next)
     }
 
-    pub fn accepts(&self, delivery: &DeliverHookPayload, owned_tasks: &BTreeSet<String>) -> bool {
+    pub fn accepts(
+        &self,
+        delivery: &DeliverHookPayload,
+        owned_deliveries: &BTreeSet<String>,
+    ) -> bool {
         if let Some(caller) = &delivery.caller {
             return caller == &self.caller;
         }
         if let Some(id) = delivery.task_delivery_id.as_deref() {
-            return owned_tasks
-                .iter()
-                .any(|task| id.starts_with(&format!("{task}:")));
+            return owned_deliveries.contains(id)
+                && delivery
+                    .task_delivery_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.iter().all(|id| owned_deliveries.contains(id)));
         }
         // Human answers still pass the independent held-principal and request admission checks.
         delivery.payloads.iter().any(|payload| {
@@ -68,15 +74,27 @@ impl HeldCaller {
         })
     }
 
-    pub fn owned_tasks(&self, state: Option<&SessionStateMap>) -> SessionResult<BTreeSet<String>> {
-        Ok(
-            adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(state)
-                .map_err(|error| SessionError::message(error.to_string()))?
-                .into_iter()
-                .filter(|run| self.contributing_turn_ids.contains(&run.origin.turn_id))
-                .map(|run| run.task.task_id)
-                .collect(),
-        )
+    pub fn owned_deliveries(
+        &self,
+        state: Option<&SessionStateMap>,
+    ) -> SessionResult<BTreeSet<String>> {
+        let mut ids = BTreeSet::new();
+        for run in adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(state)
+            .map_err(|error| SessionError::message(error.to_string()))?
+        {
+            if self.contributing_turn_ids.contains(&run.origin.turn_id)
+                && let Some(view) =
+                    adam_tasks::workflow_tool_runs::read_workflow_task_view(&run.task)
+                        .map_err(|error| SessionError::message(error.to_string()))?
+            {
+                // Use the same whole-ID encoder as the actual terminal notification producer.
+                let delivery = crate::session_workflow_tool_run::task_settled_delivery(&view);
+                if let Some(id) = delivery.task_delivery_id {
+                    ids.insert(id);
+                }
+            }
+        }
+        Ok(ids)
     }
 }
 

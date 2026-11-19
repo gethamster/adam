@@ -526,7 +526,7 @@ async fn next_parked_activity(
                 match super::held_caller::HeldCaller::read(session.state.as_ref())? {
                     Some(held) => queue.has_activity_for_held_caller(
                         &held,
-                        &held.owned_tasks(session.state.as_ref())?,
+                        &held.owned_deliveries(session.state.as_ref())?,
                     ),
                     None => queue.pending_count() > 0,
                 };

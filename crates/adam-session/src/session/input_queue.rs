@@ -508,14 +508,14 @@ impl SessionInputQueue {
         cohorts: &TaskCohorts,
         options: &TakeNextOptions,
         held: Option<&super::held_caller::HeldCaller>,
-        owned_tasks: &BTreeSet<String>,
+        owned_deliveries: &BTreeSet<String>,
     ) -> SessionResult<Option<SessionInputSelection>> {
         let eligible = held.map(|held| {
             self.entries
                 .iter()
                 .filter_map(|entry| {
                     entry.as_delivery().and_then(|(delivery, sequence)| {
-                        held.accepts(delivery, owned_tasks).then_some(sequence)
+                        held.accepts(delivery, owned_deliveries).then_some(sequence)
                     })
                 })
                 .collect()
@@ -526,10 +526,12 @@ impl SessionInputQueue {
     pub(super) fn has_activity_for_held_caller(
         &self,
         held: &super::held_caller::HeldCaller,
-        owned_tasks: &BTreeSet<String>,
+        owned_deliveries: &BTreeSet<String>,
     ) -> bool {
         self.entries.iter().any(|entry| match entry {
-            QueuedSessionInput::Delivery { delivery, .. } => held.accepts(delivery, owned_tasks),
+            QueuedSessionInput::Delivery { delivery, .. } => {
+                held.accepts(delivery, owned_deliveries)
+            }
             _ => true,
         })
     }

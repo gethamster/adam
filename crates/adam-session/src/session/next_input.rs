@@ -103,9 +103,9 @@ pub async fn next_turn_delivery(
             ..Default::default()
         });
         let held = super::held_caller::HeldCaller::read(cursor.session_state().session_state())?;
-        let owned_tasks = held
+        let owned_deliveries = held
             .as_ref()
-            .map(|held| held.owned_tasks(cursor.session_state().session_state()))
+            .map(|held| held.owned_deliveries(cursor.session_state().session_state()))
             .transpose()?
             .unwrap_or_default();
         let selected = queue.take_next_for_held_caller(
@@ -162,7 +162,7 @@ pub async fn next_turn_delivery(
                 },
             },
             held.as_ref(),
-            &owned_tasks,
+            &owned_deliveries,
         )?;
         match selected {
             Some(SessionInputSelection::Control(control)) => {
