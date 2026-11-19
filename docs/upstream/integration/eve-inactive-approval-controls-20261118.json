@@ -12,7 +12,16 @@
   "source_patch_sha256": "e55cadfdd6f4155b2b09c3ac45b4dec8e61f029d49c0cd5cec637ec0bd2e8a1e",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "203b36a3d3b6df88ea9d651554b3aa1a00644770",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-inactive-workflow-recovery/managed-adam-publication-proof.json",
+    "proof_sha256": "252aef8b3b2a6705479c687a3f709cca6bc6a9de15cabe42d8a82ab98937b1ed",
+    "observed_feed_generation": 6140,
+    "publication_receipt_generation": 6140,
+    "artifact_sha256": "e6b07d7b4c6e6ecc5cfb2c93bed88e6c5870741938c20945b2e9cfcea6252052",
+    "verified_at": "2026-11-19T02:03:35.129595+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 484.13,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Known unchanged Slack aggregate cloned_ref_to_slice_refs test lint now at interaction_cards.rs:332 remains explicit; no aggregate Slack test-target Clippy pass is claimed.",
