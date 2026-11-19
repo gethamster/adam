@@ -1104,14 +1104,29 @@ impl<'a> StepExecution<'a> {
             }),
             _ => None,
         };
-        let coordinated = coordinate_approval_delivery_with_preparation(
+        let coordinated = match coordinate_approval_delivery_with_preparation(
             now,
             &session,
             effective_step_input.as_ref(),
             &response_authorization_tools,
             policy_preparation.as_ref(),
         )
-        .await?;
+        .await
+        {
+            Ok(coordinated) => coordinated,
+            Err(error) if error.is_dynamic_connection_resolution() => {
+                return recover_dynamic_connection_resolution(
+                    error,
+                    emit.as_ref(),
+                    &emission_state,
+                    session,
+                    config.abort.as_ref(),
+                    effective_step_input.as_ref(),
+                )
+                .await;
+            }
+            Err(error) => return Err(error),
+        };
         session = coordinated.session.clone();
         if !coordinated.unavailable_requests.is_empty() {
             let retired = crate::hitl::approval_input_requests::retire_unavailable_approvals(
@@ -1873,7 +1888,7 @@ impl<'a> StepExecution<'a> {
         if !accepted_work_only
             && let (Some(ctx), Some(prepare)) = (&store, &config.prepare_dynamic_definitions)
         {
-            prepare(crate::types::PrepareDynamicDefinitionsInput {
+            let prepared = prepare(crate::types::PrepareDynamicDefinitionsInput {
                 ctx: ctx.clone(),
                 step: StepStartedData {
                     model_id: require_session_model_reference(&session)?.id().to_string(),
@@ -1883,7 +1898,21 @@ impl<'a> StepExecution<'a> {
                 },
                 messages: projected_messages.clone(),
             })
-            .await?;
+            .await;
+            if let Err(error) = prepared {
+                if error.is_dynamic_connection_resolution() {
+                    return recover_dynamic_connection_resolution(
+                        error,
+                        emit.as_ref(),
+                        &emission_state,
+                        session,
+                        config.abort.as_ref(),
+                        None,
+                    )
+                    .await;
+                }
+                return Err(error);
+            }
         }
         let response_tools_for_approval = match &store {
             Some(ctx) => build_response_authorization_tools_with_agent(
@@ -4210,6 +4239,68 @@ async fn finish_conversation_turn(
         usage: None,
         notify_caller: None,
     }))
+}
+
+/// Settles only a native connection preparation failure. The failed delivery is consumed by
+/// this checkpoint; another message starts recovery. Callers retain their admitted history.
+pub async fn recover_dynamic_connection_resolution(
+    error: HarnessError,
+    emit: Option<&HarnessEmitFn>,
+    state: &HarnessEmissionState,
+    session: HarnessSession,
+    abort: Option<&CancelToken>,
+    unconsumed_input: Option<&StepInput>,
+) -> HarnessResult<StepResult> {
+    throw_if_turn_aborted(abort)?;
+    let Some(emit) = emit.filter(|_| error.is_dynamic_connection_resolution()) else {
+        return Err(error);
+    };
+    let session = match unconsumed_input {
+        Some(input) => {
+            let messages = create_turn_input_messages(Some(input));
+            let admitted = crate::turn_input::admit(
+                &session,
+                &active_turn_id(state),
+                session.history.len(),
+                &messages,
+            );
+            let mut history = session.history.clone();
+            history.extend(messages);
+            admitted.with_history(validate_harness_model_messages(history)?)
+        }
+        None => session,
+    };
+    let error_id = create_error_id();
+    // Error::source retains the original private native cause; public failure content is safe.
+    tracing::error!(%error, error_id, session_id = %session.session_id,
+        "dynamic connection preparation failed — parking session");
+    let message = error.error_message();
+    let mut details = JsonObject::new();
+    details.insert("errorId".into(), error_id.into());
+    let emission = emit_recoverable_failed_turn(
+        emit,
+        state,
+        "EVENT_HANDLER_FAILED",
+        Some(details),
+        &message,
+        &session.continuation_token,
+        None,
+    )
+    .await?;
+    let parked = HarnessSession {
+        output_schema: None,
+        ..session
+    };
+    Ok(
+        StepResult::park(set_harness_emission_state(&parked, &emission)).with_settled_turn(
+            SettledTurn {
+                output: message.into(),
+                is_error: Some(true),
+                usage: None,
+                notify_caller: None,
+            },
+        ),
+    )
 }
 
 /// Re-exported for the session layer's steering/telemetry needs.

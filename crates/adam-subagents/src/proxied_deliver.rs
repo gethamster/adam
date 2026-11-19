@@ -20,7 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use adam_definitions::BoxFuture;
 use adam_harness::proxy_input_requests::{
-    AnswerHookRoute, ProxyInputRequest, create_task_input_request_id, retire_proxy_input_requests,
+    AnswerHookRoute, ProxyInputRequest, create_task_input_request_id, get_proxy_input_requests,
+    retire_proxy_input_requests,
 };
 use adam_harness::types::HarnessSession;
 use adam_protocol::inbox::SessionInboxAddress;
@@ -36,6 +37,7 @@ use adam_session::durable_session_store::{
 use adam_session::error::{SessionError, SessionResult};
 use adam_tasks::workflow_tool_runs::find_background_workflow_tool_run;
 use indexmap::IndexMap;
+use sha2::{Digest, Sha256};
 
 use crate::hitl_proxy::{RoutedParentAction, route_deliver_payload};
 
@@ -232,6 +234,39 @@ struct ChildBucket {
     task_id: Option<String>,
 }
 
+/// A delivery share is an identity for deduplication and tracing, never responder authority.
+fn forwarded_delivery_id(parent_session_id: &str, delivery_id: &str, child: &str) -> String {
+    let encoded = serde_json::to_vec(&[
+        "eve.forwarded-delivery/v1",
+        parent_session_id,
+        delivery_id,
+        child,
+    ])
+    .expect("string tuple serializes");
+    format!("forwarded:{}", hex::encode(Sha256::digest(encoded)))
+}
+
+fn child_delivery_identity(
+    child_token: &str,
+    inbox: Option<&SessionInboxAddress>,
+    routes: &IndexMap<String, ProxyInputRequest>,
+) -> String {
+    if let Some(inbox) = inbox {
+        return format!("session:{}", inbox.session_id);
+    }
+    let session_ids: BTreeSet<&str> = routes
+        .values()
+        .filter(|route| route.child_continuation_token == child_token)
+        .filter_map(|route| route.request_owner.as_ref())
+        .map(|owner| owner.child_session_id.as_str())
+        .collect();
+    if session_ids.len() == 1 {
+        return format!("session:{}", session_ids.first().expect("one session"));
+    }
+    // Old captured routes may only have their original token. Hash it, never expose it.
+    format!("token:{child_token}")
+}
+
 /// Splits `delivery` and forwards every descendant's share (`routeProxiedDeliverStep`).
 pub async fn route_proxied_deliver(
     transport: &dyn ProxiedDeliverTransport,
@@ -267,6 +302,7 @@ pub async fn route_proxied_deliver(
         ..Default::default()
     };
     let owned_state = durable.state.clone();
+    let proxy_routes = get_proxy_input_requests(owned_state.as_ref());
     let same_turn_principal =
         adam_session::session::turn_principal::delivery_matches_serialized_turn_principal(
             serialized_context,
@@ -312,11 +348,10 @@ pub async fn route_proxied_deliver(
         if routed.parent_action == Some(RoutedParentAction::CancelTurn) {
             cancel_turn = true;
         }
-        let routed_whole_payload = routed.for_self.is_none();
         if let Some(for_self) = routed.for_self {
             parent_payloads.insert(source_payload_index, for_self);
         }
-        for (child_index, for_child) in routed.for_children.into_iter().enumerate() {
+        for for_child in routed.for_children {
             if for_child.answer_hook.is_some() {
                 resolved_questions
                     .lock()
@@ -333,6 +368,11 @@ pub async fn route_proxied_deliver(
                 for_child.task_id.as_deref().unwrap_or(""),
             ]
             .join("\0");
+            let child_identity = child_delivery_identity(
+                &for_child.child_continuation_token,
+                for_child.child_session_inbox.as_ref(),
+                &proxy_routes,
+            );
             let child = children.entry(key).or_insert_with(|| ChildBucket {
                 answer_hook: for_child.answer_hook.clone(),
                 child_continuation_token: for_child.child_continuation_token.clone(),
@@ -353,16 +393,16 @@ pub async fn route_proxied_deliver(
                 .retire_request_ids
                 .extend(for_child.retire_request_ids);
             child.source_payload_indexes.push(source_payload_index);
-            // A payload wholly addressed to descendants carries its delivery metadata to the
-            // first of them.
-            if routed_whole_payload && child_index == 0 {
-                for metadata in delivery.delivery_metadata.iter().flatten() {
-                    if metadata.payload_index == source_payload_index as u64 {
-                        child.metadata.push(ChannelDeliveryMetadataEntry {
-                            payload_index: child_payload_index,
-                            ..metadata.clone()
-                        });
-                    }
+            for metadata in delivery.delivery_metadata.iter().flatten() {
+                if metadata.payload_index == source_payload_index as u64 {
+                    let mut metadata = metadata.clone();
+                    metadata.payload_index = child_payload_index;
+                    metadata.metadata.delivery_id = forwarded_delivery_id(
+                        &session.session_id,
+                        &metadata.metadata.delivery_id,
+                        &child_identity,
+                    );
+                    child.metadata.push(metadata);
                 }
             }
         }
@@ -1026,7 +1066,13 @@ mod tests {
         assert_eq!(to_a["requestId"], "request-1");
         assert_eq!(to_a["taskDeliveryId"], "task-delivery-1");
         assert_eq!(to_a["turnPolicy"], "queue");
-        assert_eq!(to_a["deliveryMetadata"], json!([metadata(0)]));
+        let mut a_metadata = metadata(0);
+        a_metadata["deliveryId"] = json!(forwarded_delivery_id(
+            "parent-session",
+            "delivery-0",
+            "token:child-token-a"
+        ));
+        assert_eq!(to_a["deliveryMetadata"], json!([a_metadata]));
         assert_eq!(
             to_a["payloads"],
             json!([{ "inputResponses": [{ "requestId": "child-a", "text": "a" }] }])
@@ -1034,7 +1080,14 @@ mod tests {
         let to_b = inbox("child-token-b");
         assert_eq!(to_b["auth"], auth);
         assert_eq!(to_b["caller"], caller);
-        assert!(to_b.get("deliveryMetadata").is_none());
+        let mut b_metadata = metadata(1);
+        b_metadata["payloadIndex"] = json!(0);
+        b_metadata["deliveryId"] = json!(forwarded_delivery_id(
+            "parent-session",
+            "delivery-1",
+            "token:child-token-b"
+        ));
+        assert_eq!(to_b["deliveryMetadata"], json!([b_metadata]));
         assert_eq!(to_b["requestId"], "request-1");
         assert_eq!(to_b["taskDeliveryId"], "task-delivery-1");
         assert_eq!(to_b["turnPolicy"], "queue");
@@ -1217,8 +1270,12 @@ mod tests {
     /// eve: "preserves a task-owned remote answer route for its controller".
     #[tokio::test]
     async fn preserves_a_task_owned_remote_answer_route_for_its_controller() {
-        let url = "https://child.example/eve/v1/task-input/token";
-        let state = task_route_state("child-token", Some(url), true);
+        let child_token = "eve:eve:op:0123456789abcdef0123456789abcdef";
+        let capability =
+            adam_session::task_input_capability::create_task_input_capability_token(child_token)
+                .unwrap();
+        let url = format!("https://child.example/eve/v1/task-input/{capability}");
+        let state = task_route_state(child_token, Some(&url), true);
         let recorder = Recorder::default();
         route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
             .await
@@ -1229,6 +1286,7 @@ mod tests {
         };
         assert_eq!(token, "task-token");
         assert_eq!(answer["childResponseUrl"], url);
+        assert_eq!(answer["childContinuationToken"], child_token);
         assert_eq!(answer["kind"], "input-response");
     }
 
@@ -1555,9 +1613,15 @@ mod tests {
         let Call::ChildInbox { delivery, .. } = &calls[0] else {
             panic!("expected child inbox")
         };
+        let forwarded = |index, source| {
+            source_metadata(
+                index,
+                &forwarded_delivery_id("parent-session", source, "token:child-token"),
+            )
+        };
         assert_eq!(
             delivery["deliveryMetadata"],
-            json!([source_metadata(0, "full")])
+            json!([forwarded(0, "full"), forwarded(1, "partial")])
         );
         assert_eq!(delivery["payloads"].as_array().unwrap().len(), 2);
         let parent = remainder(&routed).unwrap();
@@ -1599,6 +1663,82 @@ mod tests {
         assert!(error.to_string().contains("Invalid parent delivery IDs"));
         assert!(recorder.calls().is_empty());
         assert_eq!(context["eve.turnDeliveryIds"], "invalid");
+    }
+
+    #[tokio::test]
+    async fn child_shares_are_stable_across_replay_sibling_order_and_token_rotation() {
+        let make_state = |token_a: &str, token_b: &str| {
+            let mut current = session(Some(json!({"parentState": "untouched"})));
+            for (request_id, token, child_id) in
+                [("a", token_a, "child-a"), ("b", token_b, "child-b")]
+            {
+                current = with_routes(
+                    current,
+                    token,
+                    vec![(
+                        request_id,
+                        json!({
+                            "childContinuationToken": token, "kind": "tool-approval",
+                            "requestOwner": {"callId": request_id, "childSessionId": child_id, "turnId": "turn-1"}
+                        }),
+                    )],
+                );
+            }
+            create_durable_session_state(&current)
+        };
+        let auth = json!({"attributes":{}, "authenticator":"test", "principalId":"responder", "principalType":"user"});
+        let context = JsonObject::from_iter([("eve.auth".into(), auth.clone())]);
+        let original =
+            json!({"payloadIndex":0,"auth":auth,"sourceDeliveryId":"original-native-source"});
+        let mut observed = None;
+        for (token_a, token_b, ids) in [
+            ("private-old-a", "private-old-b", ["a", "b"]),
+            ("private-old-a", "private-old-b", ["a", "b"]),
+            ("private-new-a", "private-new-b", ["b", "a"]),
+        ] {
+            let state = make_state(token_a, token_b);
+            let before = serde_json::to_value(&state).unwrap();
+            let recorder = Recorder::default();
+            let routed = route_proxied_deliver(&recorder, &context, &state, deliver(json!({
+                "auth": auth, "__eveOriginalDeliveryAuth": [original],
+                "deliveryMetadata": [source_metadata(0, "native-original")],
+                "payloads": [{"state":{"parentOnly":true}, "inputResponses": ids.map(|id| json!({"requestId":id,"optionId":"approve"}))}],
+            }))).await.unwrap();
+            let mut shares = BTreeMap::new();
+            for call in recorder.calls() {
+                let Call::ChildInbox { delivery, .. } = call else {
+                    panic!("child inbox")
+                };
+                assert_eq!(delivery["auth"], auth);
+                assert_eq!(delivery["__eveOriginalDeliveryAuth"], json!([original]));
+                assert!(delivery["payloads"][0].get("state").is_none());
+                assert_eq!(delivery["deliveryMetadata"][0]["payloadIndex"], 0);
+                let id = delivery["deliveryMetadata"][0]["deliveryId"]
+                    .as_str()
+                    .unwrap();
+                assert_eq!(id.len(), 74);
+                assert!(!id.contains("private-"));
+                let request_id = delivery["payloads"][0]["inputResponses"][0]["requestId"]
+                    .as_str()
+                    .unwrap();
+                shares.insert(request_id.to_string(), id.to_string());
+            }
+            assert_eq!(shares.len(), 2);
+            assert_ne!(shares["a"], shares["b"]);
+            if let Some(previous) = &observed {
+                assert_eq!(&shares, previous);
+            } else {
+                observed = Some(shares);
+            }
+            let parent = remainder(&routed).unwrap();
+            assert_eq!(parent["payloads"], json!([{"state":{"parentOnly":true}}]));
+            assert_eq!(
+                parent["deliveryMetadata"],
+                json!([source_metadata(0, "native-original")])
+            );
+            assert_eq!(parent["__eveOriginalDeliveryAuth"], json!([original]));
+            assert_eq!(serde_json::to_value(&state).unwrap(), before);
+        }
     }
     fn auth(id: &str) -> JsonValue {
         json!({ "attributes": {}, "authenticator": "test", "principalId": id, "principalType": "user" })

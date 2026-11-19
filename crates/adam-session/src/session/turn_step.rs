@@ -872,6 +872,7 @@ async fn run_session_step_with_completion_journal(
                     let resume_auths = batch.first_call && !completed_auths.is_empty();
                     let resume_ctx = ctx.clone();
                     let resume_emit = emit.clone();
+                    let resume_abort = input.abort.clone();
                     let resume_static_model = resume_ctx
                         .lock()
                         .get(&STATIC_MODEL_REFERENCE_KEY)
@@ -917,7 +918,18 @@ async fn run_session_step_with_completion_journal(
                                         resume_static_model,
                                     );
                                     // Restore the exact captured resources before approval work.
-                                    resume_connections.rehydrate(&resume_ctx).await?;
+                                    if let Err(error) = resume_connections.rehydrate(&resume_ctx).await {
+                                        if error.downcast_ref::<adam_harness::HarnessError>()
+                                            .is_some_and(adam_harness::HarnessError::is_dynamic_connection_resolution)
+                                        {
+                                            let state = adam_harness::emission_state::get_harness_emission_state(session.state.as_ref());
+                                            return adam_harness::tool_loop::recover_dynamic_connection_resolution(
+                                                adam_harness::HarnessError::from_box(error), Some(&resume_emit), &state, session,
+                                                resume_abort.as_ref(), step_input.as_ref(),
+                                            ).await.map_err(adam_channel::BoxError::from);
+                                        }
+                                        return Err(error);
+                                    }
                                     let session = if resume_auths {
                                         resume_authorization_turn(ResumeAuthorizationTurn {
                                             ctx: &resume_ctx,

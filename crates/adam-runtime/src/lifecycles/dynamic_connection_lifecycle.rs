@@ -155,6 +155,37 @@ fn normalize_connections(
         .collect())
 }
 
+/// Applies an error boundary to authored code only. Registry/storage/capture validation errors
+/// remain their original failures; the exact definition identity and retained frame are unchanged.
+fn connection_definition(
+    resolver: &ResolvedDynamicConnectionResolver,
+) -> adam_definitions::dynamic::DynamicDefinition<DynamicConnectionResult> {
+    let mut definition = (*resolver.definition).clone();
+    let evaluate = definition.evaluate.clone();
+    definition.evaluate = Arc::new(move |ctx| {
+        let result = evaluate(ctx);
+        Box::pin(async move {
+            result.await.map_err(|error| {
+                Box::new(adam_harness::HarnessError::dynamic_connection_resolution(
+                    error,
+                )) as BoxError
+            })
+        })
+    });
+    definition
+}
+
+fn normalize_prepared_connections(
+    resolver: &ResolvedDynamicConnectionResolver,
+    value: &DynamicConnectionResult,
+) -> Result<Vec<ResolvedConnectionDefinition>, BoxError> {
+    normalize_connections(resolver, value).map_err(|error| {
+        Box::new(adam_harness::HarnessError::dynamic_connection_resolution(
+            error,
+        )) as BoxError
+    })
+}
+
 /// Replaces connections only after every resolver result has normalized successfully.
 pub async fn evaluate_dynamic_connections(
     input: EvaluateDynamicConnectionsInput<'_>,
@@ -178,23 +209,18 @@ pub async fn evaluate_dynamic_connections(
         .ok_or("Dynamic connection evaluation requires the framework connection registry.")?;
     let outcomes = join_all(input.resolvers.iter().map(|resolver| async {
         let scope = format!("connections:{}", resolver.slug);
+        let definition = connection_definition(resolver);
         let evaluation = evaluate_dynamic(
             input.ctx,
             &resolver.source,
             &scope,
-            &resolver.definition,
+            &definition,
             input.messages.to_vec(),
             input.channel_kind.clone(),
         )
-        .await
-        .map_err(|error| {
-            BoxError::from(format!(
-                "Dynamic connection resolver \"{}\" failed: {error}",
-                resolver.source.logical_path
-            ))
-        })?;
+        .await?;
         let (value, commit) = evaluation.into_parts();
-        let connections = normalize_connections(resolver, &value)?;
+        let connections = normalize_prepared_connections(resolver, &value)?;
         Ok::<_, BoxError>((resolver.slug.clone(), connections, commit))
     }))
     .await;
@@ -319,15 +345,16 @@ impl BoundDynamicConnections {
                     )
                 })?;
             let scope = format!("connections:{}", resolver.slug);
+            let definition = connection_definition(resolver);
             let value = restore_dynamic(
                 ctx,
                 &resolver.source,
                 &scope,
-                &resolver.definition,
+                &definition,
                 &prepared.capture,
             )
             .await?;
-            let connections = normalize_connections(resolver, &value)?;
+            let connections = normalize_prepared_connections(resolver, &value)?;
             if connection_descriptors(&connections) != prepared.descriptors {
                 return Err(format!("Dynamic connection resolver \"{slug}\" changed its accepted descriptors during restoration.").into());
             }
@@ -511,7 +538,17 @@ mod tests {
         let error = dispatch(&ctx, &[resolver], &registry)
             .await
             .expect_err("the turn resolver fails");
-        assert!(error.to_string().contains("account lookup failed"));
+        let failure = error
+            .downcast_ref::<adam_harness::HarnessError>()
+            .expect("native connection failure");
+        assert!(failure.is_dynamic_connection_resolution());
+        assert!(
+            std::error::Error::source(failure)
+                .unwrap()
+                .to_string()
+                .contains("account lookup failed")
+        );
+        assert!(!error.to_string().contains("account lookup failed"));
         let calls = registry.calls.lock();
         assert_eq!(calls.len(), 1, "the failed turn never replaces a scope");
         assert_eq!(
@@ -553,7 +590,16 @@ mod tests {
         let error = dispatch(&ctx, &[resolver], &registry)
             .await
             .expect_err("an illegal connection name fails the dispatch");
-        assert!(error.to_string().contains("illegal connection name"));
+        let failure = error
+            .downcast_ref::<adam_harness::HarnessError>()
+            .expect("native connection failure");
+        assert!(failure.is_dynamic_connection_resolution());
+        assert!(
+            std::error::Error::source(failure)
+                .unwrap()
+                .to_string()
+                .contains("illegal connection name")
+        );
     }
 
     #[tokio::test]
@@ -564,7 +610,16 @@ mod tests {
         let error = dispatch(&ctx, &[resolver], &registry)
             .await
             .expect_err("a failing connection resolver is fatal");
-        assert!(error.to_string().contains("connections/pack.rs"));
+        let failure = error
+            .downcast_ref::<adam_harness::HarnessError>()
+            .expect("native connection failure");
+        assert!(failure.is_dynamic_connection_resolution());
+        assert!(!failure.to_string().contains("connections/pack.rs"));
+        assert!(!failure.to_string().contains("boom"));
+        assert_eq!(
+            std::error::Error::source(failure).unwrap().to_string(),
+            "boom"
+        );
         assert!(registry.calls.lock().is_empty());
     }
 
@@ -594,6 +649,36 @@ mod tests {
         });
         dispatch(&ctx, &[resolver], &registry).await.unwrap();
         assert_eq!(seen.lock().as_deref(), Some(session_id_of(&ctx).as_str()));
+    }
+
+    #[tokio::test]
+    async fn registry_storage_failure_keeps_its_native_type_and_is_not_resolver_recovery() {
+        #[derive(Debug, thiserror::Error)]
+        #[error("registry backing store unavailable")]
+        struct StorageFailure;
+        struct FailedRegistry;
+        impl DynamicConnectionRegistry for FailedRegistry {
+            fn replace_dynamic_connections<'a>(
+                &'a self,
+                _scope: DynamicConnectionScope,
+                _updates: IndexMap<String, Vec<ResolvedConnectionDefinition>>,
+            ) -> BoxFuture<'a, Result<(), BoxError>> {
+                Box::pin(async { Err(Box::new(StorageFailure) as BoxError) })
+            }
+        }
+        let ctx = test_context();
+        let resolver = connection_resolver("accounts", |_| Ok(DynamicConnectionResult::None));
+        let error = evaluate_dynamic_connections(EvaluateDynamicConnectionsInput {
+            ctx: &ctx,
+            resolvers: &[resolver],
+            messages: &[],
+            channel_kind: None,
+            registry: Some(&FailedRegistry),
+        })
+        .await
+        .expect_err("registry failures must propagate");
+        assert!(error.downcast_ref::<StorageFailure>().is_some());
+        assert!(error.downcast_ref::<adam_harness::HarnessError>().is_none());
     }
 
     #[tokio::test]

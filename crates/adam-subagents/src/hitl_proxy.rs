@@ -379,6 +379,7 @@ fn is_empty_deliver_payload(payload: &DeliverPayload) -> bool {
         && payload.context.is_none()
         && payload.output_schema.is_none()
         && payload.task.is_none()
+        && payload.state.is_none()
         && payload
             .extra
             .values()

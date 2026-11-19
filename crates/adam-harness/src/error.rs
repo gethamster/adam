@@ -64,6 +64,12 @@ pub enum HarnessError {
         message: String,
         cause: Option<Box<HarnessError>>,
     },
+    /// An authored connection resolver failed before model admission. The native cause is
+    /// private diagnostics; the safe message is all that reaches the event stream.
+    DynamicConnectionResolution {
+        message: String,
+        cause: Arc<dyn std::error::Error + Send + Sync>,
+    },
     /// A trusted execution boundary failed (`BoundaryHookError`).
     BoundaryHook {
         message: String,
@@ -112,6 +118,31 @@ impl HarnessError {
             message: cause.to_string(),
             cause: Some(Box::new(cause)),
         }
+    }
+    /// Marks only an authored connection preparation failure, retaining its native cause.
+    /// Cancellation and critical cleanup failures keep their existing control meaning.
+    pub fn dynamic_connection_resolution(error: BoxError) -> Self {
+        if let Some(boundary) = find_boundary_hook(error.as_ref()) {
+            return boundary.clone();
+        }
+        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error.as_ref());
+        while let Some(cause) = current {
+            if let Some(
+                harness @ (HarnessError::TurnCancelled { .. } | HarnessError::GenerationSteered),
+            ) = cause.downcast_ref::<HarnessError>()
+            {
+                return harness.clone();
+            }
+            current = cause.source();
+        }
+        HarnessError::DynamicConnectionResolution {
+            message: "Connection preparation failed. Send a new message to try again.".into(),
+            cause: Arc::from(error),
+        }
+    }
+    /// Runtime-only classification; serialized error names or codes confer no authority.
+    pub fn is_dynamic_connection_resolution(&self) -> bool {
+        matches!(self, HarnessError::DynamicConnectionResolution { .. })
     }
     pub fn boundary_hook(cause: HarnessError) -> Self {
         HarnessError::BoundaryHook {
@@ -204,6 +235,11 @@ impl HarnessError {
                 name: Some("DynamicModelSelectionError".into()),
                 message: message.clone(),
                 code: Some(DYNAMIC_MODEL_SELECTION_ERROR_CODE.into()),
+                ..Default::default()
+            },
+            HarnessError::DynamicConnectionResolution { message, .. } => ErrorLink {
+                name: Some("DynamicConnectionResolutionError".into()),
+                message: message.clone(),
                 ..Default::default()
             },
             HarnessError::BoundaryHook { message, .. } => ErrorLink {
@@ -410,7 +446,14 @@ impl fmt::Display for HarnessError {
     }
 }
 
-impl std::error::Error for HarnessError {}
+impl std::error::Error for HarnessError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            HarnessError::DynamicConnectionResolution { cause, .. } => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 /// Finds a native boundary failure through Rust error sources and native harness causes.
 /// Serialized error names and shapes never confer execution control.
@@ -460,4 +503,96 @@ pub type HarnessResult<T> = Result<T, HarnessError>;
 /// `createErrorId`: a random UUID correlating one failure across log lines and events.
 pub fn create_error_id() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(test)]
+mod connection_resolution_tests {
+    use super::*;
+    use std::error::Error;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("private resolver input: token-private-fixture")]
+    struct PrivateResolverFailure;
+
+    #[test]
+    fn connection_failure_preserves_native_private_cause_but_public_content_is_safe() {
+        let error = HarnessError::dynamic_connection_resolution(Box::new(PrivateResolverFailure));
+        assert!(error.is_dynamic_connection_resolution());
+        assert!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<PrivateResolverFailure>()
+                .is_some()
+        );
+        assert!(!error.to_string().contains("token-private-fixture"));
+        assert!(!format!("{:?}", error.links()).contains("token-private-fixture"));
+        let shaped = HarnessError::Shape(ErrorShape {
+            name: Some("DynamicConnectionResolutionError".into()),
+            code: Some("EVE_DYNAMIC_CONNECTION_RESOLUTION_FAILED".into()),
+            ..Default::default()
+        });
+        assert!(!shaped.is_dynamic_connection_resolution());
+    }
+
+    #[tokio::test]
+    async fn connection_failure_parks_and_retains_admitted_input_once() {
+        let events = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emit: crate::types::HarnessEmitFn = Arc::new(move |event, _| {
+            sink.lock().push(event);
+            Box::pin(async { Ok(()) })
+        });
+        let input = crate::types::StepInput {
+            message: Some(adam_protocol::UserContent::text("scheduled request")),
+            ..Default::default()
+        };
+        let session = crate::types::HarnessSession {
+            output_schema: Some(Default::default()),
+            ..Default::default()
+        };
+        let error = HarnessError::dynamic_connection_resolution(Box::new(PrivateResolverFailure));
+        let result = crate::tool_loop::recover_dynamic_connection_resolution(
+            error,
+            Some(&emit),
+            &Default::default(),
+            session,
+            None,
+            Some(&input),
+        )
+        .await
+        .unwrap();
+        assert!(result.next.is_park());
+        assert_eq!(result.settled_turn.unwrap().is_error, Some(true));
+        assert!(result.session.output_schema.is_none());
+        assert_eq!(result.session.history.len(), 1);
+        assert_eq!(
+            result.session.history[0],
+            adam_protocol::ModelMessage::user_text("scheduled request")
+        );
+        assert!(
+            events
+                .lock()
+                .iter()
+                .any(|event| matches!(event, adam_protocol::StreamEventBody::SessionWaiting(_)))
+        );
+        assert!(
+            !events
+                .lock()
+                .iter()
+                .any(|event| matches!(event, adam_protocol::StreamEventBody::SessionFailed(_)))
+        );
+    }
+
+    #[test]
+    fn connection_failure_does_not_reclassify_cancellation_or_critical_cleanup() {
+        let cancelled =
+            HarnessError::dynamic_connection_resolution(Box::new(HarnessError::turn_cancelled()));
+        assert!(matches!(cancelled, HarnessError::TurnCancelled { .. }));
+        let critical = HarnessError::dynamic_connection_resolution(Box::new(
+            HarnessError::boundary_hook(HarnessError::message("Cleanup unconfirmed.")),
+        ));
+        assert!(critical.is_boundary_hook());
+        assert!(!critical.is_dynamic_connection_resolution());
+    }
 }

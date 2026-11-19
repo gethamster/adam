@@ -50,6 +50,10 @@ const APPROVAL_TOOL: &str = "send_email";
 
 /// Every payload the parent's hook received, in delivery order.
 static PARENT_PAYLOADS: Mutex<Vec<JsonValue>> = Mutex::new(Vec::new());
+static CHILD_JOURNEY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[path = "local_subagent_hitl/forwarded_delivery_identity.rs"]
+mod forwarded_delivery_identity;
 
 fn parent_payloads() -> Vec<JsonValue> {
     PARENT_PAYLOADS.lock().expect("not poisoned").clone()
@@ -103,6 +107,18 @@ fn empty_object_schema() -> JsonObject {
 
 /// A single-agent bundle whose only tool always requires approval.
 fn install_bundle() {
+    let mut tool = ToolDefinition::new(
+        "Sends an email.",
+        empty_object_schema(),
+        Arc::new(|_input, _ctx| {
+            Box::pin(async { Ok(ToolOutcome::Value(JsonValue::String("sent".into()))) })
+        }),
+    );
+    tool.approval = Some(Approval::always());
+    install_bundle_with_tool(tool);
+}
+
+fn install_bundle_with_tool(tool: ToolDefinition) {
     let config = CompiledAgentDefinition {
         has_approval: false,
         build: None,
@@ -184,15 +200,6 @@ fn install_bundle() {
     )
     .expect("manifest");
 
-    let mut tool = ToolDefinition::new(
-        "Sends an email.",
-        empty_object_schema(),
-        Arc::new(|_input, _ctx| {
-            Box::pin(async { Ok(ToolOutcome::Value(JsonValue::String("sent".into()))) })
-        }),
-    );
-    tool.approval = Some(Approval::always());
-
     let mut modules = indexmap::IndexMap::new();
     modules.insert(
         "sandbox".to_string(),
@@ -236,12 +243,14 @@ fn install_bundle() {
 /// the child's adapter and the child's session tier resume it with.
 async fn parent_collector(
     ctx: WorkflowCtx,
-    _input: WorkflowJson,
+    input: WorkflowJson,
 ) -> Result<WorkflowJson, WorkflowError> {
     let hook = ctx.create_hook(HookOptions {
         token: Some(PARENT_HOOK_TOKEN.to_string()),
         ..Default::default()
     });
+    let expected_results = input.as_u64().unwrap_or(1);
+    let mut results = 0;
     loop {
         let payload = hook.next().await?;
         PARENT_PAYLOADS
@@ -249,8 +258,11 @@ async fn parent_collector(
             .expect("not poisoned")
             .push(payload.clone());
         if payload.get("kind").and_then(JsonValue::as_str) == Some("runtime-action-result") {
-            hook.dispose();
-            return Ok(JsonValue::Null);
+            results += 1;
+            if results == expected_results {
+                hook.dispose();
+                return Ok(JsonValue::Null);
+            }
         }
     }
 }
@@ -339,6 +351,7 @@ fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
 
 #[tokio::test]
 async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_after_the_answer() {
+    let _guard = CHILD_JOURNEY_LOCK.lock().await;
     install_bundle();
     PARENT_PAYLOADS.lock().expect("not poisoned").clear();
 

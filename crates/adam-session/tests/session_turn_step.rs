@@ -10,6 +10,8 @@
 
 #![allow(clippy::result_large_err)]
 
+#[path = "session_turn_step/connection_recovery.rs"]
+mod connection_recovery;
 #[path = "session_turn_step/signin_requester.rs"]
 mod signin_requester;
 mod support;
