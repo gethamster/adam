@@ -1715,7 +1715,17 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L240"
-      ]
+      ],
+      "status": "in_progress",
+      "partial_implementation": {
+        "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+        "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
+        "verification": "Passed381 distinct outer native tests: fullSubagents376, actual compiled task_activity4, existing dynamic SQLite OS-process driver1 over7 children/6restore branches (children not added). Static actualEngine/SQLite before-after commit, concurrent one-POST, warm/cold owner replay and modern create/cancel/reset owner consumers pass; real loopback redirect/credential and dynamic restart are separate layers. Strict production and actual task/cold native targets,11-path fmt/diff pass. Root verified11 source hashes,57 artifacts,exact full patch and381 raw distinct PASS names.",
+        "requested_scope_complete": false,
+        "scope": "Durable static dispatch uncertainty/reservation guard and receipt consumers; accepted-version/current2–3 negotiation/callback contract remains unimplemented.",
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4581-87",
@@ -1743,7 +1753,17 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L250"
-      ]
+      ],
+      "status": "in_progress",
+      "partial_implementation": {
+        "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+        "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
+        "verification": "Passed381 distinct outer native tests: fullSubagents376, actual compiled task_activity4, existing dynamic SQLite OS-process driver1 over7 children/6restore branches (children not added). Static actualEngine/SQLite before-after commit, concurrent one-POST, warm/cold owner replay and modern create/cancel/reset owner consumers pass; real loopback redirect/credential and dynamic restart are separate layers. Strict production and actual task/cold native targets,11-path fmt/diff pass. Root verified11 source hashes,57 artifacts,exact full patch and381 raw distinct PASS names.",
+        "requested_scope_complete": false,
+        "scope": "Durable static dispatch uncertainty/reservation guard and receipt consumers; accepted-version/current2–3 negotiation/callback contract remains unimplemented.",
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4723-113",
@@ -1906,7 +1926,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L52",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L69",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/index.ts#L103"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+        "verification": "Passed381 distinct outer native tests: fullSubagents376, actual compiled task_activity4, existing dynamic SQLite OS-process driver1 over7 children/6restore branches (children not added). Static actualEngine/SQLite before-after commit, concurrent one-POST, warm/cold owner replay and modern create/cancel/reset owner consumers pass; real loopback redirect/credential and dynamic restart are separate layers. Strict production and actual task/cold native targets,11-path fmt/diff pass. Root verified11 source hashes,57 artifacts,exact full patch and381 raw distinct PASS names.",
+        "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "atomic-session-start-address-claim",
@@ -22502,15 +22531,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "39a7e528f92d30bf27e110a42f5d851881a830be",
-    "implemented_gap_entries": 106,
-    "open_gap_entries": 542,
-    "evidence": "docs/upstream/integration/eve-raw-proxy-prompt-head-20261119.json",
+    "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+    "implemented_gap_entries": 107,
+    "open_gap_entries": 541,
+    "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23202,6 +23231,14 @@
           "custom-channel-raw-typed-answer"
         ],
         "evidence": "docs/upstream/integration/eve-raw-proxy-prompt-head-20261119.json"
+      },
+      {
+        "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+        "gap_entries": 1,
+        "gap_keys": [
+          "remote-delivery-receipt-compatibility"
+        ],
+        "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23344,25 +23381,22 @@
     },
     "active_source_batches": {
       "eve-4463-86": {
-        "status": "batch_A_source_in_progress",
+        "status": "partial_accepted_native_verified_publication_pending",
         "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
         "branch": "codex/p1-remote-start-disposition",
         "closure_credit": 0,
-        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
+        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration.",
+        "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+        "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json"
       },
       "eve-4581-87": {
-        "status": "batch_A_source_in_progress",
+        "status": "partial_accepted_native_verified_publication_pending",
         "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
         "branch": "codex/p1-remote-start-disposition",
         "closure_credit": 0,
-        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
-      },
-      "remote-delivery-receipt-compatibility": {
-        "status": "batch_A_source_in_progress",
-        "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
-        "branch": "codex/p1-remote-start-disposition",
-        "closure_credit": 0,
-        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
+        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration.",
+        "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+        "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json"
       },
       "ordered-typed-prompt-queue": {
         "status": "source_implementation_in_progress_stacked_on_unqualified_proxy_prerequisite",

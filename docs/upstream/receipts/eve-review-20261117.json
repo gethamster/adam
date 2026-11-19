@@ -7824,8 +7824,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The source distinguishes an explicit remote protocol rejection from a successful but unreadable/incompatible create response, which may already have committed work and must not auto-retry. Native successful malformed JSON and invalid bodies become ordinary RemoteDispatchError::Message, and accepted bodies do not validate protocolVersion or include the uncertainty diagnostic. Confirmed remaining behavior: Preserve unknown committed outcomes for successful remote create responses and prevent retry or duplicate dispatch; validate protocol versions.",
+        "reason": "Qualified partial safety increment at 8063e1b81a4055f54e1dfe8e5b98461849ced3e9: durable static dispatch/reservation and modern receipt handling. Full accepted-version/current protocol contract remains open; zero full closure credit. See docs/upstream/integration/eve-remote-start-disposition-20261119.json",
         "evidence": [
+          "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/remote_dispatch.rs:291",
           "crates/adam-subagents/src/remote_dispatch.rs:302",
@@ -7895,8 +7896,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The original and merge delta adjust the remote-start regression to require unknown protocol versions on accepted work to be reported as potentially completed. Native start_remote_agent_session accepts ok/status/sessionId but never validates protocolVersion, so it cannot produce that unknown-version warning. Confirmed remaining behavior: Validate accepted remote protocol versions and report potentially committed work distinctly from clean rejection.",
+        "reason": "Qualified partial safety increment at 8063e1b81a4055f54e1dfe8e5b98461849ced3e9: durable static dispatch/reservation and modern receipt handling. Full accepted-version/current protocol contract remains open; zero full closure credit. See docs/upstream/integration/eve-remote-start-disposition-20261119.json",
         "evidence": [
+          "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/remote_dispatch.rs:296",
           "https://github.com/vercel/eve/commit/69ca65cdeb509df4ee585ff749cb9c0ad8cedabf.diff",
@@ -11328,8 +11330,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The full315-path original includes export/type ownership cleanup and material receipt/eval followups, not merely the six-path final delegated-create commit. Native typed ownership, initial auth, bare-tool approval memory and durable parent answer IDs already cover those semantics. Modern remote control receipt parsing and delivery-scoped eval observation remain missing. Confirmed remaining behavior: Native remote creation requires status:accepted; remote cancel/reset deserialize only their old status-shaped acknowledgements. Current peers may return a nonempty sessionId/deliveryId receipt (and preserve accepted on delegated creates), so the native remote consumer rejects otherwise successful modern controls. Native eval session records the events of its last observed turn and derives pending input only from that slice summary. It lacks a delivery-scoped reader that folds intervening pre-admission facts into the session cursor/view, returns only the selected delivery response, waits for exact delivery settlement, and preserves open interactions introduced before that response.",
+        "reason": "Partial implementation update: remote-delivery-receipt-compatibility shipped at 8063e1b81a4055f54e1dfe8e5b98461849ced3e9, with focused behavior verification in docs/upstream/integration/eve-remote-start-disposition-20261119.json. This source still contributes open gaps: delivery-scoped-eval-observation. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/remote_dispatch.rs:301",
           "crates/adam-subagents/src/remote_dispatch.rs:538",
