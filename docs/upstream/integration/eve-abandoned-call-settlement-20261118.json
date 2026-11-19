@@ -34,7 +34,14 @@
       "execution_seconds": 1229,
       "matching_forward_artifact_metadata": true,
       "independent_signed_point_observed": false,
-      "original_uri_smoke_claimed": false
+      "original_uri_smoke_claimed": false,
+      "final_bounded_watch": {
+        "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-abandoned-call-settlement/original-final-watch-observation.json",
+        "sha256": "d266a8d4ef7777ea14c7a87aa49654c1f3009c6d13a977e95c69421aa3067653",
+        "observed_at": "2026-11-19T06:40:29Z",
+        "managed_artifact_publication": "succeeded",
+        "independent_signed_point_observed": false
+      }
     }
   },
   "verification_limits": [
