@@ -770,6 +770,7 @@ mod tests {
     fn limit_request() -> InputRequest {
         create_session_limit_continuation_request(
             "sess-test",
+            0,
             &SessionUsageLimitViolation::Input {
                 limit: 12,
                 used_tokens: 12,
@@ -2148,7 +2149,7 @@ mod tests {
         let result = resolve(
             &create_limit_batch_session(),
             Some(&responses_input(vec![response(
-                "sess-test:limit:input:12",
+                "sess-test:0:limit:input:12",
                 "continue",
             )])),
         );
@@ -2163,7 +2164,7 @@ mod tests {
         let result = resolve(
             &create_limit_batch_session(),
             Some(&responses_input(vec![response(
-                "sess-test:limit:input:12",
+                "sess-test:0:limit:input:12",
                 "stop",
             )])),
         );
@@ -2202,7 +2203,7 @@ mod tests {
         assert!(result.rejected_actions.is_empty());
         assert_eq!(
             get_pending_input_request_ids(result.session.state.as_ref()),
-            ids(&["sess-test:limit:input:12", "approval-1"])
+            ids(&["sess-test:0:limit:input:12", "approval-1"])
         );
     }
 
@@ -2246,7 +2247,7 @@ mod tests {
         assert_eq!(result.outcome, ResolutionOutcome::Unresolved);
         assert_eq!(
             get_pending_input_request_ids(result.session.state.as_ref()),
-            ids(&["approval-1", "sess-test:limit:input:12"])
+            ids(&["approval-1", "sess-test:0:limit:input:12"])
         );
         let (deferred, _) = consume_deferred_step_input(&result.session, None, false);
         assert_eq!(

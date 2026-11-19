@@ -23,9 +23,11 @@ static TOKEN_LIMIT_ID: LazyLock<Regex> =
 static COST_LIMIT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i):limit:token-cost:\d+(?:\.\d+)?(?:e[+-]?\d+)?$").unwrap());
 
-/// Builds the deterministic continuation prompt for one session usage-limit violation.
+/// Builds a deterministic prompt for one turn and session usage-limit violation.
+/// Replays within that turn reuse the ID; a later turn at unchanged usage gets a fresh ID.
 pub fn create_session_limit_continuation_request(
     session_id: &str,
+    turn_sequence: u64,
     violation: &SessionUsageLimitViolation,
 ) -> InputRequest {
     let used = match violation {
@@ -33,7 +35,10 @@ pub fn create_session_limit_continuation_request(
         SessionUsageLimitViolation::Input { used_tokens, .. }
         | SessionUsageLimitViolation::Output { used_tokens, .. } => used_tokens.to_string(),
     };
-    let request_id = format!("{session_id}:limit:{}:{used}", violation.kind());
+    let request_id = format!(
+        "{session_id}:{turn_sequence}:limit:{}:{used}",
+        violation.kind()
+    );
     let action_input: JsonObject = match violation {
         SessionUsageLimitViolation::TokenCost {
             limit_usd,
@@ -204,7 +209,7 @@ mod tests {
     };
 
     fn create_test_request() -> InputRequest {
-        create_session_limit_continuation_request("sess-test", &VIOLATION)
+        create_session_limit_continuation_request("sess-test", 0, &VIOLATION)
     }
 
     fn response(request_id: &str, option_id: Option<&str>, text: Option<&str>) -> InputResponse {
@@ -227,7 +232,7 @@ mod tests {
             serde_json::to_value(&first).expect("serializes"),
             json!({
                 "action": {
-                    "callId": "sess-test:limit:input:40120500",
+                    "callId": "sess-test:0:limit:input:40120500",
                     "input": {"kind": "input", "limit": 40_000_000, "usedTokens": 40_120_500},
                     "kind": "tool-call",
                     "toolName": "session_limit_continuation",
@@ -250,7 +255,7 @@ mod tests {
                     },
                 ],
                 "prompt": "This session has hit the input-token limit (40M) per session. This is a guardrail against defective long-running sessions. If session activity looks fine, just approve to keep going.",
-                "requestId": "sess-test:limit:input:40120500",
+                "requestId": "sess-test:0:limit:input:40120500",
             })
         );
     }
@@ -259,13 +264,17 @@ mod tests {
     fn creates_a_token_cost_continuation_prompt() {
         let request = create_session_limit_continuation_request(
             "sess-test",
+            0,
             &SessionUsageLimitViolation::TokenCost {
                 limit_usd: 1.5,
                 used_cost_usd: 1.5123,
             },
         );
 
-        assert_eq!(request.action.call_id, "sess-test:limit:token-cost:1.5123");
+        assert_eq!(
+            request.action.call_id,
+            "sess-test:0:limit:token-cost:1.5123"
+        );
         assert_eq!(
             serde_json::to_value(&request.action.input).expect("serializes"),
             json!({"kind": "token-cost", "limitUsd": 1.5, "usedCostUsd": 1.5123})
@@ -274,7 +283,7 @@ mod tests {
             request.prompt,
             "This session has hit the $1.5 model token-cost limit per session. This is a guardrail against defective long-running sessions. If session activity looks fine, just approve to keep going."
         );
-        assert_eq!(request.request_id, "sess-test:limit:token-cost:1.5123");
+        assert_eq!(request.request_id, "sess-test:0:limit:token-cost:1.5123");
     }
 
     #[test]
@@ -282,6 +291,7 @@ mod tests {
         let prompt_for = |limit: u64| {
             create_session_limit_continuation_request(
                 "sess-test",
+                0,
                 &SessionUsageLimitViolation::Input {
                     limit,
                     used_tokens: limit + 1,
@@ -298,6 +308,7 @@ mod tests {
 
         let tiny_cost = create_session_limit_continuation_request(
             "sess-test",
+            0,
             &SessionUsageLimitViolation::TokenCost {
                 limit_usd: 5e-7,
                 used_cost_usd: 6e-7,
@@ -315,10 +326,11 @@ mod tests {
 
     #[test]
     fn gives_each_violation_instance_its_own_id_as_the_session_total_grows() {
-        // The absolute total is strictly increasing across grants, so a stale response to an
-        // earlier prompt never resolves a later one.
+        // A new usage violation within one turn still needs its own deterministic prompt.
+        // Turn identity also distinguishes later prompts whose usage did not grow after Stop.
         let later = create_session_limit_continuation_request(
             "sess-test",
+            0,
             &SessionUsageLimitViolation::Input {
                 limit: 40_000_000,
                 used_tokens: 80_500_000,
@@ -339,14 +351,14 @@ mod tests {
             &create_test_request().request_id
         ));
         assert!(is_session_limit_continuation_request_id(
-            "sess-test:limit:output:12"
+            "sess-test:0:limit:output:12"
         ));
         assert!(is_session_limit_continuation_request_id(
-            "sess-test:limit:token-cost:1.5123"
+            "sess-test:0:limit:token-cost:1.5123"
         ));
         assert!(!is_session_limit_continuation_request_id("approval-1"));
         assert!(!is_session_limit_continuation_request_id(
-            "sess-test:limit:input:"
+            "sess-test:0:limit:input:"
         ));
     }
 
@@ -398,5 +410,51 @@ mod tests {
             resolve_session_limit_continuation(&[], &[response("other", Some("continue"), None)]),
             None
         );
+    }
+    #[test]
+    fn budget_prompt_ids_are_stable_only_for_the_same_session_turn_and_violation() {
+        for violation in [
+            VIOLATION,
+            SessionUsageLimitViolation::Output {
+                limit: 12,
+                used_tokens: 12,
+            },
+            SessionUsageLimitViolation::TokenCost {
+                limit_usd: 1.5,
+                used_cost_usd: 1.51,
+            },
+        ] {
+            let first = create_session_limit_continuation_request("session-a", 7, &violation);
+            assert_eq!(
+                first,
+                create_session_limit_continuation_request("session-a", 7, &violation)
+            );
+            let next = create_session_limit_continuation_request("session-a", 8, &violation);
+            let other = create_session_limit_continuation_request("session-b", 7, &violation);
+            assert_ne!(first.request_id, next.request_id);
+            assert_ne!(first.request_id, other.request_id);
+            for request in [&first, &next, &other] {
+                assert_eq!(request.action.call_id, request.request_id);
+                assert!(is_session_limit_continuation_request_id(
+                    &request.request_id
+                ));
+            }
+            assert_eq!(first.prompt, next.prompt);
+            assert_eq!(first.action.input, next.action.input);
+            assert_eq!(
+                resolve_session_limit_continuation(
+                    std::slice::from_ref(&next),
+                    &[response(&first.request_id, Some("continue"), None)]
+                ),
+                None
+            );
+            assert_eq!(
+                resolve_session_limit_continuation(
+                    std::slice::from_ref(&next),
+                    &[response(&next.request_id, Some("continue"), None)]
+                ),
+                Some(true)
+            );
+        }
     }
 }

@@ -100,6 +100,7 @@ async fn resolve_sibling(limit: bool) {
         let request = if limit {
             create_session_limit_continuation_request(
                 &session.session_id,
+                0,
                 &SessionUsageLimitViolation::Input {
                     limit: 10,
                     used_tokens: 11,

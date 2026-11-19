@@ -168,7 +168,11 @@ async fn park_on_session_usage_limit(
     session: &HarnessSession,
     violation: &SessionUsageLimitViolation,
 ) -> HarnessResult<StepResult> {
-    let request = create_session_limit_continuation_request(&session.session_id, violation);
+    let request = create_session_limit_continuation_request(
+        &session.session_id,
+        emission_state.sequence,
+        violation,
+    );
     let mut emission_state = emission_state.clone();
     let parked_session = append_pending_input_batch(
         &session.with_history(messages.to_vec()),

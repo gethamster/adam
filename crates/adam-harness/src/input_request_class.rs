@@ -74,6 +74,7 @@ mod tests {
     fn session_limit_request() -> InputRequest {
         create_session_limit_continuation_request(
             "sess-test",
+            0,
             &SessionUsageLimitViolation::Input {
                 limit: 12,
                 used_tokens: 12,

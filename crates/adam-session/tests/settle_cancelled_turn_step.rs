@@ -605,3 +605,6 @@ async fn cancellation_hooks_reject_missing_auth_before_emission() {
     )
     .await;
 }
+
+#[path = "settle_cancelled_turn_step/budget_prompt_identity.rs"]
+mod budget_prompt_identity;

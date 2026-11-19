@@ -602,7 +602,7 @@ async fn accumulates_provider_reported_token_usage_and_cost_across_the_session()
     );
 }
 
-const LIMIT_REQUEST_ID: &str = "sess-test:limit:input:12";
+const LIMIT_REQUEST_ID: &str = "sess-test:0:limit:input:12";
 
 fn reached_session(limits: crate::types::SessionLimits, totals: JsonValue) -> HarnessSession {
     let mut session = test_session();
@@ -757,13 +757,13 @@ async fn parks_and_grants_a_fresh_model_token_cost_budget() {
     );
     assert_eq!(
         request["requestId"],
-        json!("sess-test:limit:token-cost:1.51")
+        json!("sess-test:0:limit:token-cost:1.51")
     );
 
     let resumed = harness
         .run_step(
             parked.session,
-            Some(respond("continue", "sess-test:limit:token-cost:1.51")),
+            Some(respond("continue", "sess-test:0:limit:token-cost:1.51")),
         )
         .await
         .unwrap();
