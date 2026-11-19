@@ -691,6 +691,21 @@ pub fn get_background_workflow_tool_runs(
         .collect())
 }
 
+/// Whether an applicable session-lifetime task has not produced a terminal outcome.
+/// All applicable outcomes are validated, including entries after the first working task.
+pub fn has_pending_background_workflow_tool_runs(
+    state: Option<&SessionStateMap>,
+    origin_turn_id: Option<&str>,
+) -> TaskResult<bool> {
+    let mut pending = false;
+    for run in get_background_workflow_tool_runs(state)? {
+        if origin_turn_id.is_none_or(|turn_id| run.origin.turn_id == turn_id) {
+            pending |= read_workflow_task_view(&run.task)?.is_none();
+        }
+    }
+    Ok(pending)
+}
+
 pub fn get_blocking_workflow_tool_runs(
     state: Option<&SessionStateMap>,
     turn_id: Option<&str>,

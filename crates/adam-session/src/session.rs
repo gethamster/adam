@@ -16,6 +16,7 @@ pub mod entry_input;
 pub mod event_sink;
 mod external_turn_auth;
 pub mod finalization;
+mod held_caller;
 pub(crate) mod held_request_admission;
 pub mod hook_tokens;
 pub mod input_queue;

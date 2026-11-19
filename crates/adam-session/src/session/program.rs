@@ -283,6 +283,7 @@ async fn run_loop_body(
             let settled =
                 settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor, None).await?;
             let caller = progress.caller.take();
+            clear_held_caller(cursor).await?;
             execution
                 .children
                 .notify_cancelled_task_caller(caller, &boot.session_id, settled)
@@ -291,8 +292,10 @@ async fn run_loop_body(
             settled: Some(settled),
             ..
         } = &action
+            && settled.notify_caller != Some(false)
             && let Some(caller) = progress.caller.take()
         {
+            clear_held_caller(cursor).await?;
             execution
                 .children
                 .notify_turn_caller(NotifyTurnCallerInput {
@@ -392,13 +395,23 @@ async fn run_loop_body(
                     .children
                     .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
                     .await?;
-                settle_cancelled_turn_and_apply(
+                let usage = settle_cancelled_turn_and_apply(
                     &execution.ctx,
                     boot,
                     cursor,
                     held_signin_turn_id.as_deref(),
                 )
                 .await?;
+                if super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
+                    .is_some()
+                {
+                    let caller = progress.caller.take();
+                    clear_held_caller(cursor).await?;
+                    execution
+                        .children
+                        .notify_cancelled_task_caller(caller, &boot.session_id, usage)
+                        .await?;
+                }
                 if let Some(timeout) = progress.timeout.as_mut() {
                     timeout.record_activity();
                 }
@@ -430,6 +443,14 @@ async fn run_loop_body(
             }
             NextTurnInstruction::Turn(selection) => {
                 if let Some(caller) = &selection.delivery.caller {
+                    if let Some(held) = super::held_caller::HeldCaller::read(
+                        cursor.session_state().session_state(),
+                    )? && held.caller != *caller
+                    {
+                        return Err(SessionError::message(
+                            "A different caller bypassed held reply admission.",
+                        ));
+                    }
                     progress.caller = Some(caller.clone());
                 }
                 action = run_turn(
@@ -501,8 +522,16 @@ async fn next_parked_activity(
             let pending_authorization =
                 adam_harness::authorization::get_pending_authorization(session.state.as_ref())
                     .is_some();
+            let queued_activity =
+                match super::held_caller::HeldCaller::read(session.state.as_ref())? {
+                    Some(held) => queue.has_activity_for_held_caller(
+                        &held,
+                        &held.owned_tasks(session.state.as_ref())?,
+                    ),
+                    None => queue.pending_count() > 0,
+                };
             // A delivery admitted behind the timer, or an open human-input turn, is activity.
-            if queue.pending_count() > 0
+            if queued_activity
                 || inbox.has_pending()?
                 || pending_input
                 || pending_authorization
@@ -585,6 +614,24 @@ async fn run_turn(
     turn_index: &mut u64,
     payload: Option<TurnStepPayload>,
 ) -> SessionResult<TurnOutcome> {
+    let opening_turn_id =
+        adam_harness::active_turn_id::active_turn_id(&cursor.session_state().emission_state);
+    if let Some(mut held) =
+        super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
+    {
+        if progress.caller.as_ref() != Some(&held.caller) {
+            return Err(SessionError::message(
+                "Held delegated caller does not match the session owner.",
+            ));
+        }
+        if payload
+            .as_ref()
+            .is_some_and(|payload| payload.control.is_none())
+        {
+            held.contributing_turn_ids.insert(opening_turn_id.clone());
+            write_held_caller(cursor, &held).await?;
+        }
+    }
     if let Some(caller) = progress.caller.clone() {
         if let Some(task_id) = &caller.task_id {
             queue.remember_task(task_id);
@@ -603,10 +650,52 @@ async fn run_turn(
     progress.turn_id = Some(format!("turn_{turn_index}"));
     *turn_index += 1;
     let outcome = execution.run_turn(cursor, queue, payload).await?;
+    if let TurnOutcome::Park {
+        settled: Some(settled),
+        ..
+    } = &outcome
+        && settled.notify_caller == Some(false)
+        && let Some(caller) = progress.caller.clone()
+        && super::held_caller::HeldCaller::read(cursor.session_state().session_state())?.is_none()
+    {
+        write_held_caller(
+            cursor,
+            &super::held_caller::HeldCaller::new(caller, opening_turn_id),
+        )
+        .await?;
+    }
     if let Some(timeout) = progress.timeout.as_mut() {
         timeout.record_activity();
     }
     Ok(outcome)
+}
+
+async fn write_held_caller(
+    cursor: &mut SessionStateCursor,
+    held: &super::held_caller::HeldCaller,
+) -> SessionResult<()> {
+    let mut state = cursor.session_state().clone();
+    state.snapshot.session.state = Some(held.write(state.session_state())?);
+    cursor
+        .apply(&SessionStateTransition {
+            serialized_context: None,
+            session_state: Some(state),
+        })
+        .await
+}
+
+async fn clear_held_caller(cursor: &mut SessionStateCursor) -> SessionResult<()> {
+    if super::held_caller::HeldCaller::read(cursor.session_state().session_state())?.is_some() {
+        let mut state = cursor.session_state().clone();
+        state.snapshot.session.state = super::held_caller::clear(state.session_state());
+        cursor
+            .apply(&SessionStateTransition {
+                serialized_context: None,
+                session_state: Some(state),
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 async fn settle_cancelled_turn_and_apply(

@@ -4476,17 +4476,16 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
         return Ok(StepResult::new(StepNext::Continue, next_session));
     }
 
-    let (has_schedule, has_pending_tasks) = match current_context() {
-        Some(ctx) => {
-            let has_schedule = ctx.lock().has(&SCHEDULE_ID_KEY);
-            let has_pending = current_background_tool_executor()
-                .is_some_and(|executor| executor.has_pending_tasks());
-            (has_schedule, has_pending)
-        }
-        None => (false, false),
-    };
     let schema = next_session.output_schema.clone();
-    if config.mode == RunMode::Task && has_schedule && has_pending_tasks {
+    let has_pending_tasks = config.mode == RunMode::Task
+        && (adam_tasks::workflow_tool_runs::has_pending_background_workflow_tool_runs(
+            next_session.state.as_ref(),
+            None,
+        )
+        .map_err(|error| HarnessError::message(error.to_string()))?
+            || current_background_tool_executor()
+                .is_some_and(|executor| executor.has_pending_tasks()));
+    if has_pending_tasks {
         return defer_task_turn(
             emit,
             emission_state,
@@ -4522,7 +4521,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
     .await
 }
 
-/// Keeps a scheduled task session open until its background work settles.
+/// Keeps a task session open until its background work settles.
 async fn defer_task_turn(
     emit: Option<&HarnessEmitFn>,
     mut emission_state: HarnessEmissionState,

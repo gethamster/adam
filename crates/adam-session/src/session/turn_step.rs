@@ -47,7 +47,7 @@ use crate::session::event_sink::{
     create_session_event_sink,
 };
 use crate::session::pending_turn_state::derive_pending_state;
-use crate::session::turn_step_result::resolve_session_step_result;
+use crate::session::turn_step_result::resolve_session_step_result_for_turn;
 use crate::session::turn_step_types::{
     DurableStepAction, DurableStepResult, DurableStepResultFields, TurnStepControl, TurnStepInput,
 };
@@ -1134,11 +1134,13 @@ async fn run_session_step_with_completion_journal(
     };
     let next_serialized_context = serialize_context(&ctx.lock())?;
     let step_result = step_result.with_session(aliased);
-    let mut durable = resolve_session_step_result(
+    let mut durable = resolve_session_step_result_for_turn(
         &step_result,
         next_serialized_context,
         mode,
         &input.serialized_context,
+        Some(&active_turn_id(&initial_emission_state)),
+        task_root_turn_id.as_deref(),
     )?;
     // `resolveWorkflowAgentMetadata(ctx)`: eve resolves the callable-agent snapshot from the
     // live step context when it dispatches the coordination batch. The owner dispatches after

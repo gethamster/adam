@@ -500,6 +500,46 @@ impl SessionInputQueue {
         cohorts: &TaskCohorts,
         options: &TakeNextOptions,
     ) -> SessionResult<Option<SessionInputSelection>> {
+        self.take_next_eligible(cohorts, options, None)
+    }
+
+    pub(super) fn take_next_for_held_caller(
+        &mut self,
+        cohorts: &TaskCohorts,
+        options: &TakeNextOptions,
+        held: Option<&super::held_caller::HeldCaller>,
+        owned_tasks: &BTreeSet<String>,
+    ) -> SessionResult<Option<SessionInputSelection>> {
+        let eligible = held.map(|held| {
+            self.entries
+                .iter()
+                .filter_map(|entry| {
+                    entry.as_delivery().and_then(|(delivery, sequence)| {
+                        held.accepts(delivery, owned_tasks).then_some(sequence)
+                    })
+                })
+                .collect()
+        });
+        self.take_next_eligible(cohorts, options, eligible.as_ref())
+    }
+
+    pub(super) fn has_activity_for_held_caller(
+        &self,
+        held: &super::held_caller::HeldCaller,
+        owned_tasks: &BTreeSet<String>,
+    ) -> bool {
+        self.entries.iter().any(|entry| match entry {
+            QueuedSessionInput::Delivery { delivery, .. } => held.accepts(delivery, owned_tasks),
+            _ => true,
+        })
+    }
+
+    fn take_next_eligible(
+        &mut self,
+        cohorts: &TaskCohorts,
+        options: &TakeNextOptions,
+        eligible: Option<&BTreeSet<u64>>,
+    ) -> SessionResult<Option<SessionInputSelection>> {
         let expected = &options.expected_attempt_ids;
         self.entries.retain(|entry| match entry {
             QueuedSessionInput::Authorization { attempt_id, .. } => expected.contains(attempt_id),
@@ -542,6 +582,7 @@ impl SessionInputQueue {
             options
                 .task_delivery_policy
                 .unwrap_or(TaskDeliveryPolicy::Cohort),
+            eligible,
         ) else {
             return Ok(None);
         };
@@ -563,7 +604,7 @@ impl SessionInputQueue {
                 sequences: vec![sequence],
             })));
         }
-        self.take_selection_at(index, cohorts, options.fresh_sequence)
+        self.take_selection_at(index, cohorts, options.fresh_sequence, eligible)
             .map(Some)
     }
 
@@ -575,6 +616,7 @@ impl SessionInputQueue {
         held_principal: Option<&Option<SessionAuthContext>>,
         expected_attempt_ids: &BTreeSet<String>,
         task_delivery_policy: TaskDeliveryPolicy,
+        eligible: Option<&BTreeSet<u64>>,
     ) -> Option<usize> {
         let mut pending_cohorts: BTreeSet<&str> = BTreeSet::new();
         for (task_id, cohort_id) in cohorts {
@@ -595,6 +637,9 @@ impl SessionInputQueue {
             QueuedSessionInput::Control { .. } => true,
             QueuedSessionInput::Authorization { .. } => false,
             QueuedSessionInput::Delivery { delivery, sequence } => {
+                if eligible.is_some_and(|eligible| !eligible.contains(sequence)) {
+                    return false;
+                }
                 if defer_deliveries {
                     return false;
                 }
@@ -640,6 +685,7 @@ impl SessionInputQueue {
         index: usize,
         cohorts: &TaskCohorts,
         fresh_sequence: Option<u64>,
+        eligible: Option<&BTreeSet<u64>>,
     ) -> SessionResult<SessionInputSelection> {
         match &self.entries[index] {
             QueuedSessionInput::Control { control, .. } => {
@@ -674,13 +720,19 @@ impl SessionInputQueue {
                         let boundary = (index + 1..last_sibling).find(|position| {
                             match self.entries[*position].as_delivery() {
                                 None => true,
-                                Some((candidate, _)) => {
-                                    terminal_cohort(candidate, cohorts).is_none()
+                                Some((candidate, sequence)) => {
+                                    eligible.is_none_or(|eligible| eligible.contains(&sequence))
+                                        && terminal_cohort(candidate, cohorts).is_none()
                                 }
                             }
                         });
                         if let Some(boundary) = boundary {
-                            return self.take_selection_at(boundary, cohorts, fresh_sequence);
+                            return self.take_selection_at(
+                                boundary,
+                                cohorts,
+                                fresh_sequence,
+                                eligible,
+                            );
                         }
                     }
                 }
@@ -703,7 +755,8 @@ impl SessionInputQueue {
                 self.entries.retain(|entry| match entry.as_delivery() {
                     Some((delivery, sequence))
                         if terminal_cohort(delivery, cohorts).as_deref()
-                            == Some(cohort.as_str()) =>
+                            == Some(cohort.as_str())
+                            && eligible.is_none_or(|eligible| eligible.contains(&sequence)) =>
                     {
                         siblings.push((delivery.clone(), sequence));
                         false
@@ -724,6 +777,7 @@ impl SessionInputQueue {
                         break;
                     };
                     if first.delivery_id.is_some()
+                        || eligible.is_some_and(|eligible| !eligible.contains(&next_sequence))
                         || next.delivery_id.is_some()
                         || first.task_delivery_id.is_some()
                         || next.task_delivery_id.is_some()

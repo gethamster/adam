@@ -102,7 +102,13 @@ pub async fn next_turn_delivery(
             state: cursor.session_state().session().state.clone(),
             ..Default::default()
         });
-        let selected = queue.take_next(
+        let held = super::held_caller::HeldCaller::read(cursor.session_state().session_state())?;
+        let owned_tasks = held
+            .as_ref()
+            .map(|held| held.owned_tasks(cursor.session_state().session_state()))
+            .transpose()?
+            .unwrap_or_default();
+        let selected = queue.take_next_for_held_caller(
             &cohorts,
             &TakeNextOptions {
                 defer_deliveries: options.defer_deliveries,
@@ -155,6 +161,8 @@ pub async fn next_turn_delivery(
                     fresh_sequence
                 },
             },
+            held.as_ref(),
+            &owned_tasks,
         )?;
         match selected {
             Some(SessionInputSelection::Control(control)) => {
@@ -214,8 +222,18 @@ pub async fn next_turn_delivery(
                     },
                     command.turn_id.as_deref(),
                 )?;
+                let cancels_held_caller = command.task_id.is_none()
+                    && super::held_caller::HeldCaller::read(
+                        input.cursor.session_state().session_state(),
+                    )?
+                    .is_some_and(|held| {
+                        command
+                            .turn_id
+                            .as_ref()
+                            .is_none_or(|turn_id| held.contributing_turn_ids.contains(turn_id))
+                    });
                 apply_session_cancellation(&command, &mut input).await?;
-                if held_signin_turn_id.is_some() {
+                if held_signin_turn_id.is_some() || cancels_held_caller {
                     return Ok(NextTurnInstruction::CancelTurn {
                         held_signin_turn_id,
                     });

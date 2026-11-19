@@ -161,7 +161,7 @@ async fn finalize_session_inner(
         SessionTerminalOutcome::Done(_) => {}
     }
 
-    let settled = settled_result(outcome);
+    let settled = settled_result_for_context(outcome, &context);
     if context.mode == RunMode::Task {
         context
             .children
@@ -224,8 +224,8 @@ async fn finalize_session_inner(
         _ => WorkflowEntryResult {
             is_error: settled.is_error.then_some(true),
             output: settled.output,
-            usage: None,
-            usage_delta: None,
+            usage: settled.session_usage,
+            usage_delta: settled.turn_usage,
         },
     })
 }
@@ -246,6 +246,34 @@ fn last_session_turn(state: Option<&DurableSessionState>) -> Option<SessionTurn>
             id: format!("turn_{sequence}"),
             sequence,
         })
+}
+
+fn settled_result_for_context(
+    outcome: &SessionTerminalOutcome,
+    context: &SessionFinalizationContext<'_>,
+) -> Settled {
+    let mut settled = settled_result(outcome);
+    if context.caller.is_none() || matches!(outcome, SessionTerminalOutcome::Done(_)) {
+        return settled;
+    }
+    if matches!(outcome, SessionTerminalOutcome::Expired) {
+        settled.is_error = true;
+        settled.output =
+            JsonValue::String("The session ended before the delegated task completed.".into());
+    }
+    if let Some(state) = context.session_state {
+        // Usage projection needs only the checkpointed state, never a hydrated agent/provider.
+        let session = adam_harness::types::HarnessSession {
+            state: state.session_state().cloned(),
+            ..Default::default()
+        };
+        settled.session_usage =
+            adam_harness::turn_tag_state::get_turn_usage_state(session.state.as_ref())
+                .map(|usage| adam_harness::turn_tag_state::to_usage(&usage.session));
+        settled.turn_usage =
+            Some(adam_harness::turn_tag_state::take_session_usage_delta(&session).0);
+    }
+    settled
 }
 
 fn settled_result(outcome: &SessionTerminalOutcome) -> Settled {

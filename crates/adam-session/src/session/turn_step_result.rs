@@ -22,6 +22,24 @@ pub fn resolve_session_step_result(
     mode: RunMode,
     before_step_context: &JsonObject,
 ) -> SessionResult<DurableStepResult> {
+    resolve_session_step_result_for_turn(
+        step_result,
+        next_serialized_context,
+        mode,
+        before_step_context,
+        None,
+        None,
+    )
+}
+
+pub(super) fn resolve_session_step_result_for_turn(
+    step_result: &StepResult,
+    next_serialized_context: JsonObject,
+    mode: RunMode,
+    before_step_context: &JsonObject,
+    opening_turn_id: Option<&str>,
+    task_root_turn_id: Option<&str>,
+) -> SessionResult<DurableStepResult> {
     let next_state = create_durable_session_state(&step_result.session);
     if step_result.steered {
         return Ok(DurableStepResult {
@@ -89,6 +107,41 @@ pub fn resolve_session_step_result(
             // re-reports earlier spend.
             match &step_result.settled_turn {
                 Some(settled) => {
+                    let held =
+                        super::held_caller::HeldCaller::read(step_result.session.state.as_ref())?;
+                    let mut origins = held
+                        .map(|held| held.contributing_turn_ids)
+                        .unwrap_or_default();
+                    origins.extend(opening_turn_id.map(str::to_owned));
+                    origins.extend(task_root_turn_id.map(str::to_owned));
+                    let mut pending_owned = false;
+                    if settled.is_error != Some(true) {
+                        for origin in origins {
+                            pending_owned |= adam_tasks::workflow_tool_runs::has_pending_background_workflow_tool_runs(
+                                step_result.session.state.as_ref(), Some(&origin),
+                            ).map_err(|error| SessionError::message(error.to_string()))?;
+                        }
+                    }
+                    if pending_owned {
+                        return Ok(DurableStepResult {
+                            action: DurableStepAction::Park {
+                                pending,
+                                settled: Some(SettledTurn {
+                                    notify_caller: Some(false),
+                                    usage: None,
+                                    ..settled.clone()
+                                }),
+                            },
+                            fields: DurableStepResultFields {
+                                workflow_agents: Default::default(),
+                                background_task_context,
+                                background_task_state,
+                                background_tasks,
+                                serialized_context: next_serialized_context,
+                                session_state: next_state,
+                            },
+                        });
+                    }
                     let (delta, reported_session) = take_session_usage_delta(&step_result.session);
                     Ok(DurableStepResult {
                         action: DurableStepAction::Park {
