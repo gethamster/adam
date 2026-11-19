@@ -133,7 +133,11 @@ async fn typed_channel_delivery_preserves_or_drops_input_before_the_actual_next_
             assert!(!history.contains("Turn-only typed context"));
         } else {
             assert_eq!(prompts.len(), 1);
-            let prompt = serde_json::to_string(&prompts[0]).unwrap();
+            let prompt = prompts[0]
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             let display = if kind == "typed-public-replace" {
                 "Transformed delivered display"
             } else {
