@@ -6636,7 +6636,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/sign-in-cancel.ts#L76"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "23c903c8d449379ca26830996ed62402911894f8",
+        "verification": "565 distinct native tests pass: full Slack551 (seven new signed controls included), actual SessionRuntime/Inbox/SQLite held-owner fixture1 across2scenarios, HarnessClear5, ordinary cancellation input1, existing cancellation6 and actual unknown-ACK1. Strict three production libraries, Harness tests, actual held Session target and Rustfmt12 pass. Root verified44artifacts/12sources/exactpatch. Unrelated canonical-equal Slack aggregate testlint remains unclaimed. No deployment.",
+        "evidence": "docs/upstream/integration/eve-slack-held-signin-cancel-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-6088-225",
@@ -22617,15 +22626,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "0776a3f58302b152bea45f23392feb1fb55d6f9b",
-    "implemented_gap_entries": 114,
-    "open_gap_entries": 534,
-    "evidence": "docs/upstream/integration/eve-signin-exact-call-resume-20261119.json",
+    "source_commit": "23c903c8d449379ca26830996ed62402911894f8",
+    "implemented_gap_entries": 115,
+    "open_gap_entries": 533,
+    "evidence": "docs/upstream/integration/eve-slack-held-signin-cancel-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23392,6 +23401,14 @@
           "session-signin-callback-settlement-and-call-resume"
         ],
         "evidence": "docs/upstream/integration/eve-signin-exact-call-resume-20261119.json"
+      },
+      {
+        "source_commit": "23c903c8d449379ca26830996ed62402911894f8",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5995-221"
+        ],
+        "evidence": "docs/upstream/integration/eve-slack-held-signin-cancel-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23661,16 +23678,18 @@
         "publication_source": "ead640961435136669b96c4145dfe214144172fe"
       },
       "eve-5995-221": {
-        "status": "native_qualification_in_progress",
+        "status": "accepted_native_verified_publication_pending",
         "branch": "codex/p1-slack-signin-cancel-native",
-        "source_base": "5e08c0b1ee532e15004c475b0b769304c3d22895",
+        "source_base": "f8eff58d6f44b8828c15249ddf5921ee45f52689",
         "source_base_status": "accepted_qualified_dependency",
-        "closure_credit": 0,
+        "closure_credit": 1,
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-plan/native-ead64096-candidate-1dd3dd09-20261119T201911Z/plan.json",
         "plan_sha256": "1c18de5deaa631437ba3f7512aebf8c2ade2825e3e0ef6b319e3c9055de1a9fa",
-        "scope": "Held sign-in Cancel for supported native Slack thread targets and exact durable parked-owner retirement. Accepted dispatch is not retirement proof. No codeChannel mapping invented; no native test or deployment claim.",
+        "scope": "Native private Slack thread Cancel and exact journaled held-owner retirement, ordinary replay shape, sibling preservation and credential-free prompt deletion are verified by565 distinct tests and scoped strict/format gates. Existing actorless Cancel contract unchanged; no codeChannel or OS restart claim. Component publication pending; no deployment.",
         "source_candidate": "0e28d9ba9ec3737581437d7eaa2720710e35e9f9",
-        "source_review": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-source/root-source-verification-0e28d9ba.json"
+        "source_review": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-source/root-source-verification-0e28d9ba.json",
+        "source_commit": "23c903c8d449379ca26830996ed62402911894f8",
+        "evidence": "docs/upstream/integration/eve-slack-held-signin-cancel-20261119.json"
       }
     },
     "scope_corrections": [

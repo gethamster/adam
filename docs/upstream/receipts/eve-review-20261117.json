@@ -19780,9 +19780,10 @@
       "source_merge_commit": "e9e08926bf2080ab5dc7c586f640be7f8cff8193",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve deletes a held sign-in prompt after cancel succeeds or reports a nonretryable ended turn, retaining it on retryable failures and logging refused deletions. Adam sign-in renderer only emits a Sign in button, and interactions have no held-sign-in cancel dispatch. The precursor cancel control and its cleanup behavior are absent. Confirmed remaining behavior: Held sign-in Cancel action with ended-turn prompt cleanup",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-slack-held-signin-cancel-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-slack-held-signin-cancel-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-slack/src/connections.rs:88",
           "crates/adam-channel-slack/src/interactions.rs:172",
@@ -19790,7 +19791,7 @@
           "https://github.com/vercel/eve/commit/e9e08926bf2080ab5dc7c586f640be7f8cff8193",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/sign-in-cancel.ts#L76"
         ],
-        "adam_commit": null,
+        "adam_commit": "23c903c8d449379ca26830996ed62402911894f8",
         "release": null
       }
     },

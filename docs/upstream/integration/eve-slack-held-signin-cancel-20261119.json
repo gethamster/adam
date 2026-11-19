@@ -1,0 +1,49 @@
+{
+  "source_commit": "23c903c8d449379ca26830996ed62402911894f8",
+  "gap_keys": [
+    "eve-5995-221"
+  ],
+  "whole_gap_credit": 1,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-native/native-23c903c8/worker-native-receipt.json",
+  "worker_receipt_sha256": "4cbd92c3fc8100cb7e6571e602cfc83e02f826a53a4c658fb9e1449ae60693ed",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-native/native-23c903c8/qualified.patch",
+  "source_patch_sha256": "da8808406c8a5bf0b6289017764636192c09912763c5689cbb69acf2257375f5",
+  "source_manifest_sha256": "f594a815819543daf5bc35d217d64e425c8d459ee5ad636cbaa102e1002da61a",
+  "artifact_manifest_sha256": "1e50910a1fc1bf5307c5d229962721ac13788f7dd0b6417fd53930d91715d29e",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-native/root-native-verification-23c903c8.json",
+  "scope_complete": true,
+  "acceptance_and_limits": {
+    "functional_passes": 565,
+    "groups": {
+      "slack": 551,
+      "actual_held_session": 1,
+      "harness_clear": 5,
+      "ordinary_input_shape": 1,
+      "existing_cancellation": 6,
+      "actual_unknown_ack": 1
+    },
+    "proven": [
+      "Signed private prompt Cancel targets original native Slack thread/turn; malformed/unsigned/unsupported targets never dispatch or reach authored hooks.",
+      "Response capability deletion carries no bot/defaultAuthorization/userinfo/redirect; admission/authoritativeinactive permit deletion, retryable/unknown/boundary retains prompt.",
+      "Actual SessionInbox cancels exact private held owner and checkpoints retirement; in-process SQLite reopen rejects late callback and preserves an older sibling callback/effect once.",
+      "Accepted unknown-authorization-ACK guard stays before owner selection; ordinary durable cancellation input shape and existing task/workflow/context/budget controls remain valid."
+    ],
+    "proof_limits": [
+      "Slack ACK is admission, not durable settlement; native transport and Session proof are composed.",
+      "Existing Cancel has no actor field; no new ACL or codeChannel mapping claimed. Native Slack thread targets only.",
+      "SQLite reopen is new in-process Engine/runtime; no OS restart or deployment claim.",
+      "Canonical-identical unrelated Slack aggregate test Clippy baseline remains unclaimed; scoped production/selected owning strict checks pass."
+    ],
+    "narrative": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-native/native-23c903c8/acceptance-and-limits.md"
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "565 distinct native tests pass: full Slack551 (seven new signed controls included), actual SessionRuntime/Inbox/SQLite held-owner fixture1 across2scenarios, HarnessClear5, ordinary cancellation input1, existing cancellation6 and actual unknown-ACK1. Strict three production libraries, Harness tests, actual held Session target and Rustfmt12 pass. Root verified44artifacts/12sources/exactpatch. Unrelated canonical-equal Slack aggregate testlint remains unclaimed. No deployment."
+}

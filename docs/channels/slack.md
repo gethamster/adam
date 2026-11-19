@@ -363,6 +363,10 @@ link or code. Approval candidate feedback likewise uses the event’s responder 
 `SlackAuthorizationEventContext` with `post_ephemeral`, `post_direct_message` (needs the `im:write`
 scope), and `state`. There is, intentionally, no public `post` and no raw API access.
 
+Private thread sign-in prompts include a Cancel button bound to the original held turn. The
+prompt is removed after cancellation is accepted or the session reports that the turn has ended.
+Retryable delivery failures leave the prompt available.
+
 ### Proactive sessions
 
 Start a session without an inbound message through `ctx.to(slack, target).send(message, auth)`
