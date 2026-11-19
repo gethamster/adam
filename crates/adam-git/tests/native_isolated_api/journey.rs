@@ -1,6 +1,6 @@
 //! Exercises the actual replayed callbacks and the workflow-owned durable acknowledgement.
 use super::*;
-use adam_context::SharedContext;
+use adam_context::{ContextReaderExt, SharedContext};
 use adam_harness::{execute_tool::HarnessExecuteFn, inline_completion::InlineCompletionJournal};
 use adam_runtime::runtime_context_keys::CompiledBundle;
 use adam_workflow::WorkflowCtx;
@@ -145,6 +145,10 @@ impl Journey {
     }
 
     async fn run_signed(&self, context: SharedContext, bundle: CompiledBundle) {
+        let access = context.lock().get(&SANDBOX_KEY).unwrap().clone();
+        let source = access.get().await.unwrap().unwrap();
+        super::fetch::seed_nested_checkouts(source.as_ref()).await;
+        let source_before = super::fetch::snapshot(source.as_ref()).await;
         prepare_tools(&context, &bundle).await;
         let tools = build_dynamic_tools(&*context.lock()).unwrap();
         let gh = tools
@@ -155,9 +159,36 @@ impl Journey {
             .clone()
             .unwrap();
         let journal = current_journal().unwrap();
-        let input = json!({"command":"gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged fixture'",
+        let mut input = json!({"command":"gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged fixture'",
             "description":"Publish the authorized staged fixture", "repository":"acme/widgets"});
-        for (id, allowed) in [("signed-denied", false), ("signed-fixed-401", true)] {
+        for (id, directory) in [
+            ("signed-nonrepo", "repos/not-a-checkout"),
+            ("signed-subdir", "repos/selected/src"),
+        ] {
+            input["workingDirectory"] = json!(directory);
+            let lease = journal
+                .begin(InlineCompletionCall {
+                    tool_name: "gh".into(),
+                    tool_call_id: id.into(),
+                })
+                .await
+                .unwrap();
+            gh(input.clone(), options(id, Some(lease), CancelToken::new()))
+                .await
+                .err()
+                .expect("source snapshot must refuse before credentials");
+            assert_eq!(self.tokens.load(Ordering::SeqCst), 0);
+            assert!(self.requests.lock().is_empty());
+            assert_eq!(self.counts.installs.load(Ordering::SeqCst), 0);
+            journal.check_admission().await.unwrap();
+        }
+        for (id, allowed, directory) in [
+            ("signed-denied", false, "."),
+            ("signed-fixed-401", true, "/workspace/"),
+            ("signed-nested-denied", false, "repos/selected"),
+            ("signed-nested-fixed-401", true, "repos/selected"),
+        ] {
+            input["workingDirectory"] = json!(directory);
             self.allowed.store(allowed, Ordering::SeqCst);
             let lease = journal
                 .begin(InlineCompletionCall {
@@ -181,22 +212,26 @@ impl Journey {
                 .await
                 .expect("positive exact close must ACK");
         }
-        let requests = self.requests.lock();
-        assert_eq!(requests.len(), 2);
-        for (request, installs, commands) in requests.iter() {
-            assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
-            assert_eq!(request.scope, GitHubCredentialScope::User);
-            assert_eq!(request.repository(), None);
-            assert_eq!(request.token, TOKEN);
-            assert_eq!(
-                request.argv,
-                adam_git::parse_command(input["command"].as_str().unwrap()).unwrap()
-            );
-            assert_eq!((*installs, *commands), (0, 0));
+        {
+            let requests = self.requests.lock();
+            assert_eq!(requests.len(), 4);
+            for (index, (request, installs, commands)) in requests.iter().enumerate() {
+                assert_eq!(request.auth.as_ref().unwrap().principal_id, "native-caller");
+                assert_eq!(request.scope, GitHubCredentialScope::User);
+                assert_eq!(request.repository(), None);
+                assert_eq!(request.token, TOKEN);
+                assert_eq!(
+                    request.argv,
+                    adam_git::parse_command(input["command"].as_str().unwrap()).unwrap()
+                );
+                assert_eq!(*installs, if index < 2 { 0 } else { 1 });
+                assert_eq!(*commands, 0);
+            }
         }
-        assert_eq!(self.counts.installs.load(Ordering::SeqCst), 1);
-        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 2);
-        assert_eq!(self.evictions.load(Ordering::SeqCst), 1);
+        assert_eq!(super::fetch::snapshot(source.as_ref()).await, source_before);
+        assert_eq!(self.counts.installs.load(Ordering::SeqCst), 2);
+        assert_eq!(self.counts.closes.load(Ordering::SeqCst), 6);
+        assert_eq!(self.evictions.load(Ordering::SeqCst), 2);
         assert!(
             !serde_json::to_string(&adam_context::serialize_context(&context.lock()).unwrap())
                 .unwrap()

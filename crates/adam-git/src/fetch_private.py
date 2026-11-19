@@ -79,38 +79,6 @@ def source_state(workspace, metadata):
             "files": files, "git": scan(metadata, content=True)}
 
 
-def open_source(request):
-    # The root comes only from the native handle. Selection never becomes an absolute
-    # open target and every directory, including root ancestors and .git, refuses links.
-    workspace = request["workspace"].rstrip("/")
-    relative = request["sourceRelative"]
-    if not workspace.startswith("/") or not isinstance(relative, str): raise ValueError("source scope")
-    if relative: parts(relative)
-    origin = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    fds = []
-    try:
-        fds = directory_chain(origin, workspace[1:])
-        selected = directory_chain(fds[-1], relative)
-        fds.extend(selected)
-        metadata = directory(selected[-1], ".git")
-        fds.append(metadata)
-        return fds, selected[-1], metadata
-    except Exception:
-        for fd in reversed(fds): os.close(fd)
-        raise
-    finally: os.close(origin)
-
-
-def source_chain(request, workspace, metadata):
-    fds, selected, git = open_source(request)
-    try:
-        if identity(os.fstat(selected)) != identity(os.fstat(workspace)) or identity(os.fstat(git)) != identity(os.fstat(metadata)):
-            raise ValueError("source directory replaced")
-        return [identity(os.fstat(fd)) for fd in fds]
-    finally:
-        for fd in reversed(fds): os.close(fd)
-
-
 def binding(request, chain=None):
     value = {key: request[key] for key in ("session", "tool", "call", "parentScope", "workspace", "sourceRelative", "url", "reference")}
     value["sourceChain"] = request["expected"]["sourceChain"] if chain is None else chain

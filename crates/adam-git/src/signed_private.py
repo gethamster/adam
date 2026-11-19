@@ -1,8 +1,52 @@
 """Signed-commit-specific snapshot, object plan and branch transaction. Shared primitives are prepended by the native caller."""
 
+def signed_binding(request, chain=None):
+    owner = request["owner"]
+    return {"parentScope": owner["parentScope"], "session": owner["session"],
+            "tool": owner["tool"], "call": owner["call"], "workspace": request["workspace"],
+            "sourceRelative": request["sourceRelative"], "sourceChain": request["expected"]["sourceChain"] if chain is None else chain,
+            "repository": request["signedInput"]["repository"], "branch": request["branch"],
+            "inputDigest": digest(canonical(request["signedInput"]))}
+
+
+def signed_dispatch(request, action, chain=None):
+    control = request["control"]
+    relative = request["dispatch"][len(control) + 1:]
+    owner = request["owner"]
+    coordinates = [owner[key].encode().hex() for key in ("session", "tool", "call")]
+    if request["dispatch"] != control + "/signed-dispatch/" + "/".join(coordinates): raise ValueError("dispatch scope")
+    count = 0
+    for _, dirs, files in os.walk(control + "/signed-dispatch", followlinks=False):
+        count += len(dirs) + len(files)
+        if count >= 4096: raise ValueError("dispatch record bound")
+    fd = os.open(control, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        existing = inspect(fd, relative) is not None
+        if not existing:
+            if action == "check": return {"state": "checked"}
+            if action != "bind": raise ValueError("missing signed dispatch")
+            # Only this native operation creates a new record. A pre-existing old
+            # directory with no binding cannot silently acquire new authority.
+            ensure(fd, relative)
+        leaf = directory(fd, relative)
+        try:
+            if inspect(leaf, "publication-requested") is not None: raise ValueError("publication may have started")
+            if existing and inspect(leaf, "binding.json") is None: raise ValueError("unbound signed dispatch")
+            if action == "check": return {"state": "checked"}
+            data = canonical(signed_binding(request, chain))
+            if existing:
+                if read(leaf, "binding.json", 32768)[0] != data: raise ValueError("signed call changed")
+            else: write_new(leaf, "binding.json", data)
+            if action == "publish": write_new(leaf, "publication-requested", b"publication may have started\n")
+            elif action != "bind": raise ValueError("dispatch action")
+            return {"state": "requested" if action == "publish" else "bound"}
+        finally: os.close(leaf)
+    finally: os.close(fd)
+
+
 def snapshot(request, root, workspace, metadata):
-    if request["source"] != request["workspace"] or os.path.realpath(request["source"]) != os.path.realpath(request["workspace"]):
-        raise ValueError("mounted root required")
+    chain = source_chain(request, workspace, metadata)
+    signed_dispatch(request, "bind", chain)
     inventory = source_structure(metadata)
     index, index_signature = read(metadata, "index", MAX_INDEX)
     index_format(index)
@@ -67,21 +111,23 @@ def snapshot(request, root, workspace, metadata):
         with os.fdopen(fd, "wb") as out:
             out.write(index); out.flush(); os.fsync(out.fileno())
         fingerprint = source_fingerprint(workspace, metadata, list(all_tracked.values()), reference)
-        stage = {"version": 1, "root": root_path, "workspace": request["workspace"], "source": request["source"], "sourceMetadata": request["source"] + "/.git", "worktree": root_path + "/worktree", "metadata": root_path + "/metadata", "index": root_path + "/metadata/index", "gitExecPath": execution, "headRef": reference, "headOid": head_oid, "indexTreeOid": tree, "indexSignature": index_signature, "referenceSignature": reference_signature, "fingerprint": fingerprint, "tracked": list(all_tracked.values()), "ownerDigest": digest(canonical(request["owner"]))}
+        if source_chain(request, workspace, metadata) != chain: raise ValueError("source path changed")
+        stage = {"version": 2, "root": root_path, "workspace": request["workspace"], "sourceChain": chain, "binding": signed_binding(request, chain), "worktree": root_path + "/worktree", "metadata": root_path + "/metadata", "index": root_path + "/metadata/index", "gitExecPath": execution, "headRef": reference, "headOid": head_oid, "indexTreeOid": tree, "indexSignature": index_signature, "referenceSignature": reference_signature, "fingerprint": fingerprint, "tracked": list(all_tracked.values()), "ownerDigest": digest(canonical(request["owner"]))}
         if len(canonical(stage)) > MAX_INDEX:
             raise ValueError("snapshot size")
+        write_new(root, "snapshot.json", canonical(stage))
         os.fsync(private); os.fsync(root)
         return {"state": "snapshotted", "stage": stage}
     finally:
         os.close(private)
 
 
-def verify_stage(request):
+def verify_snapshot(request):
     expected = request["expected"]
     root = request["root"]
-    if expected["version"] != 1 or expected["root"] != root or expected["workspace"] != request["workspace"] or expected["source"] != request["workspace"] or expected["sourceMetadata"] != request["workspace"] + "/.git" or expected["ownerDigest"] != digest(canonical(request["owner"])):
+    if expected["version"] != 2 or expected["root"] != root or expected["workspace"] != request["workspace"] or expected["binding"] != signed_binding(request) or expected["ownerDigest"] != digest(canonical(request["owner"])):
         raise ValueError("native stage binding")
-    if len(canonical(expected)) > MAX_INDEX or len(expected["tracked"]) > MAX_FILES or not OID.fullmatch(request["accepted"]):
+    if len(canonical(expected)) > MAX_INDEX or len(expected["tracked"]) > MAX_FILES:
         raise ValueError("stage limits")
     for key, suffix in (("metadata", "/metadata"), ("worktree", "/worktree"), ("index", "/metadata/index")):
         if expected[key] != root + suffix:
@@ -94,11 +140,19 @@ def verify_stage(request):
     private = os.open(root + "/metadata", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        if read(root_fd, "snapshot.json", MAX_INDEX)[0] != canonical(expected): raise ValueError("snapshot changed")
         if read(private, "config", 4096)[0] != FIXED_CONFIG or read(root_fd, "original-index", MAX_INDEX)[1]["sha256"] != expected["indexSignature"]["sha256"]:
             raise ValueError("private source changed")
     finally:
         os.close(private); os.close(root_fd)
+    return expected
+
+
+def verify_stage(request):
+    expected = verify_snapshot(request)
+    root = request["root"]
     accepted = request["accepted"]
+    if not OID.fullmatch(accepted): raise ValueError("accepted SHA")
     if git(root, "rev-parse", "--verify", "FETCH_HEAD^{commit}").decode().strip() != accepted or git(root, "rev-parse", "--verify", accepted + "^{tree}").decode().strip() != expected["indexTreeOid"]:
         raise ValueError("accepted commit binding")
     body = git(root, "cat-file", "commit", accepted, limit=128 * 1024)
@@ -242,9 +296,14 @@ def cleanup_ref_files(metadata, expected, before, after, accepted, partial_after
 
 def apply(request, workspace, metadata):
     expected = verify_stage(request)
+    root = os.open(request["root"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if inspect(root, "apply.jsonl") is not None: raise ValueError("import already started; reconcile original operation")
+    finally: os.close(root)
     nonce, before, after = transaction_paths(expected, request["owner"])
     # A positive refusal is emitted only by this exact helper before its first source write.
     try:
+        if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("source path changed")
         source_structure(metadata)
     except Exception:
         return {"state": "refused_before_write"}
@@ -252,6 +311,7 @@ def apply(request, workspace, metadata):
         return {"state": "refused_before_write"}
     plan = object_plan(request["root"], expected, request["accepted"])
     preflight_objects(metadata, plan, nonce)
+    if source_chain(request, workspace, metadata) != expected["sourceChain"]: return {"state": "refused_before_write"}
     journal = Journal(request["root"], {"owner": request["owner"], "expected": expected, "accepted": request["accepted"]})
     try:
         install_objects(metadata, plan, nonce)
@@ -266,10 +326,11 @@ def apply(request, workspace, metadata):
             rename(metadata, source, destination)
             journal.append({"record": "complete", "number": number})
         verify_ref(metadata, expected["headRef"], request["accepted"])
-        if current_fingerprint(workspace, metadata, expected, before, after, True) != expected["fingerprint"]:
+        if source_chain(request, workspace, metadata) != expected["sourceChain"] or current_fingerprint(workspace, metadata, expected, before, after, True) != expected["fingerprint"]:
             raise ValueError("post-apply source changed")
         journal.append({"record": "committed"})
         cleanup_ref_files(metadata, expected, before, after, request["accepted"])
+        if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("source changed during finalization")
         return {"state": "committed", "sha": request["accepted"]}
     finally:
         journal.close()
@@ -277,6 +338,7 @@ def apply(request, workspace, metadata):
 
 def repair(request, workspace, metadata):
     expected = verify_stage(request)
+    if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("unknown source identity")
     nonce, before, after = transaction_paths(expected, request["owner"])
     root_fd = os.open(request["root"], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -324,9 +386,10 @@ def repair(request, workspace, metadata):
     source_structure(metadata)
     if committed:
         verify_ref(metadata, expected["headRef"], request["accepted"])
-        if current_fingerprint(workspace, metadata, expected, before, after, True) != expected["fingerprint"]:
+        if source_chain(request, workspace, metadata) != expected["sourceChain"] or current_fingerprint(workspace, metadata, expected, before, after, True) != expected["fingerprint"]:
             raise ValueError("changed committed source")
         cleanup_ref_files(metadata, expected, before, after, request["accepted"])
+        if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("source changed during repair")
         return {"state": "repaired", "sha": request["accepted"]}
     fd = os.open(request["root"] + "/apply.jsonl", os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
     journal = object.__new__(Journal); journal.fd = fd
@@ -346,22 +409,28 @@ def repair(request, workspace, metadata):
                 raise ValueError("unknown rename outcome")
             journal.append({"record": "repairComplete", "number": number})
             repaired.add(number); repairing = None
-        if current_fingerprint(workspace, metadata, expected, before, after) != expected["fingerprint"]:
+        if source_chain(request, workspace, metadata) != expected["sourceChain"] or current_fingerprint(workspace, metadata, expected, before, after) != expected["fingerprint"]:
             raise ValueError("changed repaired source")
         if not rolled_back:
             journal.append({"record": "rolledBack"})
         cleanup_ref_files(metadata, expected, before, after, request["accepted"], after_intent and after_signature is None)
+        if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("source changed during repair")
         return {"state": "repaired"}
     finally:
         journal.close()
 
 
-try:
-    request = json.load(sys.stdin)
+
+def main():
+    request = json.loads(sys.stdin.buffer.read(MAX_WAL + 1))
+    if len(canonical(request)) > MAX_WAL: raise ValueError("request bound")
     root_path = request["root"]
     workspace_path = request["workspace"]
     if not isinstance(request["owner"], dict) or len(canonical(request["owner"])) > 16384 or not root_path.startswith("/") or not workspace_path.startswith("/") or os.path.commonpath((os.path.realpath(root_path), os.path.realpath(workspace_path))) == os.path.realpath(workspace_path):
         raise ValueError("scope")
+    if request["action"] == "check":
+        sys.stdout.write(json.dumps(signed_dispatch(request, "check")))
+        return
     if request["action"] == "snapshot":
         os.mkdir(root_path, mode=0o700)
         parent_fd = os.open(os.path.dirname(root_path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -372,9 +441,18 @@ try:
     root_fd = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     lock = os.open("state.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=root_fd)
     fcntl.flock(lock, fcntl.LOCK_EX)
-    workspace_fd = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    metadata_fd = directory(workspace_fd, ".git")
+    source_fds = []
     try:
+        if request["action"] == "publish":
+            verify_snapshot(request)
+            sys.stdout.write(json.dumps(signed_dispatch(request, "publish")))
+            return
+        try: source_fds, workspace_fd, metadata_fd = open_source(request)
+        except Exception:
+            if request["action"] != "apply" or inspect(root_fd, "apply.jsonl") is not None: raise
+            verify_stage(request)
+            sys.stdout.write(json.dumps({"state": "refused_before_write"}))
+            return
         if request["action"] == "snapshot":
             response = snapshot(request, root_fd, workspace_fd, metadata_fd)
         elif request["action"] == "apply":
@@ -385,7 +463,11 @@ try:
             raise ValueError("action")
         sys.stdout.write(json.dumps(response, separators=(",", ":")))
     finally:
-        os.close(metadata_fd); os.close(workspace_fd); os.close(lock); os.close(root_fd)
-except Exception:
-    sys.stderr.write("Private signed Git transaction could not be verified.\n")
-    raise SystemExit(71)
+        for fd in reversed(source_fds): os.close(fd)
+        os.close(lock); os.close(root_fd)
+
+if __name__ == "__main__":
+    try: main()
+    except Exception:
+        sys.stderr.write("Private signed Git transaction could not be verified.\n")
+        raise SystemExit(71)

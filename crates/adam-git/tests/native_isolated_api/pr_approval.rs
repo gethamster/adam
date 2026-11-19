@@ -13,12 +13,26 @@ use adam_runtime::runtime_context_keys::CompiledBundle;
 
 impl journey::Journey {
     pub async fn run_pr_approval(&self, context: SharedContext, bundle: CompiledBundle) {
+        let signed = self.signed_commit.load(Ordering::SeqCst);
+        let source_before = if signed {
+            let access = context.lock().get(&SANDBOX_KEY).unwrap().clone();
+            let source = access.get().await.unwrap().unwrap();
+            super::fetch::seed_nested_checkouts(source.as_ref()).await;
+            let before = super::fetch::snapshot(source.as_ref()).await;
+            Some((source, before))
+        } else {
+            None
+        };
+        let baseline_gets = self.counts.gets.load(Ordering::SeqCst);
         journey::prepare_tools(&context, &bundle).await;
-        let input = if self.remote_refs.load(Ordering::SeqCst) {
+        let input = if signed {
+            json!({"command":"gh-signed-commit --repo acme/widgets --branch main -m 'Publish staged fixture'", "description":"Publish the approved selected checkout", "repository":"acme/widgets", "workingDirectory":"repos/selected"})
+        } else if self.remote_refs.load(Ordering::SeqCst) {
             super::remote_refs::input()
         } else {
             json!({"command":"gh pr create --repo acme/widgets --head source-proof --base main --title 'Approval fixture' --body 'Synthetic token must refuse'", "description":"Open the requested PR"})
         };
+        let captured_input = input.as_object().unwrap().clone();
         let count = Arc::new(AtomicUsize::new(0));
         let calls = count.clone();
         let model = Arc::new(MockModel::respond(move |_| {
@@ -92,12 +106,19 @@ impl journey::Journey {
         let batches = get_pending_input_batches(parked.session.state.as_ref());
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].requester, auth().current);
+        assert_eq!(batches[0].requests[0].action.input, captured_input);
         let request_id = batches[0].requests[0].request_id.clone();
         assert_eq!(self.tokens.load(Ordering::SeqCst), 0);
-        assert_eq!(self.counts.gets.load(Ordering::SeqCst), 0);
+        assert_eq!(self.counts.gets.load(Ordering::SeqCst), baseline_gets);
         assert!(self.requests.lock().is_empty());
         let cold: HarnessSession =
             serde_json::from_slice(&serde_json::to_vec(&parked.session).unwrap()).unwrap();
+        assert_eq!(
+            get_pending_input_batches(cold.state.as_ref())[0].requests[0]
+                .action
+                .input,
+            captured_input
+        );
         let mut ambient = auth();
         ambient.current.as_mut().unwrap().principal_id = "ambient-responder".into();
         context.lock().set(&AUTH_KEY, ambient.current.clone());
@@ -140,13 +161,23 @@ impl journey::Journey {
         }
         assert!(result.next.is_park(), "{:?}", result.next);
         current_journal().unwrap().check_admission().await.unwrap();
-        if self.remote_refs.load(Ordering::SeqCst) {
+        if self.remote_refs.load(Ordering::SeqCst) || signed {
+            let commands = self.counts.commands.load(Ordering::SeqCst);
+            let tokens = self.tokens.load(Ordering::SeqCst);
+            let authorizations = self.requests.lock().len();
+            let installs = self.counts.installs.load(Ordering::SeqCst);
             let completed =
                 serde_json::from_slice(&serde_json::to_vec(&result.session).unwrap()).unwrap();
             let resumed = harness.run_step(completed, None).await.unwrap();
             assert!(resumed.next.is_park());
-            assert_eq!(self.counts.commands.load(Ordering::SeqCst), 1);
+            assert_eq!(self.counts.commands.load(Ordering::SeqCst), commands);
+            assert_eq!(self.tokens.load(Ordering::SeqCst), tokens);
+            assert_eq!(self.requests.lock().len(), authorizations);
+            assert_eq!(self.counts.installs.load(Ordering::SeqCst), installs);
             current_journal().unwrap().check_admission().await.unwrap();
+        }
+        if let Some((source, before)) = source_before {
+            assert_eq!(super::fetch::snapshot(source.as_ref()).await, before);
         }
         let requests = self.requests.lock();
         assert_eq!(requests.len(), 1);
@@ -157,10 +188,19 @@ impl journey::Journey {
         assert_eq!(requests[0].0.token, TOKEN);
         assert_eq!(requests[0].0.scope, GitHubCredentialScope::User);
         assert_eq!(*self.token_principals.lock(), vec!["native-caller"]);
-        assert_eq!(self.counts.commands.load(Ordering::SeqCst), 1);
+        if signed {
+            assert_eq!(self.counts.commands.load(Ordering::SeqCst), 0);
+            assert_eq!(self.tokens.load(Ordering::SeqCst), 1);
+            assert_eq!(self.counts.installs.load(Ordering::SeqCst), 1);
+        } else {
+            assert_eq!(self.counts.commands.load(Ordering::SeqCst), 1);
+        }
         assert_eq!(self.counts.closes.load(Ordering::SeqCst), 1);
         let history = serde_json::to_string(&result.session.history).unwrap();
         assert!(!history.contains(TOKEN));
-        assert!(history.contains("some effects"), "{history}");
+        assert!(
+            history.contains(if signed { "401" } else { "some effects" }),
+            "{history}"
+        );
     }
 }

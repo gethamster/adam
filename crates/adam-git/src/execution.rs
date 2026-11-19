@@ -275,13 +275,13 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
 
 fn selected_source(
     input: &GitHubShellInput,
-    is_fetch: bool,
+    uses_source: bool,
     root: &str,
 ) -> Result<String, BoxError> {
     let relative = crate::input::source_relative(input.working_directory.as_deref(), root)?;
-    if !relative.is_empty() && !is_fetch {
+    if !relative.is_empty() && !uses_source {
         return Err(
-            "workingDirectory selects a source checkout only for explicit git fetch.".into(),
+            "workingDirectory selects a source checkout only for explicit git fetch or gh-signed-commit.".into(),
         );
     }
     Ok(relative)
@@ -314,8 +314,12 @@ pub async fn execute(
         )
     })?;
     let sandbox = ctx.get_sandbox().await.map_err(ToolError::Other)?;
-    let source_relative = selected_source(&input, fetch.is_some(), &sandbox.resolve_path(""))
-        .map_err(ToolError::Other)?;
+    let source_relative = selected_source(
+        &input,
+        fetch.is_some() || signed_input.is_some(),
+        &sandbox.resolve_path(""),
+    )
+    .map_err(ToolError::Other)?;
     let isolated = preflight::prepare(
         sandbox.as_ref(),
         &config,
@@ -362,7 +366,8 @@ pub async fn execute(
             let transaction = crate::signed_transaction::SignedTransaction::new(
                 operation.handle.clone(),
                 &prepared.cwd,
-                &input.branch,
+                &source_relative,
+                &input,
                 &ctx.session().id,
                 ctx.tool_name(),
                 ctx.call_id(),

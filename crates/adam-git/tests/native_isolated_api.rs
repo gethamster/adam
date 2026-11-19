@@ -122,6 +122,15 @@ async fn native_mounted_fetch_cold_approval_retains_requester_and_never_replays_
 }
 
 #[tokio::test]
+#[ignore = "requires task-owned Docker/image; selected signed cold approval and fixed synthetic401"]
+async fn native_mounted_nested_signed_cold_approval_retains_requester_and_private_source() {
+    let state = journey::Journey::default();
+    state.signed_commit.store(true, Ordering::SeqCst);
+    state.pr_approval.store(true, Ordering::SeqCst);
+    qualify_with_state(state, true).await;
+}
+
+#[tokio::test]
 #[ignore = "requires task-owned Docker/image; real approval park/resume and synthetic fixed401"]
 async fn native_mounted_pr_approval_resume_retains_requester_against_ambient_caller() {
     let state = journey::Journey::default();

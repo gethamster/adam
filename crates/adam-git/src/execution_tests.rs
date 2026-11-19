@@ -170,7 +170,7 @@ fn mounted_fetch_binds_literal_target_before_any_credential_or_sandbox_effect() 
 }
 
 #[test]
-fn working_directory_is_fetch_only_and_root_preserves_existing_commands() {
+fn working_directory_is_source_command_only_and_root_preserves_existing_commands() {
     for command in [
         "gh api user",
         "gh pr list --repo acme/widgets --json number",
@@ -184,18 +184,19 @@ fn working_directory_is_fetch_only_and_root_preserves_existing_commands() {
             repository: None,
             working_directory: None,
         };
-        let is_fetch = validate_command(&input).unwrap().fetch.is_some();
+        let command = validate_command(&input).unwrap();
+        let uses_source = command.fetch.is_some() || command.signed.is_some();
         for root in [None, Some("."), Some("/workspace/")] {
             input.working_directory = root.map(str::to_owned);
             assert_eq!(
-                selected_source(&input, is_fetch, "/workspace/").unwrap(),
+                selected_source(&input, uses_source, "/workspace/").unwrap(),
                 ""
             );
         }
         input.working_directory = Some("repos/widgets".into());
         assert_eq!(
-            selected_source(&input, is_fetch, "/workspace/").is_ok(),
-            is_fetch
+            selected_source(&input, uses_source, "/workspace/").is_ok(),
+            uses_source
         );
     }
 }

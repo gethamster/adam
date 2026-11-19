@@ -39,7 +39,7 @@ async fn source_script(source: &dyn adam_definitions::sandbox::SandboxSession, s
     assert_eq!(result.exit_code, 0, "{}", result.stderr);
 }
 
-async fn seed_nested_checkouts(source: &dyn adam_definitions::sandbox::SandboxSession) {
+pub(super) async fn seed_nested_checkouts(source: &dyn adam_definitions::sandbox::SandboxSession) {
     // Copy the already seeded ordinary repository without invoking its mutable Git config.
     source_script(
         source,
@@ -61,7 +61,7 @@ assert not os.path.lexists(root+'/source-helper-ran')
 }
 
 // Inspect bytes without asking mutable source Git configuration to execute anything.
-async fn snapshot(source: &dyn adam_definitions::sandbox::SandboxSession) -> String {
+pub(super) async fn snapshot(source: &dyn adam_definitions::sandbox::SandboxSession) -> String {
     let result = source
         .run(SandboxRunOptions {
             cmd: "/usr/bin/python3".into(),
@@ -122,11 +122,6 @@ impl journey::Journey {
             ),
             (
                 "git ls-remote https://github.com/acme/widgets.git refs/heads/main",
-                SELECTED_DIRECTORY,
-                false,
-            ),
-            (
-                "gh-signed-commit --repo acme/widgets --branch main -m fixture",
                 SELECTED_DIRECTORY,
                 false,
             ),

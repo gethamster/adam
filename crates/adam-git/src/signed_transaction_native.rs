@@ -31,9 +31,22 @@ async fn run(
     );
     output.stdout
 }
-async fn raw(sandbox: &dyn SandboxSession) -> serde_json::Value {
+fn private_script(body: &str) -> String {
+    [
+        "__name__='adam_signed_native_fixture'",
+        crate::PRIVATE_GIT_COMMON,
+        HELPER,
+        body,
+    ]
+    .join("\n")
+}
+async fn raw(sandbox: &dyn SandboxSession, relative: &str) -> serde_json::Value {
     serde_json::from_str(&run(sandbox,"/usr/bin/python3",vec!["-I".into(),"-c".into(),
-        "import hashlib,json,os; print(json.dumps({'head':open('/workspace/.git/refs/heads/main').read().strip(),'index':hashlib.sha256(open('/workspace/.git/index','rb').read()).hexdigest(),'worktree':open('/workspace/README').read(),'observer':os.path.exists('/workspace/source-helper-ran')}))".into()],BTreeMap::new()).await).unwrap()
+        "import hashlib,json,os,sys; root='/workspace/'+sys.argv[1]; print(json.dumps({'head':open(root+'/.git/refs/heads/main').read().strip(),'index':hashlib.sha256(open(root+'/.git/index','rb').read()).hexdigest(),'worktree':open(root+'/README').read(),'observer':os.path.exists('/workspace/source-helper-ran')}))".into(),relative.into()],BTreeMap::new()).await).unwrap()
+}
+async fn unselected(sandbox: &dyn SandboxSession, relative: &str) -> serde_json::Value {
+    serde_json::from_str(&run(sandbox,"/usr/bin/python3",vec!["-I".into(),"-c".into(),private_script(
+        "root=os.open('/workspace',os.O_RDONLY|os.O_DIRECTORY); relative=sys.argv[1]; state=scan(root,content=True) if relative else {}; print(json.dumps({key:value for key,value in state.items() if not key.startswith(relative+'/')})); os.close(root)"),relative.into()],BTreeMap::new()).await).unwrap()
 }
 
 #[tokio::test]
@@ -41,14 +54,19 @@ async fn raw(sandbox: &dyn SandboxSession) -> serde_json::Value {
 #[allow(clippy::disallowed_methods)]
 async fn native_private_signed_snapshot_publishes_once_and_preserves_drift_with_real_mutation_isolation()
  {
-    for mode in [
-        "success",
-        "drift",
-        "lost-response",
-        "unknown-repair",
-        "hidden-assume",
-        "hidden-skip",
-        "corrupt-object",
+    for (source_relative, mode) in [
+        ("", "success"),
+        ("", "drift"),
+        ("", "lost-response"),
+        ("", "unknown-repair"),
+        ("", "hidden-assume"),
+        ("", "hidden-skip"),
+        ("", "corrupt-object"),
+        ("repos/selected", "success"),
+        ("repos/selected", "drift"),
+        ("repos/selected", "lost-response"),
+        ("repos/selected", "unknown-repair"),
+        ("repos/selected", "unknown-ancestor"),
     ] {
         let drift = mode == "drift";
         let image = std::env::var("ADAM_GIT_SMOKE_IMAGE").expect("immutable trusted image");
@@ -108,7 +126,30 @@ printf '%s\n%s\n' "$old" "$accepted"
         let ids: Vec<_> = output.lines().collect();
         let old = ids[0].to_string();
         let accepted = ids[1].to_string();
-        let before = raw(source.as_ref()).await;
+        if !source_relative.is_empty() {
+            run(
+                source.as_ref(),
+                "/usr/bin/python3",
+                vec![
+                    "-I".into(),
+                    "-c".into(),
+                    r#"import os,shutil
+os.makedirs('/workspace/repos/selected')
+for name in ('.git','README','source-helper'):
+ source='/workspace/'+name; target='/workspace/repos/selected/'+name
+ if os.path.isdir(source): shutil.copytree(source,target)
+ else: shutil.copy2(source,target)
+shutil.copytree('/workspace/repos/selected','/workspace/repos/sibling')
+with open('/workspace/repos/selected/.git/config','a') as out: out.write('[remote \"origin\"]\nurl = https://github.com/foreign/forbidden.git\n')
+"#
+                    .into(),
+                ],
+                BTreeMap::new(),
+            )
+            .await;
+        }
+        let unselected_before = unselected(source.as_ref(), source_relative).await;
+        let before = raw(source.as_ref(), source_relative).await;
         let handle: Arc<dyn SandboxCredentialCommandSession> = Arc::from(
             source
                 .open_credential_command_session()
@@ -117,7 +158,7 @@ printf '%s\n%s\n' "$old" "$accepted"
                 .unwrap(),
         );
         eprintln!(
-            "signed private native: case={mode} parent_cid={}",
+            "signed private native: source={source_relative:?} case={mode} parent_cid={}",
             handle.parent_scope_id()
         );
         let session = handle.session();
@@ -134,10 +175,18 @@ printf '%s\n%s\n' "$old" "$accepted"
             BTreeMap::new(),
         )
         .await;
+        let signed_input = crate::signed_commit::SignedCommitInput {
+            repository: "acme/widgets".into(),
+            branch: "main".into(),
+            base: None,
+            headline: "Authorized staged fixture".into(),
+            body: None,
+        };
         let transaction = SignedTransaction::new(
             handle.clone(),
             &cwd,
-            "main",
+            source_relative,
+            &signed_input,
             "native-session",
             "gh",
             "signed-call",
@@ -173,7 +222,7 @@ open(path,'wb').write(zlib.compress(raw))
                 };
                 run(source.as_ref(),"/bin/bash",vec!["-c".into(),format!("set -eu; /usr/bin/git -c core.fsmonitor=false update-index {flag} README; printf 'hidden unstaged bytes\\n' > README; /usr/bin/git -c core.fsmonitor=false diff --quiet")],BTreeMap::new()).await;
             }
-            let protected = raw(source.as_ref()).await;
+            let protected = raw(source.as_ref(), source_relative).await;
             assert!(
                 transaction.snapshot(&CancelToken::new()).await.is_err(),
                 "hidden dirtiness or invalid objects must reject before publication"
@@ -181,7 +230,7 @@ open(path,'wb').write(zlib.compress(raw))
             transaction.reconcile().await.unwrap();
             assert!(!paused(handle.parent_scope_id()));
             assert_eq!(
-                raw(source.as_ref()).await,
+                raw(source.as_ref(), source_relative).await,
                 protected,
                 "rejected snapshot preserves exact source bytes"
             );
@@ -208,6 +257,11 @@ open(path,'wb').write(zlib.compress(raw))
                 );
                 let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
                 assert_eq!(body["variables"]["input"]["expectedHeadOid"], old);
+                assert_eq!(
+                    body["variables"]["input"]["branch"]["repositoryNameWithOwner"],
+                    "acme/widgets"
+                );
+                assert_eq!(body["variables"]["input"]["branch"]["branchName"], "main");
                 let addition = &body["variables"]["input"]["fileChanges"]["additions"][0];
                 assert_eq!(addition["path"], "README");
                 use base64::Engine as _;
@@ -225,13 +279,7 @@ open(path,'wb').write(zlib.compress(raw))
             .mount(&server)
             .await;
         let options = crate::signed_commit::SignedCommitOptions {
-            input: crate::signed_commit::SignedCommitInput {
-                repository: "acme/widgets".into(),
-                branch: "main".into(),
-                base: None,
-                headline: "Authorized staged fixture".into(),
-                body: None,
-            },
+            input: signed_input.clone(),
             working_directory: transaction.working_directory().unwrap(),
             git_binary: "/usr/bin/git".into(),
             git_env: transaction
@@ -244,6 +292,8 @@ open(path,'wb').write(zlib.compress(raw))
             token: "synthetic-private-host-token".into(),
             abort: CancelToken::new(),
         };
+        assert!(options.working_directory.starts_with(handle.control_path()));
+        assert!(!options.working_directory.starts_with("/workspace"));
         let result =
             crate::signed_commit::publish_private_snapshot(session.as_ref(), &options, || {
                 transaction.before_publish()
@@ -279,12 +329,15 @@ open(path,'wb').write(zlib.compress(raw))
         )
         .await;
         let drifted = if drift {
-            run(source.as_ref(),"/bin/bash",vec!["-c".into(),"printf 'later caller change\\n' > README; /usr/bin/git -c core.fsmonitor=false add README".into()],BTreeMap::new()).await;
-            Some(raw(source.as_ref()).await)
+            run(source.as_ref(),"/bin/bash",vec!["-c".into(),format!("cd /workspace/{source_relative}; printf 'later caller change\\n' > README; /usr/bin/git -c core.fsmonitor=false add README")],BTreeMap::new()).await;
+            Some(raw(source.as_ref(), source_relative).await)
         } else {
             None
         };
-        let result = if matches!(mode, "lost-response" | "unknown-repair") {
+        let result = if matches!(
+            mode,
+            "lost-response" | "unknown-repair" | "unknown-ancestor"
+        ) {
             transaction.acquire().await.unwrap();
             *transaction.accepted.lock() = Some(accepted.clone());
             transaction.applying.store(true, Ordering::SeqCst);
@@ -319,6 +372,18 @@ open(path,'wb').write(zlib.compress(raw))
                 );
                 session.write_text_file(&path, saved).await.unwrap();
             }
+            if mode == "unknown-ancestor" {
+                run(session.as_ref(),"/usr/bin/python3",vec!["-I".into(),"-c".into(),"import os,shutil; os.rename('/workspace/repos','/workspace/original-repos'); shutil.copytree('/workspace/original-repos','/workspace/repos')".into()],BTreeMap::new()).await;
+                let foreign = raw(session.as_ref(), source_relative).await;
+                assert!(transaction.reconcile().await.is_err());
+                assert!(paused(handle.parent_scope_id()));
+                assert_eq!(
+                    raw(session.as_ref(), source_relative).await,
+                    foreign,
+                    "repair must not mutate the replacement"
+                );
+                run(session.as_ref(),"/usr/bin/python3",vec!["-I".into(),"-c".into(),"import os,shutil; shutil.rmtree('/workspace/repos'); os.rename('/workspace/original-repos','/workspace/repos')".into()],BTreeMap::new()).await;
+            }
             transaction.reconcile().await
         } else {
             transaction.apply(&accepted).await
@@ -338,7 +403,12 @@ open(path,'wb').write(zlib.compress(raw))
             !paused(handle.parent_scope_id()),
             "positive reconciliation must resume the exact physical source"
         );
-        let after = raw(source.as_ref()).await;
+        assert_eq!(
+            unselected(source.as_ref(), source_relative).await,
+            unselected_before,
+            "root/sibling contents and identities must be unchanged"
+        );
+        let after = raw(source.as_ref(), source_relative).await;
         assert_eq!(
             after["observer"], false,
             "source helpers must never execute in credential/private paths"
@@ -353,7 +423,8 @@ open(path,'wb').write(zlib.compress(raw))
         let repeated = SignedTransaction::new(
             handle.clone(),
             &cwd,
-            "main",
+            source_relative,
+            &signed_input,
             "native-session",
             "gh",
             "signed-call",

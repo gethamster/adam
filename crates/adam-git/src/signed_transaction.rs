@@ -20,7 +20,8 @@ pub(crate) struct SignedTransaction {
     handle: Arc<dyn SandboxCredentialCommandSession>,
     root: String,
     workspace: String,
-    branch: String,
+    source_relative: String,
+    input: crate::signed_commit::SignedCommitInput,
     dispatch: String,
     owner: serde_json::Value,
     snapshot: Mutex<Option<serde_json::Value>>,
@@ -34,7 +35,8 @@ impl SignedTransaction {
     pub fn new(
         handle: Arc<dyn SandboxCredentialCommandSession>,
         cwd: &str,
-        branch: &str,
+        source_relative: &str,
+        input: &crate::signed_commit::SignedCommitInput,
         session: &str,
         tool: &str,
         call: &str,
@@ -64,7 +66,8 @@ impl SignedTransaction {
             owner,
             handle,
             root: format!("{cwd}/signed"),
-            branch: branch.into(),
+            source_relative: source_relative.into(),
+            input: input.clone(),
             dispatch,
             snapshot: Mutex::new(None),
             mutation: Mutex::new(None),
@@ -88,7 +91,10 @@ impl SignedTransaction {
             .get("stage")
             .cloned()
             .ok_or("Missing private signed-commit snapshot.")?;
-        if value["worktree"].as_str() != Some(format!("{}/worktree", self.root).as_str())
+        if value["version"].as_u64() != Some(2)
+            || value["workspace"].as_str() != Some(self.workspace.as_str())
+            || value["binding"]["sourceRelative"].as_str() != Some(self.source_relative.as_str())
+            || value["worktree"].as_str() != Some(format!("{}/worktree", self.root).as_str())
             || value["metadata"].as_str() != Some(format!("{}/metadata", self.root).as_str())
             || value["index"].as_str() != Some(format!("{}/metadata/index", self.root).as_str())
             || !value["gitExecPath"]
@@ -218,8 +224,8 @@ impl SignedTransaction {
         accepted: Option<&str>,
         abort: Option<CancelToken>,
     ) -> Result<serde_json::Value, BoxError> {
-        let input = json!({"action":action,"root":self.root,"workspace":self.workspace,"source":self.workspace,"branch":self.branch,
-            "owner":self.owner,"expected":self.snapshot.lock().clone(),"accepted":accepted});
+        let input = json!({"action":action,"root":self.root,"workspace":self.workspace,"sourceRelative":self.source_relative,"branch":self.input.branch,
+            "signedInput":self.input,"control":self.handle.control_path(),"dispatch":self.dispatch,"owner":self.owner,"expected":self.snapshot.lock().clone(),"accepted":accepted});
         let result = self
             .handle
             .session()
@@ -231,7 +237,11 @@ impl SignedTransaction {
                     [crate::PRIVATE_GIT_COMMON, HELPER].join("\n"),
                 ],
                 stdin: Some(serde_json::to_vec(&input)?.into()),
-                timeout_ms: Some(if action == "repair" { 5_000 } else { 20_000 }),
+                timeout_ms: Some(if matches!(action, "repair" | "check" | "publish") {
+                    5_000
+                } else {
+                    20_000
+                }),
                 abort,
                 ..Default::default()
             })
@@ -251,24 +261,12 @@ impl SignedTransaction {
             .map_err(|_| "Invalid private signed-commit transaction result.".into())
     }
     async fn dispatch_record(&self, publish: bool) -> Result<(), BoxError> {
+        let action = if publish { "publish" } else { "check" };
         let result = self
-            .handle
-            .session()
-            .run(SandboxRunOptions {
-                cmd: "/usr/bin/python3".into(),
-                args: vec![
-                    "-I".into(),
-                    "-c".into(),
-                    DISPATCH.into(),
-                    self.dispatch.clone(),
-                    if publish { "publish" } else { "check" }.into(),
-                ],
-                timeout_ms: Some(5_000),
-                ..Default::default()
-            })
+            .helper(action, None, None)
             .await
             .map_err(|_| REPEATED)?;
-        if result.exit_code != 0 {
+        if result["state"] != if publish { "requested" } else { "checked" } {
             return Err(REPEATED.into());
         }
         Ok(())
@@ -310,3 +308,7 @@ if action=='publish':
 #[cfg(test)]
 #[path = "signed_transaction_native.rs"]
 mod native_tests;
+
+#[cfg(test)]
+#[path = "signed_transaction_tests.rs"]
+mod tests;
