@@ -17,7 +17,7 @@ fn proxy_state() -> (DurableSessionState, StreamEventBody) {
     let request: InputRequest = serde_json::from_value(json!({"kind":"question","requestId":"child-question",
         "prompt":"Pick?","allowFreeform":true,"action":{"kind":"tool-call","callId":"child-ask","toolName":"ask","input":{}}})).unwrap();
     let route = serde_json::from_value(
-        json!({"kind":"question","childContinuationToken":"child-token",
+        json!({"kind":"question","childContinuationToken":"child-token","question":{"allowFreeform":true},
         "requestOwner":{"callId":"parent-call","childSessionId":"child","turnId":"child-turn"}}),
     )
     .unwrap();
