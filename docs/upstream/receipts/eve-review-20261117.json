@@ -22394,9 +22394,10 @@
       "source_merge_commit": "a9a5e9a464097c4a97395c98a0b35053982b4aff",
       "coverage": "complete",
       "review": {
-        "status": "implemented",
-        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-raw-channel-answer-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
+        "status": "blocked",
+        "reason": "Reopened: published local raw-answer/head behavior is verified, but supported native proxy/global-head restore and raw proxy matching remain missing. See docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json. Existing2054 native passes and signed6433 publication remain valid partial evidence.",
         "evidence": [
+          "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
           "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/channel_operations.rs:21",

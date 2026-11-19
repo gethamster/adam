@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "status": "reopened_contract_incomplete",
+  "gap_key": "custom-channel-raw-typed-answer",
+  "reviewed_source": "5364f5795209fe82221daced7d753831f3f879a5",
+  "published_partial_source": "9297c085c593cf12554837a13a40a8946cbc1ee9",
+  "published_acceptance": "ee92d71b562f2183e4ce0b8758d9a47097923f0b",
+  "publication_generation": 6433,
+  "native_2054_tests": "valid local/callback/transport/receipt proof; not sufficient for global local-and-proxy head",
+  "closure_credit": 0,
+  "previous_closure_credit": 1,
+  "native_red_executed": false,
+  "reason": "The published next_prompt contract and frozen #5861 shared head include supported delegated requests. Native rebuild currently reads only local pending batches, so proxy-only restore reports an empty head and mixed local/proxy order can be wrong. Existing child routing reads decorated display text rather than the private raw carrier and requires exactly one proxy question. The local-only implementation was counted complete too early.",
+  "source_counterexamples": [
+    "One live native proxy question, no local pending batches: publish_prompt_view_in rebuilds the public view to empty after restore despite the live private route.",
+    "Older child question plus newer local question: local-only authoritative selection/public rebuild chooses local rather than global publication order.",
+    "A verified parent input with decorated message Alice: yes and private raw yes: current hitl_proxy option matching uses display text and misses the raw answer."
+  ],
+  "remaining": [
+    "Compose authoritative global local/proxy head using native owner-bound publication order and liveness.",
+    "Use private raw answer carrier for the selected native proxy while preserving unrelated questions, sign-ins, caller and route authority.",
+    "Restore and retire the same global public head without reading mutable public view as authority."
+  ],
+  "separate_scope": "Full #4411 platform show-once/retry/task-readiness remains open independently. Do not hide this #5861 defect by narrowing docs.",
+  "source_evidence": [
+    {
+      "path": "docs/channels/custom.md",
+      "revision": "5364f5795209fe82221daced7d753831f3f879a5",
+      "sha256": "1e41a21b172c1958c0b6e24cef8a208013bba4b9c43f61ea2117417ce4d3c8db"
+    },
+    {
+      "path": "crates/adam-harness/src/prompt_selection.rs",
+      "revision": "5364f5795209fe82221daced7d753831f3f879a5",
+      "sha256": "0913ef330bcc3e19da021baafb41a6f6ebdd042a2bf67a936cc41f757b0e2997"
+    },
+    {
+      "path": "crates/adam-session/src/session/turn_step.rs",
+      "revision": "5364f5795209fe82221daced7d753831f3f879a5",
+      "sha256": "14fd41c6d7f78ca3f5b38e0179942d5662e952591aa6d7874c5d9a5f5fa7ca5d"
+    },
+    {
+      "path": "crates/adam-subagents/src/hitl_proxy.rs",
+      "revision": "5364f5795209fe82221daced7d753831f3f879a5",
+      "sha256": "afc456c268085ee06d990e8783ddf1967f87d917b681ca51efebe67ff05b4949"
+    }
+  ],
+  "hamster_deployment": "excluded_by_user"
+}

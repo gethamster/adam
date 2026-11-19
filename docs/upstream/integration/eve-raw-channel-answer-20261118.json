@@ -1,8 +1,6 @@
 {
   "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
-  "gap_keys": [
-    "custom-channel-raw-typed-answer"
-  ],
+  "gap_keys": [],
   "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/raw-channel-answer-native/native-9297c085/worker-qualified.json",
   "worker_receipt_sha256": "70ab2788d8d95f9440a61679fede7e4aa84f4617a2133e29609441b4461d7237",
   "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/raw-channel-answer-native/native-9297c085/qualified.patch",
@@ -12,7 +10,8 @@
     "Question/approval cold controls use native serde checkpoint reload; actual Session callback uses real Workflow/Session sink, not a new SQLite/OS-process channel wrapper claim. Accepted older SQLite ingress evidence is composed only across unchanged owners, not added to test counts.",
     "Slack signed local HTTP fixtures, actual Session/model callbacks and native child/task attribution are separate qualified layers; no real Slack/GitHub/provider/credential/external messaging/deployment action.",
     "Explicit new direct Harness invocation can call model; no owner-idle or fresh-input deduplication claim. Source strings/display DTOs never mint receipt authority; native acknowledged child decides actual receipt credit.",
-    "Aggregate Slack/Session test lint unclaimed for unchanged accepted canonical exclusions; strict5 production, Harness/Channel tests and selected actual Session target pass without suppression/selector."
+    "Aggregate Slack/Session test lint unclaimed for unchanged accepted canonical exclusions; strict5 production, Harness/Channel tests and selected actual Session target pass without suppression/selector.",
+    "Reopened #5861: global supported proxy/local head and raw proxy matching are incomplete;2054 local native tests and publication do not close that requirement."
   ],
   "public_contract": "Existing docs/channels/custom.md documents optional Rust answer_text and channel.session.next_prompt /input_resolved; supported protocol wire vocabulary unchanged.",
   "observed_corrections": {
@@ -74,14 +73,29 @@
     ]
   },
   "cli_component_publication": {
-    "status": "pending_accepted_source"
+    "status": "qualified",
+    "accepted_source": "ee92d71b562f2183e4ce0b8758d9a47097923f0b",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-raw-channel-answer/managed-adam-publication-proof.json",
+    "proof_sha256": "96189553f90fb584a494e9bfb02ea7958a64cf188c8521d85243bd1f8fd174cd",
+    "observed_feed_generation": 6433,
+    "publication_receipt_generation": 6433,
+    "artifact_sha256": "b0ec3fb6e219dd6dad853dbba566323271d834b25e04bc5d5463f7f376d6b875",
+    "artifact_bytes": 23087557,
+    "verified_at": "2026-11-19T13:44:32.256885+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1125.257,
+    "runtime_sdk_deployed": false
   },
-  "scope_complete": true,
+  "scope_complete": false,
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "2054 distinct functional tests: full Harness1169,Channel285,Slack544,SessionTurnStep53,normal production deciding-child1 and downstream task/ACK race2;17 new functions included once. Root verified25 exact source files,69 artifacts,whole patch and raw2054 count. Public answer_text omission/override/empty/drop and shared budget-first/oldest-unanswered native matching preserve actual caller/receipts; partial typed questions retain owner-bound provenance through native serde reopen with no interim model/false settlement. Actual Session callbacks observe updated head before InputRequested/Resolved/Waiting and Clear reset, with authored yes-to-no override, original requester and no model. Signed Slack preserves exact mentions/edit/config guards; filtered-all original attachments send explicit empty raw carrier and block fallback. Strict five production libraries,Harness/Channel tests,selected Session native target,fmt/diff pass. Baseline-confirmed default-stack regression fixed by one-line boxing of owning StepExecution future; unchanged connection fixture passes with no stack-limit/API/policy change."
+  "verification": "2054 distinct functional tests: full Harness1169,Channel285,Slack544,SessionTurnStep53,normal production deciding-child1 and downstream task/ACK race2;17 new functions included once. Root verified25 exact source files,69 artifacts,whole patch and raw2054 count. Public answer_text omission/override/empty/drop and shared budget-first/oldest-unanswered native matching preserve actual caller/receipts; partial typed questions retain owner-bound provenance through native serde reopen with no interim model/false settlement. Actual Session callbacks observe updated head before InputRequested/Resolved/Waiting and Clear reset, with authored yes-to-no override, original requester and no model. Signed Slack preserves exact mentions/edit/config guards; filtered-all original attachments send explicit empty raw carrier and block fallback. Strict five production libraries,Harness/Channel tests,selected Session native target,fmt/diff pass. Baseline-confirmed default-stack regression fixed by one-line boxing of owning StepExecution future; unchanged connection fixture passes with no stack-limit/API/policy change.",
+  "partial_gap_keys": [
+    "custom-channel-raw-typed-answer"
+  ],
+  "closure_credit": 0,
+  "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json"
 }
