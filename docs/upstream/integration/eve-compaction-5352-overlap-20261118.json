@@ -1,0 +1,27 @@
+{
+  "source_commit": "ad14fac7a7a36a5c0384a32435295508dc88fe0d",
+  "gap_keys": [
+    "eve-5352-189"
+  ],
+  "reconciliation_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/compaction-5352-overlap/read-only-receipt.json",
+  "reconciliation_receipt_sha256": "788dd414378aa5df1cc573a7ca8d354ff9ab15ed7d0817c509b9d900ddd1d54d",
+  "artifact_manifest_sha256": "8346de703f7c5788e6ede86331cdcf9f75b01169383a88ddfd7e83e8dbe71b81",
+  "native_source": "eaa76849512d156f21998560059178caea946e60",
+  "verification_limits": [
+    "Supported native summary failure containment is complete; full frozen transient summary retry policy is not claimed. Native makes one raw provider call per summary prompt; unchanged existing retry policy, not introduced by #5352.",
+    "Known-window P2 rounding/fitting-floor, manual compaction accounting and full writer lifecycle remain separately open.",
+    "Reuses existing actual SQLite completed-summary proof; no new process-cold summary429 reproduction."
+  ],
+  "cli_component_publication": {
+    "status": "pending_existing_accepted_source",
+    "accepted_source": "ad14fac7a7a36a5c0384a32435295508dc88fe0d"
+  },
+  "scope_complete": true,
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Read complete exact five-path #5352 original and merge delta; recorded-summary failure, cancellation priority, completed summary usage and healthy follow-up already covered by accepted #5355 containment and modern context survival. Root verified9 artifact entries,9 owning source triples, existing current native proof hashes and10 exact passing functions in the1177-test writer cohort (full Harness1145). No new tests or implementation count. Current changed owners revalidated at eaa/ad14. Historical session-terminal overflow is superseded by modern turn-local survival."
+}

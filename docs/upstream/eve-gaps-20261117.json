@@ -2624,7 +2624,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L191"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "ad14fac7a7a36a5c0384a32435295508dc88fe0d",
+        "verification": "Read complete exact five-path #5352 original and merge delta; recorded-summary failure, cancellation priority, completed summary usage and healthy follow-up already covered by accepted #5355 containment and modern context survival. Root verified9 artifact entries,9 owning source triples, existing current native proof hashes and10 exact passing functions in the1177-test writer cohort (full Harness1145). No new tests or implementation count. Current changed owners revalidated at eaa/ad14. Historical session-terminal overflow is superseded by modern turn-local survival.",
+        "evidence": "docs/upstream/integration/eve-compaction-5352-overlap-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5549-199",
@@ -22427,10 +22436,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "eaa76849512d156f21998560059178caea946e60",
-    "implemented_gap_entries": 98,
-    "open_gap_entries": 550,
-    "evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
+    "source_commit": "ad14fac7a7a36a5c0384a32435295508dc88fe0d",
+    "implemented_gap_entries": 99,
+    "open_gap_entries": 549,
+    "evidence": "docs/upstream/integration/eve-compaction-5352-overlap-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23066,6 +23075,14 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json"
+      },
+      {
+        "source_commit": "ad14fac7a7a36a5c0384a32435295508dc88fe0d",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5352-189"
+        ],
+        "evidence": "docs/upstream/integration/eve-compaction-5352-overlap-20261118.json"
       }
     ],
     "partial_batches": [

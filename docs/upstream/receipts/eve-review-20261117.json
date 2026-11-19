@@ -14912,9 +14912,10 @@
       "source_merge_commit": "b3220967900237b2d61c5e482db55c43201a9e7f",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native compaction records the error then throw_if_compaction_failed rethrows it before normal model failure handling. The owner treats that as a failed session after the step path errors. Current Eve reports the exhausted summary failure through MODEL_CALL_FAILED, fails only the turn and keeps the uncompacted history/session available. Confirmed remaining behavior: Keep sessions usable after exhausted in-turn compaction failures.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-compaction-5352-overlap-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-compaction-5352-overlap-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:1699",
           "crates/adam-harness/src/tool_loop.rs:2118",
@@ -14922,7 +14923,7 @@
           "crates/adam-session/src/session/program.rs:116",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L191"
         ],
-        "adam_commit": null,
+        "adam_commit": "ad14fac7a7a36a5c0384a32435295508dc88fe0d",
         "release": null
       }
     },
