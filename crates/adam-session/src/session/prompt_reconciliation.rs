@@ -66,7 +66,7 @@ pub async fn reconcile_prompt_state(
         }
     }
     std::str::from_utf8(&raw).map_err(|_| unavailable())?;
-    for value in decoder.finish() {
+    if let Some(value) = decoder.finish() {
         append(&mut events, value.map_err(|_| unavailable())?)?;
     }
     adam_harness::prompt_selection::reconcile_prompt_events(session, &events)
