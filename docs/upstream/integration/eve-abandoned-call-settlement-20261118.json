@@ -1,0 +1,65 @@
+{
+  "source_commit": "e01fcc6055b95bcc1f07631765fc3307eb9912e6",
+  "gap_keys": [
+    "abandoned-model-attempt-call-settlement"
+  ],
+  "worker_commit": "78592182f08e88be6ea6fb70bc9a85ffb37073ef",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/abandoned-model-attempt-call-settlement/native-78592182/worker-qualified.json",
+  "worker_receipt_sha256": "de43cc2825ea683f2a3c2d9dcacc800f31b6a80108a93d6d19b15a04cf5fca98",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/abandoned-model-attempt-call-settlement/native-78592182/source.patch",
+  "source_patch_sha256": "203c3d5c2437f1d7ffe0b8f4e84b6ec2708505988801009174e7adce35198448",
+  "source_patch_format": "git diff --binary --full-index",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "No event wire/protocol change; existing open action error code carries fixed uncertainty. No new retry budget, model/provider selection, execution framework or history synthetic tool results.",
+    "Older MODEL_CALL_ATTEMPT_RETRIED alias only applies to exactly scoped unresolved failed work. Arbitrary output/metadata never becomes task authority.",
+    "No provider HTTP, real credentials or external effects; actual timers, native emitter ACKs, client codec/reducer, Engine/SQLite restart and cold journal admission exercised.",
+    "No broad deferred-provider framing, general remote outcome protocol or Git/shared-sandbox closure claimed.",
+    "Existing accepted approval-origin producer and provider-results-before-local-calls retained unchanged."
+  ],
+  "strict_lint_limits": {
+    "production": "abandoned-production-clippy-first: Harness+Client --lib -D warnings PASS",
+    "aggregateTestLint": "UNCLAIMED: --lib --tests stops on unchanged Client integration timeout. No lint configuration/source exemption introduced. Green functional tests +strict owning production accepted as sufficient by parent.",
+    "unchangedFailure": {
+      "file": "crates/adam-client/tests/client_integration.rs",
+      "line": 139,
+      "rule": "clippy::disallowed_methods",
+      "reason": "tokio::time::timeout in non-workflow integration test driver",
+      "sha256": "d1d72640846f021e8a297a7e5c5e85ec52c4c0969c593a67dc22ee8303cf526f",
+      "canonicalEqual": "c7557b28483b4b6d7b29be915bdb8709c21be228"
+    },
+    "invalidSelectorAttempt": "abandoned-unit-test-clippy-first retained: forwarding --test to clippy also enables protocol dependency tests without their dev edges; no source changes or workaround; no unit-test lint success claimed."
+  },
+  "observed_corrections": [
+    {
+      "raw": "abandoned-attempt-ledger-first.log",
+      "kind": "new fixture compile",
+      "cause": "Missing StreamEventBody import in new actual watchdog fixture; import added only."
+    },
+    {
+      "raw": "abandoned-watchdog-first.log",
+      "kind": "new fixture expectation",
+      "cause": "New watchdog test actually makes two provider attempts; old one-call helper was inapplicable. Retained calls2, exact settlement-before-replacement and no-history assertions, explicitly verified0active +two native cancellation signals."
+    },
+    {
+      "raw": "abandoned-client-historical-red.log",
+      "kind": "product correction",
+      "cause": "Historical background_task admission incorrectly marked settled. Minimal typed admission/completion branch fixed after actual RED; late marker and terminal order controls pass."
+    },
+    {
+      "raw": "abandoned-session-journal-first.log",
+      "kind": "unchanged fixture drift",
+      "cause": "HTTP privacy fixture wrote streams for nonexistent http-session. Current retention-aware SessionRuntime returns404. Existing Engine workflow registration/start now creates exact run metadata, preserving all private namespace assertions; no route/product change."
+    }
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "330 distinct functional tests pass: Harness61, Client251 and Session18; cold journal driver subprocesses are exercised without inflating test counts. Strict Harness/Client production lint, formatting and diff checks pass. Root verified38 immutable evidence artifacts,13 exact integrated source hashes and full-index patch. Attempt-local ledger observes actual underlying emitter acknowledgements, then settles unresolved calls once before short/outer/watchdog replacements; partial settlement writes retain ownership and completed effects are preserved. Outcomes explicitly retain unconfirmed-effect uncertainty and never assert no execution. No synthetic model-history result or changed retry budget. Client private typed call/turn/parent lifecycle facts preserve live tasks/HITL, completed and uncertain results, reject alias/output-based authority, handle ambiguous old completion IDs conservatively and retire ended facts. Actual RED exposed historical background_task admission misclassified as completion; bounded typed correction preserves live and late marker semantics. Public from_messages constructor provides conservative empty facts and documented source migration. Current accepted approval-origin producer and provider-order code remain intact. Session privacy fixture now creates its real Engine run; HTTP validation is unchanged. No external effects, provider HTTP, credentials, model choice or deployment changes."
+}

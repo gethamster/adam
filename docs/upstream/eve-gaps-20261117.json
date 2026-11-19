@@ -4586,7 +4586,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/messages.ts#L86",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L232"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e01fcc6055b95bcc1f07631765fc3307eb9912e6",
+        "verification": "330 distinct functional tests pass: Harness61, Client251 and Session18; cold journal driver subprocesses are exercised without inflating test counts. Strict Harness/Client production lint, formatting and diff checks pass. Root verified38 immutable evidence artifacts,13 exact integrated source hashes and full-index patch. Attempt-local ledger observes actual underlying emitter acknowledgements, then settles unresolved calls once before short/outer/watchdog replacements; partial settlement writes retain ownership and completed effects are preserved. Outcomes explicitly retain unconfirmed-effect uncertainty and never assert no execution. No synthetic model-history result or changed retry budget. Client private typed call/turn/parent lifecycle facts preserve live tasks/HITL, completed and uncertain results, reject alias/output-based authority, handle ambiguous old completion IDs conservatively and retire ended facts. Actual RED exposed historical background_task admission misclassified as completion; bounded typed correction preserves live and late marker semantics. Public from_messages constructor provides conservative empty facts and documented source migration. Current accepted approval-origin producer and provider-order code remain intact. Session privacy fixture now creates its real Engine run; HTTP validation is unchanged. No external effects, provider HTTP, credentials, model choice or deployment changes.",
+        "evidence": "docs/upstream/integration/eve-abandoned-call-settlement-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "deferred-provider-result-request-framing",
@@ -22322,15 +22331,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e091c73412d45346d3f5476415f639bde82f6a67",
-    "implemented_gap_entries": 87,
-    "open_gap_entries": 561,
-    "evidence": "docs/upstream/integration/eve-provider-local-order-20261118.json",
+    "source_commit": "e01fcc6055b95bcc1f07631765fc3307eb9912e6",
+    "implemented_gap_entries": 88,
+    "open_gap_entries": 560,
+    "evidence": "docs/upstream/integration/eve-abandoned-call-settlement-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22857,6 +22866,14 @@
           "provider-results-before-local-calls"
         ],
         "evidence": "docs/upstream/integration/eve-provider-local-order-20261118.json"
+      },
+      {
+        "source_commit": "e01fcc6055b95bcc1f07631765fc3307eb9912e6",
+        "gap_entries": 1,
+        "gap_keys": [
+          "abandoned-model-attempt-call-settlement"
+        ],
+        "evidence": "docs/upstream/integration/eve-abandoned-call-settlement-20261118.json"
       }
     ],
     "partial_batches": [

@@ -6752,9 +6752,10 @@
       "source_merge_commit": "f528669ac5a2d3a02fbc4f6a429a21679768310c",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native model retry has no attempt-owned unsettled-call ledger, and terminal client cleanup removes only InputStreaming, leaving InputAvailable without a result. Current source closes calls owned by abandoned attempts before replacements and derives terminal cleanup from work projection while preserving tasks, approvals and terminal results. Native inline tool execution means settlement must say abandoned/unknown rather than falsely claim no effect; that is an acceptance constraint on the missing lifecycle, not unresolved equivalence. Confirmed remaining behavior: Native model retry has no attempt-owned unsettled-call ledger, and terminal client cleanup removes only InputStreaming, leaving InputAvailable without a result. Current source closes calls owned by abandoned attempts before replacements and derives terminal cleanup from work projection while preserving tasks, approvals and terminal results. Native inline tool execution means settlement must say abandoned/unknown rather than falsely claim no effect; that is an acceptance constraint on the missing lifecycle, not unresolved equivalence.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-abandoned-call-settlement-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-abandoned-call-settlement-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:2665",
           "crates/adam-client/src/message_reducer.rs:464",
@@ -6762,7 +6763,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/messages.ts#L86",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L232"
         ],
-        "adam_commit": null,
+        "adam_commit": "e01fcc6055b95bcc1f07631765fc3307eb9912e6",
         "release": null
       }
     },

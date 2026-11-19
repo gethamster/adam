@@ -31,7 +31,21 @@
     },
     "native_evidence": "1498 original native tests and42 current scoped provider tests remain separate; all77 receipt files unchanged in signed descendant; no rerun or recount",
     "qualification_through_descendant_at": "2026-11-19T05:56:11.215110+00:00",
-    "accepted_commit_to_forward_cli_packaging_smoke_seconds": 1128.215
+    "accepted_commit_to_forward_cli_packaging_smoke_seconds": 1128.215,
+    "original_build_final_observation": {
+      "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-forwarded-answer-receipts/original-own-build-outcome.json",
+      "proof_sha256": "a79fa07715cf3cfb9ab897f884ccd53f6d71e93356d34716089493476cfd7607",
+      "state": "succeeded",
+      "finished_at": "2026-11-19T06:01:48Z",
+      "observed_at": "2026-11-19T06:04:16.203895+00:00",
+      "execution_seconds": 1446,
+      "artifact_sha256": "5922d5274c241b6dcb003ef9060250230c7bc1600641d8d44bda882bb4aa3379",
+      "artifact_bytes": 23089819,
+      "same_bytes_as_verified_forward_source": true,
+      "independent_signed_publication_observed": false,
+      "own_current_point_observed": false,
+      "qualification_remains_through_descendant": true
+    }
   },
   "verification_limits": [
     "Synthetic/local tests, no external credentials, messages, GitHub effects, or deployments. Remote scheduling double performs a real local Engine child append; it is not a live external remote deployment. Separate actual authenticated HTTP route/SQLite client controls cover current transport.",
