@@ -24,6 +24,7 @@ use futures::FutureExt;
 use parking_lot::Mutex;
 
 use crate::error::{SessionError, SessionResult};
+use crate::session::held_request_admission::InboxPosition;
 use crate::session_inbox::address::{MAX_SESSION_ADDRESSES, session_inbox_hook_token};
 
 /// A raw inbox payload, kept as JSON: the union spans channel commands, framework hook payloads
@@ -36,6 +37,7 @@ pub type SessionInboxPayload = JsonValue;
 pub struct ReceivedSessionInboxPayload {
     payload: SessionInboxPayload,
     receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
+    position: Option<InboxPosition>,
 }
 
 impl ReceivedSessionInboxPayload {
@@ -44,6 +46,9 @@ impl ReceivedSessionInboxPayload {
     }
     pub fn receipt(&self) -> Option<&adam_protocol::AcceptedDeliveryReceipt> {
         self.receipt.as_ref()
+    }
+    pub(crate) fn position(&self) -> Option<&InboxPosition> {
+        self.position.as_ref()
     }
     pub fn into_parts(
         self,
@@ -317,6 +322,7 @@ impl SessionInbox {
             state.queue.push_front(ReceivedSessionInboxPayload {
                 payload,
                 receipt: None,
+                position: None,
             });
         }
         Ok(())
@@ -487,9 +493,17 @@ impl SessionInbox {
             .and_then(|actual| {
                 adam_protocol::AcceptedDeliveryReceipt::new(actual, received.event_id().to_string())
             });
+        let position = receipt.as_ref().and_then(|_| {
+            InboxPosition::from_received(
+                self.session_id.clone(),
+                self.ctx.run_id(),
+                received.event_id(),
+            )
+        });
         ReceivedSessionInboxPayload {
             payload: received.into_payload(),
             receipt,
+            position,
         }
     }
 
@@ -513,6 +527,13 @@ impl SessionInbox {
                 handler(payload);
             }
         }
+    }
+
+    pub(crate) fn run_id(&self) -> String {
+        self.ctx.run_id()
+    }
+    pub(crate) fn position_at(&self, slot: u64) -> InboxPosition {
+        InboxPosition::cut(self.session_id.clone(), self.ctx.run_id(), slot)
     }
 }
 

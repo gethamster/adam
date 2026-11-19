@@ -171,6 +171,69 @@ pub fn next_prompt_head(
         .map(|row| PromptHead { row }))
 }
 
+/// Read-only native publication identity for the Session admission fence. These keys do not
+/// authorize a response, and public prompt projections cannot construct a selected owner.
+#[doc(hidden)]
+pub fn published_request_owners(
+    session: &HarnessSession,
+    event: &adam_protocol::StreamEventBody,
+) -> HarnessResult<Vec<String>> {
+    if let adam_protocol::StreamEventBody::InputRequested(input) = event {
+        return Ok(crate::prompt_origins::rows(session, &batches(session)?)?
+            .into_iter()
+            .filter(|row| {
+                !row.closed
+                    && row.event.as_ref().is_some_and(|e| {
+                        e.sequence == input.sequence
+                            && e.step_index == input.step_index
+                            && e.turn_id == input.turn_id
+                    })
+                    && input.requests.contains(&row.request)
+            })
+            .map(|row| row.owner)
+            .collect());
+    }
+    crate::clear_context::authorization_publication_owners(session, Some(event))
+}
+
+/// Exact live hold used only to classify a queued message's native arrival. The ordinary
+/// typed matcher, responder policy and receipt verification remain authoritative.
+#[doc(hidden)]
+pub fn held_request_owners(session: &HarnessSession) -> HarnessResult<Vec<String>> {
+    match next_prompt_head(session, &BTreeSet::new())? {
+        Some(head) => Ok(vec![head.row.owner]),
+        None => {
+            let authorizations =
+                crate::clear_context::authorization_publication_owners(session, None)?;
+            if !authorizations.is_empty() {
+                return Ok(authorizations);
+            }
+            Ok(crate::prompt_origins::rows(session, &batches(session)?)?
+                .into_iter()
+                .filter(|row| !row.closed)
+                .map(|row| row.owner)
+                .collect())
+        }
+    }
+}
+
+/// Live owner set for retiring only resolved/replaced admission facts, including an owner
+/// whose answer is waiting on its normal policy.
+#[doc(hidden)]
+pub fn live_request_publication_owners(
+    session: &HarnessSession,
+) -> HarnessResult<BTreeSet<String>> {
+    let mut result = crate::prompt_origins::rows(session, &batches(session)?)?
+        .into_iter()
+        .filter(|row| !row.closed)
+        .map(|row| row.owner)
+        .collect::<BTreeSet<_>>();
+    result.extend(crate::clear_context::all_authorization_publication_owners(
+        session,
+    )?);
+    Ok(result)
+}
+
 /// Local intake must leave a proxy head to the existing child router.
 pub(crate) fn next_request(session: &HarnessSession) -> HarnessResult<Option<InputRequest>> {
     Ok(next_prompt_head(session, &BTreeSet::new())?

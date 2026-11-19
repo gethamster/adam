@@ -148,6 +148,8 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
     let stream = writer.clone();
     let is_first_turn = input.is_first_turn;
     let session_id = input.session_id.clone();
+    // Retain the native handle strongly: authored context scopes may clear virtual values.
+    let held_admission = super::held_request_admission::current(&ctx);
 
     let dispatch: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
         let adapter = adapter.clone();
@@ -157,7 +159,14 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         let extensions = extensions.clone();
         let stream = stream.clone();
         let session_id = session_id.clone();
+        let held_admission = held_admission.clone();
         Box::pin(async move {
+            // Reserve before any provider/forwarding await. Commit only after the actual
+            // normalized publication succeeds; authored hooks may hold this step open later.
+            let held_reservation = match &held_admission {
+                Some(recorder) => recorder.reserve(&event).await?,
+                None => None,
+            };
             // The display view includes this native event before adapter callbacks run.
             adam_channel::next_prompt::observe_prompt_event(&mut ctx.lock(), &event);
             // eve's `activityCohort.updateActivityBlockers(ctx, event)`, before any forwarding.
@@ -235,6 +244,9 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
                 .cloned();
                 stamp_message_stream_event(event, delivery_ids.as_deref())
             };
+            if !suppressed && let Some(recorder) = &held_admission {
+                recorder.commit(held_reservation, &stamped.body);
+            }
             // Commit the normalized event and adapter state before stopping admission. This
             // mirrors authored boundary-hook failures and leaves the session usable next turn.
             if let Some(error) = boundary_error {

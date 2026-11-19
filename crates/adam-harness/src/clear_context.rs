@@ -163,6 +163,73 @@ pub fn prune_authorization_coordinates(state: Option<JsonObject>) -> Option<Json
     Some(state)
 }
 
+fn authorization_owners(
+    session: &HarnessSession,
+    event: Option<&StreamEventBody>,
+    all: bool,
+) -> HarnessResult<Vec<String>> {
+    let Some(pending) = get_pending_authorization(session.state.as_ref()) else {
+        if session.state_value(PENDING_AUTHORIZATION_KEY).is_some() {
+            return Err(invalid());
+        }
+        return Ok(Vec::new());
+    };
+    let saved = origins(session.state.as_ref(), AUTH_EVENTS)?;
+    let held = crate::held_turn::event(session);
+    let mut result = Vec::new();
+    for challenge in &pending.challenges {
+        let attempt = authorization_attempt_key(challenge);
+        let Some(origin) = saved.get(&attempt) else {
+            continue;
+        };
+        if origin.fingerprint != fingerprint(challenge)? {
+            continue;
+        }
+        let matches = match event {
+            Some(StreamEventBody::AuthorizationRequired(e)) => {
+                origin.event.sequence == e.sequence
+                    && origin.event.step_index == e.step_index
+                    && origin.event.turn_id == e.turn_id
+                    && challenge.name == e.name
+                    && e.attempt_id
+                        .as_ref()
+                        .is_none_or(|id| challenge.attempt_id.as_ref() == Some(id))
+                    && e.authorization.as_ref() == Some(&challenge.challenge)
+                    && challenge.candidate_id == e.candidate_id
+            }
+            Some(_) => false,
+            None => {
+                all || held.as_ref().is_some_and(|e| {
+                    e.sequence == origin.event.sequence && e.turn_id == origin.event.turn_id
+                })
+            }
+        };
+        if matches {
+            result.push(fingerprint(&(
+                "held-authorization-v1",
+                &session.session_id,
+                attempt,
+                origin,
+            ))?);
+        }
+    }
+    if event.is_some() && result.len() > 1 {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+pub(crate) fn authorization_publication_owners(
+    session: &HarnessSession,
+    event: Option<&StreamEventBody>,
+) -> HarnessResult<Vec<String>> {
+    authorization_owners(session, event, false)
+}
+pub(crate) fn all_authorization_publication_owners(
+    session: &HarnessSession,
+) -> HarnessResult<Vec<String>> {
+    authorization_owners(session, None, true)
+}
+
 /// A genuine steering message ends only sign-ins belonging to its actual native held turn.
 /// Missing ownership evidence is not authority to withdraw anything.
 pub(crate) async fn withdraw_held_authorizations(

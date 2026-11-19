@@ -1,0 +1,261 @@
+//! Native publication/arrival positions for queued text. None of these facts grants consent.
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use adam_context::ContextReaderExt;
+use adam_harness::types::HarnessSession;
+use adam_protocol::StreamEventBody;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{SessionError, SessionResult};
+use crate::session_inbox::SessionInbox;
+
+const KEY: &str = "eve.runtime.heldRequestAdmission";
+
+/// Actual HookReceived position in this owning workflow; never decoded from delivery JSON.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct InboxPosition {
+    session_id: String,
+    run_id: String,
+    slot: u64,
+}
+impl InboxPosition {
+    pub(crate) fn from_received(
+        session_id: String,
+        run_id: String,
+        event_id: &str,
+    ) -> Option<Self> {
+        Some(Self::cut(
+            session_id,
+            run_id,
+            adam_workflow::event_id_to_slot(event_id).filter(|slot| *slot > 0)?,
+        ))
+    }
+    pub(crate) fn cut(session_id: String, run_id: String, slot: u64) -> Self {
+        Self {
+            session_id,
+            run_id,
+            slot,
+        }
+    }
+    fn after(&self, cut: &Self) -> bool {
+        self.session_id == cut.session_id && self.run_id == cut.run_id && self.slot > cut.slot
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Publication {
+    position: Option<InboxPosition>,
+}
+type Publications = BTreeMap<String, Publication>;
+
+struct Attempt {
+    event: StreamEventBody,
+    publication: Publication,
+}
+#[derive(Default)]
+struct Recorder {
+    sealed: bool,
+    committed: Vec<Attempt>,
+}
+
+/// Exact native step's recorder. It cannot be constructed from authored JSON or restored data.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct HeldRequestAdmission {
+    inbox: SessionInbox,
+    engine: Arc<adam_workflow::Engine>,
+    run_id: String,
+    recorder: Arc<Mutex<Recorder>>,
+}
+adam_context::context_key!(transient pub(crate) static RECORDER: HeldRequestAdmission = "eve.internal.heldRequestAdmission");
+
+impl HeldRequestAdmission {
+    pub(crate) fn new(inbox: SessionInbox, step: &adam_workflow::StepCtx) -> Self {
+        Self {
+            inbox,
+            engine: step.engine().clone(),
+            run_id: step.run_id.clone(),
+            recorder: Arc::default(),
+        }
+    }
+    pub(crate) async fn reserve(
+        &self,
+        event: &StreamEventBody,
+    ) -> adam_harness::HarnessResult<Option<Reservation>> {
+        if self.recorder.lock().sealed
+            || !matches!(
+                event,
+                StreamEventBody::InputRequested(_) | StreamEventBody::AuthorizationRequired(_)
+            )
+        {
+            return Ok(None);
+        }
+        if self.inbox.run_id() != self.run_id {
+            return Err(adam_harness::HarnessError::message(
+                "The held request admission run is unavailable.",
+            ));
+        }
+        // Atomic committed log length covers ACKed HookReceived events even when the async
+        // pump has not read them yet. A pumped-only maximum would falsely make those fresh.
+        let run = self
+            .engine
+            .get_run(&self.run_id)
+            .get()
+            .await
+            .map_err(|e| adam_harness::HarnessError::from_box(Box::new(e)))?;
+        if run.run_id != self.run_id {
+            return Err(adam_harness::HarnessError::message(
+                "The held request admission run does not match.",
+            ));
+        }
+        let position = self.inbox.position_at(run.event_count);
+        Ok(Some(Reservation(Attempt {
+            event: event.clone(),
+            publication: Publication {
+                position: Some(position),
+            },
+        })))
+    }
+    pub(crate) fn commit(&self, reservation: Option<Reservation>, event: &StreamEventBody) {
+        let Some(Reservation(attempt)) = reservation else {
+            return;
+        };
+        // A changed public event cannot retarget the private reservation. Original emitted
+        // descriptors are checked again against the actual returned native pending owner.
+        let (Ok(expected), Ok(actual)) = (
+            serde_json::to_value(&attempt.event),
+            serde_json::to_value(event),
+        ) else {
+            return;
+        };
+        if expected != actual {
+            return;
+        }
+        let mut recorder = self.recorder.lock();
+        if !recorder.sealed {
+            recorder.committed.push(attempt);
+        }
+    }
+    /// Seal before folding: a detached/late callback can never update this or a later step.
+    pub(crate) fn fold(&self, session: &HarnessSession) -> SessionResult<HarnessSession> {
+        let attempts = {
+            let mut recorder = self.recorder.lock();
+            recorder.sealed = true;
+            std::mem::take(&mut recorder.committed)
+        };
+        // Unknown native ownership cannot grant freshness, but must not abort an otherwise
+        // verified explicit response because an unrelated proxy/legacy row is unavailable.
+        let Ok(live) = adam_harness::prompt_selection::live_request_publication_owners(session)
+        else {
+            return Ok(session.clone());
+        };
+        if live.is_empty() {
+            return Ok(session.without_state_entry(KEY));
+        }
+        let Ok(mut saved) = read(session) else {
+            return Ok(session.clone());
+        };
+        saved.retain(|owner, _| live.contains(owner));
+        for attempt in attempts {
+            let Ok(owners) =
+                adam_harness::prompt_selection::published_request_owners(session, &attempt.event)
+            else {
+                continue;
+            };
+            for owner in owners {
+                // Repeated publication/callback/replay cannot move the first visibility cut.
+                saved
+                    .entry(owner)
+                    .or_insert_with(|| attempt.publication.clone());
+            }
+        }
+        write(session, saved)
+    }
+    pub(crate) fn guard(&self) -> RecorderGuard {
+        RecorderGuard(self.clone())
+    }
+}
+pub(crate) struct RecorderGuard(HeldRequestAdmission);
+impl Drop for RecorderGuard {
+    fn drop(&mut self) {
+        self.0.recorder.lock().sealed = true;
+    }
+}
+pub(crate) struct Reservation(Attempt);
+pub(crate) fn current(ctx: &adam_context::SharedContext) -> Option<HeldRequestAdmission> {
+    ctx.lock().get(&RECORDER).cloned()
+}
+fn read(session: &HarnessSession) -> SessionResult<Publications> {
+    session
+        .state_value(KEY)
+        .map(|v| serde_json::from_value(v.clone()).map_err(|_| unavailable()))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+fn write(session: &HarnessSession, saved: Publications) -> SessionResult<HarnessSession> {
+    if saved.is_empty() {
+        Ok(session.without_state_entry(KEY))
+    } else {
+        Ok(session.with_state_entry(KEY, serde_json::to_value(saved).map_err(|_| unavailable())?))
+    }
+}
+fn unavailable() -> SessionError {
+    SessionError::message("The held request admission owner is unavailable.")
+}
+
+/// Only an actual later native delivery may use Queue text to answer/steer a live hold.
+/// Unknown data never means a fresh delivery; explicit responses and controls stay independent.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum HeldAdmission {
+    #[default]
+    None,
+    Unknown,
+    Bound(Vec<InboxPosition>),
+}
+impl HeldAdmission {
+    pub(crate) fn for_session(session: &HarnessSession) -> Self {
+        let Ok(owners) = adam_harness::prompt_selection::held_request_owners(session) else {
+            return Self::Unknown;
+        };
+        if owners.is_empty() {
+            if !adam_harness::emission_state::is_harness_between_turns(session)
+                && adam_harness::authorization::get_pending_authorization(session.state.as_ref())
+                    .is_some()
+            {
+                return Self::Unknown;
+            }
+            return Self::None;
+        }
+        let Ok(saved) = read(session) else {
+            return Self::Unknown;
+        };
+        let mut cuts = Vec::new();
+        for owner in owners {
+            let Some(position) = saved.get(&owner).and_then(|p| p.position.as_ref()) else {
+                return Self::Unknown;
+            };
+            if position.session_id != session.session_id {
+                return Self::Unknown;
+            }
+            cuts.push(position.clone());
+        }
+        Self::Bound(cuts)
+    }
+    pub(crate) fn permits(&self, position: Option<&InboxPosition>) -> bool {
+        match self {
+            Self::None => true,
+            Self::Unknown => false,
+            Self::Bound(cuts) => position.is_some_and(|p| cuts.iter().any(|cut| p.after(cut))),
+        }
+    }
+    pub(crate) fn is_held(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+#[cfg(test)]
+#[path = "held_request_admission_tests.rs"]
+mod tests;
