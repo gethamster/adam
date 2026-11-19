@@ -74,7 +74,17 @@
     ]
   },
   "cli_component_publication": {
-    "status": "pending_accepted_source"
+    "status": "qualified",
+    "accepted_source": "ee92d71b562f2183e4ce0b8758d9a47097923f0b",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-raw-channel-answer/managed-adam-publication-proof.json",
+    "proof_sha256": "96189553f90fb584a494e9bfb02ea7958a64cf188c8521d85243bd1f8fd174cd",
+    "observed_feed_generation": 6433,
+    "publication_receipt_generation": 6433,
+    "artifact_sha256": "b0ec3fb6e219dd6dad853dbba566323271d834b25e04bc5d5463f7f376d6b875",
+    "artifact_bytes": 23087557,
+    "verified_at": "2026-11-19T13:44:32.256885+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1125.257,
+    "runtime_sdk_deployed": false
   },
   "scope_complete": true,
   "schema_version": 1,

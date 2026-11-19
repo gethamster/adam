@@ -23293,7 +23293,7 @@
     },
     "active_source_batches": {
       "standalone-authored-tool-invocation": {
-        "status": "source280190c3_root_verified_native_queued",
+        "status": "source280190c3_verified_production_graph8_passed_native_qualification_in_progress",
         "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
         "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
@@ -23302,7 +23302,7 @@
         "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
       },
       "mcp-authored-tool-publication": {
-        "status": "source280190c3_root_verified_native_queued",
+        "status": "source280190c3_verified_production_graph8_passed_native_qualification_in_progress",
         "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
         "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
@@ -23311,7 +23311,7 @@
         "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
       },
       "mcp-forwarded-user-tools": {
-        "status": "source280190c3_root_verified_native_queued",
+        "status": "source280190c3_verified_production_graph8_passed_native_qualification_in_progress",
         "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
         "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
