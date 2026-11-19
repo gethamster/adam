@@ -426,7 +426,7 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
         .deliver(
             |payload, channel: ChannelContext<ChatSdkChannelContext>| async move {
                 channel.channel.apply_message_delivery(&payload)?;
-                Ok(adam_channel::default_deliver_result(&payload))
+                Ok(None)
             },
         )
         .receive(move |input, ctx| {

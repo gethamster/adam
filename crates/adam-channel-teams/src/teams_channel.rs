@@ -6,7 +6,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use adam_channel::adapter::default_deliver_result;
+use adam_channel::ChannelDelivery;
 use adam_channel::adapter_context::SharedAdapterState;
 use adam_channel::audience::AudienceContext;
 use adam_channel::channel_operations::{
@@ -21,7 +21,7 @@ use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_channel::inactive_prompt::{INACTIVE_REQUEST_NOTICE, is_unanswerable_response_error};
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn, post};
 use adam_channel::session::{Session, SessionHandle};
-use adam_protocol::{ChannelAudience, DeliverPayload, JsonObject, SessionAuthContext, TurnPolicy};
+use adam_protocol::{ChannelAudience, JsonObject, SessionAuthContext, TurnPolicy};
 use http::StatusCode;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -530,7 +530,7 @@ struct TeamsApprovalStatePatch {
 /// `payload.state` untouched for the channel's own `deliver` hook to consume, matching eve. This
 /// hook is that consumer: it applies these two fields with eve's precedence directly onto the
 /// live state.
-fn merge_teams_approval_state(payload: &DeliverPayload, state: &SharedAdapterState) {
+fn merge_teams_approval_state(payload: &ChannelDelivery, state: &SharedAdapterState) {
     let Some(patch_state) = &payload.state else {
         return;
     };
@@ -782,9 +782,9 @@ pub fn try_teams_channel(config: TeamsChannelConfig) -> Result<TeamsChannel, Box
             Ok(rebuild_teams_context(&context_config, state, Some(session)))
         })
         .deliver(
-            |payload: DeliverPayload, ctx: ChannelContext<TeamsChannelContext>| async move {
+            |payload: ChannelDelivery, ctx: ChannelContext<TeamsChannelContext>| async move {
                 merge_teams_approval_state(&payload, &ctx.state);
-                Ok(default_deliver_result(&payload))
+                Ok(None)
             },
         )
         .receive(move |input: ReceiveInput, ctx: ChannelReceiveContext| {
@@ -1624,7 +1624,7 @@ mod tests {
             )]),
             ..Default::default()
         });
-        let payload = DeliverPayload {
+        let payload = ChannelDelivery {
             state: Some(
                 serde_json::from_value(json!({
                     "pendingApprovalCards": {
@@ -1665,7 +1665,7 @@ mod tests {
             )]),
             ..Default::default()
         });
-        let payload = DeliverPayload {
+        let payload = ChannelDelivery {
             state: Some(
                 serde_json::from_value(json!({
                     "approvalResponderAccounts": {
@@ -1701,7 +1701,7 @@ mod tests {
             )]),
             ..Default::default()
         });
-        let payload = DeliverPayload {
+        let payload = ChannelDelivery {
             message: Some(adam_protocol::UserContent::text("hi")),
             ..Default::default()
         };

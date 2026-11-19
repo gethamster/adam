@@ -38,6 +38,9 @@ use crate::thread::LoadThreadContextMessagesOptions;
 use crate::verify::SlackWebhookVerifierFn;
 use crate::{BoxError, BoxFuture};
 
+#[path = "native_delivery.rs"]
+mod native_delivery;
+
 /// Concrete return type of [`slack_channel`].
 pub type SlackChannel = Channel;
 
@@ -1477,40 +1480,6 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                 &context_transport,
             ))
         })
-        .deliver(move |payload, channel: SlackEventContext| async move {
-            // `pendingApprovalCards` and `slackUsersByPrincipal` arrive as state patches from the
-            // interactivity route; merge them into the live adapter state before the harness starts.
-            if let Some(cards) = payload
-                .extra
-                .get("pendingApprovalCards")
-                .and_then(JsonValue::as_object)
-            {
-                merge_pending_approval_cards(&channel, cards);
-            }
-            if let Some(responders) = payload
-                .state
-                .as_ref()
-                .and_then(|state| state.get("slackUsersByPrincipal"))
-                .and_then(JsonValue::as_object)
-            {
-                merge_slack_principals(
-                    &channel,
-                    responders,
-                    payload
-                        .state
-                        .as_ref()
-                        .and_then(|state| state.get("triggeringUserId"))
-                        .and_then(JsonValue::as_str),
-                );
-            }
-            Ok(adam_channel::adapter::default_deliver_result(
-                &crate::reply_delivery::with_undelivered_reply_note(&channel.channel, payload),
-            )
-            .map(|input| adam_protocol::StepInput {
-                text_responses_disabled,
-                ..input
-            }))
-        })
         .receive(move |input, ctx| {
             let credentials = receive_credentials.clone();
             let transport = receive_transport.clone();
@@ -1550,7 +1519,15 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
     };
     let channel = try_define_channel(definition)?;
     let mut channel = channel;
-    if let Some(compiled) = Arc::get_mut(&mut channel) {
+    {
+        let compiled = Arc::get_mut(&mut channel)
+            .ok_or("Slack channel was shared before native delivery binding")?;
+        native_delivery::bind(
+            compiled,
+            config.credentials.clone(),
+            config.transport.clone(),
+            text_responses_disabled,
+        );
         adam_channel::compiled_channel::set_channel_activity_renderers(
             compiled,
             adam_channel::activity_renderer::ChannelActivityPresentation {

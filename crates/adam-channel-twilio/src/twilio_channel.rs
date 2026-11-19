@@ -590,7 +590,7 @@ pub fn try_twilio_channel(config: TwilioChannelConfig) -> Result<TwilioChannel, 
                 if let Some(patch) = &payload.state {
                     channel.state.lock().extend(patch.clone());
                 }
-                Ok(adam_channel::default_deliver_result(&payload))
+                Ok(None)
             },
         )
         .receive(move |input: ReceiveInput, ctx: ChannelReceiveContext| {

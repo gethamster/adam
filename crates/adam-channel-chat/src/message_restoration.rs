@@ -52,7 +52,7 @@ impl ChatSdkChannelContext {
 
     pub(crate) fn apply_message_delivery(
         &self,
-        payload: &adam_protocol::DeliverPayload,
+        payload: &adam_channel::ChannelDelivery,
     ) -> Result<(), BoxError> {
         let Some(thread) = payload.state.as_ref().and_then(|state| state.get("thread")) else {
             return Ok(());

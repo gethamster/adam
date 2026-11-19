@@ -23,7 +23,8 @@ use adam_channel::routes::post;
 use adam_channel::send_input::SendPayload;
 use adam_channel::session::SessionHandle;
 use adam_channel::upload_policy::{UploadPolicy, UploadPolicyInput, merge_upload_policy};
-use adam_protocol::{DeliverPayload, StepInput, TurnPolicy};
+use adam_channel::{ChannelDelivery, ChannelDeliveryReplacement};
+use adam_protocol::TurnPolicy;
 use http::StatusCode;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
@@ -636,7 +637,7 @@ pub fn try_telegram_channel(config: TelegramChannelConfig) -> Result<Channel, Bo
         .audience(telegram_audience_projector)
         .fetch_file(fetch_file)
         .deliver(
-            move |payload: DeliverPayload, ctx: ChannelContext<TelegramContext>| async move {
+            move |payload: ChannelDelivery, ctx: ChannelContext<TelegramContext>| async move {
                 deliver_telegram(payload, ctx).await
             },
         )
@@ -657,31 +658,31 @@ pub fn try_telegram_channel(config: TelegramChannelConfig) -> Result<Channel, Bo
 }
 
 async fn deliver_telegram(
-    payload: DeliverPayload,
+    payload: ChannelDelivery,
     ctx: ChannelContext<TelegramContext>,
-) -> Result<Option<StepInput>, BoxError> {
+) -> Result<Option<ChannelDeliveryReplacement>, BoxError> {
     let responses = payload.input_responses.clone().unwrap_or_default();
     if responses.iter().any(is_telegram_synthetic_response) {
         let mut current = read_state(&ctx.state);
         let resolved = resolve_telegram_input_responses(&mut current.hitl, &responses);
         write_state(&ctx.state, &current);
         if !resolved.is_empty() {
-            return Ok(Some(StepInput {
+            return Ok(Some(ChannelDeliveryReplacement {
                 input_responses: Some(resolved),
                 context: payload.context.clone(),
                 ..Default::default()
             }));
         }
         if let Some(message) = &payload.message {
-            return Ok(Some(StepInput {
+            return Ok(Some(ChannelDeliveryReplacement {
                 message: Some(message.clone()),
                 context: payload.context.clone(),
                 ..Default::default()
             }));
         }
-        return Ok(None);
+        return Ok(Some(ChannelDeliveryReplacement::default()));
     }
-    Ok(adam_channel::adapter::default_deliver_result(&payload))
+    Ok(None)
 }
 
 async fn receive_telegram(
@@ -1299,6 +1300,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delivery_preservation_is_distinct_from_an_unknown_synthetic_response_drop() {
+        let server = MockServer::start().await;
+        let state = crate::state::to_shared_state(&crate::state::initial_telegram_state(None));
+        let handle = build_telegram_handle(runtime_for(&server), state.clone(), None);
+        let ctx = channel_context(state.clone(), handle);
+        let message = ChannelDelivery {
+            message: Some(adam_protocol::UserContent::text("ordinary input")),
+            context: Some(vec!["original context".into()]),
+            ..Default::default()
+        };
+        assert_eq!(deliver_telegram(message, ctx).await.unwrap(), None);
+
+        let handle = build_telegram_handle(runtime_for(&server), state.clone(), None);
+        let ctx = channel_context(state.clone(), handle);
+        let unknown = ChannelDelivery {
+            input_responses: Some(vec![crate::hitl::telegram_callback_input_response(
+                "eve:missing",
+            )]),
+            context: Some(vec!["must not resurrect a dropped callback".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            deliver_telegram(unknown, ctx).await.unwrap(),
+            Some(ChannelDeliveryReplacement::default())
+        );
+        assert!(read_state(&state).hitl.hitl_callbacks.is_empty());
+    }
+
+    #[tokio::test]
     async fn deliver_resolves_synthetic_hitl_responses_through_durable_state() {
         let server = MockServer::start().await;
         let mut telegram_state = crate::state::initial_telegram_state(None);
@@ -1314,7 +1344,7 @@ mod tests {
         let handle = build_telegram_handle(runtime_for(&server), shared_state.clone(), None);
         let ctx = channel_context(shared_state.clone(), handle);
 
-        let payload = DeliverPayload {
+        let payload = ChannelDelivery {
             input_responses: Some(vec![crate::hitl::telegram_callback_input_response("eve:0")]),
             ..Default::default()
         };
@@ -1352,7 +1382,7 @@ mod tests {
         let handle = build_telegram_handle(runtime_for(&server), shared_state.clone(), None);
         let ctx = channel_context(shared_state, handle);
 
-        let payload = DeliverPayload {
+        let payload = ChannelDelivery {
             input_responses: Some(vec![
                 crate::hitl::telegram_callback_input_response("eve:0"),
                 crate::hitl::telegram_reply_input_response("55", "because"),
@@ -1387,7 +1417,7 @@ mod tests {
         let handle = build_telegram_handle(runtime_for(&server), shared_state.clone(), None);
         let ctx = channel_context(shared_state.clone(), handle);
 
-        let payload = DeliverPayload {
+        let payload = ChannelDelivery {
             input_responses: Some(vec![crate::hitl::telegram_reply_input_response(
                 "99", "hello",
             )]),
