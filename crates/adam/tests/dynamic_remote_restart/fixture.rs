@@ -17,7 +17,7 @@ use adam_subagents::child_runtime::SubagentTierConfig;
 use adam_subagents::runtime::install_subagent_runtime;
 use adam_workflow::{Engine, EngineConfig, SqliteStore, WorkerHandle, WorkflowRegistry};
 use futures::StreamExt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Fixture {
     runtime: Arc<SessionRuntime>,
@@ -372,6 +372,64 @@ impl Fixture {
         }
     }
 
+    async fn wait_rotated_turn_checkpoint(&self, id: &str, prior: &BTreeSet<String>) {
+        let mut exact_step = None;
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let steps = self.engine.store().list_steps(id).await.unwrap();
+                let current: Vec<_> = steps
+                    .iter()
+                    .filter(|step| {
+                        step.step_name == "turnStep"
+                            && !prior.contains(&step.step_id)
+                            && step.input["sessionState"]["sessionId"] == id
+                            && step.input["input"]["delivery"]["payloads"]
+                                .as_array()
+                                .is_some_and(|payloads| {
+                                    payloads
+                                        .iter()
+                                        .any(|payload| payload["message"] == "rotate parent")
+                                })
+                    })
+                    .collect();
+                assert!(
+                    current.len() <= 1,
+                    "ambiguous native rotated turn checkpoint"
+                );
+                if let Some(step) = current.first() {
+                    if let Some(exact) = &exact_step {
+                        assert_eq!(exact, &step.step_id);
+                    } else {
+                        eprintln!(
+                            "producer checkpoint run={id} step={} status={:?} attempt={}",
+                            step.step_id, step.status, step.attempt
+                        );
+                        self.log.lock().unwrap().push(json!({
+                            "kind":"native-checkpoint-before-exit", "runId":id,
+                            "stepId":step.step_id,"status":step.status,"attempt":step.attempt
+                        }));
+                        exact_step = Some(step.step_id.clone());
+                    }
+                    if step.status == adam_workflow::StepStatus::Completed {
+                        eprintln!(
+                            "producer checkpoint committed run={id} step={}",
+                            step.step_id
+                        );
+                        self.log.lock().unwrap().push(json!({
+                            "kind":"native-checkpoint-before-exit", "runId":id,
+                            "stepId":step.step_id,"status":step.status,"attempt":step.attempt
+                        }));
+                        break;
+                    }
+                    assert_eq!(step.status, adam_workflow::StepStatus::Running);
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the exact rotated turn must commit before process exit");
+    }
+
     async fn close(self) {
         self.worker.shutdown().await;
         drop(self.runtime);
@@ -439,9 +497,21 @@ pub(super) async fn run(root: &Path, phase: &str, settings: &Value, log: Log) ->
         for tenant in ["a", "b"] {
             let id = parents[tenant]["sessionId"].as_str().unwrap().to_string();
             let boundary = fixture.events(&id).await.len();
+            let prior_steps = fixture
+                .engine
+                .store()
+                .list_steps(&id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|step| step.step_id)
+                .collect();
             fixture.send(&id, json!({"message":"rotate parent"})).await;
             fixture
                 .wait_event_after(&id, "message.completed", boundary)
+                .await;
+            fixture
+                .wait_rotated_turn_checkpoint(&id, &prior_steps)
                 .await;
             parents.get_mut(tenant).unwrap()["events"] = json!(fixture.events(&id).await);
         }
