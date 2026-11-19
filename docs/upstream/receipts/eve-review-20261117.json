@@ -2557,8 +2557,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native provider-only result/text remain in one assistant message, native TUI increments generation only at step.started, and native steering resets before rather than after consuming steering. Current source retains answer-after-provider-result ordering and consumes steering before reset; current client projection renders semantic call/text ordering instead of the old event spelling. Confirmed remaining behavior: Split assistant content after provider tool results for replay and allow TUI text generations after intervening tool activity even within the same model step. Reset/rearm steering after taking the messages that woke a wait, preserving only unread deliveries as new interrupts.",
+        "reason": "Partial implementation update: provider-search-answer-order shipped at 1fd711e26a05aff7b644cd76ec3e1cf121632a05, with focused behavior verification in docs/upstream/integration/eve-provider-search-answer-order-20261118.json. This source still contributes open gaps: consumed-steering-signal. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-provider-search-answer-order-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/provider_tool_history.rs:14",
           "crates/adam-tui/src/client_turns.rs:442",
