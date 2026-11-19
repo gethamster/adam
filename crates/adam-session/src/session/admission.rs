@@ -117,6 +117,22 @@ pub async fn admit_session_inbox_payload(
                         turn_id: payload.event.turn_id.clone(),
                     },
                 )?;
+                let native = adam_harness::types::HarnessSession {
+                    session_id: durable.session_id.clone(),
+                    state,
+                    ..Default::default()
+                };
+                let state = adam_harness::prompt_selection::record_proxy_requests(
+                    &native,
+                    &payload.event.requests,
+                    adam_harness::pending_input_batches::PendingInputBatchEvent {
+                        sequence: payload.event.sequence,
+                        step_index: payload.event.step_index,
+                        turn_id: payload.event.turn_id.clone(),
+                    },
+                )
+                .unwrap_or(native)
+                .state;
                 let next = crate::durable_session_store::replace_durable_session_snapshot(
                     input.cursor.session_state(),
                     &crate::durable_session_store::DurableSession { state, ..durable },

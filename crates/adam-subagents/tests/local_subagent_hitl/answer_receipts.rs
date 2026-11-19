@@ -89,10 +89,30 @@ async fn admitted_answer(
 
 #[tokio::test]
 async fn native_receipt_local_child_credits_only_deciding_original_and_restores_parent_trace() {
+    deciding_original_receipt(false).await;
+}
+
+#[tokio::test]
+async fn native_raw_proxy_approval_credits_only_the_actual_deciding_receipt_once() {
+    deciding_original_receipt(true).await;
+}
+
+fn raw_answer(person: &str, label: &str, text: &str) -> DeliverHookPayload {
+    let mut delivery = answer_delivery(&[], person, label);
+    let payload = &mut delivery.payloads[0];
+    payload.input_responses = None;
+    payload.message = Some(adam_protocol::UserContent::text("speaker: Approve"));
+    adam_protocol::attach_input_text(&mut payload.extra, Some(text));
+    delivery
+}
+
+async fn deciding_original_receipt(raw: bool) {
     let _guard = CHILD_JOURNEY_LOCK.lock().await;
     use adam_definitions::approval::ApprovalResponseDecision;
     let effects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let effect = effects.clone();
+    let responders = Arc::new(Mutex::new(Vec::new()));
+    let observed_responders = responders.clone();
     let mut tool = ToolDefinition::new(
         "Sends an email.",
         empty_object_schema(),
@@ -103,7 +123,11 @@ async fn native_receipt_local_child_credits_only_deciding_original_and_restores_
     );
     tool.approval = Some(Approval::Configured {
         request: Approval::always().request_policy().clone(),
-        response: Some(Arc::new(|ctx| {
+        response: Some(Arc::new(move |ctx| {
+            observed_responders
+                .lock()
+                .unwrap()
+                .push((ctx.request.principal.clone(), ctx.responder.clone()));
             Box::pin(async move {
                 Ok(if ctx.responder.principal_id == "approver" {
                     ApprovalResponseDecision::Allowed
@@ -163,17 +187,67 @@ async fn native_receipt_local_child_credits_only_deciding_original_and_restores_
         .unwrap()
         .session_state
         .unwrap();
+    state = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
     let mut deciding_parent = None;
+    let mut deciding_replay = None;
+    if raw {
+        // A decorated display message cannot override an empty/mismatching private carrier.
+        // A foreign delivery also cannot borrow the parent's principal for typed matching.
+        for (ordinal, person, label, text) in [
+            (10, "approver", "empty-source", ""),
+            (
+                11,
+                "approver",
+                "mismatched-source",
+                "not an approval option",
+            ),
+            (12, "foreign", "foreign-source", "Approve"),
+        ] {
+            let (selection, _) =
+                admitted_answer(&h.engine, raw_answer(person, label, text), ordinal).await;
+            let routed = children
+                .route_deliver_to_children(
+                    &context,
+                    &state,
+                    selection.delivery,
+                    &selection.receipt_evidence,
+                )
+                .await
+                .unwrap();
+            if let Some(updated) = routed.transition().session_state.clone() {
+                state = updated;
+            }
+            h.engine.drive(&child).await.unwrap();
+            assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert!(responders.lock().unwrap().is_empty());
+            assert_eq!(
+                adam_subagents::runtime::session_proxy_routes(&state).len(),
+                1
+            );
+        }
+    }
     for (ordinal, person, label) in [
         (0, "refused", "refused-source"),
         (1, "approver", "deciding-source"),
     ] {
-        let (selection, receipt) = admitted_answer(
-            &h.engine,
-            answer_delivery(std::slice::from_ref(&request_id), person, label),
-            ordinal,
-        )
-        .await;
+        let delivery = if raw {
+            // Each is a person's own native turn input. The child still decides whether that
+            // responder may approve the original requester's call.
+            context.insert(
+                "eve.auth".into(),
+                serde_json::to_value(actor(person)).unwrap(),
+            );
+            raw_answer(person, label, "Approve")
+        } else {
+            answer_delivery(std::slice::from_ref(&request_id), person, label)
+        };
+        let (selection, receipt) = admitted_answer(&h.engine, delivery, ordinal).await;
+        if person == "approver" {
+            deciding_replay = Some((
+                selection.delivery.clone(),
+                selection.receipt_evidence.clone(),
+            ));
+        }
         let routed = children
             .route_deliver_to_children(
                 &context,
@@ -187,9 +261,23 @@ async fn native_receipt_local_child_credits_only_deciding_original_and_restores_
         h.engine.drive(&child).await.unwrap();
         if person == "approver" {
             deciding_parent = Some(receipt.receipt_id);
+        } else {
+            assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(
+                adam_subagents::runtime::session_proxy_routes(&state).len(),
+                1
+            );
         }
     }
     assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), 1);
+    {
+        let observed = responders.lock().unwrap();
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].0, Some(actor("requester")));
+        assert_eq!(observed[1].0, Some(actor("requester")));
+        assert_eq!(observed[0].1, actor("refused"));
+        assert_eq!(observed[1].1, actor("approver"));
+    }
     h.engine.drive(parent.run_id()).await.unwrap();
     let settlements: Vec<adam_protocol::SubagentAuthorizationEventHookPayload> = parent_payloads()
         .into_iter()
@@ -229,8 +317,29 @@ async fn native_receipt_local_child_credits_only_deciding_original_and_restores_
         transition.serialized_context.unwrap()[adam_context::keys::TURN_DELIVERY_IDS_KEY.name()],
         serde_json::json!(["unrelated-earlier-trace"])
     );
-    assert!(
-        adam_subagents::runtime::session_proxy_routes(&transition.session_state.unwrap())
-            .is_empty()
-    );
+    state = transition.session_state.unwrap();
+    assert!(adam_subagents::runtime::session_proxy_routes(&state).is_empty());
+    if raw {
+        let (delivery, evidence) = deciding_replay.unwrap();
+        let replay = children
+            .route_deliver_to_children(&context, &state, delivery, &evidence)
+            .await
+            .unwrap();
+        if let Some(updated) = replay.transition().session_state.clone() {
+            state = updated;
+        }
+        h.engine.drive(&child).await.unwrap();
+        h.engine.drive(parent.run_id()).await.unwrap();
+        assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(responders.lock().unwrap().len(), 2);
+        assert!(adam_subagents::runtime::session_proxy_routes(&state).is_empty());
+        let final_events = events(&h.engine, parent.run_id()).await;
+        assert_eq!(
+            event_types(&final_events)
+                .iter()
+                .filter(|kind| **kind == "approval.settled")
+                .count(),
+            1
+        );
+    }
 }

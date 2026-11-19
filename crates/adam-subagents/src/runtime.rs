@@ -368,13 +368,48 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         delivery: DeliverHookPayload,
         receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
-        Box::pin(crate::proxied_deliver::route_proxied_deliver(
-            self,
-            serialized_context,
-            session_state,
-            delivery,
-            receipt_evidence,
-        ))
+        Box::pin(async move {
+            let mut durable = read_durable_session(session_state)?;
+            let original = HarnessSession {
+                session_id: durable.session_id.clone(),
+                state: durable.state.clone(),
+                ..Default::default()
+            };
+            let reconciled = adam_session::session::prompt_reconciliation::reconcile_prompt_state(
+                &self.engine().writable(&durable.session_id, None),
+                &original,
+            )
+            .await
+            .ok();
+            let changed = reconciled
+                .as_ref()
+                .is_some_and(|s| s.state != durable.state);
+            if let Some(reconciled) = reconciled {
+                durable.state = reconciled.state;
+            }
+            let current = adam_session::durable_session_store::replace_durable_session_snapshot(
+                session_state,
+                &durable,
+            );
+            let mut routed = crate::proxied_deliver::route_proxied_deliver(
+                self,
+                serialized_context,
+                &current,
+                delivery,
+                receipt_evidence,
+            )
+            .await?;
+            if changed {
+                let transition = match &mut routed {
+                    RoutedDelivery::CancelTurn { transition }
+                    | RoutedDelivery::Remainder { transition, .. } => transition,
+                };
+                if transition.session_state.is_none() {
+                    transition.session_state = Some(current);
+                }
+            }
+            Ok(routed)
+        })
     }
 
     fn cancel_descendant_turns<'a>(

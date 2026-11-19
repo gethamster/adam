@@ -315,6 +315,16 @@ async fn run_session_step_with_completion_journal(
         });
 
     let mut initial_session = hydrate(&durable_session, &effective_agent)?;
+    if let Ok(reconciled) = crate::session::prompt_reconciliation::reconcile_prompt_state(
+        &deps.session_writable,
+        &initial_session,
+    )
+    .await
+    {
+        initial_session = reconciled;
+    }
+    // A failed legacy read leaves native matching unavailable. Explicit structured admission
+    // remains governed by its original owner; publish_prompt_view marks the read API unavailable.
 
     #[cfg(feature = "test-seams")]
     let identity_stage = deps.history_identity_stage.clone();

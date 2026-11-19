@@ -118,16 +118,91 @@ fn approval_waiting(
     ))
 }
 
-/// Native head selection; no public projection or adapter-provided decision is read here.
-pub(crate) fn next_request(session: &HarnessSession) -> HarnessResult<Option<InputRequest>> {
-    let batches = batches(session)?;
+/// A native selected owner. Public display metadata cannot construct or retarget this value.
+#[derive(Clone)]
+pub struct PromptHead {
+    row: crate::prompt_origins::Publication,
+}
+impl PromptHead {
+    pub fn request(&self) -> &InputRequest {
+        &self.row.request
+    }
+    pub fn is_proxy(&self) -> bool {
+        self.row.source == crate::prompt_origins::Source::Proxy
+    }
+    /// Rechecks the exact owner when a native receipt binding is made; an old selected value
+    /// cannot bind a replacement or a retired request with the same public ID.
+    pub fn is_live_in(&self, session: &HarnessSession) -> HarnessResult<bool> {
+        Ok(crate::prompt_origins::rows(session, &batches(session)?)?
+            .iter()
+            .any(|row| {
+                row.owner == self.row.owner
+                    && row.request == self.row.request
+                    && !row.closed
+                    && row.waiting.is_empty()
+            }))
+    }
+}
+
+/// The shared native head for local intake and verified child routing.
+pub fn next_prompt_head(
+    session: &HarnessSession,
+    taken: &BTreeSet<String>,
+) -> HarnessResult<Option<PromptHead>> {
+    let pending = batches(session)?;
+    let rows = crate::prompt_origins::rows(session, &pending)?;
     let (mut waiting, candidates) = approval_waiting(session)?;
     waiting.extend(response_ids(deferred(session)?.as_ref()));
-    Ok(adam_channel::next_prompt::select_next_prompt(
-        batches.iter().flat_map(|b| &b.requests),
-        |id| waiting.contains(id) || candidates.values().any(|request| request == id),
-    )
-    .cloned())
+    waiting.extend(taken.iter().cloned());
+    let selected =
+        adam_channel::next_prompt::select_next_prompt(rows.iter().map(|r| &r.request), |id| {
+            waiting.contains(id)
+                || candidates.values().any(|request| request == id)
+                || rows
+                    .iter()
+                    .any(|r| r.request.request_id == id && (r.closed || !r.waiting.is_empty()))
+        });
+    Ok(selected
+        .and_then(|r| {
+            rows.iter()
+                .find(|row| row.request.request_id == r.request_id)
+        })
+        .cloned()
+        .map(|row| PromptHead { row }))
+}
+
+/// Local intake must leave a proxy head to the existing child router.
+pub(crate) fn next_request(session: &HarnessSession) -> HarnessResult<Option<InputRequest>> {
+    Ok(next_prompt_head(session, &BTreeSet::new())?
+        .filter(|h| !h.is_proxy())
+        .map(|h| h.row.request))
+}
+
+pub fn record_local_requests(session: &HarnessSession) -> HarnessResult<HarnessSession> {
+    crate::prompt_origins::record_local(session, &batches(session)?)
+}
+pub fn record_proxy_requests(
+    session: &HarnessSession,
+    requests: &[InputRequest],
+    event: crate::pending_input_batches::PendingInputBatchEvent,
+) -> HarnessResult<HarnessSession> {
+    crate::prompt_origins::record_proxy(session, requests, event, &batches(session)?)
+}
+pub fn needs_prompt_reconciliation(session: &HarnessSession) -> HarnessResult<bool> {
+    crate::prompt_origins::needs_reconciliation(session, &batches(session)?)
+}
+pub fn reconcile_prompt_events(
+    session: &HarnessSession,
+    events: &[adam_protocol::StreamEventBody],
+) -> HarnessResult<HarnessSession> {
+    crate::prompt_origins::reconcile(session, &batches(session)?, events)
+}
+/// Native admitted child lifecycle facts, never arbitrary authored output.
+pub fn observe_proxy_prompt_event(
+    session: &HarnessSession,
+    event: &adam_protocol::StreamEventBody,
+) -> HarnessResult<HarnessSession> {
+    crate::prompt_origins::observe(session, event)
 }
 
 /// Refresh display-only metadata from private native owners, before any channel callback.
@@ -137,17 +212,44 @@ pub fn publish_prompt_view(session: &HarnessSession) -> HarnessResult<()> {
     };
     publish_prompt_view_in(&context, session)
 }
-
 pub fn publish_prompt_view_in(
     context: &adam_context::SharedContext,
     session: &HarnessSession,
 ) -> HarnessResult<()> {
-    let batches = batches(session)?;
+    match bind_native_prompt_view(context, session) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Display unavailability does not revoke otherwise valid explicit structured input.
+            adam_channel::next_prompt::invalidate_prompt_view(&mut context.lock());
+            Ok(())
+        }
+    }
+}
+fn bind_native_prompt_view(
+    context: &adam_context::SharedContext,
+    session: &HarnessSession,
+) -> HarnessResult<()> {
+    let rows = crate::prompt_origins::rows(session, &batches(session)?)?;
     let (mut waiting, candidates) = approval_waiting(session)?;
     waiting.extend(response_ids(deferred(session)?.as_ref()));
+    waiting.extend(
+        rows.iter()
+            .filter(|r| r.closed || !r.waiting.is_empty())
+            .map(|r| r.request.request_id.clone()),
+    );
     adam_channel::next_prompt::bind_prompt_view(
         &mut context.lock(),
-        batches.into_iter().flat_map(|b| b.requests).collect(),
+        rows.into_iter()
+            .map(|row| adam_channel::next_prompt::PromptViewEntry {
+                request: row.request,
+                owner_key: row.owner,
+                event: adam_channel::next_prompt::PromptEventCoordinates {
+                    sequence: row.event.sequence,
+                    step_index: row.event.step_index,
+                    turn_id: row.event.turn_id,
+                },
+            })
+            .collect(),
         waiting,
         candidates,
     )

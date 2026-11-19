@@ -194,13 +194,29 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
         !stored.contains("eve.runtime.typedQuestionOrigins"),
         "private classification stays outside model history"
     );
-    // The same actual sink projects a newly published event BEFORE invoking its authored
-    // handler, and exposes the existing input.resolved vocabulary without a wire change.
+    // The native publisher binds its actual pending owner before the sink invokes the authored
+    // callback. Events alone cannot create display rows or answer authority.
     let context = adam_context::serialize_context(&owner.lock()).unwrap();
     let mut step = Step::new(
         context,
         durable_state(&stub_session()),
-        script_call(|call| async move {
+        script_call(|mut call| async move {
+            call.session = adam_harness::pending_input_batches::append_pending_input_batch(
+                &call.session,
+                Some(
+                    adam_harness::pending_input_batches::PendingInputBatchEvent {
+                        sequence: 0,
+                        step_index: 0,
+                        turn_id: "turn_0".into(),
+                    },
+                ),
+                None,
+                vec![request("event-a"), request("event-b")],
+                None,
+                Vec::new(),
+            );
+            call.session = adam_harness::prompt_selection::record_local_requests(&call.session)?;
+            adam_harness::prompt_selection::publish_prompt_view(&call.session)?;
             (call.handle_event)(
                 StreamEventBody::InputRequested(InputRequestedData {
                     requests: vec![request("event-a"), request("event-b")],
@@ -228,6 +244,28 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
                 )
                 .await?;
             }
+            call.session = adam_harness::pending_input_batches::remove_pending_input_batches(
+                &call.session,
+                &adam_harness::pending_input_batches::try_get_pending_input_batches(
+                    call.session.state.as_ref(),
+                )?,
+            );
+            call.session = adam_harness::pending_input_batches::append_pending_input_batch(
+                &call.session,
+                Some(
+                    adam_harness::pending_input_batches::PendingInputBatchEvent {
+                        sequence: 0,
+                        step_index: 0,
+                        turn_id: "turn_0".into(),
+                    },
+                ),
+                None,
+                vec![request("clear-head")],
+                None,
+                Vec::new(),
+            );
+            call.session = adam_harness::prompt_selection::record_local_requests(&call.session)?;
+            adam_harness::prompt_selection::publish_prompt_view(&call.session)?;
             (call.handle_event)(
                 StreamEventBody::InputRequested(InputRequestedData {
                     requests: vec![request("clear-head")],
@@ -238,6 +276,12 @@ async fn an_actual_partial_answer_publishes_one_advanced_head_callback_without_m
                 None,
             )
             .await?;
+            call.session = adam_harness::pending_input_batches::remove_pending_input_batches(
+                &call.session,
+                &adam_harness::pending_input_batches::try_get_pending_input_batches(
+                    call.session.state.as_ref(),
+                )?,
+            );
             (call.handle_event)(
                 StreamEventBody::ContextCleared(adam_protocol::ContextClearedData {
                     sequence: 0,

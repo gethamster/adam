@@ -690,6 +690,22 @@ async fn handle_workflow_tool_run_request(
                     turn_id: payload.event.turn_id.clone(),
                 },
             )?;
+            let native = adam_harness::types::HarnessSession {
+                session_id: session.session_id.clone(),
+                state,
+                ..Default::default()
+            };
+            let state = adam_harness::prompt_selection::record_proxy_requests(
+                &native,
+                &payload.event.requests,
+                adam_harness::pending_input_batches::PendingInputBatchEvent {
+                    sequence: payload.event.sequence,
+                    step_index: payload.event.step_index,
+                    turn_id: payload.event.turn_id.clone(),
+                },
+            )
+            .unwrap_or(native)
+            .state;
             let next = replace_durable_session_snapshot(
                 cursor.session_state(),
                 &DurableSession { state, ..session },

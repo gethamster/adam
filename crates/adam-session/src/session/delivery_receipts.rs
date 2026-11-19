@@ -54,6 +54,61 @@ pub struct DeliveryReceiptEvidence {
     source: NativeAnswerSource,
     source_group: Option<String>,
     submitted_responses: Vec<InputResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    admitted_text: Option<AdmittedText>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdmittedText {
+    payload_digest: String,
+    responder_digest: String,
+}
+
+fn payload_digest(payload: &adam_protocol::DeliverPayload) -> String {
+    let mut payload = payload.clone();
+    payload.approval_response_source_id = None;
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(&payload).expect("native payload"),
+    ))
+}
+fn responder_digest(
+    delivery: &DeliverHookPayload,
+    index: usize,
+    inherited_auth: Option<&JsonValue>,
+) -> String {
+    let original = delivery
+        .original_delivery_auth
+        .as_ref()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.payload_index == index as u64)
+        });
+    let declared = original.map(|entry| &entry.auth).unwrap_or(&delivery.auth);
+    let auth = match declared {
+        Some(auth) => serde_json::to_value(auth).expect("native auth"),
+        None => inherited_auth.cloned().unwrap_or(JsonValue::Null),
+    };
+    hex::encode(Sha256::digest(
+        serde_json::to_vec(&serde_json::json!({
+            "auth":auth,"workflowResponder":delivery.workflow_responder,"caller":delivery.caller,
+            "taskDeliveryId":delivery.task_delivery_id,
+        }))
+        .expect("native responder"),
+    ))
+}
+fn answer_text(payload: &adam_protocol::DeliverPayload) -> Option<&str> {
+    if !matches!(payload.message, Some(adam_protocol::UserContent::Text(_))) {
+        return None;
+    }
+    match payload.extra.get(adam_protocol::INPUT_TEXT_KEY) {
+        Some(value) => value.as_str(),
+        None => match &payload.message {
+            Some(adam_protocol::UserContent::Text(text)) => Some(text),
+            _ => None,
+        },
+    }
 }
 
 pub(crate) fn capture_delivery_receipts(
@@ -69,8 +124,13 @@ pub(crate) fn capture_delivery_receipts(
         .iter()
         .enumerate()
         .filter_map(|(index, payload)| {
-            let responses = payload.input_responses.as_ref()?;
-            if responses.is_empty() {
+            let responses = payload.input_responses.clone().unwrap_or_default();
+            let admitted_text =
+                (responses.is_empty() && answer_text(payload).is_some()).then(|| AdmittedText {
+                    payload_digest: payload_digest(payload),
+                    responder_digest: responder_digest(delivery, index, inherited_auth),
+                });
+            if responses.is_empty() && admitted_text.is_none() {
                 return None;
             }
             let mut delivery_ids = Vec::new();
@@ -117,7 +177,8 @@ pub(crate) fn capture_delivery_receipts(
                     complete,
                 },
                 source_group: payload.approval_response_source_id.clone(),
-                submitted_responses: responses.clone(),
+                submitted_responses: responses,
+                admitted_text,
             })
         })
         .collect()
@@ -139,6 +200,61 @@ pub(crate) fn prefix_receipt_evidence(
                         .map_or_else(|| index.to_string(), |source| format!("{index}:{source}")),
                 );
             }
+            entry
+        })
+        .collect()
+}
+
+/// Binds only a response actually derived from the unchanged admitted native text and current
+/// private proxy head. Authored replacement text/response JSON and public prompt views cannot
+/// create this evidence. The caller still owns child policy admission and final decision credit.
+#[doc(hidden)]
+pub fn bind_typed_proxy_response(
+    evidence: &[DeliveryReceiptEvidence],
+    session: &adam_harness::types::HarnessSession,
+    delivery: &DeliverHookPayload,
+    payload_index: usize,
+    head: &adam_harness::prompt_selection::PromptHead,
+    response: &InputResponse,
+    inherited_auth: Option<&JsonValue>,
+) -> Vec<DeliveryReceiptEvidence> {
+    let Some(payload) = delivery.payloads.get(payload_index) else {
+        return Vec::new();
+    };
+    if !head.is_proxy()
+        || !head.is_live_in(session).unwrap_or(false)
+        || delivery.caller.is_some()
+        || delivery.task_delivery_id.is_some()
+        || payload
+            .input_responses
+            .as_ref()
+            .is_some_and(|v| !v.is_empty())
+    {
+        return Vec::new();
+    }
+    let Some(text) = answer_text(payload) else {
+        return Vec::new();
+    };
+    if adam_channel::resolve_text::resolve_text_to_response(text, head.request()).as_ref()
+        != Some(response)
+    {
+        return Vec::new();
+    }
+    let binding = AdmittedText {
+        payload_digest: payload_digest(payload),
+        responder_digest: responder_digest(delivery, payload_index, inherited_auth),
+    };
+    evidence
+        .iter()
+        .filter(|entry| {
+            entry.source.is_valid_for(&session.session_id)
+                && entry.source_group == payload.approval_response_source_id
+                && entry.admitted_text.as_ref() == Some(&binding)
+        })
+        .cloned()
+        .map(|mut entry| {
+            entry.submitted_responses = vec![response.clone()];
+            entry.admitted_text = None;
             entry
         })
         .collect()
@@ -284,5 +400,107 @@ mod tests {
             Some(1),
         ));
         assert!(receipt_for_response(&ambiguous, "child", Some("1"), &response).is_none());
+    }
+    #[test]
+    fn native_raw_receipt_binding_refuses_replacements_stale_owners_and_forged_answers() {
+        use adam_harness::pending_input_batches::PendingInputBatchEvent;
+        use adam_harness::prompt_selection::{next_prompt_head, record_proxy_requests};
+        use adam_harness::types::HarnessSession;
+        let request: adam_protocol::InputRequest = serde_json::from_value(json!({
+            "requestId":"approval","kind":"tool-approval","prompt":"Approve?","allowFreeform":false,
+            "options":[{"id":"approve","label":"Approve"}],
+            "action":{"kind":"tool-call","callId":"child-tool","toolName":"send","input":{}}
+        }))
+        .unwrap();
+        let route=serde_json::from_value(json!({"kind":"tool-approval","childContinuationToken":"test-child",
+            "requestOwner":{"callId":"parent-subagent","childSessionId":"child","turnId":"turn_0"}})).unwrap();
+        let mut session = adam_harness::proxy_input_requests::upsert_proxy_input_requests(
+            &HarnessSession {
+                session_id: "parent".into(),
+                ..Default::default()
+            },
+            &[("approval".into(), route)],
+            "test-child",
+        );
+        let event = PendingInputBatchEvent {
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".into(),
+        };
+        session.state = adam_harness::clear_context::remember_proxy_coordinates(
+            session.state.as_ref(),
+            &["approval".into()],
+            event.clone(),
+        )
+        .unwrap();
+        session = record_proxy_requests(&session, &[request], event).unwrap();
+        let head = next_prompt_head(&session, &Default::default())
+            .unwrap()
+            .unwrap();
+        let mut delivery:DeliverHookPayload=serde_json::from_value(json!({"kind":"deliver",
+            "auth":{"authenticator":"fixture","principalId":"alice","principalType":"user","attributes":{}},
+            "payloads":[{"message":"speaker: decorated text","__eveInputText":"Approve"}]})).unwrap();
+        let receipt = AcceptedDeliveryReceipt::new("parent".into(), "actual-event".into()).unwrap();
+        let captured = capture_delivery_receipts(&delivery, &receipt, None);
+        assert!(
+            receipt_for_response(
+                &captured,
+                "parent",
+                None,
+                &InputResponse {
+                    request_id: "approval".into(),
+                    option_id: Some("approve".into()),
+                    text: None
+                }
+            )
+            .is_none()
+        );
+        let response =
+            adam_channel::resolve_text::resolve_text_to_response("Approve", head.request())
+                .unwrap();
+        let bind = |session: &HarnessSession,
+                    delivery: &DeliverHookPayload,
+                    index,
+                    response: &InputResponse| {
+            bind_typed_proxy_response(&captured, session, delivery, index, &head, response, None)
+        };
+        assert_eq!(bind(&session, &delivery, 0, &response).len(), 1);
+        for (field, value) in [
+            ("__eveInputText", json!("")),
+            ("__eveInputText", json!("no")),
+        ] {
+            let mut changed = delivery.clone();
+            changed.payloads[0].extra.insert(field.into(), value);
+            assert!(bind(&session, &changed, 0, &response).is_empty());
+        }
+        let mut changed = delivery.clone();
+        changed.payloads[0].message = Some("authored replacement".into());
+        assert!(bind(&session, &changed, 0, &response).is_empty());
+        let mut changed = delivery.clone();
+        changed
+            .auth
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .principal_id = "mallory".into();
+        assert!(bind(&session, &changed, 0, &response).is_empty());
+        assert!(bind(&session, &delivery, 1, &response).is_empty());
+        let mut forged = response.clone();
+        forged.option_id = Some("cancel".into());
+        assert!(bind(&session, &delivery, 0, &forged).is_empty());
+        let retired = adam_harness::proxy_input_requests::retire_proxy_input_requests(
+            &session,
+            &["approval".into()],
+        );
+        assert!(bind(&retired, &delivery, 0, &response).is_empty());
+        // Queue labels change on coalescing; private payload/actor binding and original ordinal do not.
+        delivery.payloads[0].approval_response_source_id = Some("1".into());
+        let prefixed = prefix_receipt_evidence(&captured, Some(1));
+        let derived =
+            bind_typed_proxy_response(&prefixed, &session, &delivery, 0, &head, &response, None);
+        assert_eq!(derived.len(), 1);
+        assert_eq!(derived[0].source.receipt(), &receipt);
+        assert_eq!(derived[0].source.payload_ordinal, 0);
     }
 }

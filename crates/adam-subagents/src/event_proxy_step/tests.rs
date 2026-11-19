@@ -1126,3 +1126,85 @@ async fn another_remote_child_cannot_settle_a_colliding_request_even_in_the_same
         assert_eq!(written_events(&store).await, 1);
     }
 }
+
+struct ObservesNativeHead;
+impl AdapterBehavior for ObservesNativeHead {
+    fn event_types(&self) -> Vec<&'static str> {
+        vec!["input.requested", "session.waiting"]
+    }
+    fn on_event<'a>(
+        &'a self,
+        _event: &'a StreamEventBody,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            let head = ctx
+                .session
+                .next_prompt()?
+                .expect("actual pending native child head");
+            let mut state = ctx.state.lock();
+            state
+                .entry("heads".into())
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap()
+                .push(json!(head.request_id));
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn actual_proxy_callback_observes_global_head_before_publication_and_after_checkpoint_reopen()
+{
+    let store = Arc::new(MemoryStore::new());
+    let writer = RunWritable::new(store, "parent-session".into(), None);
+    let first = proxy_subagent_event(
+        context_for(Arc::new(ObservesNativeHead), false).await,
+        &parent_state(),
+        writer.clone(),
+        &hook_payload(),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let serialized = first.serialized_context.unwrap();
+    assert_eq!(
+        serialized["eve.channel"]["state"]["heads"],
+        json!(["req-1", "req-1"])
+    );
+    let reopened: DurableSessionState =
+        serde_json::from_value(serde_json::to_value(first.session_state.unwrap()).unwrap())
+            .unwrap();
+    let mut later = hook_payload();
+    if let HookPayload::SubagentInputRequest(ref mut request) = later {
+        request.call_id = "call-2".into();
+        request.child_session_id = "second-child".into();
+        request.child_continuation_token = "subagent:parent-session:call-2".into();
+        request.event.turn_id = "second-child-turn".into();
+        request.event.requests[0].request_id = "req-2".into();
+        request.event.requests[0].action.call_id = "second-tool-call".into();
+    }
+    // This fresh context has no old public prompt view. The native checkpoint alone restores
+    // the first child's head before either callback for the second child's event runs.
+    let context = context_continuing(
+        Arc::new(ObservesNativeHead),
+        serialized["eve.channel"]["state"].clone(),
+        &reopened.continuation_token,
+    )
+    .await;
+    let next = proxy_subagent_event(context, &reopened, writer, &later, None, None, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        next.serialized_context.unwrap()["eve.channel"]["state"]["heads"],
+        json!(["req-1", "req-1", "req-1", "req-1"])
+    );
+    let native = next.session_state.unwrap();
+    assert_eq!(
+        adam_harness::proxy_input_requests::get_proxy_input_requests(native.session_state()).len(),
+        2
+    );
+}

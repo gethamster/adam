@@ -305,6 +305,13 @@ fn write_map(
 }
 
 fn write_raw_map(session: &HarnessSession, entries: adam_protocol::JsonObject) -> HarnessSession {
+    let removed = get_proxy_input_requests(session.state.as_ref())
+        .keys()
+        .filter(|id| !entries.contains_key(*id))
+        .cloned()
+        .collect::<Vec<_>>();
+    let retired = crate::prompt_origins::retire_proxy_rows(session, &removed);
+    let session = &retired;
     let next = if entries.is_empty() {
         session.without_state_entry(PROXY_INPUT_REQUESTS_KEY)
     } else {

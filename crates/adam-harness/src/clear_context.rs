@@ -85,6 +85,22 @@ pub fn remember_proxy_coordinates(
         saved,
     )))
 }
+/// Reads only provenance captured by verified native child admission and checks the live route.
+/// This conveys event identity, never consent or caller authority.
+pub(crate) fn verified_proxy_event(
+    state: Option<&JsonObject>,
+    id: &str,
+) -> HarnessResult<PendingInputBatchEvent> {
+    let routes = get_proxy_input_requests(state);
+    let route = routes.get(id).ok_or_else(invalid)?;
+    let saved = origins(state, PROXY_EVENTS)?;
+    let origin = saved.get(id).ok_or_else(invalid)?;
+    if origin.fingerprint != fingerprint(route)? {
+        return Err(invalid());
+    }
+    Ok(origin.event.clone())
+}
+
 /// Route removal/replacement retires display provenance with it. Malformed provenance is not repaired.
 pub fn prune_proxy_coordinates(state: Option<JsonObject>) -> Option<JsonObject> {
     let mut state = state?;
@@ -301,7 +317,9 @@ pub async fn withdraw_interactions(
 /// No cancellation/effect claim is inferred here; the Session's strict preflight owns it.
 pub fn retire_execution(session: &HarnessSession) -> HarnessResult<HarnessSession> {
     let mut next = crate::coordination::clear_pending_coordination_batch(
-        &session.without_state_entry(DEFERRED_STEP_INPUT_KEY),
+        &session
+            .without_state_entry(DEFERRED_STEP_INPUT_KEY)
+            .without_state_entry(crate::prompt_origins::KEY),
     );
     let blocking =
         adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(next.state.as_ref(), None)

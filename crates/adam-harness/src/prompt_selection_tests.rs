@@ -217,7 +217,15 @@ fn public_display_metadata_cannot_retarget_native_matching_and_invalid_owners_fa
     let mut context = adam_context::ContextContainer::new();
     adam_channel::next_prompt::bind_prompt_view(
         &mut context,
-        vec![request("forged")],
+        vec![adam_channel::next_prompt::PromptViewEntry {
+            request: request("forged"),
+            owner_key: "display-only".into(),
+            event: adam_channel::next_prompt::PromptEventCoordinates {
+                sequence: 0,
+                step_index: 0,
+                turn_id: "untrusted".into(),
+            },
+        }],
         BTreeSet::new(),
         BTreeMap::new(),
     )

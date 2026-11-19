@@ -4171,6 +4171,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &parked,
             &result.pending_workflow_calls,
         );
+        let parked = crate::prompt_selection::record_local_requests(&parked).unwrap_or(parked);
         crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {
             emit(
@@ -4206,6 +4207,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &parked,
             &result.pending_workflow_calls,
         );
+        parked = crate::prompt_selection::record_local_requests(&parked).unwrap_or(parked);
         crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {
             emit(

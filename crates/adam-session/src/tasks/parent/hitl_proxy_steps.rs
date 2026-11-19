@@ -179,6 +179,27 @@ pub fn record_task_input_request(
         },
     )
     .map_err(SessionError::from)?;
+    let public_requests = parent_requests
+        .iter()
+        .cloned()
+        .map(serde_json::from_value)
+        .collect::<Result<Vec<adam_protocol::InputRequest>, _>>()?;
+    let native = adam_harness::types::HarnessSession {
+        session_id: next_durable.session_id.clone(),
+        state: next_durable.state.clone(),
+        ..Default::default()
+    };
+    next_durable.state = adam_harness::prompt_selection::record_proxy_requests(
+        &native,
+        &public_requests,
+        adam_harness::pending_input_batches::PendingInputBatchEvent {
+            sequence: request.sequence,
+            step_index: request.step_index,
+            turn_id: request.turn_id.clone(),
+        },
+    )
+    .unwrap_or(native)
+    .state;
     let next_state = replace_durable_session_snapshot(session_state, &next_durable);
 
     let recorded = if request.requests.is_none() {

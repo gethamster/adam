@@ -39,7 +39,22 @@ pub async fn proxy_subagent_event(
     task_id: Option<&str>,
     record_proxy_input_requests: bool,
 ) -> Result<SessionStateTransition, String> {
-    let durable = read_durable_session(session_state).map_err(|error| error.to_string())?;
+    let mut durable = read_durable_session(session_state).map_err(|error| error.to_string())?;
+    let native = HarnessSession {
+        session_id: durable.session_id.clone(),
+        state: durable.state.clone(),
+        ..Default::default()
+    };
+    if let Ok(native) = adam_session::session::prompt_reconciliation::reconcile_prompt_state(
+        &session_writable,
+        &native,
+    )
+    .await
+    {
+        durable.state = native.state;
+    }
+    // Unknown old prompt ordering affects only the read/typed shortcut, never verification of
+    // an explicitly addressed child event or settlement.
     let mode = container
         .get(&MODE_KEY)
         .copied()
@@ -58,6 +73,15 @@ pub async fn proxy_subagent_event(
         .ok_or_else(|| "The channel adapter is missing from the run context.".to_string())?;
 
     let ctx: SharedContext = Arc::new(Mutex::new(container));
+    adam_harness::prompt_selection::publish_prompt_view_in(
+        &ctx,
+        &HarnessSession {
+            session_id: durable.session_id.clone(),
+            state: durable.state.clone(),
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
     let sink = create_session_event_sink(SessionEventSinkInput {
         adapter,
         ctx: ctx.clone(),
@@ -119,7 +143,20 @@ pub async fn proxy_subagent_event(
             } else {
                 None
             };
-            let emitted = (sink.handle_event)(StreamEventBody::from(proxied), None).await;
+            let native_event = StreamEventBody::from(proxied);
+            let native = adam_harness::prompt_selection::observe_proxy_prompt_event(
+                &HarnessSession {
+                    session_id: durable.session_id.clone(),
+                    state: next_state.clone(),
+                    ..Default::default()
+                },
+                &native_event,
+            )
+            .map_err(|e| e.to_string())?;
+            next_state = native.state.clone();
+            adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &native)
+                .map_err(|e| e.to_string())?;
+            let emitted = (sink.handle_event)(native_event, None).await;
             if is_approval {
                 let mut container = ctx.lock();
                 if let Some(previous) = previous_ids {
@@ -129,6 +166,7 @@ pub async fn proxy_subagent_event(
                 }
             }
             emitted.map_err(|error| error.to_string())?;
+            durable.state = next_state.clone();
             next_state = retire_settled_approval(&durable, event, task_id);
             if matches!(event.event, SubagentAuthorizationEvent::ApprovalSettled(_))
                 && let Some(scope) = scope.as_ref()
@@ -154,6 +192,43 @@ pub async fn proxy_subagent_event(
             }
         }
         HookPayload::SubagentInputRequest(request) => {
+            if record_proxy_input_requests {
+                next_state = upsert_proxy_input_request_state(
+                    &proxied_input_request_entries(request, task_id, answer_hook),
+                    &request.child_continuation_token,
+                    next_state.as_ref(),
+                );
+                let event = adam_harness::pending_input_batches::PendingInputBatchEvent {
+                    sequence: request.event.sequence,
+                    step_index: request.event.step_index,
+                    turn_id: request.event.turn_id.clone(),
+                };
+                next_state = adam_harness::clear_context::remember_proxy_coordinates(
+                    next_state.as_ref(),
+                    &request
+                        .event
+                        .requests
+                        .iter()
+                        .map(|r| r.request_id.clone())
+                        .collect::<Vec<_>>(),
+                    event.clone(),
+                )
+                .map_err(|e| e.to_string())?;
+                let native = HarnessSession {
+                    session_id: durable.session_id.clone(),
+                    state: next_state.clone(),
+                    ..Default::default()
+                };
+                let native = adam_harness::prompt_selection::record_proxy_requests(
+                    &native,
+                    &request.event.requests,
+                    event,
+                )
+                .unwrap_or(native);
+                next_state = native.state.clone();
+                adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &native)
+                    .map_err(|e| e.to_string())?;
+            }
             (sink.handle_event)(create_proxied_input_requested_event(request), None)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -166,14 +241,8 @@ pub async fn proxy_subagent_event(
                 )
                 .await
                 .map_err(|error| error.to_string())?;
+                durable.state = next_state.clone();
                 next_state = write_emission_state(&durable, &advanced);
-            }
-            if record_proxy_input_requests {
-                next_state = upsert_proxy_input_request_state(
-                    &proxied_input_request_entries(request, task_id, answer_hook),
-                    &request.child_continuation_token,
-                    next_state.as_ref(),
-                );
             }
         }
         _ => return Err("Only subagent proxy payloads can be re-emitted.".into()),

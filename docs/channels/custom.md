@@ -122,8 +122,13 @@ message, caller, response authorization, or durable channel state.
 
 Within an authored event or delivery callback, `channel.session.next_prompt()?` returns the
 public `InputRequest` a typed reply addresses: the budget prompt first, then the oldest open
-request without an answer already waiting. It returns `None` for a known empty queue and an
-error when the native read view is unavailable. The view includes the event whose callback is
+request without an answer already waiting, across local requests and requests forwarded from
+children. It returns `None` for a known empty queue and an error when the native read view is
+unavailable. Restored sessions use native pending owners and publication order; the display
+view does not guess missing child liveness or ordering. Existing private owners without publication
+records are reconciled from their own recorded session stream, up to 4 MiB, 4,096 raw chunks and
+8,192 records. Missing, ambiguous or unreadable history leaves the read API unavailable; explicit
+structured answers retain their existing routing. The view includes the event whose callback is
 running and survives provider context refresh. `ChannelEvents::input_resolved` observes the
 existing `input.resolved` event alongside `input_requested`, `approval_candidate`,
 `approval_settled`, and `session_waiting`; this adds no wire event or protocol version.

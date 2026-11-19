@@ -359,11 +359,10 @@ pub async fn route_proxied_deliver(
         )?;
     let pending_request_ids =
         adam_harness::input_requests::get_pending_input_request_ids(owned_state.as_ref());
-    // Every payload routes against the same state, so an answer-hook request resolved by an
-    // earlier payload is hidden from later ones; its hook accepts one answer, and later messages
-    // must reach the parent instead.
-    let resolved_questions: parking_lot::Mutex<std::collections::HashSet<String>> =
-        Default::default();
+    // One envelope cannot answer the same native head twice. Later payloads may advance to
+    // the next global head, while approval routes stay live until actual child settlement.
+    let mut taken = BTreeSet::new();
+    let resolved_questions: parking_lot::Mutex<BTreeSet<String>> = Default::default();
     let allow_route = |request_id: &str, route: &ProxyInputRequest| {
         if resolved_questions.lock().contains(request_id) {
             return false;
@@ -384,16 +383,52 @@ pub async fn route_proxied_deliver(
         && delivery.caller.is_none()
         && delivery.task_delivery_id.is_none();
 
+    // Only exact native raw conversion contributes derived response evidence. The original
+    // delivery remains intact for requester/auth/metadata and the parent remainder.
+    let mut answer_delivery = delivery.clone();
+    let mut answer_evidence = receipt_evidence.to_vec();
     let mut parent_payloads: BTreeMap<usize, DeliverPayload> = BTreeMap::new();
     let mut children: IndexMap<String, ChildBucket> = IndexMap::new();
     let mut cancel_turn = false;
     for (source_payload_index, payload) in delivery.payloads.iter().enumerate() {
+        let head = if resolve_message
+            && payload.input_responses.as_ref().is_none_or(Vec::is_empty)
+            && matches!(
+                payload.message.as_ref(),
+                Some(adam_protocol::UserContent::Text(_))
+            ) {
+            adam_harness::prompt_selection::next_prompt_head(&session, &taken)?
+        } else {
+            None
+        };
         let routed = route_deliver_payload(
             payload,
             owned_state.as_ref(),
             Some(&allow_route),
-            resolve_message,
+            head.as_ref(),
         );
+        if let Some(head) = head.as_ref().filter(|h| h.is_proxy()) {
+            for response in routed
+                .for_children
+                .iter()
+                .flat_map(|child| &child.payload)
+                .filter(|r| r.request_id == head.request().request_id)
+            {
+                answer_evidence.extend(
+                    adam_session::session::delivery_receipts::bind_typed_proxy_response(
+                        receipt_evidence,
+                        &session,
+                        &delivery,
+                        source_payload_index,
+                        head,
+                        response,
+                        serialized_context.get(adam_context::keys::AUTH_KEY.name()),
+                    ),
+                );
+                answer_delivery.payloads[source_payload_index].input_responses =
+                    Some(vec![response.clone()]);
+            }
+        }
         if routed.parent_action == Some(RoutedParentAction::CancelTurn) {
             cancel_turn = true;
         }
@@ -401,10 +436,11 @@ pub async fn route_proxied_deliver(
             parent_payloads.insert(source_payload_index, for_self);
         }
         for for_child in routed.for_children {
+            taken.extend(for_child.answered_request_ids.iter().cloned());
             if for_child.answer_hook.is_some() {
                 resolved_questions
                     .lock()
-                    .extend(for_child.retire_request_ids.iter().cloned());
+                    .extend(for_child.answered_request_ids.iter().cloned());
             }
             let key = [
                 for_child.child_continuation_token.as_str(),
@@ -464,8 +500,8 @@ pub async fn route_proxied_deliver(
             &session.session_id,
             &proxy_routes,
             &child,
-            &delivery,
-            receipt_evidence,
+            &answer_delivery,
+            &answer_evidence,
         );
         let forwarding_id = format!(
             "answer:{}",
@@ -476,9 +512,9 @@ pub async fn route_proxied_deliver(
                     child.task_id,
                     child.payloads,
                     adam_session::session::delivery_receipts::native_sources_for_payloads(
-                        receipt_evidence,
+                        &answer_evidence,
                         &session.session_id,
-                        &delivery,
+                        &answer_delivery,
                         &child.source_payload_indexes,
                     ),
                 ]))
@@ -723,7 +759,9 @@ fn merge_stranded_responses(
 /// Whether this session was created as a delegated child behind a parent input proxy
 /// (`hasDelegatedSessionContext`).
 fn has_delegated_session_context(serialized_context: &JsonObject) -> bool {
-    if serialized_context.contains_key(adam_context::key_names::SESSION_CALLBACK_CONTEXT_KEY_NAME) {
+    if serialized_context.contains_key(adam_context::key_names::SESSION_CALLBACK_CONTEXT_KEY_NAME)
+        || serialized_context.contains_key(adam_context::keys::PARENT_SESSION_KEY.name())
+    {
         return true;
     }
     serialized_context
@@ -957,6 +995,43 @@ mod tests {
             .map(|(id, value)| (id.to_string(), route(value)))
             .collect();
         upsert_proxy_input_requests(&session, &entries, token)
+    }
+
+    fn publish_question(mut session: HarnessSession, id: &str) -> HarnessSession {
+        let mut route = get_proxy_input_requests(session.state.as_ref())
+            .get(id)
+            .expect("native route")
+            .clone();
+        route.request_owner = Some(adam_protocol::SubagentInputRequestOwner {
+            call_id: format!("call-{id}"),
+            child_session_id: format!("session-{id}"),
+            turn_id: "child-turn".into(),
+        });
+        let token = route.child_continuation_token.clone();
+        session = upsert_proxy_input_requests(&session, &[(id.into(), route.clone())], &token);
+        let question = route
+            .answer_hook
+            .as_ref()
+            .and_then(|hook| hook.question.as_ref())
+            .or(route.question.as_ref())
+            .expect("question metadata");
+        let request = serde_json::from_value(json!({
+            "requestId":id, "kind":route.kind, "prompt":"Question", "allowFreeform":question.allow_freeform,
+            "options":question.options,
+            "action":{"kind":"tool-call", "callId":format!("call-{id}"), "toolName":"ask", "input":{}}
+        })).unwrap();
+        let event = adam_harness::pending_input_batches::PendingInputBatchEvent {
+            sequence: 1,
+            step_index: 0,
+            turn_id: "child-turn".into(),
+        };
+        session.state = adam_harness::clear_context::remember_proxy_coordinates(
+            session.state.as_ref(),
+            &[id.into()],
+            event.clone(),
+        )
+        .unwrap();
+        adam_harness::prompt_selection::record_proxy_requests(&session, &[request], event).unwrap()
     }
 
     fn deliver(value: JsonValue) -> DeliverHookPayload {
@@ -1462,20 +1537,23 @@ mod tests {
     /// eve: "answers a root question once when one delivery carries several messages".
     #[tokio::test]
     async fn answers_a_root_question_once_when_one_delivery_carries_several_messages() {
-        let state = create_durable_session_state(&with_routes(
-            session(None),
-            "answer-token",
-            vec![(
-                "ask-1",
-                json!({
-                    "answerHook": {
-                        "question": { "allowFreeform": true, "dismissible": true },
-                        "runId": "run-1",
-                    },
-                    "childContinuationToken": "answer-token",
-                    "kind": "question",
-                }),
-            )],
+        let state = create_durable_session_state(&publish_question(
+            with_routes(
+                session(None),
+                "answer-token",
+                vec![(
+                    "ask-1",
+                    json!({
+                        "answerHook": {
+                            "question": { "allowFreeform": true, "dismissible": true },
+                            "runId": "run-1",
+                        },
+                        "childContinuationToken": "answer-token",
+                        "kind": "question",
+                    }),
+                )],
+            ),
+            "ask-1",
         ));
         let recorder = Recorder::default();
         let routed = route_proxied_deliver(
@@ -1518,6 +1596,10 @@ mod tests {
     async fn does_not_answer_a_delegated_question_from_steering_text() {
         for (label, serialized_context) in [
             ("local", json!({ "eve.channel": { "kind": "subagent" } })),
+            (
+                "parent-owned",
+                json!({"eve.parentSession":{"sessionId":"parent"}}),
+            ),
             (
                 "remote",
                 json!({
@@ -1913,6 +1995,7 @@ mod tests {
             &[("question".into(), request)],
             "child",
         );
+        let session = publish_question(session, "question");
         let state = adam_session::durable_session_store::create_durable_session_state(&session);
         let context = json!({ "eve.auth": auth("alice"), "reply": "alice-destination" })
             .as_object()
@@ -1935,6 +2018,111 @@ mod tests {
             .expect("claims refreshed even after consumed answer");
         assert_eq!(next["eve.auth"], refreshed);
         assert_eq!(next["reply"], "alice-destination");
+        assert_eq!(recorder.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn raw_proxy_heads_advance_per_payload_without_losing_parent_auth_or_metadata() {
+        let mut current = session(Some(json!({"parentState":"unchanged"})));
+        for id in ["first", "second"] {
+            current = with_routes(
+                current,
+                &format!("token-{id}"),
+                vec![(
+                    id,
+                    json!({
+                        "childContinuationToken":format!("token-{id}"), "kind":"question",
+                        "question":{"allowFreeform":false, "options":[{"id":"yes", "label":"Yes"}]},
+                    }),
+                )],
+            );
+            current = publish_question(current, id);
+        }
+        let current: HarnessSession =
+            serde_json::from_value(serde_json::to_value(current).unwrap()).unwrap();
+        let state = create_durable_session_state(&current);
+        let owner = auth("alice");
+        let context = json!({"eve.auth":owner}).as_object().unwrap().clone();
+        let delivery = deliver(json!({
+            "auth":owner, "requestId":"original-envelope",
+            "deliveryMetadata":[source_metadata(0,"typed-first"),source_metadata(1,"typed-second"),source_metadata(2,"parent-state")],
+            "payloads":[
+                {"message":"speaker: decorated first", "__eveInputText":"Yes"},
+                {"message":"speaker: decorated second", "__eveInputText":"yes"},
+                {"state":{"parentOnly":true}},
+            ],
+        }));
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
+            .await
+            .unwrap();
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2);
+        for (index, id) in ["first", "second"].into_iter().enumerate() {
+            let Call::ChildInbox { address, delivery } = &calls[index] else {
+                panic!("child inbox expected")
+            };
+            assert_eq!(address, &format!("token-{id}"));
+            assert_eq!(delivery["auth"], owner);
+            assert_eq!(delivery["requestId"], "original-envelope");
+            assert_eq!(
+                delivery["payloads"],
+                json!([{"inputResponses":[{"requestId":id,"optionId":"yes"}]}])
+            );
+            let metadata = &delivery["deliveryMetadata"][0];
+            assert_eq!(metadata["payloadIndex"], 0);
+            assert_eq!(
+                metadata["deliveryId"],
+                forwarded_delivery_id(
+                    "parent-session",
+                    &format!("typed-{id}"),
+                    &format!("session:session-{id}")
+                )
+            );
+        }
+        let parent = remainder(&routed).unwrap();
+        assert_eq!(parent["payloads"], json!([{"state":{"parentOnly":true}}]));
+        assert_eq!(
+            parent["deliveryMetadata"],
+            json!([source_metadata(0, "parent-state")])
+        );
+        assert_eq!(parent["auth"], owner);
+        assert_eq!(
+            routed_state(&routed, &state).session_state().unwrap()["parentState"],
+            "unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn raw_proxy_lookup_is_unavailable_for_unrecorded_routes_but_structured_routes_still_work()
+     {
+        let current = with_routes(
+            session(None),
+            "child",
+            vec![(
+                "question",
+                json!({
+                    "childContinuationToken":"child", "kind":"question", "question":{"allowFreeform":true},
+                }),
+            )],
+        );
+        let state = create_durable_session_state(&current);
+        let recorder = Recorder::default();
+        assert!(
+            route_proxied_deliver(
+                &recorder,
+                &JsonObject::new(),
+                &state,
+                deliver(json!({"payloads":[{"message":"answer"}]})),
+                &[]
+            )
+            .await
+            .is_err()
+        );
+        assert!(recorder.calls().is_empty());
+        let routed = route_proxied_deliver(&recorder,&JsonObject::new(),&state,
+            deliver(json!({"payloads":[{"inputResponses":[{"requestId":"question","text":"explicit"}]}]})),&[]).await.unwrap();
+        assert!(remainder(&routed).is_none());
         assert_eq!(recorder.calls().len(), 1);
     }
 }
