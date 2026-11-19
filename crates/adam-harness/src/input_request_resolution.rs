@@ -24,6 +24,10 @@ pub struct ResolvedInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedInputBatch {
+    /// Native-only private carry from the exact pending batch; never an emitted/public field.
+    #[serde(skip)]
+    pub workflow_calls:
+        std::collections::BTreeMap<String, crate::workflow_admission::WorkflowCallDraft>,
     pub event: PendingInputBatchEvent,
     pub inputs: Vec<ResolvedInput>,
 }
@@ -55,7 +59,11 @@ pub fn build_resolved_input_batch(
             }
         })
         .collect();
-    Some(ResolvedInputBatch { event, inputs })
+    Some(ResolvedInputBatch {
+        event,
+        inputs,
+        workflow_calls: Default::default(),
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]

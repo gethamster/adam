@@ -531,6 +531,7 @@ pub fn create_coordination_request_from_tool_call(
         && let Some(workflow_id) = &definition.workflow_id
     {
         return Ok(CoordinationRequest::Task(WorkflowTaskRequest {
+            admission: None,
             call_id: tool_call.tool_call_id.clone(),
             execute_input: definition
                 .execute_input
@@ -714,6 +715,7 @@ mod tests {
 
     fn researcher_task() -> WorkflowTaskRequest {
         WorkflowTaskRequest {
+            admission: None,
             call_id: "call-1".into(),
             execute_input: Some(json!({"message": "go", "target": "researcher"})),
             input: json!({"description": "Research the topic", "message": "go"})
@@ -968,6 +970,7 @@ mod tests {
         assert_eq!(
             request,
             CoordinationRequest::Task(WorkflowTaskRequest {
+                admission: None,
                 call_id: "call-1".into(),
                 execute_input: None,
                 input: json!({"message": "research this"})
@@ -1009,6 +1012,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_call_ids_before_persisting_the_batch() {
         let task = WorkflowTaskRequest {
+            admission: None,
             call_id: "duplicate-call".into(),
             execute_input: Some(json!({"message": "go", "target": "researcher"})),
             input: json!({"message": "go"}).as_object().cloned().unwrap(),
@@ -1018,6 +1022,7 @@ mod tests {
             workflow_id: "workflow://subagent-tool".into(),
         };
         let other = WorkflowTaskRequest {
+            admission: None,
             tool_name: "other".into(),
             ..task.clone()
         };
@@ -1241,6 +1246,7 @@ mod tests {
         let parked = set_pending_coordination_batch(
             Vec::new(),
             vec![WorkflowTaskRequest {
+                admission: None,
                 call_id: "call-1".into(),
                 execute_input: None,
                 input: json!({"service": "api"}).as_object().cloned().unwrap(),
@@ -1361,6 +1367,7 @@ mod tests {
         let parked = set_pending_coordination_batch(
             Vec::new(),
             vec![WorkflowTaskRequest {
+                admission: None,
                 call_id: "call-1".into(),
                 execute_input: None,
                 input: json!({"service": "api"}).as_object().cloned().unwrap(),
@@ -1533,6 +1540,7 @@ mod tests {
         set_pending_coordination_batch(
             Vec::new(),
             vec![WorkflowTaskRequest {
+                admission: None,
                 call_id: "call-2".into(),
                 execute_input: Some(
                     json!({"agentId": agent_id, "message": "continue", "target": "researcher"}),

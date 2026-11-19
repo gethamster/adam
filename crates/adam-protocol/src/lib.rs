@@ -48,6 +48,7 @@ pub mod token_usage;
 pub mod traceparent;
 pub mod ulid;
 pub mod user_content;
+pub mod workflow_admission;
 pub mod workflow_tool;
 
 pub use action_types::*;

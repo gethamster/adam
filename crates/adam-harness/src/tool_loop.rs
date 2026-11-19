@@ -552,6 +552,17 @@ async fn dispatch_approved_workflow_calls(
                 continue;
             }
             let input = JsonValue::Object(action.input.clone());
+            let call = StepToolCall {
+                tool_call_id: action.call_id.clone(),
+                tool_name: action.tool_name.clone(),
+                input: input.clone(),
+                raw_input: None,
+                provider_executed: false,
+                invalid: None,
+                dynamic: false,
+                provider_metadata: None,
+            };
+            let original_draft = batch.workflow_calls.get(&action.call_id);
             let invalid = crate::execute_tool::validate_tool_input_schema(
                 &action.tool_name,
                 &definition.input_schema,
@@ -570,7 +581,32 @@ async fn dispatch_approved_workflow_calls(
                 disabled_provider_tools: None,
                 tools: &selected,
             })?;
-            let status = if invalid {
+            let prepare_draft = || {
+                selected
+                    .get(&action.tool_name)
+                    .and_then(|tool| tool.prepare_workflow_call.as_ref())
+                    .map(|prepare| prepare(&call))
+                    .transpose()
+            };
+            let same_descriptor = original_draft.is_some_and(|original| {
+                Some(&original.task.workflow_id) == definition.workflow_id.as_ref()
+                    && original.task.node_id == definition.node_id
+                    && original.task.tool_name == action.tool_name
+                    && original.task.input == action.input
+                    && original.input_schema == definition.input_schema
+            });
+            let current_draft = if invalid || !same_descriptor {
+                None
+            } else {
+                match call_context.as_ref() {
+                    Some(context) => adam_context::with_context(context, prepare_draft)?,
+                    None => prepare_draft()?,
+                }
+            };
+            let unchanged = original_draft
+                .zip(current_draft.as_ref())
+                .is_some_and(|(original, current)| original.matches(current));
+            let status = if invalid || !unchanged {
                 None
             } else {
                 let recheck = adam_context::approval_recheck::with_approval_recheck(
@@ -587,7 +623,9 @@ async fn dispatch_approved_workflow_calls(
                     None => recheck.await?,
                 }
             };
-            let failure = if invalid {
+            let failure = if !unchanged {
+                Some((true, "The approved workflow target, schema or input is missing or changed. The call was not run; request it again.".into()))
+            } else if invalid {
                 Some((
                     false,
                     format!(
@@ -647,27 +685,11 @@ async fn dispatch_approved_workflow_calls(
             if abort.is_cancelled() {
                 return Err(HarnessError::turn_cancelled());
             }
-            let call = StepToolCall {
-                tool_call_id: action.call_id.clone(),
-                tool_name: action.tool_name.clone(),
-                input,
-                raw_input: None,
-                provider_executed: false,
-                invalid: None,
-                dynamic: false,
-                provider_metadata: None,
-            };
-            let definitions = [(definition.name.clone(), definition.clone())]
-                .into_iter()
-                .collect();
-            let CoordinationRequest::Task(task) =
-                create_coordination_request_from_tool_call(&call, &definitions)?
-            else {
-                return Err(HarnessError::message(
-                    "An approved workflow call must lower to a workflow task.",
-                ));
-            };
-            tasks.push(task);
+            let task = original_draft
+                .ok_or_else(|| HarnessError::message("Workflow approval provenance is missing."))?
+                .task
+                .clone();
+            tasks.push(task.admitted());
         }
         if tasks.is_empty() && terminal_parts.is_empty() {
             continue;
@@ -1422,10 +1444,10 @@ impl<'a> StepExecution<'a> {
                 )
                 .await;
                 let (instruction_messages, memory_commit) = drain_store(store.as_ref());
-                let mut history = memory_commit
-                    .as_ref()
-                    .map(|c| c.history.clone())
-                    .unwrap_or_else(|| parked_session.history.clone());
+                let mut history = parked_session.history.clone();
+                if let Some(commit) = &memory_commit {
+                    history.extend(commit.recalled_messages.iter().cloned());
+                }
                 history.extend(instruction_messages);
                 parked_session = HarnessSession {
                     history: validate_harness_model_messages(history)?,
@@ -1605,10 +1627,10 @@ impl<'a> StepExecution<'a> {
             memory_commit = drained_commit;
             match preamble_result {
                 Err(error) => {
-                    let mut history = memory_commit
-                        .as_ref()
-                        .map(|c| c.history.clone())
-                        .unwrap_or_else(|| pending.session.history.clone());
+                    let mut history = pending.session.history.clone();
+                    if let Some(commit) = &memory_commit {
+                        history.extend(commit.recalled_messages.iter().cloned());
+                    }
                     history.extend(instruction_messages);
                     let failed_session = HarnessSession {
                         history: validate_harness_model_messages(history)?,
@@ -1641,14 +1663,15 @@ impl<'a> StepExecution<'a> {
             }
         }
 
-        let committed_history = memory_commit
-            .as_ref()
-            .map(|c| c.history.clone())
-            .unwrap_or_else(|| pending.session.history.clone());
         let history_length = pending.session.history.len();
+        let mut preamble_messages = memory_commit
+            .as_ref()
+            .map(|commit| commit.recalled_messages.clone())
+            .unwrap_or_default();
+        preamble_messages.extend(instruction_messages);
         {
-            let mut history = committed_history.clone();
-            history.extend(instruction_messages.iter().cloned());
+            let mut history = pending.session.history.clone();
+            history.extend(preamble_messages.iter().cloned());
             session = set_harness_emission_state(
                 &HarnessSession {
                     history: validate_harness_model_messages(history)?,
@@ -1661,15 +1684,13 @@ impl<'a> StepExecution<'a> {
                 &emission_state,
             );
         }
+        // Recall and instruction messages precede the pending transcript: its final tool
+        // approval response still identifies the original executable approved call.
         let mut messages: Vec<ModelMessage> = {
-            let mut combined = match &memory_commit {
-                Some(commit) => commit.history.clone(),
-                None => pending.messages[..history_length.min(pending.messages.len())].to_vec(),
-            };
-            combined.extend(instruction_messages.iter().cloned());
-            if memory_commit.is_none() && pending.messages.len() > history_length {
-                combined.extend(pending.messages[history_length..].iter().cloned());
-            }
+            let split = history_length.min(pending.messages.len());
+            let mut combined = pending.messages[..split].to_vec();
+            combined.extend(preamble_messages);
+            combined.extend(pending.messages[split..].iter().cloned());
             validate_harness_model_messages(combined)?
         };
 
@@ -2486,7 +2507,8 @@ impl<'a> StepExecution<'a> {
             if let Some(ctx) = current_context()
                 && let Some(commit) = drain_memory_commit(&mut ctx.lock())
             {
-                messages = validate_harness_model_messages(commit.history)?;
+                messages.extend(commit.recalled_messages);
+                messages = validate_harness_model_messages(messages)?;
                 session.state = Some(commit.state);
             }
         }
@@ -3699,10 +3721,44 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             tracing::warn!(call_id = %tool_call.tool_call_id, session_id = %base_session.session_id, tool_name = %tool_call.tool_name, "deferred tool call blocked because tool is not advertised");
             continue;
         }
-        pending_coordination.push(create_coordination_request_from_tool_call(
-            tool_call,
-            &advertised_coordination_tools,
-        )?);
+        let admitted = result.admitted_workflow_tasks.iter().find(|task| {
+            task.call_id == tool_call.tool_call_id && task.tool_name == tool_call.tool_name
+        });
+        if let Some(task) = admitted {
+            let input = crate::coordination::resolve_tool_call_input_object(
+                &tool_call.input,
+                &tool_call.tool_call_id,
+                &tool_call.tool_name,
+            )?;
+            if !task.has_valid_admission() || task.input != input {
+                return Err(HarnessError::message(
+                    "The deferred workflow call changed after its policy gate.",
+                ));
+            }
+            pending_coordination.push(CoordinationRequest::Task(task.clone()));
+        } else {
+            if advertised_coordination_tools
+                .get(&tool_call.tool_name)
+                .is_some_and(|definition| definition.workflow_id.is_some())
+            {
+                return Err(HarnessError::message(
+                    "The deferred workflow call did not pass its policy gate.",
+                ));
+            }
+            match create_coordination_request_from_tool_call(
+                tool_call,
+                &advertised_coordination_tools,
+            )? {
+                CoordinationRequest::RuntimeAction(action) => {
+                    pending_coordination.push(CoordinationRequest::RuntimeAction(action))
+                }
+                CoordinationRequest::Task(_) => {
+                    return Err(HarnessError::message(
+                        "The deferred workflow call did not pass its policy gate.",
+                    ));
+                }
+            }
+        }
     }
 
     let event = PendingCoordinationEventMetadata {
@@ -3755,6 +3811,10 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             Vec::new(),
             &config.tools,
         );
+        let parked = crate::pending_input_batches::retain_last_workflow_calls(
+            &parked,
+            &result.pending_workflow_calls,
+        );
         if let Some(emit) = emit {
             emit(
                 StreamEventBody::InputRequested(InputRequestedData {
@@ -3784,6 +3844,10 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             Some(response_auth_required),
             pending_response_messages,
             &config.tools,
+        );
+        parked = crate::pending_input_batches::retain_last_workflow_calls(
+            &parked,
+            &result.pending_workflow_calls,
         );
         if let Some(emit) = emit {
             emit(

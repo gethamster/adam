@@ -612,7 +612,7 @@ async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>,
                         serialized_context: step.serialized_context.clone(),
                         session_state: step.session_state.clone(),
                     };
-                    let result = run_session_step(&input, &deps, &ctx).await;
+                    let result = Box::pin(run_session_step(&input, &deps, &ctx)).await;
                     *slot.lock() = Some(result);
                     Ok(JsonValue::Null)
                 }
@@ -3211,8 +3211,7 @@ async fn authorization_resume_model_call(
         reasoning: None,
     });
     session.compaction.threshold = 100_000;
-    adam_harness::tool_loop::ToolLoopHarness::new(config)
-        .run_step(session, call.input)
+    Box::pin(adam_harness::tool_loop::ToolLoopHarness::new(config).run_step(session, call.input))
         .await
         .map_err(|error| Box::new(error) as BoxError)
 }

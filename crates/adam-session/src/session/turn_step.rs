@@ -1138,10 +1138,10 @@ async fn resume_authorization_turn(
                 adam_context::lifecycles::drain_memory_commit(&mut guard),
             )
         };
-        let mut next_history = memory_commit
-            .as_ref()
-            .map(|commit| commit.history.clone())
-            .unwrap_or_else(|| session.history.clone());
+        let mut next_history = session.history.clone();
+        if let Some(commit) = &memory_commit {
+            next_history.extend(commit.recalled_messages.iter().cloned());
+        }
         next_history.extend(instruction_messages);
         let next_state = match &memory_commit {
             Some(commit) => Some(commit.state.clone()),

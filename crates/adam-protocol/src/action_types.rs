@@ -304,6 +304,13 @@ pub enum RuntimeAgentDispatchRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowTaskRequest {
+    /// Integrity evidence minted after the exact call passed its native policy gate.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::workflow_admission::decode_admission"
+    )]
+    pub admission: Option<crate::workflow_admission::WorkflowTaskAdmission>,
     pub call_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execute_input: Option<JsonValue>,

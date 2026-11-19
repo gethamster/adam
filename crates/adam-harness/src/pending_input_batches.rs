@@ -31,6 +31,9 @@ pub struct PendingInputBatchEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingInputBatch {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub workflow_calls:
+        std::collections::BTreeMap<String, crate::workflow_admission::WorkflowCallDraft>,
     /// Original descriptors for pending turn-scoped dynamic calls, never model-visible.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub turn_tools: std::collections::BTreeMap<
@@ -232,6 +235,27 @@ pub(crate) fn append_pending_input_batch_for_tools(
     set_pending_input_batches(session, batches)
 }
 
+/// Attaches native workflow provenance only to the batch the current model call just parked.
+pub(crate) fn retain_last_workflow_calls(
+    session: &HarnessSession,
+    calls: &std::collections::BTreeMap<String, crate::workflow_admission::WorkflowCallDraft>,
+) -> HarnessSession {
+    let mut batches = get_pending_input_batches(session.state.as_ref());
+    if let Some(batch) = batches.last_mut() {
+        batch.workflow_calls = calls
+            .iter()
+            .filter(|(id, _)| {
+                batch
+                    .requests
+                    .iter()
+                    .any(|request| request.action.call_id.as_str() == id.as_str())
+            })
+            .map(|(id, draft)| (id.clone(), draft.clone()))
+            .collect();
+    }
+    set_pending_input_batches(session, batches)
+}
+
 /// Appends one pending HITL batch, refusing to persist a duplicate request id.
 ///
 /// eve's `appendPendingInputBatch` throws on the duplicate-id invariant; this is that call.
@@ -263,6 +287,7 @@ fn new_pending_input_batch(
     response_messages: Vec<ModelMessage>,
 ) -> PendingInputBatch {
     PendingInputBatch {
+        workflow_calls: Default::default(),
         turn_tools: crate::approval_tool_bindings::capture(&requests),
         approval_memory: crate::approval_memory::capture_requests(&requests),
         event,

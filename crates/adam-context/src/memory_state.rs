@@ -175,6 +175,7 @@ pub fn validate_memory_recall_result(
 #[derive(Debug)]
 pub struct AppliedMemoryRecall {
     pub history: Vec<ModelMessage>,
+    pub recalled_messages: Vec<ModelMessage>,
     pub state: JsonObject,
 }
 
@@ -229,9 +230,10 @@ pub fn apply_memory_recall_batches(
         operation_digests
     };
     let mut history = history.to_vec();
-    history.extend(appended);
+    history.extend(appended.iter().cloned());
     Ok(AppliedMemoryRecall {
         history,
+        recalled_messages: appended,
         state: write_memory_session_state(
             state,
             &MemorySessionState {

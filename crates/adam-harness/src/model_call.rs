@@ -46,6 +46,12 @@ pub type WrappedExecuteFn = Arc<
         + Send
         + Sync,
 >;
+/// Captures the exact native workflow descriptor selected for this model call.
+pub type PrepareWorkflowCallFn = Arc<
+    dyn Fn(&StepToolCall) -> HarnessResult<crate::workflow_admission::WorkflowCallDraft>
+        + Send
+        + Sync,
+>;
 pub type OnInputAvailableFn = Arc<dyn Fn(&str, &JsonValue) -> HarnessResult<()> + Send + Sync>;
 pub type ToModelOutputFn = Arc<
     dyn Fn(JsonValue, Option<String>) -> BoxFuture<'static, HarnessResult<ToolResultOutput>>
@@ -78,6 +84,7 @@ pub struct ModelTool {
     pub on_input_available: Option<OnInputAvailableFn>,
     /// Workflow admission waits for a completed provider answer, including its approval gate.
     pub requires_completed_answer: bool,
+    pub prepare_workflow_call: Option<PrepareWorkflowCallFn>,
     pub to_model_output: Option<ToModelOutputFn>,
     pub approval: Option<ToolApprovalFn>,
     pub output_schema: Option<JsonObject>,
@@ -95,6 +102,7 @@ impl ModelTool {
             completion_on_abort_ms: None,
             on_input_available: None,
             requires_completed_answer: false,
+            prepare_workflow_call: None,
             to_model_output: None,
             approval: None,
             output_schema: None,
@@ -107,6 +115,7 @@ impl ModelTool {
             completion_on_abort_ms: None,
             on_input_available: None,
             requires_completed_answer: false,
+            prepare_workflow_call: None,
             to_model_output: None,
             approval: None,
             output_schema: None,
@@ -1081,6 +1090,8 @@ async fn drive(
     let mut executed: Vec<Executed> = Vec::new();
     let mut ready = VecDeque::<PendingToolAdmission>::new();
     let mut withheld = Vec::<PendingToolAdmission>::new();
+    let mut admitted_workflow_tasks = Vec::new();
+    let mut pending_workflow_calls = std::collections::BTreeMap::new();
     let mut stream_done = false;
 
     let flush_text = |blocks: &IndexMap<String, (String, Option<JsonObject>)>,
@@ -1161,6 +1172,9 @@ async fn drive(
                             abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await,
                         );
                     }
+                    if let Some(prepare) = &tool.prepare_workflow_call {
+                        admitted_workflow_tasks.push(prepare(&call)?.task.admitted());
+                    }
                     if let Some(execute) = tool.execute.clone() {
                         pending_tools += 1;
                         inline_work_ran = true;
@@ -1191,6 +1205,9 @@ async fn drive(
                     }
                 }
                 Some(ApprovalStatus::UserApproval | ApprovalStatus::UserApprovalWithMemory(_)) => {
+                    if let Some(prepare) = &tool.prepare_workflow_call {
+                        pending_workflow_calls.insert(tool_call_id.clone(), prepare(&call)?);
+                    }
                     let approval_id = approval_id_for(&tool_call_id);
                     assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
                         approval_id: approval_id.clone(),
@@ -1823,6 +1840,8 @@ async fn drive(
         usage,
         invalid_input_tool_call_ids,
         interrupted,
+        admitted_workflow_tasks,
+        pending_workflow_calls,
     })
 }
 

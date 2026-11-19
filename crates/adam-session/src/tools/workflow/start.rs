@@ -44,6 +44,11 @@ pub async fn start_workflow_task(
     cursor: &mut SessionStateCursor,
     input: StartWorkflowTaskInput,
 ) -> SessionResult<Option<ToolResultActionResult>> {
+    if !input.task.has_valid_admission() {
+        return refuse_unadmitted_workflow_task(cursor, &input.task, &input.event)
+            .await
+            .map(Some);
+    }
     let session = cursor.session_state().session().clone();
     let hook_token = ctx.random_id("wtr");
     // eve hands the run the turn's `auth` / `initiatorAuth` / `parentSession` read off the
@@ -149,4 +154,44 @@ fn durable_value<T: serde::de::DeserializeOwned>(
         .get(name)
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
+}
+
+/// Refusal settles through the ordinary coordination-result path, keeping the original call
+/// paired with its not-run result. Release only this call's blocking capacity, never siblings.
+pub(crate) async fn refuse_unadmitted_workflow_task(
+    cursor: &mut SessionStateCursor,
+    task: &WorkflowTaskRequest,
+    event: &PendingCoordinationEventMetadata,
+) -> SessionResult<ToolResultActionResult> {
+    let session = cursor.session_state().session().clone();
+    let state = adam_tasks::remove_blocking_workflow_tool_runs(
+        session.state.as_ref(),
+        &event.turn_id,
+        Some(&task.call_id),
+    )
+    .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+    if state != session.state {
+        let next = replace_durable_session_snapshot(
+            cursor.session_state(),
+            &crate::durable_session_store::DurableSession { state, ..session },
+        );
+        cursor
+            .apply(&SessionStateTransition {
+                serialized_context: None,
+                session_state: Some(next),
+            })
+            .await?;
+    }
+    Ok(ToolResultActionResult {
+        parent_call_id: None,
+        call_id: task.call_id.clone(),
+        is_error: Some(true),
+        kind: Default::default(),
+        output: serde_json::json!({
+            "code":"TOOL_EXECUTION_DENIED",
+            "message":"The workflow call was not started because its admission is missing or changed. Request the call again.",
+            "tool":{"result":"not_run"}
+        }),
+        tool_name: task.tool_name.clone(),
+    })
 }

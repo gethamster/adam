@@ -337,8 +337,8 @@ impl std::fmt::Debug for PreparedMemoryPreamble {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingMemoryCommit {
-    pub history: Vec<ModelMessage>,
-    pub projected_messages: Vec<ModelMessage>,
+    /// Records recalled by this operation, appended to the owner's prepared history.
+    pub recalled_messages: Vec<ModelMessage>,
     pub state: JsonObject,
 }
 

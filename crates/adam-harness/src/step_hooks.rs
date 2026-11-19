@@ -112,6 +112,11 @@ pub struct HarnessStepResult {
     pub response_messages: Vec<ModelMessage>,
     pub text: String,
     pub tool_calls: Vec<StepToolCall>,
+    /// Exact native deferred requests minted only after this call's policy gate allowed them.
+    pub admitted_workflow_tasks: Vec<adam_protocol::WorkflowTaskRequest>,
+    /// Unsigned pending-call provenance, never model-visible and never start authority.
+    pub pending_workflow_calls:
+        std::collections::BTreeMap<String, crate::workflow_admission::WorkflowCallDraft>,
     /// Successful, final (non-preliminary) results.
     pub tool_results: Vec<StepToolResult>,
     pub usage: Option<ModelUsage>,

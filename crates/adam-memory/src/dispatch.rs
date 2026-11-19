@@ -337,7 +337,8 @@ pub struct TurnStartedInput<'a> {
 }
 
 /// `dispatchMemoryTurnStarted`: locks every memory scope against one pre-recall view, recalls each
-/// slot, and stages the committed history for [`adam_context::lifecycles::drain_memory_commit`].
+/// slot, and stages only newly recalled messages and state for
+/// [`adam_context::lifecycles::drain_memory_commit`].
 /// Returns the empty vector when no preamble was prepared for this turn (a non-authored turn
 /// event).
 pub async fn dispatch_memory_turn_started(
@@ -442,8 +443,7 @@ pub async fn dispatch_memory_turn_started(
     ctx.set_virtual_context(
         &PENDING_MEMORY_COMMIT_KEY,
         PendingMemoryCommit {
-            history: committed.history,
-            projected_messages: projected_messages.clone(),
+            recalled_messages: committed.recalled_messages,
             state: committed.state,
         },
     );
@@ -693,8 +693,7 @@ pub async fn dispatch_memory_compaction_completed(
     ctx.set_virtual_context(
         &PENDING_MEMORY_COMMIT_KEY,
         PendingMemoryCommit {
-            history: committed.history,
-            projected_messages: projected_messages.clone(),
+            recalled_messages: committed.recalled_messages,
             state: committed.state,
         },
     );
@@ -1065,7 +1064,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recalls_a_scoped_memory_and_stages_the_committed_history() {
+    async fn recalls_a_scoped_memory_and_stages_only_new_messages() {
         let mut ctx = context();
         prepare_memory_preamble(
             &mut ctx,
@@ -1107,6 +1106,7 @@ mod tests {
         let ModelMessage::User {
             content: UserMessageContent::Text(text),
             kind,
+            metadata,
             ..
         } = &projected[0]
         else {
@@ -1114,9 +1114,33 @@ mod tests {
         };
         assert_eq!(text, "The user prefers dark mode.");
         assert_eq!(*kind, Some(UserMessageKind::MemoryLoad));
+        assert!(
+            metadata.is_none(),
+            "private recall provenance must not enter the provider prompt"
+        );
 
         let commit = ctx.get(&PENDING_MEMORY_COMMIT_KEY).cloned().unwrap();
-        assert_eq!(commit.projected_messages, projected);
+        let [
+            ModelMessage::User {
+                content,
+                kind,
+                metadata: Some(metadata),
+                ..
+            },
+        ] = commit.recalled_messages.as_slice()
+        else {
+            panic!("the commit must contain only the new recall, with its private provenance");
+        };
+        assert_eq!(
+            *content,
+            UserMessageContent::Text("The user prefers dark mode.".into())
+        );
+        assert_eq!(*kind, Some(UserMessageKind::MemoryLoad));
+        assert_eq!(metadata["eve.memory"]["slot"], serde_json::json!("profile"));
+        assert_eq!(
+            metadata["eve.memory"]["operationId"],
+            serde_json::json!("eve-memory-operation-v1:session_1:0:turn_0:turn.started:profile")
+        );
         assert!(ctx.has(&TURN_MEMORY_LOCKS_KEY));
     }
 
@@ -1208,8 +1232,8 @@ mod tests {
     /// eve's `context/memory-lifecycle.test.ts`, "captures before compaction and recalls again
     /// after the checkpoint": the `compaction.requested` capture and `compaction.completed`
     /// recall run in order, each sees the compaction's model id and (for the request) its input
-    /// token usage, and the recalled content replaces the prior turn's recalled content in the
-    /// checkpoint's committed history.
+    /// token usage, and the new recall replaces the prior record in the model-visible
+    /// projection while the owner's committed history remains append-only.
     #[tokio::test]
     async fn captures_before_compaction_and_recalls_again_after_the_checkpoint() {
         let mut ctx = context();
@@ -1252,15 +1276,17 @@ mod tests {
         let after_turn_started = drain_memory_commit(&mut ctx).unwrap();
         assert!(
             after_turn_started
-                .history
+                .recalled_messages
                 .iter()
                 .filter_map(memory_text)
                 .any(|text| text == "old profile")
         );
 
+        let mut recalled_history = vec![ModelMessage::user_text("ordinary")];
+        recalled_history.extend(after_turn_started.recalled_messages.iter().cloned());
         prepare_memory_compaction(
             &mut ctx,
-            after_turn_started.history.clone(),
+            recalled_history.clone(),
             Some(after_turn_started.state.clone()),
         );
         let requested = CompactionRequestedData {
@@ -1284,11 +1310,7 @@ mod tests {
         .await
         .unwrap();
 
-        prepare_memory_compaction(
-            &mut ctx,
-            after_turn_started.history,
-            Some(after_turn_started.state),
-        );
+        prepare_memory_compaction(&mut ctx, recalled_history, Some(after_turn_started.state));
         let completed = CompactionCompletedData {
             model_id: "openai/test".to_string(),
             sequence: 0,
@@ -1329,22 +1351,20 @@ mod tests {
         );
         assert!(!ctx.has(&adam_context::keys::PREPARED_MEMORY_COMPACTION_KEY));
 
-        // The committed history is append-only (an audit log, not a render): both the
-        // turn-started and compaction-completed recalls of "profile" remain in it, alongside the
-        // original "ordinary" message, matching eve's drainMemoryCommit(ctx)?.history having
-        // length 3.
+        // This commit owns only the new compaction recall. Its consumer appends it to
+        // the prepared history; prior turn recalls are never re-staged as new messages.
         let after_compaction = drain_memory_commit(&mut ctx).unwrap();
-        assert_eq!(after_compaction.history.len(), 3);
+        assert_eq!(after_compaction.recalled_messages.len(), 1);
         assert!(
             after_compaction
-                .history
+                .recalled_messages
                 .iter()
                 .filter_map(memory_text)
                 .any(|text| text == "new profile")
         );
         assert!(
-            after_compaction
-                .history
+            !after_compaction
+                .recalled_messages
                 .iter()
                 .filter_map(memory_text)
                 .any(|text| text == "old profile")
@@ -1809,7 +1829,7 @@ mod tests {
         .unwrap();
 
         let commit = adam_context::lifecycles::drain_memory_commit(&mut ctx).unwrap();
-        let mut settled = commit.history;
+        let mut settled = commit.recalled_messages;
         settled.push(ModelMessage::user_text("hello"));
         settled.push(ModelMessage::assistant_text("hi"));
 

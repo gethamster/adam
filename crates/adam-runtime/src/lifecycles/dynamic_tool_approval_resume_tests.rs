@@ -675,3 +675,6 @@ async fn does_not_restore_removed_dynamic_tools_when_an_approval_is_cancelled() 
     .unwrap();
     assert_eq!(restores.load(Ordering::SeqCst), 0);
 }
+
+#[path = "approval_preamble_tests.rs"]
+mod approval_preamble_tests;

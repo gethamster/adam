@@ -60,6 +60,21 @@ pub async fn dispatch_coordination(
             .await?;
     }
     let mut results: Vec<RuntimeActionResult> = Vec::new();
+    // Refuse and release every invalid request before starting any admitted sibling.
+    let mut admitted = Vec::new();
+    for task in &batch.tasks {
+        if task.has_valid_admission() {
+            admitted.push(task);
+        } else {
+            let refused = crate::tools::workflow::start::refuse_unadmitted_workflow_task(
+                cursor,
+                task,
+                &batch.event,
+            )
+            .await?;
+            results.push(RuntimeActionResult::ToolResult(refused));
+        }
+    }
 
     // Framework task controls the harness deferred to the owner (`task_cancel`).
     let runtime_actions: Vec<RuntimeActionRequest> = batch
@@ -103,7 +118,7 @@ pub async fn dispatch_coordination(
     }
 
     // Authored workflow tools and subagent workflow tasks.
-    for task in &batch.tasks {
+    for task in admitted {
         match start_workflow_task(
             ctx,
             cursor,

@@ -90,6 +90,28 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
         tool.execute = wrap_tool_execute(definition, input.background_batch);
         tool.requires_completed_answer =
             definition.workflow_id.is_some() || definition.runtime_action.is_some();
+        if definition.workflow_id.is_some() && !definition.is_background() {
+            let captured = definition.clone();
+            tool.prepare_workflow_call = Some(Arc::new(move |call| {
+                let definitions = [(captured.name.clone(), captured.clone())]
+                    .into_iter()
+                    .collect();
+                match crate::coordination::create_coordination_request_from_tool_call(
+                    call,
+                    &definitions,
+                )? {
+                    crate::coordination::CoordinationRequest::Task(task) => {
+                        Ok(crate::workflow_admission::WorkflowCallDraft {
+                            task,
+                            input_schema: captured.input_schema.clone(),
+                        })
+                    }
+                    _ => Err(HarnessError::message(
+                        "A workflow admission must name its captured workflow.",
+                    )),
+                }
+            }));
+        }
         if let Some(PreparedToolHandling::Inline {
             completion_on_abort_ms,
         }) = definition.handling()

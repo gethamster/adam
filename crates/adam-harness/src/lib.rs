@@ -97,6 +97,7 @@ pub mod turn_client_context;
 mod turn_input;
 pub mod turn_tag_state;
 pub mod types;
+pub mod workflow_admission;
 pub mod workflow_stream_error;
 
 pub use error::*;

@@ -330,6 +330,10 @@ pub fn resolve_approval_input_batches(
             .iter()
             .filter_map(|batch| {
                 build_resolved_input_batch(batch.event.as_ref(), &batch.requests, input.responses)
+                    .map(|mut resolved| {
+                        resolved.workflow_calls = batch.workflow_calls.clone();
+                        resolved
+                    })
             })
             .collect(),
         resolved_step_input: input.resolved_step_input.cloned(),
