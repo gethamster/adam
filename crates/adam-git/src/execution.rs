@@ -273,6 +273,20 @@ pub(crate) fn validate_command(input: &GitHubShellInput) -> Result<ValidatedComm
     })
 }
 
+fn selected_source(
+    input: &GitHubShellInput,
+    is_fetch: bool,
+    root: &str,
+) -> Result<String, BoxError> {
+    let relative = crate::input::source_relative(input.working_directory.as_deref(), root)?;
+    if !relative.is_empty() && !is_fetch {
+        return Err(
+            "workingDirectory selects a source checkout only for explicit git fetch.".into(),
+        );
+    }
+    Ok(relative)
+}
+
 // Native cleanup/eviction deadlines are outside durable workflow replay.
 #[allow(clippy::disallowed_methods)]
 pub async fn execute(
@@ -300,6 +314,8 @@ pub async fn execute(
         )
     })?;
     let sandbox = ctx.get_sandbox().await.map_err(ToolError::Other)?;
+    let source_relative = selected_source(&input, fetch.is_some(), &sandbox.resolve_path(""))
+        .map_err(ToolError::Other)?;
     let isolated = preflight::prepare(
         sandbox.as_ref(),
         &config,
@@ -371,6 +387,7 @@ pub async fn execute(
             let transaction = crate::fetch_transaction::FetchTransaction::new(
                 operation.handle.clone(),
                 &prepared.cwd,
+                &source_relative,
                 command,
                 &ctx.session().id,
                 ctx.tool_name(),

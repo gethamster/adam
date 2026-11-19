@@ -79,11 +79,45 @@ def source_state(workspace, metadata):
             "files": files, "git": scan(metadata, content=True)}
 
 
-def binding(request):
-    return {key: request[key] for key in ("session", "tool", "call", "parentScope", "url", "reference")}
+def open_source(request):
+    # The root comes only from the native handle. Selection never becomes an absolute
+    # open target and every directory, including root ancestors and .git, refuses links.
+    workspace = request["workspace"].rstrip("/")
+    relative = request["sourceRelative"]
+    if not workspace.startswith("/") or not isinstance(relative, str): raise ValueError("source scope")
+    if relative: parts(relative)
+    origin = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fds = []
+    try:
+        fds = directory_chain(origin, workspace[1:])
+        selected = directory_chain(fds[-1], relative)
+        fds.extend(selected)
+        metadata = directory(selected[-1], ".git")
+        fds.append(metadata)
+        return fds, selected[-1], metadata
+    except Exception:
+        for fd in reversed(fds): os.close(fd)
+        raise
+    finally: os.close(origin)
 
 
-def dispatch(request, begin=False):
+def source_chain(request, workspace, metadata):
+    fds, selected, git = open_source(request)
+    try:
+        if identity(os.fstat(selected)) != identity(os.fstat(workspace)) or identity(os.fstat(git)) != identity(os.fstat(metadata)):
+            raise ValueError("source directory replaced")
+        return [identity(os.fstat(fd)) for fd in fds]
+    finally:
+        for fd in reversed(fds): os.close(fd)
+
+
+def binding(request, chain=None):
+    value = {key: request[key] for key in ("session", "tool", "call", "parentScope", "workspace", "sourceRelative", "url", "reference")}
+    value["sourceChain"] = request["expected"]["sourceChain"] if chain is None else chain
+    return value
+
+
+def dispatch(request, begin=False, chain=None):
     path = request["dispatch"]
     control = request["control"]
     if not path.startswith(control + "/fetch-dispatch/"): raise ValueError("dispatch scope")
@@ -96,7 +130,7 @@ def dispatch(request, begin=False):
         relative = path[len(control) + 1:]; ensure(control_fd, relative)
         fd = directory(control_fd, relative)
         try:
-            data = canonical(binding(request))
+            data = canonical(binding(request, chain))
             if inspect(fd, "binding.json") is None: write_new(fd, "binding.json", data)
             elif read(fd, "binding.json", 16384)[0] != data: raise ValueError("call target changed")
             if inspect(fd, "requested") is not None: raise ValueError("fetch already dispatched; reconcile original operation")
@@ -106,8 +140,10 @@ def dispatch(request, begin=False):
 
 
 def snapshot_fetch(request, root, workspace, metadata):
-    dispatch(request)
+    chain = source_chain(request, workspace, metadata)
+    dispatch(request, chain=chain)
     state = source_state(workspace, metadata)
+    if source_chain(request, workspace, metadata) != chain: raise ValueError("source path changed")
     original = inspect(metadata, "FETCH_HEAD")
     if original is not None: write_new(root, "original-fetch-head", read(metadata, "FETCH_HEAD", 128 * 1024)[0])
     for name in ("home", "config", "template", "verified"): os.mkdir(name, 0o700, dir_fd=root)
@@ -121,8 +157,8 @@ def snapshot_fetch(request, root, workspace, metadata):
         fd = os.open("config", os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, dir_fd=private)
         with os.fdopen(fd, "wb") as out: out.write(FETCH_CONFIG); out.flush(); os.fsync(out.fileno())
     finally: os.close(private)
-    stage = {"version": 1, "root": request["root"], "workspace": request["workspace"],
-             "binding": binding(request), "ownerDigest": digest(canonical(request["owner"])), "state": state}
+    stage = {"version": 2, "root": request["root"], "workspace": request["workspace"],
+             "binding": binding(request, chain), "ownerDigest": digest(canonical(request["owner"])), "sourceChain": chain, "state": state}
     if len(canonical(stage)) > MAX_INDEX: raise ValueError("snapshot record bound")
     write_new(root, "snapshot.json", canonical(stage))
     return stage
@@ -226,7 +262,7 @@ def fetch_remote(request, root):
 
 def verify_snapshot(request, root):
     expected = request["expected"]
-    if expected["version"] != 1 or expected["root"] != request["root"] or expected["workspace"] != request["workspace"] or expected["binding"] != binding(request) or expected["ownerDigest"] != digest(canonical(request["owner"])):
+    if expected["version"] != 2 or expected["root"] != request["root"] or expected["workspace"] != request["workspace"] or expected["binding"] != binding(request) or expected["ownerDigest"] != digest(canonical(request["owner"])):
         raise ValueError("native fetch stage binding")
     if read(root, "snapshot.json", MAX_INDEX)[0] != canonical(expected): raise ValueError("snapshot changed")
     return expected
@@ -332,11 +368,13 @@ def clean_import(root, metadata, expected, graph, new_objects, nonce, committed)
 
 def apply_fetch(request, root, workspace, metadata):
     expected, graph = graph_plan(request, root)
+    if inspect(root, "apply.jsonl") is not None: raise ValueError("import already started; reconcile original operation")
     nonce, before, after = transaction_names(request)
     try:
-        if source_state(workspace, metadata) != expected["state"]:
+        if source_chain(request, workspace, metadata) != expected["sourceChain"] or source_state(workspace, metadata) != expected["state"]:
             return {"state": "refused_before_write"}
         new_objects = preflight_import(root, metadata, expected, graph, nonce, before, after)
+        if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("source path changed")
     except Exception:
         # Every operation above is read-only; even unsupported concurrent source drift
         # can be positively refused before the first WAL/source write.
@@ -365,19 +403,21 @@ def apply_fetch(request, root, workspace, metadata):
             if not signature_matches(metadata, source, signature): raise ValueError("FETCH_HEAD source changed")
             rename(metadata, source, destination)
             journal.append({"record": "complete", "number": number})
-        if normalized_state(workspace, metadata, expected, new_objects, nonce, before, after) != expected["state"]:
+        if source_chain(request, workspace, metadata) != expected["sourceChain"] or normalized_state(workspace, metadata, expected, new_objects, nonce, before, after) != expected["state"]:
             raise ValueError("source changed during import")
         journal.append({"record": "committed"})
         clean_import(root, metadata, expected, graph, new_objects, nonce, True)
         if original is not None:
             if not signature_matches(metadata, before, original): raise ValueError("FETCH_HEAD backup changed")
             unlink_owned(metadata, before, read(root, "original-fetch-head", 128 * 1024)[0])
+        if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("source changed during finalization")
         return {"state": "committed", "sha": request["accepted"]}
     finally: journal.close()
 
 
 def repair_fetch(request, root, workspace, metadata):
     expected, graph = graph_plan(request, root)
+    if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("unknown source directory identity")
     nonce, before, after = transaction_names(request)
     if inspect(root, "apply.jsonl") is None:
         # The apply process may have failed before creating its durable intent. No source effect
@@ -436,6 +476,7 @@ def repair_fetch(request, root, workspace, metadata):
         if original is not None and inspect(metadata, before) is not None:
             if not signature_matches(metadata, before, original): raise ValueError("backup changed")
             unlink_owned(metadata, before, read(root, "original-fetch-head", 128 * 1024)[0])
+        if source_chain(request, workspace, metadata) != expected["sourceChain"]: raise ValueError("source changed during repair")
         return {"state": "repaired", "sha": request["accepted"]}
     journal = object.__new__(Journal)
     journal.fd = os.open("apply.jsonl", os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, dir_fd=root)
@@ -460,7 +501,7 @@ def repair_fetch(request, root, workspace, metadata):
             if signature is not None and not signature_matches(metadata, after, signature): raise ValueError("changed FETCH_HEAD artifact")
             unlink_owned(metadata, after, fetch_head(request), signature is None)
         clean_import(root, metadata, expected, graph, new_objects, nonce, False)
-        if source_state(workspace, metadata) != expected["state"]: raise ValueError("repaired source changed")
+        if source_chain(request, workspace, metadata) != expected["sourceChain"] or source_state(workspace, metadata) != expected["state"]: raise ValueError("repaired source changed")
         if not rolled_back: journal.append({"record": "rolledBack"})
         return {"state": "repaired"}
     finally: journal.close()
@@ -491,13 +532,20 @@ def main():
         action = request["action"]
         if action == "fetch": result = fetch_remote(request, root)
         elif action in ("snapshot", "apply", "repair"):
-            workspace = os.open(workspace_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            metadata = directory(workspace, ".git")
-            try:
-                if action == "snapshot": result = {"state": "snapshotted", "stage": snapshot_fetch(request, root, workspace, metadata)}
-                elif action == "apply": result = apply_fetch(request, root, workspace, metadata)
-                else: result = repair_fetch(request, root, workspace, metadata)
-            finally: os.close(metadata); os.close(workspace)
+            try: source_fds, workspace, metadata = open_source(request)
+            except Exception:
+                # A new apply cannot have source effects before its WAL exists. An
+                # uncertain prior apply/repair never gets this positive refusal.
+                if action != "apply" or inspect(root, "apply.jsonl") is not None: raise
+                verify_snapshot(request, root)
+                result = {"state": "refused_before_write"}
+            else:
+                try:
+                    if action == "snapshot": result = {"state": "snapshotted", "stage": snapshot_fetch(request, root, workspace, metadata)}
+                    elif action == "apply": result = apply_fetch(request, root, workspace, metadata)
+                    else: result = repair_fetch(request, root, workspace, metadata)
+                finally:
+                    for fd in reversed(source_fds): os.close(fd)
         else: raise ValueError("fetch action")
         sys.stdout.write(json.dumps(result, separators=(",", ":")))
     finally: os.close(lock); os.close(root)

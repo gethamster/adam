@@ -6,6 +6,7 @@ fn mounted_pr_command_uses_actual_explicit_repository_and_final_argv() {
             command: "gh pr create --repo acme/widgets --head feature --base main --title '-title' --body 'literal body'".into(),
             description: "Create an explicit PR".into(),
             repository: None,
+            working_directory: None,
         };
     let command = validate_command(&input).unwrap();
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
@@ -24,6 +25,7 @@ fn mounted_signed_command_binds_its_explicit_repository_and_refuses_other_workfl
             .into(),
         description: "Publish authorized staged work".into(),
         repository: None,
+        working_directory: None,
     };
     let ValidatedCommand { target, signed, .. } = validate_command(&input).unwrap();
     assert_eq!(target.repository.as_deref(), Some("acme/widgets"));
@@ -101,6 +103,7 @@ fn remote_refs_bind_the_actual_url_before_any_credential_selection() {
         command: "git ls-remote --symref --heads https://github.com/acme/widgets.git".into(),
         description: "Inspect remote references".into(),
         repository: None,
+        working_directory: None,
     };
     let command = validate_command(&input).unwrap();
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
@@ -151,6 +154,7 @@ fn mounted_fetch_binds_literal_target_before_any_credential_or_sandbox_effect() 
         command: "git fetch https://github.com/acme/widgets.git refs/heads/main".into(),
         description: "Fetch an explicit branch".into(),
         repository: None,
+        working_directory: None,
     };
     let command = validate_command(&input).unwrap();
     assert_eq!(command.target.repository.as_deref(), Some("acme/widgets"));
@@ -163,4 +167,35 @@ fn mounted_fetch_binds_literal_target_before_any_credential_or_sandbox_effect() 
     assert!(validate_command(&input).is_err());
     input.repository = Some("acme/widgets".into());
     assert!(validate_command(&input).is_ok());
+}
+
+#[test]
+fn working_directory_is_fetch_only_and_root_preserves_existing_commands() {
+    for command in [
+        "gh api user",
+        "gh pr list --repo acme/widgets --json number",
+        "git ls-remote https://github.com/acme/widgets.git",
+        "gh-signed-commit --repo acme/widgets --branch main -m headline",
+        "git fetch https://github.com/acme/widgets.git refs/heads/main",
+    ] {
+        let mut input = GitHubShellInput {
+            command: command.into(),
+            description: "Inspect explicit target".into(),
+            repository: None,
+            working_directory: None,
+        };
+        let is_fetch = validate_command(&input).unwrap().fetch.is_some();
+        for root in [None, Some("."), Some("/workspace/")] {
+            input.working_directory = root.map(str::to_owned);
+            assert_eq!(
+                selected_source(&input, is_fetch, "/workspace/").unwrap(),
+                ""
+            );
+        }
+        input.working_directory = Some("repos/widgets".into());
+        assert_eq!(
+            selected_source(&input, is_fetch, "/workspace/").is_ok(),
+            is_fetch
+        );
+    }
 }

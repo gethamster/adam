@@ -55,3 +55,33 @@ fn fetch_torn_journal_retains_unknown_outcome() {
 fn fetch_missing_parent_and_unsafe_tree_never_enter_source() {
     python_case("test_missing_parent_and_unsafe_tree_are_rejected_before_import");
 }
+
+#[test]
+fn fetch_nested_import_preserves_root_and_sibling_checkouts() {
+    python_case("test_nested_import_preserves_root_sibling_and_selected_local_state");
+}
+#[test]
+fn fetch_nested_selection_refuses_symlinks_gitfiles_and_parent_discovery() {
+    python_case("test_nested_ancestors_leaf_and_git_reject_links_and_nonrepositories");
+}
+#[test]
+fn fetch_nested_dispatch_and_cas_bind_every_ancestor() {
+    python_case("test_nested_same_call_cannot_retarget_selection_or_replaced_ancestor");
+}
+#[test]
+fn fetch_nested_unknown_repair_preserves_foreign_replacement() {
+    python_case("test_nested_unknown_repair_never_writes_replacement_ancestor");
+}
+#[test]
+fn fetch_nested_known_wal_repairs_without_refetch() {
+    python_case("test_nested_known_wal_repair_preserves_selected_and_sibling_bytes");
+}
+#[test]
+fn fetch_old_snapshot_cannot_omit_source_identity_chain() {
+    python_case("test_old_snapshot_without_source_chain_is_not_accepted");
+}
+
+#[test]
+fn fetch_replaced_native_root_checkout_or_metadata_never_receives_import() {
+    python_case("test_replaced_root_checkout_or_git_never_receives_an_import");
+}

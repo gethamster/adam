@@ -35,6 +35,7 @@ impl FetchTransaction {
     pub fn new(
         handle: Arc<dyn SandboxCredentialCommandSession>,
         cwd: &str,
+        source_relative: &str,
         command: crate::git_fetch_input::GitFetchCommand,
         session: &str,
         tool: &str,
@@ -58,7 +59,7 @@ impl FetchTransaction {
             coordinate(call)?
         );
         let invocation = json!({"session":session,"tool":tool,"call":call,"parentScope":handle.parent_scope_id(),
-            "dispatch":dispatch,"control":handle.control_path(),"workspace":handle.session().resolve_path(""),
+            "dispatch":dispatch,"control":handle.control_path(),"workspace":handle.session().resolve_path(""),"sourceRelative":source_relative,
             "owner":{"session":session,"tool":tool,"call":call,"parentScope":handle.parent_scope_id(),"nonce":uuid::Uuid::new_v4().to_string()}});
         Ok(Arc::new(Self {
             handle,
@@ -83,8 +84,10 @@ impl FetchTransaction {
             .cloned()
             .ok_or("Missing private fetch snapshot.")?;
         if result["state"] != "snapshotted"
+            || stage["version"].as_u64() != Some(2)
             || stage["root"].as_str() != Some(format!("{}/fetch", self.cwd).as_str())
             || stage["workspace"] != self.invocation["workspace"]
+            || stage["binding"]["sourceRelative"] != self.invocation["sourceRelative"]
         {
             return Err("Invalid private fetch snapshot.".into());
         }

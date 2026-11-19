@@ -8,6 +8,7 @@ pub struct GitHubShellInput {
     pub command: String,
     pub description: String,
     pub repository: Option<String>,
+    pub working_directory: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,12 +123,62 @@ pub fn declared_target(value: Option<&str>) -> Result<GitHubTarget, BoxError> {
         name: name.map(str::to_string),
     })
 }
+fn normalized_directory(value: &str) -> Result<String, BoxError> {
+    if value.encode_utf16().count() > 1000
+        || value
+            .chars()
+            .any(|character| character.is_control() || character == '\\')
+        || value.trim().is_empty()
+    {
+        return Err("Invalid GitHub workingDirectory.".into());
+    }
+    let mut selected = Vec::new();
+    for part in value.trim().split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                return Err("GitHub workingDirectory must not traverse parent directories.".into());
+            }
+            part => selected.push(part),
+        }
+    }
+    Ok(selected.join("/"))
+}
+
+/// Canonical source selection relative to the provider-owned workspace, never a command cwd.
+pub(crate) fn source_relative(
+    value: Option<&str>,
+    workspace_root: &str,
+) -> Result<String, BoxError> {
+    let Some(value) = value else {
+        return Ok(String::new());
+    };
+    let selected = normalized_directory(value)?;
+    if !value.trim().starts_with('/') {
+        return Ok(selected);
+    }
+    let root = workspace_root.trim_end_matches('/').trim_start_matches('/');
+    if !workspace_root.starts_with('/') || root.is_empty() {
+        return Err("GitHub workspace root is unsupported.".into());
+    }
+    if selected == root {
+        return Ok(String::new());
+    }
+    selected
+        .strip_prefix(&format!("{root}/"))
+        .map(str::to_owned)
+        .ok_or_else(|| "GitHub workingDirectory must be inside the native workspace.".into())
+}
+
 pub fn validate_input(input: &GitHubShellInput) -> Result<(Vec<String>, GitHubTarget), BoxError> {
     if input.command.len() > 20_000
         || input.description.trim().is_empty()
         || input.description.len() > 500
     {
         return Err("Invalid GitHub command or description.".into());
+    }
+    if let Some(value) = &input.working_directory {
+        normalized_directory(value)?;
     }
     let argv = parse_command(&input.command)?;
     if !matches!(argv[0].as_str(), "gh" | "git" | "gh-signed-commit") || argv.len() < 2 {
@@ -180,10 +231,47 @@ mod tests {
         }
     }
     #[test]
-    fn api_input_has_no_working_directory_control() {
-        assert!(serde_json::from_value::<GitHubShellInput>(serde_json::json!({
-            "command":"gh api user", "description":"Inspect caller", "workingDirectory":"/workspace"
-        })).is_err());
+    fn source_selection_is_canonical_and_bounded_by_the_native_root() {
+        for value in [
+            None,
+            Some("."),
+            Some("./"),
+            Some(" /workspace/ "),
+            Some("/workspace/./"),
+        ] {
+            assert_eq!(source_relative(value, "/workspace/").unwrap(), "");
+        }
+        for value in [
+            "repos/widgets",
+            "./repos//widgets/",
+            "/workspace/repos/widgets",
+        ] {
+            assert_eq!(
+                source_relative(Some(value), "/workspace/").unwrap(),
+                "repos/widgets"
+            );
+        }
+        for value in [
+            "",
+            "..",
+            "repos/../widgets",
+            "/workspace-other/widgets",
+            "/elsewhere",
+            "repos\\widgets",
+            "repos/\nwidgets",
+        ] {
+            assert!(
+                source_relative(Some(value), "/workspace/").is_err(),
+                "{value:?}"
+            );
+        }
+        assert!(source_relative(Some(&"x".repeat(1001)), "/workspace/").is_err());
+        let input: GitHubShellInput = serde_json::from_value(serde_json::json!({
+            "command":"git fetch https://github.com/acme/widgets.git refs/heads/main",
+            "description":"Fetch selected source", "workingDirectory":"repos/widgets"
+        }))
+        .unwrap();
+        assert_eq!(input.working_directory.as_deref(), Some("repos/widgets"));
     }
     #[test]
     fn validates_targets() {

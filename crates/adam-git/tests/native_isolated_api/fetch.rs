@@ -19,6 +19,47 @@ fn input() -> serde_json::Value {
     })
 }
 
+const SELECTED_DIRECTORY: &str = "repos/selected";
+
+fn nested_input() -> serde_json::Value {
+    let mut value = input();
+    value["workingDirectory"] = json!(SELECTED_DIRECTORY);
+    value
+}
+
+async fn source_script(source: &dyn adam_definitions::sandbox::SandboxSession, script: &str) {
+    let result = source
+        .run(SandboxRunOptions {
+            cmd: "/usr/bin/python3".into(),
+            args: vec!["-I".into(), "-c".into(), script.into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+}
+
+async fn seed_nested_checkouts(source: &dyn adam_definitions::sandbox::SandboxSession) {
+    // Copy the already seeded ordinary repository without invoking its mutable Git config.
+    source_script(
+        source,
+        r#"import os,shutil
+root='/workspace'
+for name in ['selected','sibling']:
+    target=root+'/repos/'+name
+    os.makedirs(target)
+    shutil.copytree(root+'/.git',target+'/.git')
+    shutil.copyfile(root+'/README',target+'/README')
+    with open(target+'/untracked-sentinel','w') as stream:
+        stream.write(name+' remains untouched')
+os.makedirs(root+'/repos/selected/src')
+os.makedirs(root+'/repos/not-a-checkout')
+assert not os.path.lexists(root+'/source-helper-ran')
+"#,
+    )
+    .await;
+}
+
 // Inspect bytes without asking mutable source Git configuration to execute anything.
 async fn snapshot(source: &dyn adam_definitions::sandbox::SandboxSession) -> String {
     let result = source
@@ -61,9 +102,107 @@ print(json.dumps(sorted(rows)))
 }
 
 impl journey::Journey {
+    async fn refuse_working_directories(
+        &self,
+        gh: &adam_harness::execute_tool::HarnessExecuteFn,
+        journal: &Arc<dyn adam_harness::inline_completion::InlineCompletionJournal>,
+        source: &dyn adam_definitions::sandbox::SandboxSession,
+    ) {
+        source_script(
+            source,
+            "import os; os.symlink('/workspace/repos','/workspace/repo-link')",
+        )
+        .await;
+        let cases = [
+            ("gh api user", SELECTED_DIRECTORY, false),
+            (
+                "gh pr list --repo acme/widgets --json number",
+                SELECTED_DIRECTORY,
+                false,
+            ),
+            (
+                "git ls-remote https://github.com/acme/widgets.git refs/heads/main",
+                SELECTED_DIRECTORY,
+                false,
+            ),
+            (
+                "gh-signed-commit --repo acme/widgets --branch main -m fixture",
+                SELECTED_DIRECTORY,
+                false,
+            ),
+            (
+                "git fetch https://github.com/acme/widgets.git refs/heads/main",
+                "../escape",
+                false,
+            ),
+            (
+                "git fetch https://github.com/acme/widgets.git refs/heads/main",
+                "/workspace-sibling/repo",
+                false,
+            ),
+            (
+                "git fetch https://github.com/acme/widgets.git refs/heads/main",
+                "repos/missing",
+                true,
+            ),
+            (
+                "git fetch https://github.com/acme/widgets.git refs/heads/main",
+                "repos/not-a-checkout",
+                true,
+            ),
+            (
+                "git fetch https://github.com/acme/widgets.git refs/heads/main",
+                "repos/selected/src",
+                true,
+            ),
+            (
+                "git fetch https://github.com/acme/widgets.git refs/heads/main",
+                "repo-link/selected",
+                true,
+            ),
+        ];
+        for (index, (command, directory, opens_snapshot)) in cases.into_iter().enumerate() {
+            let id = format!("fetch-directory-refusal-{index}");
+            let opens = self.counts.opens.load(Ordering::SeqCst);
+            let closes = self.counts.closes.load(Ordering::SeqCst);
+            let tokens = self.tokens.load(Ordering::SeqCst);
+            let authorizations = self.requests.lock().len();
+            let lease = journal
+                .begin(InlineCompletionCall {
+                    tool_name: "gh".into(),
+                    tool_call_id: id.clone(),
+                })
+                .await
+                .unwrap();
+            let error = gh(json!({"command":command,"description":"Refuse unsupported or unsafe source selection","repository":"acme/widgets","workingDirectory":directory}),
+                journey::options(&id, Some(lease.clone()), CancelToken::new())).await.err().expect("invalid source selection must refuse");
+            assert!(!error.to_string().contains(TOKEN));
+            assert_eq!(self.tokens.load(Ordering::SeqCst), tokens);
+            assert_eq!(self.requests.lock().len(), authorizations);
+            assert_eq!(self.counts.installs.load(Ordering::SeqCst), 0);
+            assert_eq!(self.counts.commands.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                self.counts.opens.load(Ordering::SeqCst),
+                opens + usize::from(opens_snapshot)
+            );
+            assert_eq!(
+                self.counts.closes.load(Ordering::SeqCst),
+                closes + usize::from(opens_snapshot)
+            );
+            if !opens_snapshot {
+                // Mirror the Harness ordinary-error ACK only after proving no operation opened.
+                // Snapshot failures must acknowledge through their actual positive native close.
+                lease.acknowledge().await.unwrap();
+            }
+            journal.check_admission().await.unwrap();
+        }
+        source_script(source, "import os; os.unlink('/workspace/repo-link'); assert not os.path.lexists('/workspace/source-helper-ran')").await;
+    }
+
     pub async fn run_fetch(&self, context: SharedContext, bundle: CompiledBundle) {
         let access = context.lock().get(&SANDBOX_KEY).unwrap().clone();
         let source = access.get().await.unwrap().unwrap();
+        seed_nested_checkouts(source.as_ref()).await;
         let before = snapshot(source.as_ref()).await;
         let baseline_gets = self.counts.gets.load(Ordering::SeqCst);
         journey::prepare_tools(&context, &bundle).await;
@@ -97,6 +236,9 @@ impl journey::Journey {
         assert_eq!(self.tokens.load(Ordering::SeqCst), 0);
         assert_eq!(self.counts.gets.load(Ordering::SeqCst), baseline_gets);
         assert!(self.requests.lock().is_empty());
+        self.refuse_working_directories(&gh, &journal, source.as_ref())
+            .await;
+        assert_eq!(snapshot(source.as_ref()).await, before);
 
         // A clean pre-dispatch sign-in refusal may retry the exact same call after auth.
         self.require_sign_in.store(true, Ordering::SeqCst);
@@ -292,6 +434,7 @@ impl journey::Journey {
     pub async fn run_fetch_approval(&self, context: SharedContext, bundle: CompiledBundle) {
         let access = context.lock().get(&SANDBOX_KEY).unwrap().clone();
         let source = access.get().await.unwrap().unwrap();
+        seed_nested_checkouts(source.as_ref()).await;
         let before = snapshot(source.as_ref()).await;
         let baseline_gets = self.counts.gets.load(Ordering::SeqCst);
         journey::prepare_tools(&context, &bundle).await;
@@ -303,7 +446,7 @@ impl journey::Journey {
                     text: None,
                     tool_calls: vec![MockModelToolCall {
                         name: "gh".into(),
-                        input: Some(input()),
+                        input: Some(nested_input()),
                         id: Some("fetch-parked".into()),
                     }],
                     usage: None,
@@ -370,12 +513,22 @@ impl journey::Journey {
         let batches = get_pending_input_batches(parked.session.state.as_ref());
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].requester, auth().current);
+        assert_eq!(
+            batches[0].requests[0].action.input["workingDirectory"],
+            json!(SELECTED_DIRECTORY)
+        );
         let request_id = batches[0].requests[0].request_id.clone();
         assert_eq!(self.tokens.load(Ordering::SeqCst), 0);
         assert_eq!(self.counts.gets.load(Ordering::SeqCst), baseline_gets);
         assert!(self.requests.lock().is_empty());
         let cold: HarnessSession =
             serde_json::from_slice(&serde_json::to_vec(&parked.session).unwrap()).unwrap();
+        assert_eq!(
+            get_pending_input_batches(cold.state.as_ref())[0].requests[0]
+                .action
+                .input["workingDirectory"],
+            json!(SELECTED_DIRECTORY)
+        );
         let mut ambient = auth();
         ambient.current.as_mut().unwrap().principal_id = "ambient-fetch-responder".into();
         context.lock().set(&AUTH_KEY, ambient.current.clone());
@@ -451,7 +604,7 @@ impl journey::Journey {
         assert_eq!(
             snapshot(source.as_ref()).await,
             before,
-            "approval/fixed401 preserves all source/index/worktree/FETCH_HEAD bytes"
+            "nested approval/fixed401 preserves root, selected and sibling refs/index/files/FETCH_HEAD"
         );
     }
 }

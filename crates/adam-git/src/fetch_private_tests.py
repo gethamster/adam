@@ -1,5 +1,6 @@
 """Host-local graph/WAL controls. Production fixed-host transport is exercised separately."""
 import tempfile
+import shutil
 import unittest
 
 
@@ -15,7 +16,7 @@ class FetchPrivateTests(unittest.TestCase):
             globals()["fetch_limits"] = host_query_limits
             self.addCleanup(lambda: globals().__setitem__("fetch_limits", original_limits))
         self.temporary = tempfile.TemporaryDirectory()
-        self.base = self.temporary.name
+        self.base = os.path.realpath(self.temporary.name)
         self.workspace = self.base + "/workspace"
         self.root = self.base + "/private"
         self.control = self.base + "/control"
@@ -47,7 +48,7 @@ class FetchPrivateTests(unittest.TestCase):
             if not os.listdir(directory_path): os.rmdir(directory_path)
         with open(self.workspace + "/README", "w") as out: out.write("unstaged retained bytes\n")
         with open(self.workspace + "/untracked", "w") as out: out.write("untracked retained bytes\n")
-        self.request = {"action":"snapshot", "root":self.root, "workspace":self.workspace,
+        self.request = {"action":"snapshot", "root":self.root, "workspace":self.workspace,"sourceRelative":"",
             "session":"session", "tool":"gh", "call":"call", "parentScope":"parent",
             "owner":{"session":"session","tool":"gh","call":"call","parentScope":"parent","nonce":"nonce"},
             "control":self.control,"dispatch":self.control+"/fetch-dispatch/session/tool/call",
@@ -70,6 +71,126 @@ class FetchPrivateTests(unittest.TestCase):
         encoded = canonical(graph); write_new(self.root_fd, "graph.json", encoded)
         self.request.update({"accepted":self.accepted,"graphDigest":digest(encoded)})
         return graph
+
+    def select_nested(self):
+        anchor = self.workspace
+        os.rename(anchor, self.base + "/selected")
+        os.mkdir(anchor)
+        os.mkdir(anchor + "/repos")
+        self.workspace = anchor + "/repos/selected"
+        os.rename(self.base + "/selected", self.workspace)
+        shutil.copytree(self.workspace, anchor + "/repos/sibling")
+        subprocess.run(["/usr/bin/git", "init", "-q", "-b", "main", anchor], check=True)
+        with open(anchor + "/root-file", "w") as out: out.write("root retained bytes")
+        self.request["sourceRelative"] = "repos/selected"
+        return anchor
+
+    def test_nested_import_preserves_root_sibling_and_selected_local_state(self):
+        anchor = self.select_nested()
+        anchor_fd = os.open(anchor, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            before = {key: value for key, value in scan(anchor_fd, content=True).items() if not key.startswith("repos/selected/")}
+            self.prepare(True)
+            self.assertEqual(self.request["expected"]["binding"]["sourceRelative"], "repos/selected")
+            self.assertEqual(apply_fetch(self.request, self.root_fd, self.workspace_fd, self.metadata_fd)["state"], "committed")
+            self.assertEqual(self.seed("rev-parse", "HEAD"), self.old)
+            self.assertEqual(self.seed("show", self.accepted + ":nested/new"), "new graph")
+            self.assertEqual(read(self.metadata_fd, "FETCH_HEAD", 4096)[0], fetch_head(self.request))
+            self.assertEqual(source_state(self.workspace_fd, self.metadata_fd)["files"], self.request["expected"]["state"]["files"])
+            self.assertEqual({key: value for key, value in scan(anchor_fd, content=True).items() if not key.startswith("repos/selected/")}, before)
+        finally: os.close(anchor_fd)
+
+    def test_nested_ancestors_leaf_and_git_reject_links_and_nonrepositories(self):
+        anchor = self.select_nested()
+        os.symlink(anchor + "/repos", anchor + "/linked-ancestor")
+        os.symlink(self.workspace, anchor + "/linked-leaf")
+        os.mkdir(anchor + "/empty")
+        os.mkdir(anchor + "/git-link")
+        os.symlink(self.workspace + "/.git", anchor + "/git-link/.git")
+        os.mkdir(anchor + "/git-file")
+        with open(anchor + "/git-file/.git", "w") as out: out.write("gitdir: " + self.workspace + "/.git")
+        for relative in ["linked-ancestor/selected", "linked-leaf", "empty", "git-link", "git-file", "repos/selected/nested", "../selected", "/repos/selected"]:
+            request = dict(self.request, sourceRelative=relative)
+            with self.subTest(relative=relative), self.assertRaises((ValueError, OSError)):
+                fds, _, _ = open_source(request)
+                for fd in reversed(fds): os.close(fd)
+        self.assertIsNone(inspect(self.root_fd, "snapshot.json"))
+        self.assertFalse(os.path.exists(self.request["dispatch"]))
+
+    def test_nested_same_call_cannot_retarget_selection_or_replaced_ancestor(self):
+        anchor = self.select_nested()
+        self.prepare()
+        request = dict(self.request, sourceRelative="repos/sibling")
+        with self.assertRaises(ValueError): dispatch(request)
+        # Move the original subtree intact: checkout/.git/file fingerprints are
+        # unchanged, but its newly substituted ancestor is a different identity.
+        os.rename(anchor + "/repos", anchor + "/old-repos")
+        os.mkdir(anchor + "/repos")
+        os.rename(anchor + "/old-repos/selected", self.workspace)
+        self.assertEqual(source_state(self.workspace_fd, self.metadata_fd), self.request["expected"]["state"])
+        current = source_chain(self.request, self.workspace_fd, self.metadata_fd)
+        self.assertNotEqual(current, self.request["expected"]["sourceChain"])
+        with self.assertRaises(ValueError): dispatch(self.request, chain=current)
+        self.assertEqual(apply_fetch(self.request, self.root_fd, self.workspace_fd, self.metadata_fd)["state"], "refused_before_write")
+        self.assertIsNone(inspect(self.root_fd, "apply.jsonl"))
+        self.assertEqual(source_state(self.workspace_fd, self.metadata_fd), self.request["expected"]["state"])
+
+    def test_replaced_root_checkout_or_git_never_receives_an_import(self):
+        anchor = self.select_nested()
+        self.prepare(True)
+        for target in [anchor, self.workspace, self.workspace + "/.git"]:
+            with self.subTest(target=target):
+                saved = target + "-original"
+                os.rename(target, saved)
+                shutil.copytree(saved, target)
+                fds, selected, metadata = open_source(self.request)
+                try:
+                    before = scan(selected, content=True)
+                    self.assertEqual(apply_fetch(self.request, self.root_fd, selected, metadata)["state"], "refused_before_write")
+                    self.assertIsNone(inspect(self.root_fd, "apply.jsonl"))
+                    self.assertEqual(scan(selected, content=True), before)
+                    with self.assertRaises(ValueError): repair_fetch(self.request, self.root_fd, selected, metadata)
+                finally:
+                    for fd in reversed(fds): os.close(fd)
+                    shutil.rmtree(target)
+                    os.rename(saved, target)
+
+    def test_nested_unknown_repair_never_writes_replacement_ancestor(self):
+        anchor = self.select_nested()
+        self.prepare(True)
+        original_rename = globals()["rename"]
+        def interrupted(metadata, source, destination):
+            original_rename(metadata, source, destination)
+            if destination.endswith(".before"): raise RuntimeError("lost acknowledgement")
+        globals()["rename"] = interrupted
+        try:
+            with self.assertRaises(RuntimeError): apply_fetch(self.request, self.root_fd, self.workspace_fd, self.metadata_fd)
+        finally: globals()["rename"] = original_rename
+        os.rename(anchor + "/repos", anchor + "/original-repos")
+        os.mkdir(anchor + "/repos")
+        shutil.copytree(anchor + "/original-repos/selected", self.workspace)
+        fds, selected, metadata = open_source(self.request)
+        try:
+            before = scan(selected, content=True)
+            # A second apply must not label a partially written original as a
+            # read-only refusal and release the original mutation lease.
+            with self.assertRaises(ValueError): apply_fetch(self.request, self.root_fd, selected, metadata)
+            with self.assertRaises(ValueError): repair_fetch(self.request, self.root_fd, selected, metadata)
+            self.assertEqual(scan(selected, content=True), before)
+            with self.assertRaises(ValueError): repair_fetch(self.request, self.root_fd, self.workspace_fd, self.metadata_fd)
+        finally:
+            for fd in reversed(fds): os.close(fd)
+
+    def test_nested_known_wal_repair_preserves_selected_and_sibling_bytes(self):
+        self.select_nested()
+        self.test_each_uncertain_rename_repairs_original_exact_bytes_and_never_refetches()
+
+    def test_old_snapshot_without_source_chain_is_not_accepted(self):
+        self.prepare()
+        request = dict(self.request)
+        request["expected"] = dict(request["expected"], version=1)
+        request["expected"].pop("sourceChain")
+        with self.assertRaises((ValueError, KeyError)): verify_snapshot(request, self.root_fd)
 
     def test_complete_graph_import_preserves_source_and_updates_only_fetch_head(self):
         graph = self.prepare(True)

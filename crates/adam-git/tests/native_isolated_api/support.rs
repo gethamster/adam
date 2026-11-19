@@ -13,6 +13,7 @@ use std::sync::{
 #[derive(Default)]
 pub struct Counts {
     pub gets: AtomicUsize,
+    pub opens: AtomicUsize,
     pub installs: AtomicUsize,
     pub commands: AtomicUsize,
     pub closes: AtomicUsize,
@@ -108,6 +109,7 @@ impl SandboxSession for Tracked {
     fn open_credential_command_session(
         &self,
     ) -> BoxFuture<'_, Result<Option<Box<dyn SandboxCredentialCommandSession>>, BoxError>> {
+        self.counts.opens.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
             Ok(self
                 .inner

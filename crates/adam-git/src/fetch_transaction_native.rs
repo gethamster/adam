@@ -34,7 +34,16 @@ fn script(body: &str) -> String {
 #[ignore = "requires task-owned Docker and ADAM_GIT_SMOKE_IMAGE; synthetic file-bundle transport only"]
 #[allow(clippy::disallowed_methods)]
 async fn native_private_fetch_import_drift_and_uncertain_repair_keep_exact_source_ownership() {
-    for mode in ["success", "drift", "lost-apply", "unknown-repair"] {
+    for (source_relative, mode) in [
+        ("", "success"),
+        ("", "drift"),
+        ("", "lost-apply"),
+        ("", "unknown-repair"),
+        ("repos/selected", "success"),
+        ("repos/selected", "drift"),
+        ("repos/selected", "lost-apply"),
+        ("repos/selected", "unknown-repair"),
+    ] {
         let image = std::env::var("ADAM_GIT_SMOKE_IMAGE").expect("immutable trusted image");
         assert!(image.starts_with("sha256:"));
         let backend = adam_sandbox_docker::docker(DockerSandboxCreateOptions {
@@ -102,6 +111,30 @@ printf '%s\n' "$accepted"
             .unwrap();
         assert_eq!(seed.exit_code, 0, "{}", seed.stderr);
         let accepted = seed.stdout.trim().to_string();
+        if !source_relative.is_empty() {
+            run(
+                source.as_ref(),
+                r#"import shutil,os,json
+os.mkdir('/workspace/repos')
+os.mkdir('/workspace/repos/selected')
+for name in ('.git','README','untracked','source-helper'):
+ source='/workspace/'+name; target='/workspace/repos/selected/'+name
+ if os.path.isdir(source): shutil.copytree(source,target)
+ else: shutil.copy2(source,target)
+shutil.copytree('/workspace/repos/selected','/workspace/repos/sibling')
+print('{}')
+"#
+                .into(),
+                None,
+            )
+            .await;
+        }
+        let unselected = run(source.as_ref(), script(r#"request=json.load(sys.stdin)
+w=os.open('/workspace',os.O_RDONLY|os.O_DIRECTORY)
+state=scan(w,content=True) if request['sourceRelative'] else {}
+print(json.dumps({key:value for key,value in state.items() if not key.startswith(request['sourceRelative']+'/')}))
+os.close(w)
+"#), Some(json!({"sourceRelative":source_relative}))).await;
         let handle: Arc<dyn SandboxCredentialCommandSession> = Arc::from(
             source
                 .open_credential_command_session()
@@ -129,6 +162,7 @@ printf '%s\n' "$accepted"
         let transaction = FetchTransaction::new(
             handle.clone(),
             &cwd,
+            source_relative,
             command,
             "native-session",
             "gh",
@@ -155,9 +189,8 @@ print(json.dumps({'accepted':graph['accepted'],'graphDigest':digest(encoded),'co
         if mode == "drift" {
             run(
                 source.as_ref(),
-                "import json; open('/workspace/README','a').write('concurrent edit'); print('{}')"
-                    .into(),
-                None,
+                "import json; request=json.load(__import__('sys').stdin); open(request['workspace'].rstrip('/')+'/'+request['sourceRelative']+'/README','a').write('concurrent edit'); print('{}')".into(),
+                Some(request.clone()),
             )
             .await;
             assert!(
@@ -174,9 +207,12 @@ print(json.dumps({'accepted':graph['accepted'],'graphDigest':digest(encoded),'co
         } else {
             transaction.acquire().await.unwrap();
             transaction.applying.store(true, Ordering::SeqCst);
-            run(worker.as_ref(),script(r#"request=json.load(sys.stdin)
+            run(
+                worker.as_ref(),
+                script(
+                    r#"request=json.load(sys.stdin)
 root=os.open(request['root'],os.O_RDONLY|os.O_DIRECTORY)
-workspace=os.open(request['workspace'],os.O_RDONLY|os.O_DIRECTORY); metadata=directory(workspace,'.git')
+source_fds,workspace,metadata=open_source(request)
 original=rename
 def lost(metadata,source,destination):
  original(metadata,source,destination)
@@ -185,12 +221,17 @@ rename=lost
 try: apply_fetch(request,root,workspace,metadata)
 except RuntimeError: pass
 else: raise AssertionError('fault was not exercised')
-for fd in (metadata,workspace,root):os.close(fd)
+for fd in reversed(source_fds):os.close(fd)
+os.close(root)
 print('{}')
-"#),Some(request.clone())).await;
+"#,
+                ),
+                Some(request.clone()),
+            )
+            .await;
             assert!(paused(handle.parent_scope_id()));
             if mode == "unknown-repair" {
-                run(worker.as_ref(),"import json; open('/workspace/.git/FETCH_HEAD','wb').write(b'unknown foreign value'); print('{}')".into(),None).await;
+                run(worker.as_ref(),script("request=json.load(sys.stdin); fds,w,m=open_source(request); out=os.open('FETCH_HEAD',os.O_WRONLY|os.O_TRUNC,dir_fd=m); os.write(out,b'unknown foreign value'); os.close(out); print('{}')"),Some(request.clone())).await;
                 assert!(transaction.reconcile().await.is_err());
                 assert!(paused(handle.parent_scope_id()));
                 assert!(
@@ -199,13 +240,13 @@ print('{}')
                         .await
                         .is_err()
                 );
-                run(worker.as_ref(),script("request=json.load(sys.stdin); value=fetch_head(request); out=open('/workspace/.git/FETCH_HEAD','wb'); out.write(value); out.flush(); os.fsync(out.fileno()); out.close(); print('{}')"),Some(request.clone())).await;
+                run(worker.as_ref(),script("request=json.load(sys.stdin); fds,w,m=open_source(request); value=fetch_head(request); out=os.open('FETCH_HEAD',os.O_WRONLY|os.O_TRUNC,dir_fd=m); os.write(out,value); os.fsync(out); os.close(out); print('{}')"),Some(request.clone())).await;
             }
             transaction.reconcile().await.unwrap();
         }
         assert!(!paused(handle.parent_scope_id()));
         let state=run(source.as_ref(),script(r#"request=json.load(sys.stdin)
-w=os.open('/workspace',os.O_RDONLY|os.O_DIRECTORY); m=directory(w,'.git')
+source_fds,w,m=open_source(request)
 assert not os.path.exists('/workspace/source-helper-ran')
 current=source_state(w,m)
 expected=request['expected']['state']
@@ -217,15 +258,23 @@ else:
  assert current['git']==expected['git']
 assert current['git']['HEAD']==expected['git']['HEAD']
 assert current['git']['index']==expected['git']['index']
+if request['sourceRelative']:
+ anchor=os.open('/workspace',os.O_RDONLY|os.O_DIRECTORY)
+ unselected={key:value for key,value in scan(anchor,content=True).items() if not key.startswith(request['sourceRelative']+'/')}
+ assert unselected==request['unselected'], 'root/sibling bytes or identities changed'
+ os.close(anchor)
+for fd in reversed(source_fds):os.close(fd)
 print('{}')
-"#),Some({request["mode"]=json!(mode);request.clone()})).await;
+"#),Some({request["mode"]=json!(mode);request["unselected"]=unselected;request.clone()})).await;
         assert!(state.is_object());
         handle.close().await.unwrap();
         parent
             .delete(SandboxDeleteOptions::default())
             .await
             .unwrap();
-        eprintln!("native private fetch: {mode} exact source/pause/cleanup verified");
+        eprintln!(
+            "native private fetch: source={source_relative:?} {mode} exact source/pause/cleanup verified"
+        );
     }
 }
 

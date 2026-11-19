@@ -49,6 +49,17 @@ def directory(root, path=""):
         raise
 
 
+def directory_chain(root, path=""):
+    fds = [os.dup(root)]
+    try:
+        for part in parts(path) if path else []:
+            fds.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+        return fds
+    except Exception:
+        for fd in reversed(fds): os.close(fd)
+        raise
+
+
 def parent(root, path):
     values = parts(path)
     return directory(root, "/".join(values[:-1])), values[-1]
