@@ -763,7 +763,7 @@ async fn standalone_required_evicts_without_starting_flow_and_does_not_change_no
             let evictions = evictions.clone();
             Arc::new(move |_| {
                 evictions.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async { Ok(()) })
+                Box::pin(async {})
             })
         }),
         start_authorization: {

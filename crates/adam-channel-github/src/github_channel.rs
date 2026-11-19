@@ -607,6 +607,7 @@ fn merge_channel_events(
             .reasoning_completed
             .or(default.reasoning_completed),
         input_requested: override_events.input_requested.or(default.input_requested),
+        input_resolved: override_events.input_resolved.or(default.input_resolved),
         turn_failed: override_events.turn_failed.or(default.turn_failed),
         turn_completed: override_events.turn_completed.or(default.turn_completed),
         turn_cancelled: override_events.turn_cancelled.or(default.turn_cancelled),

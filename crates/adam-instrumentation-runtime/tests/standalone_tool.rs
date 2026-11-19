@@ -30,9 +30,7 @@ use adam_tracing::otel_declaration::{
     OtelIntegrationOptions, OtelOptions, collect_otel_pipeline, otel, otel_integration,
 };
 use opentelemetry::Context;
-use opentelemetry::trace::{
-    FutureExt, SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
-};
+use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SimpleSpanProcessor, SpanData};
 use serde_json::json;
 

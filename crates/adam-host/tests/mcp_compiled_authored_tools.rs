@@ -1,6 +1,6 @@
 //! Actual compiled MCP route → Host native owner binding → model-free SessionRuntime.
 #[path = "../../adam-session/tests/standalone_authored_tools/support.rs"]
-mod support;
+pub mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -32,6 +32,7 @@ async fn rpc(
 ) -> JsonValue {
     let mut request = Request::post("/mcp")
         .header("host", "agent.example")
+        .header("x-forwarded-proto", "https")
         .header("accept", "application/json, text/event-stream")
         .header("content-type", "application/json");
     if let Some(header) = forwarded {
@@ -50,9 +51,10 @@ async fn rpc(
         )
         .await
         .unwrap();
-    assert!(response.status().is_success());
+    let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(status.is_success(), "{method}: HTTP {status}: {text}");
     let body = text
         .lines()
         .find_map(|line| line.strip_prefix("data: "))

@@ -574,6 +574,7 @@ fn merge_discord_events(
         reasoning_appended: user.reasoning_appended.or(default.reasoning_appended),
         reasoning_completed: user.reasoning_completed.or(default.reasoning_completed),
         input_requested: user.input_requested.or(default.input_requested),
+        input_resolved: user.input_resolved.or(default.input_resolved),
         turn_failed: user.turn_failed.or(default.turn_failed),
         turn_completed: user.turn_completed.or(default.turn_completed),
         turn_cancelled: user.turn_cancelled.or(default.turn_cancelled),

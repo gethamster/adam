@@ -118,6 +118,7 @@ async fn standalone_compiled_tools_preserve_callers_scopes_and_fresh_state_witho
                 }
             );
             assert_eq!(observations.model_resolutions.load(Ordering::SeqCst), 0);
+            assert_eq!(observations.sandbox_opens.load(Ordering::SeqCst), 0);
             assert!(
                 store
                     .list_runs(ListRunsParams::default())
@@ -149,6 +150,13 @@ async fn standalone_compiled_policy_schema_and_eligibility_refuse_before_executi
                     },
                 ),
                 ("approval", InvokeToolRejection::ApprovalRequired),
+                (
+                    "tool_denied",
+                    InvokeToolRejection::Denied {
+                        reason: "tool policy".into(),
+                    },
+                ),
+                ("tool_approval", InvokeToolRejection::ApprovalRequired),
             ] {
                 assert_eq!(
                     runtime
@@ -161,6 +169,44 @@ async fn standalone_compiled_policy_schema_and_eligibility_refuse_before_executi
                         .await
                         .unwrap(),
                     InvokeToolResult::Rejected(expected)
+                );
+            }
+            for foreign in [
+                adam_channel::invoke_tool::AuthoredToolRouteOwner {
+                    source_id: "foreign-source".into(),
+                    ..owner.clone()
+                },
+                adam_channel::invoke_tool::AuthoredToolRouteOwner {
+                    logical_path: "channels/foreign.ts".into(),
+                    ..owner.clone()
+                },
+                adam_channel::invoke_tool::AuthoredToolRouteOwner {
+                    channel_name: "foreign".into(),
+                    ..owner.clone()
+                },
+                adam_channel::invoke_tool::AuthoredToolRouteOwner {
+                    definition: adam_channel::define_channel::define_channel(
+                        adam_channel::define_channel::ChannelDefinition::<()>::default(),
+                    ),
+                    ..owner.clone()
+                },
+            ] {
+                assert!(
+                    runtime
+                        .describe_authored_tools(foreign.clone())
+                        .await
+                        .is_err()
+                );
+                assert!(
+                    runtime
+                        .invoke_authored_tool(
+                            foreign,
+                            "identity_a".into(),
+                            json!({"value":"ok"}),
+                            options("alice", None),
+                        )
+                        .await
+                        .is_err()
                 );
             }
             for (name, input) in [
@@ -189,7 +235,7 @@ async fn standalone_compiled_policy_schema_and_eligibility_refuse_before_executi
             assert!(observations.executions.lock().unwrap().is_empty());
             {
                 let policies = observations.policies.lock().unwrap();
-                assert_eq!(policies.len(), 2);
+                assert_eq!(policies.len(), 4);
                 for policy in policies.iter() {
                     assert_eq!(
                         policy["auth"]["current"],
@@ -217,6 +263,7 @@ async fn standalone_compiled_policy_schema_and_eligibility_refuse_before_executi
             );
             assert_eq!(observations.executions.lock().unwrap().len(), 1);
             assert_eq!(observations.model_resolutions.load(Ordering::SeqCst), 0);
+            assert_eq!(observations.sandbox_opens.load(Ordering::SeqCst), 0);
             assert!(
                 store
                     .list_runs(ListRunsParams::default())
@@ -250,12 +297,13 @@ async fn standalone_native_required_is_noninteractive_and_has_no_execution_clear
             assert_eq!(
                 result,
                 InvokeToolResult::Rejected(InvokeToolRejection::AuthorizationRequired {
-                    connections: vec!["requires_token".into()]
+                    connections: vec!["requires_token__inline_auth".into()]
                 })
             );
             assert_eq!(observations.sign_in_starts.load(Ordering::SeqCst), 0);
             assert!(observations.executions.lock().unwrap().is_empty());
             assert_eq!(observations.model_resolutions.load(Ordering::SeqCst), 0);
+            assert_eq!(observations.sandbox_opens.load(Ordering::SeqCst), 0);
             assert!(
                 store
                     .list_runs(ListRunsParams::default())

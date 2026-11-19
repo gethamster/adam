@@ -10,7 +10,7 @@ use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_context::state::define_state;
 use adam_definitions::Export;
 use adam_definitions::agent::AgentDefinition;
-use adam_definitions::approval::ApprovalStatus;
+use adam_definitions::approval::{Approval, ApprovalStatus};
 use adam_definitions::authorization::{AuthorizationChallenge, AuthorizationSignal};
 use adam_definitions::context::CancelToken;
 use adam_definitions::extension::BoundExtensionConfig;
@@ -32,9 +32,40 @@ use serde_json::json;
 #[derive(Default)]
 pub struct Observations {
     pub model_resolutions: AtomicUsize,
+    pub sandbox_opens: AtomicUsize,
     pub sign_in_starts: AtomicUsize,
     pub executions: Mutex<Vec<JsonValue>>,
     pub policies: Mutex<Vec<JsonValue>>,
+}
+
+struct UnusedSandbox(Arc<Observations>);
+impl adam_definitions::sandbox::SandboxBackend for UnusedSandbox {
+    fn name(&self) -> &str {
+        "standalone-unused"
+    }
+    fn create(
+        &self,
+        _: adam_definitions::sandbox::SandboxBackendCreateInput,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<
+            Box<dyn adam_definitions::sandbox::SandboxBackendHandle>,
+            adam_definitions::BoxError,
+        >,
+    > {
+        self.0.sandbox_opens.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err("standalone fixture must not open a sandbox".into()) })
+    }
+    fn prewarm(
+        &self,
+        _: adam_definitions::sandbox::SandboxBackendPrewarmInput,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<adam_definitions::sandbox::SandboxBackendPrewarmResult, adam_definitions::BoxError>,
+    > {
+        self.0.sandbox_opens.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err("standalone fixture must not prewarm a sandbox".into()) })
+    }
 }
 
 pub fn principal(id: &str) -> SessionAuthContext {
@@ -86,6 +117,11 @@ pub fn artifacts(observations: Arc<Observations>) -> BundledCompiledArtifacts {
         adam_channel::define_channel::define_channel(
             adam_channel::define_channel::ChannelDefinition::<()> {
                 kind_hint: Some("mcp".into()),
+                routes: vec![adam_channel::routes::get("/fixture/mcp", |_, _| async {
+                    Ok(adam_channel::http::ChannelResponse::new(
+                        http::StatusCode::NOT_FOUND,
+                    ))
+                })],
                 ..Default::default()
             },
         ),
@@ -99,14 +135,16 @@ pub fn artifacts_with_channel(
     adam_session::node_step::install_default_model_resolver(Arc::new(NoModel(
         observations.clone(),
     )));
-    let framework_channel = channel.clone();
     let framework = adam_tools::framework::framework_registry(".ts", &|slot| {
-        if slot == "channels/mcp" {
-            return Some(Export::Channel(framework_channel.clone()));
-        }
-        slot.strip_prefix("channels/").map(|_| {
+        slot.strip_prefix("channels/").map(|name| {
             Export::Channel(adam_channel::define_channel::define_channel(
-                adam_channel::define_channel::ChannelDefinition::<()>::default(),
+                adam_channel::define_channel::ChannelDefinition::<()>::new(vec![
+                    adam_channel::routes::get(&format!("/fixture/{name}"), |_, _| async {
+                        Ok(adam_channel::http::ChannelResponse::new(
+                            http::StatusCode::NOT_FOUND,
+                        ))
+                    }),
+                ]),
             ))
         })
     })
@@ -126,11 +164,32 @@ pub fn artifacts_with_channel(
                     reason: Some("agent policy".into()),
                 },
                 "approval" => ApprovalStatus::UserApproval,
+                "tool_denied" | "tool_approval" => ApprovalStatus::Approved { reason: None },
                 _ => ApprovalStatus::NotApplicable,
             })
         })
     }));
     input.agent = Some(agent);
+    let sandbox_observations = observations.clone();
+    input.modules.push(ProgrammaticAgentModule::default_export(
+        "sandbox.ts",
+        move || {
+            use adam_definitions::sandbox::{
+                OwnSandboxDefinition, SandboxBackendSource, SandboxDefinition,
+            };
+            Ok(Export::Sandbox(Arc::new(SandboxDefinition::Own(
+                OwnSandboxDefinition {
+                    backend: Some(SandboxBackendSource::Value(Arc::new(UnusedSandbox(
+                        sandbox_observations.clone(),
+                    )))),
+                    description: None,
+                    on_session: None,
+                    bootstrap: None,
+                    revalidation_key: None,
+                },
+            ))))
+        },
+    ));
     input.modules.push(ProgrammaticAgentModule::default_export(
         "channels/mcp.ts",
         move || Ok(Export::Channel(channel.clone())),
@@ -173,6 +232,8 @@ pub fn artifacts_with_channel(
         "scalar",
         "denied",
         "approval",
+        "tool_denied",
+        "tool_approval",
         "auth_required",
         "nonexecute",
         "workflow",
@@ -193,6 +254,16 @@ pub fn artifacts_with_channel(
                     Ok(ToolOutcome::Value(json!(7)))
                 })
             }));
+            tool.approval = match name {
+                "denied" | "approval" => Some(Approval::Policy(Arc::new(|_| Box::pin(async {
+                    Ok(ApprovalStatus::Approved { reason: None })
+                })))),
+                "tool_denied" => Some(Approval::Policy(Arc::new(|_| Box::pin(async {
+                    Ok(ApprovalStatus::Denied { reason: Some("tool policy".into()) })
+                })))),
+                "tool_approval" => Some(Approval::always()),
+                _ => None,
+            };
             if name == "nonexecute" { tool.execution = ToolExecution::Native;
                     tool.behavior = Some(CompiledToolBehavior { handling: Some(CompiledToolHandling::RequestInput { request: RequestInputKind::Question }), ..Default::default() }); }
             if name == "workflow" {

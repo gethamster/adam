@@ -8,7 +8,7 @@ use adam_context::keys::{
     SESSION_KEY, Session,
 };
 use adam_context::sandbox_access::SandboxAccess;
-use adam_context::{ContextContainer, ContextReaderExt, SharedContext, scoped, share};
+use adam_context::{ContextContainer, ContextReaderExt, scoped, share};
 use adam_definitions::context::{CancelToken, SessionInfo};
 use adam_definitions::sandbox::{SandboxBackendSessionState, SandboxDeleteOptions, SandboxSession};
 use adam_definitions::skill::{SkillFile, SkillHandle};

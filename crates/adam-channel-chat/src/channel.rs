@@ -660,6 +660,7 @@ fn merge_events(
             .reasoning_completed
             .or(defaults.reasoning_completed),
         input_requested: overrides.input_requested.or(defaults.input_requested),
+        input_resolved: overrides.input_resolved.or(defaults.input_resolved),
         turn_failed: overrides.turn_failed.or(defaults.turn_failed),
         turn_completed: overrides.turn_completed.or(defaults.turn_completed),
         turn_cancelled: overrides.turn_cancelled.or(defaults.turn_cancelled),

@@ -281,10 +281,30 @@ async fn published_validation_blocks_execution_and_maps_native_results_without_m
     let scalar = fixture.invoke("scalar", json!({}), None).await;
     assert!(scalar["result"].get("structuredContent").is_none());
     let scalar = fixture.invoke("scalar_schema", json!({}), None).await;
-    assert_eq!(scalar["result"]["structuredContent"], 42);
+    assert_eq!(scalar["result"]["structuredContent"], json!({"result":42}));
+    let mut modern = body("tools/call", Some("scalar_schema"), json!({}));
+    modern["params"]["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{},
+        "io.modelcontextprotocol/clientInfo":{"name":"adam-test","version":"1"}
+    });
+    let modern = call(
+        &fixture.channel,
+        1,
+        mcp_request(&modern)
+            .with_header("mcp-protocol-version", "2026-07-28")
+            .with_header("mcp-method", "tools/call")
+            .with_header("mcp-name", "scalar_schema"),
+        fixture.args(),
+    )
+    .await;
+    assert_eq!(
+        json_rpc_response(&modern)["result"]["structuredContent"],
+        42
+    );
     assert_eq!(fixture.creations.count(), 0);
     let calls = fixture.calls.lock().unwrap();
-    assert_eq!(calls.len(), 9);
+    assert_eq!(calls.len(), 10);
     assert_eq!(
         calls.iter().find(|c| c.name == "custom").unwrap().input,
         json!({"value":7})
