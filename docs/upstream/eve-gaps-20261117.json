@@ -1980,7 +1980,15 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/workflow/start-claim.ts#L3"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+        "verification": "377 distinct native tests, scoped strict Client/Web checks, actual locked/offline WASM compilation, formatting of nine changed Rust files, and 26 local documentation links pass. Root verified 64 artifacts, 11 source hashes, the exact full patch, all 377 raw passes, and the actual WASM command/output. Prior accepted core proof covers 95 native tests and 24 unchanged source paths. Together with the supported same-run lease/persistent-stream adaptation, this closes atomic-session-start-address-claim. Separate successor handoff remains open; no Hamster or SDK consumer deployment.",
+        "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "atomic-session-successor-handoff",
@@ -22592,15 +22600,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "65ded87c1984b1e0f5835b94baa2cc80a220fe1c",
-    "implemented_gap_entries": 112,
-    "open_gap_entries": 536,
-    "evidence": "docs/upstream/integration/eve-atomic-session-start-core-20261119.json",
+    "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+    "implemented_gap_entries": 113,
+    "open_gap_entries": 535,
+    "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23345,6 +23353,14 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-atomic-session-start-core-20261119.json"
+      },
+      {
+        "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+        "gap_entries": 1,
+        "gap_keys": [
+          "atomic-session-start-address-claim"
+        ],
+        "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23558,24 +23574,27 @@
         "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "atomic-session-start-address-claim": {
-        "status": "server_core_accepted_native_verified_published",
-        "branch": "codex/p1-atomic-start-native",
-        "source_base": "ac2efc96a11744861675af157eff49b65a307506",
-        "closure_credit": 0,
-        "scope": "Native atomic run/address admission, replay-safe initial hook adoption and exact pre-boot dispatch in existing Memory/SQLite owners. Creation-time client controls and handoff requirements remain open.",
+        "status": "accepted_native_verified_publication_pending",
+        "branch": "codex/p1-creation-controls-native",
+        "source_base": "8386deea2a00b0717ba2a95a6cf03508aa47b265",
+        "closure_credit": 1,
+        "scope": "Atomic native run/address admission, exact pre-boot commands, and creation-aware store/bridge/WASM controls are verified. Supported startup handoff safety uses same-run compatible leases and persistent streams; the separate successor feature remains open.",
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/plan.md",
         "plan_sha256": "e9ecf5bf7b4144270cda416da24300046f897150cde2e1fbafe00a8b9b462ba8",
-        "source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e",
-        "native_status": "95 distinct functional passes plus scoped strict/fmt; server core qualified, whole gap credit0 until supported client controls verified.",
-        "source_commit": "65ded87c1984b1e0f5835b94baa2cc80a220fe1c",
-        "evidence": "docs/upstream/integration/eve-atomic-session-start-core-20261119.json",
+        "source_candidate": "af513797929902af787ad59578ba1ecb71dc5c37",
+        "native_status": "377 client native tests and actual WASM compilation pass with scoped strict checks, formatting, and doc links. Prior core proof of 95 tests and 24 unchanged source paths is reused separately.",
+        "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+        "evidence": "docs/upstream/integration/eve-atomic-session-creation-controls-20261119.json",
         "client_branch": "codex/p1-creation-controls",
         "client_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-client-handoff-plan-b0d1d770/plan.md",
-        "client_status": "native_qualification_in_progress",
+        "client_status": "native_and_required_wasm_verified",
         "handoff_scope": "Supported #5948 adaptation is same-run compatible lease takeover and persistent streams, supported by owning native proof; separate successor handoff remains open.",
-        "publication_generation": 6502,
-        "publication_source": "3d5ce795c1898448b609b5b49e2735765d76d2e2",
-        "client_candidate": "af513797929902af787ad59578ba1ecb71dc5c37"
+        "client_candidate": "af513797929902af787ad59578ba1ecb71dc5c37",
+        "server_core_source_commit": "65ded87c1984b1e0f5835b94baa2cc80a220fe1c",
+        "server_core_publication_generation": 6502,
+        "server_core_publication_source": "3d5ce795c1898448b609b5b49e2735765d76d2e2",
+        "server_core_source_base": "ac2efc96a11744861675af157eff49b65a307506",
+        "server_core_source_candidate": "b0d1d770e311c7de6aa57fcfa61c6f6a34c95c6e"
       },
       "session-signin-callback-settlement-and-call-resume": {
         "status": "source_implementation_in_progress",

@@ -1,0 +1,51 @@
+{
+  "source_commit": "b6453278ec017ff04b1330344365168a98c3114e",
+  "gap_keys": [
+    "atomic-session-start-address-claim"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-client-handoff-plan-b0d1d770/native-b6453278/worker-native-receipt.json",
+  "worker_receipt_sha256": "7e96a5d4602bce9417064fb72d861d2364c3bcd762928bb188dd326cc896ea99",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-client-handoff-plan-b0d1d770/native-b6453278/qualified.patch",
+  "source_patch_sha256": "2324aa856f7c30a83860cab20f111de1d2c264fed9072a4f3718a540c07c18b3",
+  "source_manifest_sha256": "3a69b803bf037079134c570c333cd218af1f88aa0d2f229126b3e0e0839bfa8a",
+  "artifact_manifest_sha256": "eeda1de11532448fcaeb46397be01c6fb892191661cdcf7f3e7efd59a875907c",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-client-handoff-plan-b0d1d770/root-client-native-verification-b6453278.json",
+  "scope_complete": true,
+  "whole_gap_credit": 1,
+  "composite_core_evidence": "docs/upstream/integration/eve-atomic-session-start-core-20261119.json",
+  "acceptance_and_limits": {
+    "native_functional_passes": 377,
+    "owning_groups": {
+      "client_agent_store": 58,
+      "fixed_client_session": 47,
+      "client_library": 251,
+      "web_bridge": 7,
+      "browser_auth": 12,
+      "web_library": 2
+    },
+    "new13_included_not_added": true,
+    "wasm": "Actual cargo check --locked --offline -p adam-web --lib --target wasm32-unknown-unknown passed30.74s with real Client/Web source. No browserruntime/trunk/deployment claim.",
+    "composite_server_core": "Prior95 native tests and published core preserved byte-for-byte in all24 source paths, not rerun/recounted. Atomic Memory/SQLite start, exact preboot commands/receipts/replay, lostACK and no loser collectors, caller/invocation/queue-fence preservation remain qualified.",
+    "creation_controls": "Native store/bridge/Leptos clear/compact/end await captured existing first-send/prewarm attempt and exact accepted ID; failure retains its own error through later retry, reset/detach and async header waits cannot dispatch/retarget stale controls. Submitted cancel retains exact-turn/duplicate-success/error-retry behavior; message-free prewarm has no turn. Localreset remainslocal, remoteend usesexisting /reset and retains terminalstream/view/cursor.",
+    "handoff_adaptation": "#5948 startup-ownership safety uses documented existing same-run compatible lease takeover/persistent per-run streams, supported by owning worker/cold-start/reconnect evidence. No successor/stream-anchor implementation is needed for this supported adaptation; separate atomic-session-successor-handoff remains open.",
+    "strict": "Client/Web production libraries, Client session/eve_agent_store and Web agent_bridge/browser_auth selected targets -Dwarnings pass; nine Rust formatting and26 localdoclinks pass.",
+    "scope_limits": [
+      "Client asynchronous journeys use native transport mocks/controlledstreams plus actual Bridge. No actual browser UI or external provider/real credential/SDK consumer deployment proof.",
+      "Same-process SQLite core is not an OS restart or paid/mid-provider crash guarantee. Separate successor handoff/current remote protocol/broader writer contracts remain open.",
+      "One native test Duration import and one statement-level host-timeout lint applicability correction only; all six production blobs equal reviewed source candidate.",
+      "Initial offline missing locked dependency and subsequent target guardstop preserved.61 downloaded registryarchives verified against unchanged lock; unchanged bounds. Exact8unused provider package cache retirement and six named nativeexes reclaimed. Full unselected-stat postclean assertion FAILED/unclaimed; explicit protected state and scoped tool/metadata evidence retained, no guessed path cause or false oldxtask hash claim."
+    ]
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "377 distinct native tests, scoped strict Client/Web checks, actual locked/offline WASM compilation, formatting of nine changed Rust files, and 26 local documentation links pass. Root verified 64 artifacts, 11 source hashes, the exact full patch, all 377 raw passes, and the actual WASM command/output. Prior accepted core proof covers 95 native tests and 24 unchanged source paths. Together with the supported same-run lease/persistent-stream adaptation, this closes atomic-session-start-address-claim. Separate successor handoff remains open; no Hamster or SDK consumer deployment."
+}
