@@ -22515,7 +22515,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 7,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23367,6 +23367,14 @@
         "branch": "codex/p1-remote-start-disposition",
         "closure_credit": 0,
         "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
+      },
+      "ordered-typed-prompt-queue": {
+        "status": "source_implementation_in_progress_stacked_on_unqualified_proxy_prerequisite",
+        "branch": "codex/p1-ordered-prompts",
+        "prerequisite_commit": "2bd705ab27fcf3a6eab82244b64249a33ece8781",
+        "plan_sha256": "94b5bed97a0dbdc952be8c6823ec4fbd45adc156bd432ec3b5686dcb082f00ce",
+        "source_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ordered-typed-prompt-queue-plan-432f7cc6/plan.md",
+        "closure_credit": 0
       }
     },
     "scope_corrections": [
