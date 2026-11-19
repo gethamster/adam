@@ -22403,10 +22403,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "c603f1a1a2d57d22f5f0a217cfe83472c0eb1764",
+    "source_commit": "a24e07a285d03db5cded7a38b2889ea35b247541",
     "implemented_gap_entries": 96,
     "open_gap_entries": 552,
-    "evidence": "docs/upstream/integration/eve-discarded-model-answer-usage-20261118.json",
+    "evidence": "docs/upstream/integration/eve-compaction-containment-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23009,6 +23009,12 @@
           "discarded-model-answer-usage"
         ],
         "evidence": "docs/upstream/integration/eve-discarded-model-answer-usage-20261118.json"
+      },
+      {
+        "source_commit": "a24e07a285d03db5cded7a38b2889ea35b247541",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-compaction-containment-20261118.json"
       }
     ],
     "partial_batches": [
