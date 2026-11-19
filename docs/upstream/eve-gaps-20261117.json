@@ -22402,7 +22402,7 @@
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 2,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23092,6 +23092,14 @@
         "status": "verified_prerequisite_consumer_inactive",
         "closed_gap_entries": 0
       }
-    ]
+    ],
+    "compaction_containment_in_progress": {
+      "gap_key": "in-turn-compaction-failure-containment",
+      "source_base": "06dcf754b585343f3c53711dab886335193f1365",
+      "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/context-limit-compaction-plan-255c/plan.md",
+      "plan_sha256": "c64829cf495c66e2a2cef6fbbaf46ff9c2ffd5814ae09b00fd994cf65a563b47",
+      "status": "partial_source_only_no_native_proof_or_gap_closure",
+      "scope": "Abort-first recorded compaction-error settlement through existing failure path; no new summary retry/window/provider/usage policy. Full entry closure awaits required usage proof."
+    }
   }
 }
