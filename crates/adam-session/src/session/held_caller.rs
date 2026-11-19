@@ -54,15 +54,27 @@ impl HeldCaller {
         delivery: &DeliverHookPayload,
         owned_deliveries: &BTreeSet<String>,
     ) -> bool {
-        if let Some(caller) = &delivery.caller {
-            return caller == &self.caller;
-        }
         if let Some(id) = delivery.task_delivery_id.as_deref() {
             return owned_deliveries.contains(id)
+                && delivery
+                    .caller
+                    .as_ref()
+                    .is_none_or(|caller| caller == &self.caller)
                 && delivery
                     .task_delivery_ids
                     .as_ref()
                     .is_none_or(|ids| ids.iter().all(|id| owned_deliveries.contains(id)));
+        }
+        if let Some(ids) = &delivery.task_delivery_ids {
+            return !ids.is_empty()
+                && delivery
+                    .caller
+                    .as_ref()
+                    .is_none_or(|caller| caller == &self.caller)
+                && ids.iter().all(|id| owned_deliveries.contains(id));
+        }
+        if let Some(caller) = &delivery.caller {
+            return caller == &self.caller;
         }
         // Human answers still pass the independent held-principal and request admission checks.
         delivery.payloads.iter().any(|payload| {

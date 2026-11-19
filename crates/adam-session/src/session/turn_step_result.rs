@@ -28,7 +28,6 @@ pub fn resolve_session_step_result(
         mode,
         before_step_context,
         None,
-        None,
     )
 }
 
@@ -38,7 +37,6 @@ pub(super) fn resolve_session_step_result_for_turn(
     mode: RunMode,
     before_step_context: &JsonObject,
     opening_turn_id: Option<&str>,
-    task_root_turn_id: Option<&str>,
 ) -> SessionResult<DurableStepResult> {
     let next_state = create_durable_session_state(&step_result.session);
     if step_result.steered {
@@ -113,7 +111,6 @@ pub(super) fn resolve_session_step_result_for_turn(
                         .map(|held| held.contributing_turn_ids)
                         .unwrap_or_default();
                     origins.extend(opening_turn_id.map(str::to_owned));
-                    origins.extend(task_root_turn_id.map(str::to_owned));
                     let mut pending_owned = false;
                     if settled.is_error != Some(true) {
                         for origin in origins {

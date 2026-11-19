@@ -1140,7 +1140,6 @@ async fn run_session_step_with_completion_journal(
         mode,
         &input.serialized_context,
         Some(&active_turn_id(&initial_emission_state)),
-        task_root_turn_id.as_deref(),
     )?;
     // `resolveWorkflowAgentMetadata(ctx)`: eve resolves the callable-agent snapshot from the
     // live step context when it dispatches the coordination batch. The owner dispatches after
