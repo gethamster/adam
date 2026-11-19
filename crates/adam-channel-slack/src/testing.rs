@@ -171,11 +171,13 @@ impl Runtime for FakeRuntime {
             return Ok(match command {
                 SessionCommand::Send(_) => {
                     SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+                        receipt: None,
                         session_id: "existing-session".to_string(),
                         delivery_id: None,
                     })
                 }
                 _ => SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+                    receipt: None,
                     session_id: "existing-session".to_string(),
                     delivery_id: None,
                 }),

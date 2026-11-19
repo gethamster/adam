@@ -823,7 +823,15 @@ impl Executor {
                     abort.abort();
                 }
             }
-            (Op::Hook(hook), EventData::HookCreated { token, purpose, .. }) => {
+            (
+                Op::Hook(hook),
+                EventData::HookCreated {
+                    token,
+                    purpose,
+                    metadata,
+                    ..
+                },
+            ) => {
                 if token != &hook.token {
                     return Err(WorkflowError::ReplayDivergence(format!(
                         "The hook_created capability for {correlation} does not match its current consumer."
@@ -839,6 +847,9 @@ impl Executor {
                     }
                     Some(_) => {}
                 }
+                // Receipt provenance comes from the committed hook, never a newer body's
+                // declaration of metadata while replaying that same operation.
+                hook.metadata = metadata.clone();
                 hook.created = true;
                 hook.materializing = false;
                 hook.registration = Some(None);
@@ -856,7 +867,11 @@ impl Executor {
                 wake = hook.waker.take();
             }
             (Op::Hook(hook), EventData::HookReceived { payload, .. }) => {
-                hook.payloads.push_back(payload.clone());
+                hook.payloads.push_back(crate::ctx::ReceivedHookPayload {
+                    payload: payload.clone(),
+                    event_id: event.event_id.clone(),
+                    hook_metadata: hook.metadata.clone(),
+                });
                 wake = hook.waker.take();
             }
             (Op::Hook(hook), EventData::HookDisposed { .. }) => {

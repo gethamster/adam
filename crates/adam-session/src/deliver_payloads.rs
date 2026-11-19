@@ -322,6 +322,7 @@ mod tests {
         }
         fn authorization_event(index: u32) -> TaskAuthorizationEventDelivery {
             TaskAuthorizationEventDelivery {
+                answer_receipts: Vec::new(),
                 hook_payload: SubagentAuthorizationEventHookPayload {
                     call_id: format!("call-{index}"),
                     child_session_id: format!("child-{index}"),

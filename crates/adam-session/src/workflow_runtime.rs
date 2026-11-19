@@ -528,7 +528,11 @@ impl SessionRuntime {
                     // of `session_not_active`. Let the run settle first (bounded; best effort).
                     wait_for_run_settled(&self.engine, &resumed.owner_run_id).await;
                 }
-                Ok(active_command_result(&command, &resumed.session_id))
+                Ok(active_command_result(
+                    &command,
+                    &resumed.session_id,
+                    resumed.receipt,
+                ))
             }
             Err(error) if error.is_inactive_command_target() => {
                 // A session whose run is still starting has no inbox yet; a send is retryable.
@@ -603,7 +607,11 @@ fn log_capability_failure(
     );
 }
 
-fn active_command_result(command: &SessionCommand, session_id: &str) -> SessionCommandResult {
+fn active_command_result(
+    command: &SessionCommand,
+    session_id: &str,
+    receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
+) -> SessionCommandResult {
     match command {
         SessionCommand::Send(send) => {
             SessionCommandResult::Send(SessionSendCommandResult::Accepted {
@@ -612,6 +620,7 @@ fn active_command_result(command: &SessionCommand, session_id: &str) -> SessionC
                     .delivery
                     .as_ref()
                     .map(|delivery| delivery.delivery_id.clone()),
+                receipt: receipt.filter(|receipt| receipt.belongs_to(session_id)),
             })
         }
         SessionCommand::Cancel(_) => SessionCommandResult::Cancel(CancelTurnResult::Accepted {

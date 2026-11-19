@@ -172,6 +172,7 @@ fn route_send_state() -> (Arc<RecordingRuntime>, Arc<AppState>) {
     let runtime = Arc::new(RecordingRuntime::default());
     *runtime.answer.lock() = Some(SessionCommandResult::Send(
         SessionSendCommandResult::Accepted {
+            receipt: None,
             session_id: "session-1".into(),
             delivery_id: None,
         },

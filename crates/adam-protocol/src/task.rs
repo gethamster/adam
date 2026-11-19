@@ -195,6 +195,9 @@ pub struct TaskCommandHookPayload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInboundAnswerInput {
+    /// Parent-owned forwarding lookup, not responder authority or a child acknowledgement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwarding_id: Option<String>,
     /// Public attribution already accepted by a trusted remote answer route; never execution auth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_responder: Option<crate::session::ResponderIdentity>,
@@ -250,12 +253,56 @@ impl TaskInputRequestDelivery {
     }
 }
 
+/// A downstream acknowledgement reported by the owning task. These identifiers are lookup
+/// data; the parent still requires its native task/child gate and exact saved association.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskAnswerReceipt {
+    pub forwarding_id: String,
+    pub receipt: crate::AcceptedDeliveryReceipt,
+}
+
 /// Child authorization event projected through the parent channel. Display only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskAuthorizationEventDelivery {
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_task_answer_receipts"
+    )]
+    pub answer_receipts: Vec<TaskAnswerReceipt>,
     pub hook_payload: SubagentAuthorizationEventHookPayload,
     pub task_id: String,
+}
+
+fn deserialize_task_answer_receipts<'de, D>(
+    deserializer: D,
+) -> Result<Vec<TaskAnswerReceipt>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = JsonValue::deserialize(deserializer)?;
+    let Ok(reports) = serde_json::from_value::<Vec<TaskAnswerReceipt>>(value) else {
+        return Ok(Vec::new());
+    };
+    if reports.len() > 64
+        || reports.iter().any(|report| {
+            !crate::is_receipt_identifier(&report.forwarding_id) || !report.receipt.is_valid()
+        })
+    {
+        return Ok(Vec::new());
+    }
+    let mut references = std::collections::BTreeMap::new();
+    for report in &reports {
+        if references
+            .insert(&report.forwarding_id, &report.receipt)
+            .is_some_and(|previous| previous != &report.receipt)
+        {
+            return Ok(Vec::new());
+        }
+    }
+    Ok(reports)
 }
 
 const TASK_AUTHORIZATION_REQUEST_ID_PREFIX: &str = "task:authorization";
@@ -296,6 +343,38 @@ pub struct TaskAgentRequestDelivery {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn malformed_optional_answer_receipts_preserve_valid_settlement_without_credit() {
+        let base = serde_json::json!({
+            "taskId":"task", "hookPayload": {
+                "kind":"subagent-authorization-event", "callId":"call", "childSessionId":"child",
+                "subagentName":"worker", "event":{"type":"approval.settled","data":{
+                    "outcome":"approved","responderPrincipalId":"person","requestId":"approval","turnId":"turn","sequence":0,"stepIndex":0
+                }}
+            }
+        });
+        let valid = serde_json::json!({"forwardingId":"forward", "receipt":{"sessionId":"child","receiptId":"event"}});
+        for evidence in [
+            serde_json::Value::Null,
+            serde_json::json!(false),
+            serde_json::json!([{}]),
+            serde_json::json!([{"forwardingId":"forward","receipt":{"sessionId":"child","receiptId":""}}]),
+            serde_json::json!([valid.clone(), {"forwardingId":"forward","receipt":{"sessionId":"child","receiptId":"other"}}]),
+            serde_json::Value::Array(vec![valid; 65]),
+        ] {
+            let mut value = base.clone();
+            value["answerReceipts"] = evidence;
+            let parsed: super::TaskAuthorizationEventDelivery = serde_json::from_value(value)
+                .expect("optional metadata cannot discard owning event");
+            assert!(parsed.answer_receipts.is_empty());
+            assert_eq!(parsed.task_id, "task");
+            assert!(matches!(
+                parsed.hook_payload.event,
+                crate::SubagentAuthorizationEvent::ApprovalSettled(_)
+            ));
+        }
+    }
     use super::*;
     use serde_json::json;
 

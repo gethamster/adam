@@ -227,6 +227,7 @@ impl ChildSessionRuntime for Children {
         _serialized_context: &'a JsonObject,
         session_state: &'a adam_session::durable_session_store::DurableSessionState,
         delivery: DeliverHookPayload,
+        _receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
     ) -> adam_definitions::BoxFuture<'a, adam_session::error::SessionResult<RoutedDelivery>> {
         *self.route_calls.lock().unwrap() += 1;
         self.observed_states

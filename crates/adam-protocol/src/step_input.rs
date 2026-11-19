@@ -35,6 +35,10 @@ pub struct AttributedInputResponse {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepInput {
+    /// Exact native inbox evidence, stamped after channel delivery. Never accepted from JSON,
+    /// emitted to providers, or used to authenticate/authorize a response.
+    #[serde(skip)]
+    pub native_approval_receipts: Vec<crate::NativeApprovalReceipt>,
     /// Adapter-owned restriction: ordinary message text cannot answer human prompts.
     /// Structured input responses remain available to the channel's authenticated controls.
     #[serde(default, skip_serializing_if = "is_false")]

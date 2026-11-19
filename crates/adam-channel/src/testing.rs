@@ -114,6 +114,7 @@ impl Runtime for RecordingRuntime {
                 }
                 Ok(SessionCommandResult::Send(
                     SessionSendCommandResult::Accepted {
+                        receipt: None,
                         session_id: "session-1".to_string(),
                         delivery_id: None,
                     },
@@ -194,6 +195,7 @@ fn maintenance_result(command: &SessionCommand, session_id: &str) -> SessionComm
         SessionCommand::Send(_) => SessionCommandResult::Send(SessionSendCommandResult::Accepted {
             session_id,
             delivery_id: None,
+            receipt: None,
         }),
         SessionCommand::Cancel(_) => {
             SessionCommandResult::Cancel(CancelTurnResult::Accepted { session_id })

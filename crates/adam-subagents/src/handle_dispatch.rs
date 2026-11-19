@@ -665,7 +665,8 @@ mod tests {
                         output_schema: None,
                         path: "/eve/v1/session".into(),
                         tool: None,
-                        url: "https://original.example".into(),
+                        // The retained static source is the one that opened this child.
+                        url: "https://child.example".into(),
                         source: adam_definitions::source_ref::ModuleSourceRef::new(
                             "src",
                             "agent/subagents/research",

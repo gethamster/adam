@@ -81,11 +81,60 @@ pub async fn proxy_subagent_event(
             if !approval_event_owns_route(&durable, event, task_id) {
                 return Ok(SessionStateTransition::default());
             }
-            let proxied = proxied_authorization_event(&event.event, task_id);
-            (sink.handle_event)(StreamEventBody::from(proxied), None)
-                .await
-                .map_err(|error| error.to_string())?;
+            let scope = approval_interaction(&durable, event, task_id);
+            let mut proxied = proxied_authorization_event(&event.event, task_id);
+            let is_approval = matches!(
+                proxied,
+                SubagentAuthorizationEvent::ApprovalCandidate(_)
+                    | SubagentAuthorizationEvent::ApprovalSettled(_)
+            );
+            let credit = match &event.event {
+                SubagentAuthorizationEvent::ApprovalSettled(settled) => scope
+                    .as_ref()
+                    .map(|scope| {
+                        crate::answer_receipts::deciding_answer_credit(
+                            durable.state.as_ref(),
+                            scope,
+                            settled.deciding_receipt_id.as_deref(),
+                        )
+                    })
+                    .unwrap_or_default(),
+                _ => crate::answer_receipts::AnswerCredit::default(),
+            };
+            if let SubagentAuthorizationEvent::ApprovalSettled(settled) = &mut proxied {
+                // A relay exposes its own acknowledged delivery, never a child's identity as
+                // if it were a parent receipt. Unknown/ambiguous sources are explicit no credit.
+                settled.deciding_receipt_id = credit.parent_receipt_id;
+            }
+            let previous_ids = if is_approval {
+                let mut container = ctx.lock();
+                let previous = container
+                    .get(&adam_context::keys::TURN_DELIVERY_IDS_KEY)
+                    .cloned();
+                container.set(
+                    &adam_context::keys::TURN_DELIVERY_IDS_KEY,
+                    credit.delivery_ids,
+                );
+                previous
+            } else {
+                None
+            };
+            let emitted = (sink.handle_event)(StreamEventBody::from(proxied), None).await;
+            if is_approval {
+                let mut container = ctx.lock();
+                if let Some(previous) = previous_ids {
+                    container.set(&adam_context::keys::TURN_DELIVERY_IDS_KEY, previous);
+                } else {
+                    container.delete(&adam_context::keys::TURN_DELIVERY_IDS_KEY);
+                }
+            }
+            emitted.map_err(|error| error.to_string())?;
             next_state = retire_settled_approval(&durable, event, task_id);
+            if matches!(event.event, SubagentAuthorizationEvent::ApprovalSettled(_))
+                && let Some(scope) = scope.as_ref()
+            {
+                next_state = crate::answer_receipts::retire_interaction(next_state.as_ref(), scope);
+            }
             if mode == RunMode::Conversation
                 && matches!(
                     event.event,
@@ -202,6 +251,64 @@ fn approval_event_owns_route(
     })
 }
 
+fn approval_interaction(
+    durable: &adam_session::durable_session_store::DurableSession,
+    event: &SubagentAuthorizationEventHookPayload,
+    task_id: Option<&str>,
+) -> Option<crate::answer_receipts::ApprovalInteraction> {
+    let (request_id, turn_id) = match &event.event {
+        SubagentAuthorizationEvent::ApprovalCandidate(data) => (&data.request_id, &data.turn_id),
+        SubagentAuthorizationEvent::ApprovalSettled(data) => (&data.request_id, &data.turn_id),
+        _ => return None,
+    };
+    let id = task_id.map_or_else(
+        || request_id.clone(),
+        |task| create_task_input_request_id(task, request_id),
+    );
+    let routes = get_proxy_input_requests(durable.state.as_ref());
+    let route = routes.get(&id)?;
+    if route.task_id.as_deref() != task_id
+        || !route.request_owner.as_ref().is_some_and(|owner| {
+            owner.call_id == event.call_id
+                && owner.child_session_id == event.child_session_id
+                && &owner.turn_id == turn_id
+        })
+    {
+        return None;
+    }
+    crate::answer_receipts::ApprovalInteraction::for_route(&durable.session_id, &id, route)
+}
+
+/// The caller must first apply the existing native task ownership gate. Receipt reports can
+/// only complete a previously saved exact association; they cannot introduce a source.
+pub(crate) fn apply_task_answer_receipts(
+    session_state: &DurableSessionState,
+    delivery: &adam_protocol::TaskAuthorizationEventDelivery,
+) -> adam_session::error::SessionResult<DurableSessionState> {
+    let mut durable = read_durable_session(session_state)?;
+    if delivery.answer_receipts.len() > 64 {
+        return Ok(session_state.clone());
+    }
+    if let Some(scope) =
+        approval_interaction(&durable, &delivery.hook_payload, Some(&delivery.task_id))
+    {
+        for report in &delivery.answer_receipts {
+            durable.state = crate::answer_receipts::acknowledge_task_answer(
+                durable.state.as_ref(),
+                &scope,
+                &report.forwarding_id,
+                Some(&report.receipt),
+            );
+        }
+    }
+    Ok(
+        adam_session::durable_session_store::replace_durable_session_snapshot(
+            session_state,
+            &durable,
+        ),
+    )
+}
+
 /// The child, rather than the forwarding transport, owns the terminal approval decision.
 fn retire_settled_approval(
     durable: &adam_session::durable_session_store::DurableSession,
@@ -281,3 +388,6 @@ fn write_emission_state(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod receipt_tests;

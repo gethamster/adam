@@ -9,6 +9,7 @@ use adam_runtime::subagent_registry::RuntimeSubagentRegistry;
 use adam_runtime::types::ResolvedRuntimeDelegationNode;
 
 use crate::http::{HttpRequest, RemoteHttp};
+use adam_session::tasks::child::DeliverTaskInputOutcome;
 
 pub(crate) fn validate_destination(
     url: &str,
@@ -95,7 +96,9 @@ pub(crate) struct PostRemoteAnswers<'a> {
     pub target: Option<&'a RemoteWorkflowAnswerTarget>,
 }
 
-pub(crate) async fn post_answers(input: PostRemoteAnswers<'_>) -> Result<bool, String> {
+pub(crate) async fn post_answers(
+    input: PostRemoteAnswers<'_>,
+) -> Result<DeliverTaskInputOutcome, String> {
     let PostRemoteAnswers {
         http,
         source,
@@ -202,7 +205,7 @@ pub(crate) async fn post_answers(input: PostRemoteAnswers<'_>) -> Result<bool, S
         .await
         .map_err(|error| error.to_string())?;
     if response.status == 404 {
-        return Ok(false);
+        return Ok(DeliverTaskInputOutcome::Unreachable);
     }
     if !response.ok() {
         return Err(format!(
@@ -210,7 +213,13 @@ pub(crate) async fn post_answers(input: PostRemoteAnswers<'_>) -> Result<bool, S
             response.status
         ));
     }
-    Ok(true)
+    Ok(DeliverTaskInputOutcome::Delivered {
+        receipt: target
+            .and_then(|target| target.child_session_id.as_deref())
+            .and_then(|child| {
+                adam_protocol::read_accepted_delivery_response(&response.body, child)
+            }),
+    })
 }
 
 #[cfg(test)]

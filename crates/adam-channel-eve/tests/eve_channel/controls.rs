@@ -23,6 +23,7 @@ async fn returns_the_server_issued_delivery_id_in_an_accepted_message_acknowledg
         .runtime
         .script(Scripted::Result(SessionCommandResult::Send(
             SessionSendCommandResult::Accepted {
+                receipt: None,
                 session_id: SESSION_ID.into(),
                 delivery_id: Some("accepted-delivery".into()),
             },
@@ -41,6 +42,61 @@ async fn returns_the_server_issued_delivery_id_in_an_accepted_message_acknowledg
             "deliveryId": "accepted-delivery",
         })
     );
+}
+
+#[tokio::test]
+async fn accepted_message_receipt_is_independent_of_the_submitted_delivery_id() {
+    for (receipt_session, expected) in [(SESSION_ID, true), ("other-child", false)] {
+        let harness = Harness::new(EveChannelInput::new(vec![crate::support::returning(
+            crate::support::accepted_auth(),
+        )]));
+        harness
+            .runtime
+            .script(Scripted::Result(SessionCommandResult::Send(
+                SessionSendCommandResult::Accepted {
+                    session_id: SESSION_ID.into(),
+                    delivery_id: Some("server-delivery".into()),
+                    receipt: adam_protocol::AcceptedDeliveryReceipt::new(
+                        receipt_session.into(),
+                        "committed-inbox-event".into(),
+                    ),
+                },
+            )));
+        let response = harness
+            .continue_session(json!({
+                "inputResponses":[{"requestId":"approval","optionId":"approve"}],
+                "deliveryId":"submitted-unadmitted-label",
+                "receipt":{"sessionId":SESSION_ID,"receiptId":"forged"},
+                "forwardingId":"guessed-private-operation",
+                "task":{"authorizationEvents":[{"taskId":"guessed-task","answerReceipts":[{
+                    "forwardingId":"guessed-private-operation","receipt":{"sessionId":SESSION_ID,"receiptId":"forged"}
+                }]}]}
+            }))
+            .await;
+        assert_eq!(
+            response.status,
+            StatusCode::ACCEPTED,
+            "{:?}",
+            body_json(&response)
+        );
+        let body = body_json(&response);
+        assert_eq!(body["deliveryId"], "submitted-unadmitted-label");
+        if expected {
+            assert_eq!(
+                body["receipt"],
+                json!({
+                    "sessionId":SESSION_ID,"receiptId":"committed-inbox-event"
+                })
+            );
+        } else {
+            assert!(body.get("receipt").is_none());
+        }
+        let sends = harness.runtime.send_json();
+        assert_eq!(sends.len(), 1);
+        assert!(sends[0]["payload"].get("task").is_none());
+        assert!(sends[0].get("forwardingId").is_none());
+        assert!(sends[0].get("receipt").is_none());
+    }
 }
 
 /// "returns a structured 500 when fixed-session delivery fails"

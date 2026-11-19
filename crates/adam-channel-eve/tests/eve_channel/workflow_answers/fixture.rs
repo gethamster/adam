@@ -231,6 +231,7 @@ impl Ask {
             &Default::default(),
             &create_durable_session_state(&session),
             delivery,
+            &[],
         )
         .await
         .unwrap();

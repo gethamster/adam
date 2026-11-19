@@ -34,6 +34,10 @@ pub enum TurnStepControl {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnStepPayload {
+    /// Private evidence supplied by the native session inbox, not the delivery payload.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipt_evidence: Vec<super::delivery_receipts::DeliveryReceiptEvidence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<TurnStepControl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

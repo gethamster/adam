@@ -74,7 +74,7 @@ impl AdapterBehavior for Caching {
 }
 
 /// eve's aliasing adapter: its `input.requested` handler selects two continuation aliases.
-struct Aliasing;
+pub(super) struct Aliasing;
 
 impl AdapterBehavior for Aliasing {
     fn event_types(&self) -> Vec<&'static str> {
@@ -100,7 +100,7 @@ impl AdapterBehavior for Aliasing {
 }
 
 /// eve's `buildSerializedContextForAdapter(adapter, { acceptedForwardedTracePolicy })`.
-async fn context_for(
+pub(super) async fn context_for(
     behavior: Arc<dyn AdapterBehavior>,
     accepted_forwarded_trace_policy: bool,
 ) -> ContextContainer {
@@ -418,6 +418,7 @@ async fn preserves_approval_candidate_and_settlement_events() {
     );
     let settled = authorization_hook_payload(
         adam_protocol::SubagentAuthorizationEvent::ApprovalSettled(ApprovalSettledData {
+            deciding_receipt_id: None,
             outcome: ApprovalSettledOutcome::Approved,
             request_id: "approval-1".into(),
             responder_principal_id: "slack:T1:U1".into(),
@@ -527,6 +528,7 @@ async fn child_settlement_retires_only_its_approval_and_closes_the_parent_visibl
             let settled = authorization_hook_payload(SubagentAuthorizationEvent::ApprovalSettled(
                 ApprovalSettledData {
                     outcome,
+                    deciding_receipt_id: None,
                     request_id: "approval-1".into(),
                     responder_principal_id: "permitted-user".into(),
                     sequence: 0,
@@ -998,6 +1000,7 @@ fn approval_settlement_cannot_retire_another_child_or_non_approval_route() {
     use adam_harness::proxy_input_requests::PROXY_INPUT_REQUESTS_KEY;
     let payload = authorization_hook_payload(SubagentAuthorizationEvent::ApprovalSettled(
         ApprovalSettledData {
+            deciding_receipt_id: None,
             outcome: ApprovalSettledOutcome::Approved,
             request_id: "approval-1".into(),
             responder_principal_id: "user-1".into(),
@@ -1063,6 +1066,7 @@ async fn another_remote_child_cannot_settle_a_colliding_request_even_in_the_same
                     subagent_name: "researcher".into(),
                     kind: Default::default(),
                     event: SubagentAuthorizationEvent::ApprovalSettled(ApprovalSettledData {
+                        deciding_receipt_id: None,
                         outcome: ApprovalSettledOutcome::Approved,
                         request_id: "shared".into(),
                         responder_principal_id: "user-1".into(),
@@ -1096,6 +1100,7 @@ async fn another_remote_child_cannot_settle_a_colliding_request_even_in_the_same
                 subagent_name: "researcher".into(),
                 kind: Default::default(),
                 event: SubagentAuthorizationEvent::ApprovalSettled(ApprovalSettledData {
+                    deciding_receipt_id: None,
                     outcome: ApprovalSettledOutcome::Approved,
                     request_id: "shared".into(),
                     responder_principal_id: "user-1".into(),

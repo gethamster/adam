@@ -34,6 +34,12 @@ pub use adam_protocol::ResponderIdentity as ApprovalResponderIdentity;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalCandidateAuditRecord {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "adam_protocol::deserialize_optional_receipt_id"
+    )]
+    pub receipt_id: Option<String>,
     #[serde(default, skip_serializing_if = "is_approve")]
     pub decision: ApprovalResponseKind,
     pub candidate_id: String,
@@ -61,6 +67,12 @@ pub enum ApprovalSettlementOutcome {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalSettlementAuditRecord {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "adam_protocol::deserialize_optional_receipt_id"
+    )]
+    pub deciding_receipt_id: Option<String>,
     /// Logical admission order shared by responses submitted in one delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_order: Option<u64>,
@@ -80,6 +92,13 @@ pub struct ApprovalSettlementAuditRecord {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActiveApprovalCandidate {
+    /// The first native admitted answer for this candidate. Later submissions never replace it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "adam_protocol::deserialize_optional_receipt_id"
+    )]
+    pub receipt_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_order: Option<u64>,
     /// Old records only represented approval; omission retains that meaning and wire shape.
@@ -103,6 +122,9 @@ pub struct ActiveApprovalCandidate {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DurableApprovalState {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    request_events:
+        std::collections::BTreeMap<String, crate::pending_input_batches::PendingInputBatchEvent>,
     #[serde(default, skip_serializing_if = "is_zero")]
     next_response_sequence: u64,
     #[serde(default)]
@@ -155,7 +177,7 @@ pub fn create_approval_candidate_with_note(
     decision: ApprovalResponseKind,
     text: Option<String>,
 ) -> HarnessResult<ApprovalStateTransition> {
-    create_approval_candidate_with_note_at(input, decision, text, None)
+    create_approval_candidate_with_note_at(input, decision, text, None, None)
 }
 
 pub(crate) fn create_approval_candidate_with_note_at(
@@ -163,6 +185,7 @@ pub(crate) fn create_approval_candidate_with_note_at(
     decision: ApprovalResponseKind,
     text: Option<String>,
     response_order: Option<u64>,
+    receipt_id: Option<String>,
 ) -> HarnessResult<ApprovalStateTransition> {
     let expired_state = expire_approval_candidates(input.created_at, input.state);
     let approval_state = read_approval_state(expired_state.as_ref());
@@ -210,6 +233,7 @@ pub(crate) fn create_approval_candidate_with_note_at(
         )));
     }
     let candidate = ActiveApprovalCandidate {
+        receipt_id: receipt_id.filter(|id| adam_protocol::is_receipt_identifier(id)),
         response_order,
         decision,
         text,
@@ -435,6 +459,7 @@ pub fn settle_allowed_candidate(
         expired_state.as_ref(),
         candidate.text.clone(),
         candidate.response_order,
+        candidate.receipt_id.clone(),
     ))
 }
 
@@ -459,7 +484,7 @@ pub fn settle_direct_approval_response_with_note(
     text: Option<String>,
 ) -> ApprovalStateTransition {
     settle_direct_approval_response_with_note_at(
-        actor, outcome, request_id, settled_at, state, text, None,
+        actor, outcome, request_id, settled_at, state, text, None, None,
     )
 }
 
@@ -471,6 +496,7 @@ pub(crate) fn settle_direct_approval_response_with_note_at(
     state: Option<&SessionStateMap>,
     text: Option<String>,
     response_order: Option<u64>,
+    receipt_id: Option<String>,
 ) -> ApprovalStateTransition {
     let state = expire_approval_candidates(settled_at, state);
     settle_request(
@@ -482,6 +508,7 @@ pub(crate) fn settle_direct_approval_response_with_note_at(
         state.as_ref(),
         text,
         response_order,
+        receipt_id,
     )
 }
 
@@ -521,6 +548,7 @@ fn settle_request(
     state: Option<&SessionStateMap>,
     text: Option<String>,
     response_order: Option<u64>,
+    deciding_receipt_id: Option<String>,
 ) -> ApprovalStateTransition {
     let approval_state = read_approval_state(state);
     if approval_state.settlements.contains_key(&request_id) {
@@ -530,6 +558,8 @@ fn settle_request(
         };
     }
     let settlement = ApprovalSettlementAuditRecord {
+        deciding_receipt_id: deciding_receipt_id
+            .filter(|id| adam_protocol::is_receipt_identifier(id)),
         response_order,
         text,
         actor: project_responder(&actor),
@@ -559,6 +589,7 @@ fn settle_request(
     let settlement_request_id = request_id.clone();
     settlements.insert(request_id, settlement);
     let next = DurableApprovalState {
+        request_events: approval_state.request_events.clone(),
         next_response_sequence: approval_state.next_response_sequence,
         active_candidates,
         candidate_history,
@@ -587,6 +618,7 @@ fn to_candidate_audit_record(
     status: ApprovalCandidateStatus,
 ) -> ApprovalCandidateAuditRecord {
     ApprovalCandidateAuditRecord {
+        receipt_id: candidate.receipt_id.clone(),
         decision: candidate.decision,
         candidate_id: candidate.candidate_id.clone(),
         request_id: candidate.request_id.clone(),
@@ -631,6 +663,10 @@ fn read_approval_state(state: Option<&SessionStateMap>) -> DurableApprovalState 
         .and_then(|v| serde_json::from_value(v.clone()).ok())
         .unwrap_or_default();
     let mut state = DurableApprovalState {
+        request_events: object
+            .get("requestEvents")
+            .and_then(|value| serde_json::from_value(value.clone()).ok())
+            .unwrap_or_default(),
         next_response_sequence: object
             .get("nextResponseSequence")
             .and_then(JsonValue::as_u64)
@@ -650,11 +686,29 @@ fn read_approval_state(state: Option<&SessionStateMap>) -> DurableApprovalState 
     state
 }
 
+pub(crate) fn approval_request_event(
+    state: Option<&SessionStateMap>,
+    request_id: &str,
+) -> Option<crate::pending_input_batches::PendingInputBatchEvent> {
+    read_approval_state(state).request_events.remove(request_id)
+}
+
 /// Allocate once for one admitted response delivery, independent of clock resolution.
 pub(crate) fn begin_approval_response_delivery(
     state: Option<&SessionStateMap>,
 ) -> HarnessResult<(u64, SessionStateMap)> {
     let mut next = read_approval_state(state);
+    // Preserve the native parked request's original coordinates before resolution removes it.
+    // A later response/current turn cannot replace a previously captured origin.
+    for batch in crate::pending_input_batches::get_pending_input_batches(state) {
+        if let Some(event) = batch.event {
+            for request in batch.requests {
+                next.request_events
+                    .entry(request.request_id)
+                    .or_insert_with(|| event.clone());
+            }
+        }
+    }
     next.next_response_sequence = next
         .next_response_sequence
         .checked_add(1)
@@ -716,6 +770,115 @@ mod tests {
     use adam_protocol::AuthAttributeValue;
     use std::collections::BTreeMap;
 
+    #[test]
+    fn native_receipt_original_request_event_survives_resolution_and_private_reload() {
+        let pending = |turn: &str| {
+            serde_json::json!([{
+                "event":{"turnId":turn,"sequence":4,"stepIndex":2},
+                "requests":[{"kind":"tool-approval","requestId":"approval","prompt":"Approve?",
+                    "action":{"kind":"tool-call","callId":"call","toolName":"deploy","input":{}}}],
+                "responseMessages":[]
+            }])
+        };
+        let state: SessionStateMap = [(
+            crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY.into(),
+            pending("original"),
+        )]
+        .into_iter()
+        .collect();
+        let (_, mut captured) = begin_approval_response_delivery(Some(&state)).unwrap();
+        captured.insert(
+            crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY.into(),
+            pending("later"),
+        );
+        let (_, captured) = begin_approval_response_delivery(Some(&captured)).unwrap();
+        let settled = settle_direct_approval_response_with_note_at(
+            &responder("person"),
+            ApprovalSettlementOutcome::Allowed,
+            "approval",
+            200,
+            Some(&captured),
+            None,
+            Some(1),
+            Some("event".into()),
+        );
+        let mut state = settled.state.unwrap();
+        state.remove(crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY);
+        let restored: SessionStateMap =
+            serde_json::from_value(serde_json::to_value(state).unwrap()).unwrap();
+        let origin = approval_request_event(Some(&restored), "approval").unwrap();
+        assert_eq!(origin.turn_id, "original");
+        assert_eq!((origin.sequence, origin.step_index), (4, 2));
+        assert!(approval_request_event(None, "approval").is_none());
+    }
+
+    #[test]
+    fn native_receipt_first_candidate_and_direct_settlement_survive_private_reload() {
+        let submit = |state: Option<&SessionStateMap>, receipt: &str| {
+            create_approval_candidate_with_note_at(
+                CreateApprovalCandidateInput {
+                    candidate_id_prefix: "candidate".into(),
+                    created_at: 100,
+                    expires_at: 700,
+                    request_id: "approval".into(),
+                    responder: responder("reviewer"),
+                    state,
+                },
+                ApprovalResponseKind::Approve,
+                None,
+                Some(1),
+                Some(receipt.into()),
+            )
+            .unwrap()
+        };
+        let first = submit(None, "first-event");
+        let duplicate = submit(first.state.as_ref(), "later-event");
+        assert!(!duplicate.changed);
+        let state: SessionStateMap =
+            serde_json::from_value(serde_json::to_value(duplicate.state.unwrap()).unwrap())
+                .unwrap();
+        let candidate = get_active_approval_candidate(Some(&state), "candidate").unwrap();
+        assert_eq!(candidate.receipt_id.as_deref(), Some("first-event"));
+        let settled = settle_allowed_candidate("candidate", 200, Some(&state)).unwrap();
+        let audit = get_approval_audit_state(settled.state.as_ref());
+        assert_eq!(
+            audit.settlements[0].deciding_receipt_id.as_deref(),
+            Some("first-event")
+        );
+        assert_eq!(
+            audit.candidate_history[0].receipt_id.as_deref(),
+            Some("first-event")
+        );
+
+        let direct = settle_direct_approval_response_with_note_at(
+            &responder("requester"),
+            ApprovalSettlementOutcome::Allowed,
+            "direct",
+            200,
+            None,
+            None,
+            Some(2),
+            Some("direct-event".into()),
+        );
+        let repeated = settle_direct_approval_response_with_note_at(
+            &responder("other"),
+            ApprovalSettlementOutcome::Cancelled,
+            "direct",
+            201,
+            direct.state.as_ref(),
+            None,
+            Some(3),
+            Some("other-event".into()),
+        );
+        assert!(!repeated.changed);
+        let audit = get_approval_audit_state(repeated.state.as_ref());
+        assert_eq!(
+            audit.settlements[0].deciding_receipt_id.as_deref(),
+            Some("direct-event")
+        );
+        assert_eq!(audit.settlements[0].actor.principal_id, "requester");
+    }
+
     fn responder(principal_id: &str) -> SessionAuthContext {
         let mut attributes: BTreeMap<String, AuthAttributeValue> = BTreeMap::new();
         attributes.insert("workspace".into(), AuthAttributeValue::One("T1".into()));
@@ -762,6 +925,7 @@ mod tests {
         assert_eq!(
             get_approval_audit_state(transition.state.as_ref()).active_candidates,
             vec![ActiveApprovalCandidate {
+                receipt_id: None,
                 response_order: None,
                 text: None,
                 decision: ApprovalResponseKind::Approve,

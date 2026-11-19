@@ -102,23 +102,34 @@ pub fn upsert_proxy_input_request_state(
     for_child_continuation_token: &str,
     state: Option<&SessionStateMap>,
 ) -> Option<SessionStateMap> {
-    let mut next: IndexMap<String, ProxyInputRequest> = IndexMap::new();
-    for (request_id, route) in read_map(state) {
-        if route.child_continuation_token != for_child_continuation_token {
-            next.insert(request_id, route);
-        }
-    }
+    let mut next = match state_entry(state, PROXY_INPUT_REQUESTS_KEY) {
+        None => adam_protocol::JsonObject::new(),
+        Some(JsonValue::Object(raw)) => raw.clone(),
+        // An unrecognized persisted slot cannot be safely replaced by an inferred owner.
+        Some(_) => return state.cloned(),
+    };
+    next.retain(|request_id, value| {
+        parse_proxy_input_request(value, request_id)
+            .is_none_or(|route| route.child_continuation_token != for_child_continuation_token)
+    });
     for (request_id, route) in entries {
-        next.insert(request_id.clone(), route.clone());
+        // Preserve current known-route replacement behavior. An undecodable persisted
+        // entry cannot be inferred to be the target of this update.
+        if next
+            .get(request_id)
+            .is_none_or(|value| parse_proxy_input_request(value, request_id).is_some())
+        {
+            next.insert(
+                request_id.clone(),
+                serde_json::to_value(route).expect("serializes"),
+            );
+        }
     }
     let mut state = state.cloned().unwrap_or_default();
     if next.is_empty() {
         state.remove(PROXY_INPUT_REQUESTS_KEY);
     } else {
-        state.insert(
-            PROXY_INPUT_REQUESTS_KEY.into(),
-            serde_json::to_value(next).expect("serializes"),
-        );
+        state.insert(PROXY_INPUT_REQUESTS_KEY.into(), JsonValue::Object(next));
     }
     normalize_state(Some(state))
 }
@@ -138,18 +149,23 @@ pub fn clear_proxy_input_requests_where(
     session: &HarnessSession,
     select: impl Fn(&ProxyInputRequest) -> bool,
 ) -> HarnessSession {
-    let current = read_map(session.state.as_ref());
-    let mut next = IndexMap::new();
+    let Some(JsonValue::Object(current)) =
+        state_entry(session.state.as_ref(), PROXY_INPUT_REQUESTS_KEY)
+    else {
+        return session.clone();
+    };
+    let mut next = current.clone();
     let mut changed = false;
-    for (request_id, route) in current {
-        if select(&route) {
+    next.retain(|request_id, value| {
+        if parse_proxy_input_request(value, request_id).is_some_and(|route| select(&route)) {
             changed = true;
-            continue;
+            false
+        } else {
+            true
         }
-        next.insert(request_id, route);
-    }
+    });
     if changed {
-        write_map(session, next)
+        write_raw_map(session, next)
     } else {
         session.clone()
     }
@@ -160,15 +176,25 @@ pub fn retire_proxy_input_requests(
     session: &HarnessSession,
     request_ids: &[String],
 ) -> HarnessSession {
-    let mut next = read_map(session.state.as_ref());
+    let Some(JsonValue::Object(current)) =
+        state_entry(session.state.as_ref(), PROXY_INPUT_REQUESTS_KEY)
+    else {
+        return session.clone();
+    };
+    let mut next = current.clone();
     let mut changed = false;
     for request_id in request_ids {
-        if next.shift_remove(request_id).is_some() {
+        if next
+            .get(request_id)
+            .and_then(|value| parse_proxy_input_request(value, request_id))
+            .is_some()
+        {
+            next.remove(request_id);
             changed = true;
         }
     }
     if changed {
-        write_map(session, next)
+        write_raw_map(session, next)
     } else {
         session.clone()
     }
@@ -272,6 +298,14 @@ fn write_map(
         PROXY_INPUT_REQUESTS_KEY,
         serde_json::to_value(entries).expect("serializes"),
     )
+}
+
+fn write_raw_map(session: &HarnessSession, entries: adam_protocol::JsonObject) -> HarnessSession {
+    if entries.is_empty() {
+        session.without_state_entry(PROXY_INPUT_REQUESTS_KEY)
+    } else {
+        session.with_state_entry(PROXY_INPUT_REQUESTS_KEY, JsonValue::Object(entries))
+    }
 }
 
 fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<ProxyInputRequest> {
@@ -435,6 +469,72 @@ mod tests {
             state: state.map(|value| value.as_object().cloned().expect("object")),
             ..Default::default()
         }
+    }
+
+    fn receipt_route_fixture() -> HarnessSession {
+        create_session(Some(json!({
+            "unrelatedState":{"keep":true},
+            "eve.runtime.proxyInputRequests": {
+                "task-1:approval": {
+                    "childContinuationToken":"owned-child", "kind":"tool-approval",
+                    "taskId":"task-1", "childRequestId":"approval"
+                },
+                "neighbor": {
+                    "childContinuationToken":"other-child", "kind":"question",
+                    "unknownFutureField":{"receiptId":false,"opaque":[1,2,3]}
+                },
+                "malformed":{"childContinuationToken":42,"kind":"future-kind"},
+                "unknownRaw":["preserve",{"bytes":"unchanged"}]
+            }
+        })))
+    }
+
+    fn assert_receipt_route_neighbors(before: &HarnessSession, after: &HarnessSession) {
+        let before = before.state.as_ref().unwrap();
+        let after = after.state.as_ref().unwrap();
+        assert_eq!(after["unrelatedState"], before["unrelatedState"]);
+        for key in ["neighbor", "malformed", "unknownRaw"] {
+            assert_eq!(
+                after[PROXY_INPUT_REQUESTS_KEY].get(key),
+                before[PROXY_INPUT_REQUESTS_KEY].get(key),
+                "raw neighbor {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn receipt_route_refresh_preserves_unknown_and_malformed_neighbors() {
+        let before = receipt_route_fixture();
+        let after = upsert_proxy_input_requests(
+            &before,
+            &[(
+                "new".into(),
+                route("owned-child", InputRequestKind::ToolApproval),
+            )],
+            "owned-child",
+        );
+        assert_receipt_route_neighbors(&before, &after);
+    }
+
+    #[test]
+    fn receipt_route_retirement_preserves_unknown_and_malformed_neighbors() {
+        let before = receipt_route_fixture();
+        let after = retire_proxy_input_requests(&before, &["task-1:approval".into()]);
+        assert_receipt_route_neighbors(&before, &after);
+    }
+
+    #[test]
+    fn receipt_route_child_cleanup_preserves_unknown_and_malformed_neighbors() {
+        let before = receipt_route_fixture();
+        let after = clear_proxy_input_requests_for_child(&before, "owned-child");
+        assert_receipt_route_neighbors(&before, &after);
+    }
+
+    #[test]
+    fn receipt_route_task_cleanup_preserves_unknown_and_malformed_neighbors() {
+        let before = receipt_route_fixture();
+        let after = clear_proxy_input_requests_for_task(&before, "task-1");
+        assert_receipt_route_neighbors(&before, &after);
     }
 
     fn state_of(value: JsonValue) -> SessionStateMap {

@@ -163,6 +163,10 @@ async fn inspection_permission_is_request_local_and_does_not_run_for_conversatio
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The OS-process test driver reads its mode before any durable workflow body."
+)]
 async fn configured_local_dev_inspection_requires_actual_request_admission() {
     const CHILD: &str = "ADAM_INFO_ACCESS_CHILD";
     let Ok(mode) = std::env::var(CHILD) else {

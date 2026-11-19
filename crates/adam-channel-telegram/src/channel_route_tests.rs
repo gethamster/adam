@@ -77,6 +77,7 @@ impl Runtime for RecordingRuntime {
         }
         Ok(SessionCommandResult::Send(
             SessionSendCommandResult::Accepted {
+                receipt: None,
                 session_id: "s1".to_string(),
                 delivery_id: None,
             },

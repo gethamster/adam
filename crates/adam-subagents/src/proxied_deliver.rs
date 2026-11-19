@@ -84,14 +84,14 @@ pub trait ProxiedDeliverTransport: Send + Sync {
         child_continuation_token: &'a str,
         child_session_inbox: Option<&'a SessionInboxAddress>,
         delivery: DeliverHookPayload,
-    ) -> BoxFuture<'a, SessionResult<()>>;
+    ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>>;
 
     /// Posts answers to a remote child's parent-derived capability URL.
     fn post_remote_answers<'a>(
         &'a self,
         url: &'a str,
         responses: Vec<InputResponse>,
-    ) -> BoxFuture<'a, SessionResult<()>>;
+    ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>>;
     /// Authenticates a retained static remote destination before forwarding attribution.
     fn post_remote_answers_with_responder<'a>(
         &'a self,
@@ -101,7 +101,7 @@ pub trait ProxiedDeliverTransport: Send + Sync {
         _responder: Option<adam_protocol::ResponderIdentity>,
         _child_token: &'a str,
         _target: Option<adam_protocol::RemoteWorkflowAnswerTarget>,
-    ) -> BoxFuture<'a, SessionResult<()>> {
+    ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>> {
         self.post_remote_answers(url, responses)
     }
 }
@@ -267,12 +267,61 @@ fn child_delivery_identity(
     format!("token:{child_token}")
 }
 
+fn answer_scopes(
+    parent: &str,
+    routes: &IndexMap<String, ProxyInputRequest>,
+    child: &ChildBucket,
+    delivery: &DeliverHookPayload,
+    evidence: &[adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+) -> Vec<(
+    crate::answer_receipts::ApprovalInteraction,
+    Vec<adam_session::session::delivery_receipts::NativeAnswerSource>,
+)> {
+    routes
+        .iter()
+        .filter_map(|(id, route)| {
+            if route.child_continuation_token != child.child_continuation_token
+                || route.task_id != child.task_id
+                || route.child_response_url != child.child_response_url
+            {
+                return None;
+            }
+            let scope = crate::answer_receipts::ApprovalInteraction::for_route(parent, id, route)?;
+            let mut selected = delivery.clone();
+            for payload in &mut selected.payloads {
+                if let Some(responses) = payload.input_responses.as_mut() {
+                    responses.retain(|response| &response.request_id == id);
+                }
+            }
+            let sources = adam_session::session::delivery_receipts::native_sources_for_payloads(
+                evidence,
+                parent,
+                &selected,
+                &child.source_payload_indexes,
+            );
+            // A route without a response in this share must not acquire a receipt association.
+            if !child.source_payload_indexes.iter().any(|i| {
+                selected.payloads.get(*i).is_some_and(|payload| {
+                    payload
+                        .input_responses
+                        .as_ref()
+                        .is_some_and(|responses| !responses.is_empty())
+                })
+            }) {
+                return None;
+            }
+            Some((scope, sources))
+        })
+        .collect()
+}
+
 /// Splits `delivery` and forwards every descendant's share (`routeProxiedDeliverStep`).
 pub async fn route_proxied_deliver(
     transport: &dyn ProxiedDeliverTransport,
     serialized_context: &JsonObject,
     session_state: &DurableSessionState,
     delivery: DeliverHookPayload,
+    receipt_evidence: &[adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
 ) -> SessionResult<RoutedDelivery> {
     delivery
         .validate_original_delivery_auth()
@@ -411,6 +460,31 @@ pub async fn route_proxied_deliver(
     let mut retired = false;
     let mut forwarded_payload_indexes = BTreeSet::new();
     for child in children.into_values() {
+        let answer_scopes = answer_scopes(
+            &session.session_id,
+            &proxy_routes,
+            &child,
+            &delivery,
+            receipt_evidence,
+        );
+        let forwarding_id = format!(
+            "answer:{}",
+            hex::encode(Sha256::digest(
+                serde_json::to_vec(&serde_json::json!([
+                    session.session_id,
+                    child.child_continuation_token,
+                    child.task_id,
+                    child.payloads,
+                    adam_session::session::delivery_receipts::native_sources_for_payloads(
+                        receipt_evidence,
+                        &session.session_id,
+                        &delivery,
+                        &child.source_payload_indexes,
+                    ),
+                ]))
+                .expect("native forwarding data serializes")
+            ))
+        );
         // A task-owned executor is addressed through its task controller. The controller
         // forwards the answer and clears `input_required` as one durable decision, so its view
         // cannot claim the child resumed first.
@@ -422,6 +496,7 @@ pub async fn route_proxied_deliver(
                 continue;
             };
             let answer = TaskInboundAnswerInput {
+                forwarding_id: Some(forwarding_id.clone()),
                 workflow_responder: delivery
                     .auth
                     .is_none()
@@ -449,6 +524,14 @@ pub async fn route_proxied_deliver(
                     merge_stranded_responses(&mut parent_payloads, &child, &task_id);
                 }
                 TaskAnswerDelivery::Delivered => {
+                    for (scope, sources) in &answer_scopes {
+                        session.state = crate::answer_receipts::remember_task_answer(
+                            session.state.as_ref(),
+                            scope,
+                            &forwarding_id,
+                            sources,
+                        );
+                    }
                     forwarded_payload_indexes.extend(child.source_payload_indexes.iter().copied());
                     session = retire_proxy_input_requests(&session, &child.retire_request_ids);
                     retired = true;
@@ -460,7 +543,7 @@ pub async fn route_proxied_deliver(
         let responses = coalesce_deliver_payloads(&child.payloads)
             .input_responses
             .unwrap_or_default();
-        if child.answer_hook.is_some() {
+        let receipt = if child.answer_hook.is_some() {
             transport
                 .resume_answer_hook_with_responder(
                     &child.child_continuation_token,
@@ -468,6 +551,7 @@ pub async fn route_proxied_deliver(
                     delivery_responder(&delivery),
                 )
                 .await?;
+            None
         } else if let Some(url) = &child.child_response_url {
             transport
                 .post_remote_answers_with_responder(
@@ -478,7 +562,7 @@ pub async fn route_proxied_deliver(
                     &child.child_continuation_token,
                     remote_answer_target(serialized_context, &session, &child).await?,
                 )
-                .await?;
+                .await?
         } else {
             let child_delivery = DeliverHookPayload {
                 original_delivery_auth: delivery
@@ -493,7 +577,15 @@ pub async fn route_proxied_deliver(
                     child.child_session_inbox.as_ref(),
                     child_delivery,
                 )
-                .await?;
+                .await?
+        };
+        for (scope, sources) in &answer_scopes {
+            session.state = crate::answer_receipts::acknowledge_answer(
+                session.state.as_ref(),
+                scope,
+                receipt.as_ref(),
+                sources,
+            );
         }
         // Forwarded questions and limits retire here. Approval answers keep their route until
         // the child emits approval.settled, since it may refuse the responder.
@@ -723,7 +815,7 @@ mod tests {
             child_continuation_token: &'a str,
             child_session_inbox: Option<&'a SessionInboxAddress>,
             delivery: DeliverHookPayload,
-        ) -> BoxFuture<'a, SessionResult<()>> {
+        ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>> {
             let address = match child_session_inbox {
                 Some(inbox) => format!("session:{}", inbox.session_id),
                 None => child_continuation_token.to_string(),
@@ -732,18 +824,18 @@ mod tests {
                 address,
                 delivery: serde_json::to_value(delivery).unwrap(),
             });
-            Box::pin(async { Ok(()) })
+            Box::pin(async { Ok(None) })
         }
         fn post_remote_answers<'a>(
             &'a self,
             url: &'a str,
             _responses: Vec<InputResponse>,
-        ) -> BoxFuture<'a, SessionResult<()>> {
+        ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(Call::Remote { url: url.into() });
-            Box::pin(async { Ok(()) })
+            Box::pin(async { Ok(None) })
         }
     }
 
@@ -914,7 +1006,7 @@ mod tests {
             &JsonObject::new(),
             &state,
             deliver(json!({ "payloads": [{ "inputResponses": [{ "requestId": "request-1", "text": "yes" }] }] })),
-        )
+         &[])
         .await
         .expect("routed");
         assert_eq!(
@@ -961,7 +1053,7 @@ mod tests {
                 "auth": auth,
                 "payloads": [{ "inputResponses": [{ "optionId": "approve", "requestId": "request-1" }] }],
             })),
-        )
+         &[])
         .await
         .expect("routed");
         assert_eq!(remainder(&routed), None);
@@ -1044,6 +1136,7 @@ mod tests {
                 "taskDeliveryId": "task-delivery-1",
                 "turnPolicy": "queue",
             })),
+            &[],
         )
         .await
         .expect("routed");
@@ -1171,12 +1264,35 @@ mod tests {
     async fn hands_a_task_owned_answer_to_its_task_controller() {
         let state = task_route_state("child-token", None, true);
         let recorder = Recorder::default();
-        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
-            .await
-            .expect("routed");
+        let routed =
+            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
+                .await
+                .expect("routed");
         assert_eq!(remainder(&routed), None);
+        let mut calls = recorder.calls();
+        let Call::TaskAnswer { answer, .. } = &mut calls[0] else {
+            panic!("task answer")
+        };
+        let forwarding = answer
+            .as_object_mut()
+            .unwrap()
+            .remove("forwardingId")
+            .unwrap();
+        assert!(forwarding.as_str().is_some_and(
+            |id| id.starts_with("answer:") && adam_protocol::is_receipt_identifier(id)
+        ));
+        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
+            .await
+            .expect("same native forwarding identity");
+        let Call::TaskAnswer {
+            answer: repeated, ..
+        } = &recorder.calls()[0]
+        else {
+            panic!("repeated task answer")
+        };
+        assert_eq!(repeated["forwardingId"], forwarding);
         assert_eq!(
-            recorder.calls(),
+            calls,
             vec![Call::TaskAnswer {
                 token: "task-token".into(),
                 answer: json!({
@@ -1228,6 +1344,7 @@ mod tests {
                             "requestId": request_id, "optionId": "approve"
                         }] }],
                     })),
+                    &[],
                 )
                 .await
                 .expect("answer forwarded");
@@ -1251,7 +1368,7 @@ mod tests {
     async fn preserves_the_task_owned_workflow_tool_answer_route_for_its_controller() {
         let state = task_route_state("eve:workflow-tool-run-answer:run-1:0", None, true);
         let recorder = Recorder::default();
-        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
+        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
             .await
             .expect("routed");
         let calls = recorder.calls();
@@ -1277,7 +1394,7 @@ mod tests {
         let url = format!("https://child.example/eve/v1/task-input/{capability}");
         let state = task_route_state(child_token, Some(&url), true);
         let recorder = Recorder::default();
-        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
+        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
             .await
             .expect("routed");
         let calls = recorder.calls();
@@ -1295,9 +1412,10 @@ mod tests {
     async fn keeps_a_response_for_a_task_this_session_does_not_own_on_the_parent() {
         let state = task_route_state("child-token", None, false);
         let recorder = Recorder::default();
-        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
-            .await
-            .expect("routed");
+        let routed =
+            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
+                .await
+                .expect("routed");
         assert_eq!(remainder(&routed), Some(unanswered_remainder()));
         assert_eq!(recorder.calls(), Vec::new());
     }
@@ -1312,9 +1430,10 @@ mod tests {
             .lock()
             .unwrap()
             .push_back(Ok(TaskAnswerDelivery::Unreachable));
-        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
-            .await
-            .expect("routed");
+        let routed =
+            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
+                .await
+                .expect("routed");
         assert_eq!(remainder(&routed), Some(unanswered_remainder()));
     }
 
@@ -1327,13 +1446,15 @@ mod tests {
             Err(SessionError::message("transient")),
             Ok(TaskAnswerDelivery::Delivered),
         ]);
-        let error = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
-            .await
-            .expect_err("the first delivery fails");
+        let error =
+            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
+                .await
+                .expect_err("the first delivery fails");
         assert!(error.to_string().contains("transient"), "{error}");
-        let routed = route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery())
-            .await
-            .expect("the retry delivers");
+        let routed =
+            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
+                .await
+                .expect("the retry delivers");
         assert_eq!(remainder(&routed), None);
         assert_eq!(recorder.calls().len(), 2);
     }
@@ -1367,6 +1488,7 @@ mod tests {
                     { "message": "Also check the logs." },
                 ],
             })),
+            &[],
         )
         .await
         .expect("routed");
@@ -1433,6 +1555,7 @@ mod tests {
                 serialized_context.as_object().expect("object"),
                 &state,
                 deliver(json!({ "payloads": [{ "message": "Approve" }] })),
+                &[],
             )
             .await
             .expect("routed");
@@ -1474,7 +1597,7 @@ mod tests {
             .unwrap(),
         );
         let recorder = Recorder::default();
-        let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+        let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
             .await
             .expect("forwarded");
         let mut expected = before.clone();
@@ -1505,7 +1628,7 @@ mod tests {
             delivery.delivery_metadata =
                 metadata.map(|value| serde_json::from_value(value).unwrap());
             let recorder = Recorder::default();
-            let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+            let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
                 .await
                 .expect("forwarded");
             assert_eq!(routed.transition().serialized_context, None);
@@ -1534,7 +1657,7 @@ mod tests {
             delivery.delivery_metadata =
                 Some(serde_json::from_value(json!([source_metadata(0, "unforwarded")])).unwrap());
             let expected = serde_json::to_value(&delivery).unwrap();
-            let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+            let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
                 .await
                 .expect("unreachable remains retryable");
             assert_eq!(routed.transition().serialized_context, None);
@@ -1561,13 +1684,13 @@ mod tests {
         let mut delivery = task_delivery();
         delivery.delivery_metadata =
             Some(serde_json::from_value(json!([source_metadata(0, "retry-answer")])).unwrap());
-        let error = route_proxied_deliver(&recorder, &context, &state, delivery.clone())
+        let error = route_proxied_deliver(&recorder, &context, &state, delivery.clone(), &[])
             .await
             .expect_err("failed forwarding");
         assert!(error.to_string().contains("transient"));
         assert_eq!(context["eve.turnDeliveryIds"], json!(["prior"]));
         assert_eq!(serde_json::to_value(&state).unwrap(), state_before);
-        let routed = route_proxied_deliver(&recorder, &context, &state, delivery)
+        let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
             .await
             .expect("successful retry");
         assert_eq!(
@@ -1603,7 +1726,7 @@ mod tests {
                     {"message":"parent-only message"},
                 ],
             })),
-        ).await.expect("both child shares forwarded");
+         &[]).await.expect("both child shares forwarded");
         assert_eq!(
             routed.transition().serialized_context.as_ref().unwrap()["eve.turnDeliveryIds"],
             json!(["full", "partial"])
@@ -1657,7 +1780,7 @@ mod tests {
         let mut delivery = task_delivery();
         delivery.delivery_metadata =
             Some(serde_json::from_value(json!([source_metadata(0, "answer")])).unwrap());
-        let error = route_proxied_deliver(&recorder, &context, &state, delivery)
+        let error = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
             .await
             .expect_err("typed context rejected before forwarding");
         assert!(error.to_string().contains("Invalid parent delivery IDs"));
@@ -1703,7 +1826,7 @@ mod tests {
                 "auth": auth, "__eveOriginalDeliveryAuth": [original],
                 "deliveryMetadata": [source_metadata(0, "native-original")],
                 "payloads": [{"state":{"parentOnly":true}, "inputResponses": ids.map(|id| json!({"requestId":id,"optionId":"approve"}))}],
-            }))).await.unwrap();
+            })), &[]).await.unwrap();
             let mut shares = BTreeMap::new();
             for call in recorder.calls() {
                 let Call::ChildInbox { delivery, .. } = call else {
@@ -1763,7 +1886,7 @@ mod tests {
             .clone();
         let recorder = Recorder::default();
         let delivery: DeliverHookPayload = serde_json::from_value(json!({ "kind": "deliver", "auth": auth("bob"), "payloads": [{ "message": "Bob later" }, { "inputResponses": [{ "requestId": "stale", "text": "stale" }] }] })).unwrap();
-        let result = route_proxied_deliver(&recorder, &context, &state, delivery)
+        let result = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
             .await
             .unwrap();
         assert!(recorder.calls().is_empty());
@@ -1802,7 +1925,7 @@ mod tests {
             json!({ "kind": "deliver", "auth": refreshed, "payloads": [{ "message": "answer" }] }),
         )
         .unwrap();
-        let result = route_proxied_deliver(&recorder, &context, &state, delivery)
+        let result = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
             .await
             .unwrap();
         let next = result

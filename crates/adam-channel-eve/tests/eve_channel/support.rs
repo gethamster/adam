@@ -190,6 +190,7 @@ impl Runtime for MockRuntime {
                 SessionCommandResult::Send(SessionSendCommandResult::Accepted {
                     session_id,
                     delivery_id: None,
+                    receipt: None,
                 })
             }
             SessionCommand::Cancel(_) => {

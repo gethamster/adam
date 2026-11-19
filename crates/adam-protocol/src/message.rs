@@ -331,6 +331,13 @@ pub enum ApprovalSettledOutcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalSettledData {
+    /// The exact admitted inbox event of the deciding candidate, when proven by the child.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::deserialize_optional_receipt_id"
+    )]
+    pub deciding_receipt_id: Option<String>,
     pub outcome: ApprovalSettledOutcome,
     pub request_id: String,
     pub responder_principal_id: String,
@@ -972,8 +979,11 @@ pub fn stamp_message_stream_event(
     event: StreamEventBody,
     delivery_ids: Option<&[String]>,
 ) -> StreamEvent {
+    // An explicit empty settlement attribution means no acknowledged deciding delivery;
+    // omission must not invite a relay/client to reuse the turn's accumulated answers.
+    let explicit_settlement = matches!(event, StreamEventBody::ApprovalSettled(_));
     let delivery_ids = delivery_ids
-        .filter(|ids| !ids.is_empty())
+        .filter(|ids| !ids.is_empty() || explicit_settlement)
         .map(|ids| ids.to_vec());
     StreamEvent {
         body: event,
@@ -1515,6 +1525,30 @@ mod tests {
                 {"kind": "question", "outcome": "answered", "requestId": "request-1", "response": {"requestId": "request-1", "text": "Ship it"}},
                 {"kind": "tool-approval", "outcome": "ignored", "requestId": "request-2"}
             ], "sequence": 1, "stepIndex": 2, "turnId": "turn-1"}})
+        );
+    }
+
+    #[test]
+    fn native_receipt_unknown_settlement_keeps_explicit_empty_attribution() {
+        let event = StreamEventBody::ApprovalSettled(ApprovalSettledData {
+            deciding_receipt_id: None,
+            outcome: ApprovalSettledOutcome::Approved,
+            request_id: "approval".into(),
+            responder_principal_id: "person".into(),
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn".into(),
+        });
+        let explicit = stamp_message_stream_event(event.clone(), Some(&[]));
+        assert_eq!(
+            serde_json::to_value(explicit).unwrap()["meta"]["deliveryIds"],
+            json!([])
+        );
+        let unknown = stamp_message_stream_event(event, None);
+        assert!(
+            serde_json::to_value(unknown).unwrap()["meta"]
+                .get("deliveryIds")
+                .is_none()
         );
     }
 

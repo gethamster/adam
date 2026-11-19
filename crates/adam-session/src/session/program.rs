@@ -391,7 +391,7 @@ async fn run_loop_body(
                     execution,
                     queue,
                     turn_index,
-                    Some(TurnStepPayload::delivery(selection.delivery)),
+                    Some(selection.into_step_payload()),
                 )
                 .await?;
             }
@@ -517,7 +517,7 @@ async fn await_prewarmed_action(
                         execution,
                         queue,
                         turn_index,
-                        Some(TurnStepPayload::delivery(selection.delivery)),
+                        Some(selection.into_step_payload()),
                     )
                     .await?,
                 ));

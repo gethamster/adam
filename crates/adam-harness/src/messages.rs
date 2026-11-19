@@ -84,6 +84,12 @@ pub fn coalesce_turn_inputs(a: &StepInput, b: &StepInput) -> StepInput {
     };
 
     StepInput {
+        native_approval_receipts: a
+            .native_approval_receipts
+            .iter()
+            .chain(&b.native_approval_receipts)
+            .cloned()
+            .collect(),
         text_responses_disabled: a.text_responses_disabled || b.text_responses_disabled,
         attributed_input_responses: match (
             &a.attributed_input_responses,

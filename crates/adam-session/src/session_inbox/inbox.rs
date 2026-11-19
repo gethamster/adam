@@ -31,6 +31,30 @@ use crate::session_inbox::address::{MAX_SESSION_ADDRESSES, session_inbox_hook_to
 /// than fail the hook read.
 pub type SessionInboxPayload = JsonValue;
 
+/// Native-only receipt sidecar. Caller JSON cannot construct or replace this evidence.
+#[derive(Clone, Debug)]
+pub struct ReceivedSessionInboxPayload {
+    payload: SessionInboxPayload,
+    receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
+}
+
+impl ReceivedSessionInboxPayload {
+    pub fn payload(&self) -> &SessionInboxPayload {
+        &self.payload
+    }
+    pub fn receipt(&self) -> Option<&adam_protocol::AcceptedDeliveryReceipt> {
+        self.receipt.as_ref()
+    }
+    pub fn into_parts(
+        self,
+    ) -> (
+        SessionInboxPayload,
+        Option<adam_protocol::AcceptedDeliveryReceipt>,
+    ) {
+        (self.payload, self.receipt)
+    }
+}
+
 /// Synchronous, idempotent observer called the moment a payload is accepted.
 pub type InboxObserver = Arc<dyn Fn(&SessionInboxPayload) + Send + Sync>;
 
@@ -70,7 +94,7 @@ struct Source {
 
 #[derive(Default)]
 struct InboxState {
-    queue: VecDeque<SessionInboxPayload>,
+    queue: VecDeque<ReceivedSessionInboxPayload>,
     interrupt_handlers: Vec<(u64, InboxObserver)>,
     delivery_handlers: Vec<(u64, InboxObserver)>,
     next_handler_id: u64,
@@ -218,6 +242,11 @@ impl SessionInbox {
     /// Waits for and removes the next accepted payload in arrival order, or `None` once every
     /// hook is released.
     pub async fn next(&self) -> SessionResult<Option<SessionInboxPayload>> {
+        Ok(self.next_received().await?.map(|received| received.payload))
+    }
+
+    /// Reads the same FIFO delivery with evidence derived from its actual committed hook.
+    pub async fn next_received(&self) -> SessionResult<Option<ReceivedSessionInboxPayload>> {
         loop {
             self.check_failure()?;
             if let Some(payload) = self.state.lock().queue.pop_front() {
@@ -234,6 +263,14 @@ impl SessionInbox {
 
     /// Removes every payload accepted so far, in arrival order.
     pub fn drain(&self) -> SessionResult<Vec<SessionInboxPayload>> {
+        Ok(self
+            .drain_received()?
+            .into_iter()
+            .map(|received| received.payload)
+            .collect())
+    }
+
+    pub fn drain_received(&self) -> SessionResult<Vec<ReceivedSessionInboxPayload>> {
         self.check_failure()?;
         Ok(self.state.lock().queue.drain(..).collect())
     }
@@ -257,8 +294,8 @@ impl SessionInbox {
             .lock()
             .queue
             .iter()
-            .filter(|payload| is_delivery(payload))
-            .cloned()
+            .filter(|received| is_delivery(&received.payload))
+            .map(|received| received.payload.clone())
             .collect();
         for payload in &replay {
             handler(payload);
@@ -275,7 +312,12 @@ impl SessionInbox {
         }
         let mut state = self.state.lock();
         for payload in payloads.into_iter().rev() {
-            state.queue.push_front(payload);
+            // Restored bare JSON has no native acknowledgement witness. Never accept a
+            // receipt-shaped field from it as evidence of a deciding answer.
+            state.queue.push_front(ReceivedSessionInboxPayload {
+                payload,
+                receipt: None,
+            });
         }
         Ok(())
     }
@@ -318,6 +360,15 @@ impl SessionInbox {
     /// the readers afterwards accounts for each accepted payload, including those no pump had
     /// moved into the queue yet.
     pub async fn release(&self) -> SessionResult<Vec<SessionInboxPayload>> {
+        Ok(self
+            .release_received()
+            .await?
+            .into_iter()
+            .map(|received| received.payload)
+            .collect())
+    }
+
+    pub async fn release_received(&self) -> SessionResult<Vec<ReceivedSessionInboxPayload>> {
         let tokens: Vec<String> = self
             .sources
             .lock()
@@ -350,8 +401,11 @@ impl SessionInbox {
         }
         let sources: Vec<Source> = self.sources.lock().drain(..).collect();
         for source in &sources {
-            while let Some(Ok(payload)) = source.hook.next().now_or_never() {
-                self.state.lock().queue.push_back(payload);
+            while let Some(Ok(received)) = source.hook.next_received().now_or_never() {
+                self.state
+                    .lock()
+                    .queue
+                    .push_back(self.received_payload(received));
             }
             source.hook.dispose();
         }
@@ -412,34 +466,51 @@ impl SessionInbox {
                 .map(|source| source.hook.clone())
                 .collect();
             for hook in hooks {
-                if let std::task::Poll::Ready(outcome) = hook.next().poll_unpin(cx) {
+                if let std::task::Poll::Ready(outcome) = hook.next_received().poll_unpin(cx) {
                     return std::task::Poll::Ready(outcome);
                 }
             }
             std::task::Poll::Pending
         })
         .await?;
-        self.accept(payload);
+        self.accept(self.received_payload(payload));
         Ok(())
     }
 
-    fn accept(&self, payload: SessionInboxPayload) {
+    fn received_payload(
+        &self,
+        received: adam_workflow::ReceivedHookPayload,
+    ) -> ReceivedSessionInboxPayload {
+        let receipt = crate::session_inbox::resume::require_session_id(received.hook_metadata())
+            .ok()
+            .filter(|actual| actual == &self.session_id)
+            .and_then(|actual| {
+                adam_protocol::AcceptedDeliveryReceipt::new(actual, received.event_id().to_string())
+            });
+        ReceivedSessionInboxPayload {
+            payload: received.into_payload(),
+            receipt,
+        }
+    }
+
+    fn accept(&self, received: ReceivedSessionInboxPayload) {
+        let payload = &received.payload;
         let (interrupt_handlers, delivery_handlers) = {
             let mut state = self.state.lock();
-            state.queue.push_back(payload.clone());
+            state.queue.push_back(received.clone());
             (
                 state.interrupt_handlers.clone(),
                 state.delivery_handlers.clone(),
             )
         };
-        if is_delivery(&payload) {
+        if is_delivery(payload) {
             for (_, handler) in &delivery_handlers {
-                handler(&payload);
+                handler(payload);
             }
         }
-        if is_interrupt(&payload) {
+        if is_interrupt(payload) {
             for (_, handler) in &interrupt_handlers {
-                handler(&payload);
+                handler(payload);
             }
         }
     }

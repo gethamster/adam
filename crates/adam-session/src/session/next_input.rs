@@ -14,7 +14,8 @@ use adam_tasks::cohorts::{get_session_resolved_task_ids, get_session_task_cohort
 use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery};
 use crate::error::SessionResult;
 use crate::session::admission::{
-    AdmissionInput, SessionAdmission, admit_session_inbox_payload, apply_session_cancellation,
+    AdmissionInput, SessionAdmission, admit_received_session_inbox_payload,
+    apply_session_cancellation,
 };
 use crate::session::input_queue::{
     SessionControl, SessionInputQueue, SessionInputSelection, TakeNextOptions, TurnSelection,
@@ -73,6 +74,7 @@ pub async fn next_turn_delivery(
                     cursor.serialized_context(),
                     cursor.session_state(),
                     delivery,
+                    &queue.native_receipts_for_admission(admission.sequence),
                 )
                 .await?;
             cursor.apply(routed.transition()).await?;
@@ -172,7 +174,7 @@ pub async fn next_turn_delivery(
         // step. It is still an idle arrival when no earlier input was admitted; the `has_pending`
         // check above rejects a burst with later buffered input.
         let was_idle = queue.pending_count() == 0;
-        let Some(payload) = inbox.next().await? else {
+        let Some(payload) = inbox.next_received().await? else {
             return Ok(NextTurnInstruction::Closed);
         };
         let mut input = AdmissionInput {
@@ -182,7 +184,7 @@ pub async fn next_turn_delivery(
             children,
             owner_run_id,
         };
-        let admitted = admit_session_inbox_payload(&payload, &mut input).await?;
+        let admitted = admit_received_session_inbox_payload(&payload, &mut input).await?;
         fresh_sequence = match (&admitted, was_idle) {
             (SessionAdmission::Delivery(admission), true) => Some(admission.sequence),
             _ => None,

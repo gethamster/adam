@@ -330,6 +330,25 @@ pub(crate) fn expired_approval_authorizations(
         .collect()
 }
 
+fn native_answer_receipt(
+    input: Option<&StepInput>,
+    session_id: &str,
+    responder: Option<&SessionAuthContext>,
+    source: Option<&str>,
+    response: &InputResponse,
+) -> Option<String> {
+    let mut matched: Option<&str> = None;
+    for evidence in &input?.native_approval_receipts {
+        if evidence.matches(session_id, responder, source, response) {
+            if matched.is_some_and(|prior| prior != evidence.receipt_id()) {
+                return None;
+            }
+            matched = Some(evidence.receipt_id());
+        }
+    }
+    matched.map(str::to_owned)
+}
+
 pub(crate) async fn coordinate_approval_delivery_with_preparation(
     now: u64,
     session: &HarnessSession,
@@ -497,6 +516,13 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             }
             // Without an attributable original requester, direct answers need no identity
             // match. A null responder receives the standard anonymous audit identity.
+            let receipt_id = native_answer_receipt(
+                step_input.as_ref(),
+                &session.session_id,
+                responder.as_ref(),
+                source.as_deref(),
+                &response,
+            );
             let responder = responder.unwrap_or_else(anonymous_responder);
             let outcome = match decision {
                 ApprovalResponseKind::Approve => ApprovalSettlementOutcome::Allowed,
@@ -510,6 +536,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                 session.state.as_ref(),
                 response.text.clone(),
                 response_order,
+                receipt_id,
             );
             session = session.with_state(settled.state);
             continue;
@@ -523,6 +550,13 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
             continue;
         };
+        let receipt_id = native_answer_receipt(
+            step_input.as_ref(),
+            &session.session_id,
+            Some(&responder),
+            source.as_deref(),
+            &response,
+        );
         let created = create_approval_candidate_with_note_at(
             CreateApprovalCandidateInput {
                 candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
@@ -535,6 +569,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             decision,
             response.text.clone(),
             response_order,
+            receipt_id,
         )?;
         session = session.with_state(created.state);
         did_commit |= created.changed;

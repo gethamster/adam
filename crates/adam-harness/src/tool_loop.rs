@@ -1203,6 +1203,10 @@ impl<'a> StepExecution<'a> {
                 .iter()
                 .filter(|c| c.pending_event_emitted != Some(true))
             {
+                let origin = crate::approval_candidates::approval_request_event(
+                    session.state.as_ref(),
+                    &candidate.request_id,
+                );
                 emit(
                     StreamEventBody::ApprovalCandidate(ApprovalCandidateData {
                         candidate_id: candidate.candidate_id.clone(),
@@ -1210,9 +1214,16 @@ impl<'a> StepExecution<'a> {
                         request_id: candidate.request_id.clone(),
                         responder_principal_id: candidate.responder.principal_id.clone(),
                         reason: None,
-                        sequence: emission_state.sequence,
-                        step_index: emission_state.step_index,
-                        turn_id: emission_state.turn_id.clone(),
+                        sequence: origin
+                            .as_ref()
+                            .map_or(emission_state.sequence, |event| event.sequence),
+                        step_index: origin
+                            .as_ref()
+                            .map_or(emission_state.step_index, |event| event.step_index),
+                        turn_id: origin.as_ref().map_or_else(
+                            || emission_state.turn_id.clone(),
+                            |event| event.turn_id.clone(),
+                        ),
                     }),
                     None,
                 )
@@ -1225,6 +1236,10 @@ impl<'a> StepExecution<'a> {
             for candidate in audit.candidate_history.iter().filter(|c| {
                 c.event_emitted != Some(true) && c.status != ApprovalCandidateStatus::Allowed
             }) {
+                let origin = crate::approval_candidates::approval_request_event(
+                    session.state.as_ref(),
+                    &candidate.request_id,
+                );
                 let outcome = match candidate.status {
                     ApprovalCandidateStatus::Rejected => ApprovalCandidateOutcome::Rejected,
                     ApprovalCandidateStatus::Failed => ApprovalCandidateOutcome::Failed,
@@ -1243,9 +1258,16 @@ impl<'a> StepExecution<'a> {
                         request_id: candidate.request_id.clone(),
                         responder_principal_id: candidate.responder.principal_id.clone(),
                         reason: candidate.reason.clone(),
-                        sequence: emission_state.sequence,
-                        step_index: emission_state.step_index,
-                        turn_id: emission_state.turn_id.clone(),
+                        sequence: origin
+                            .as_ref()
+                            .map_or(emission_state.sequence, |event| event.sequence),
+                        step_index: origin
+                            .as_ref()
+                            .map_or(emission_state.step_index, |event| event.step_index),
+                        turn_id: origin.as_ref().map_or_else(
+                            || emission_state.turn_id.clone(),
+                            |event| event.turn_id.clone(),
+                        ),
                     }),
                     None,
                 )
@@ -1260,8 +1282,15 @@ impl<'a> StepExecution<'a> {
                 .iter()
                 .filter(|s| s.event_emitted != Some(true))
             {
+                let origin = crate::approval_candidates::approval_request_event(
+                    session.state.as_ref(),
+                    &settlement.request_id,
+                );
                 emit(
                     StreamEventBody::ApprovalSettled(ApprovalSettledData {
+                        deciding_receipt_id: origin
+                            .as_ref()
+                            .and(settlement.deciding_receipt_id.clone()),
                         outcome: match settlement.outcome {
                             crate::approval_candidates::ApprovalSettlementOutcome::Allowed => {
                                 ApprovalSettledOutcome::Approved
@@ -1272,9 +1301,16 @@ impl<'a> StepExecution<'a> {
                         },
                         request_id: settlement.request_id.clone(),
                         responder_principal_id: settlement.actor.principal_id.clone(),
-                        sequence: emission_state.sequence,
-                        step_index: emission_state.step_index,
-                        turn_id: emission_state.turn_id.clone(),
+                        sequence: origin
+                            .as_ref()
+                            .map_or(emission_state.sequence, |event| event.sequence),
+                        step_index: origin
+                            .as_ref()
+                            .map_or(emission_state.step_index, |event| event.step_index),
+                        turn_id: origin.as_ref().map_or_else(
+                            || emission_state.turn_id.clone(),
+                            |event| event.turn_id.clone(),
+                        ),
                     }),
                     None,
                 )

@@ -13,8 +13,7 @@ use adam_definitions::context::CancelToken;
 use adam_harness::active_turn_id::active_turn_id;
 use adam_protocol::inbox::{session_command_hook_token, session_inbox_hook_token};
 use adam_protocol::{
-    DeliverHookPayload, JsonValue, RuntimeActionResult, SessionAuthContext, SessionCapabilities,
-    WorkflowToolRunOwner,
+    JsonValue, RuntimeActionResult, SessionAuthContext, SessionCapabilities, WorkflowToolRunOwner,
 };
 use adam_tasks::workflow_tool_runs::is_inbox_tool_result_from_recorded_workflow_tool_run;
 use adam_workflow::WorkflowCtx;
@@ -30,8 +29,8 @@ use crate::coordination_dispatch_step::dispatch_coordination;
 use crate::durable_session_store::{read_durable_session, replace_durable_session_snapshot};
 use crate::error::{SessionError, SessionResult};
 use crate::session::admission::{
-    AdmissionInput, SessionAdmission, admit_session_inbox_payload, apply_session_cancellation,
-    cancels_turn,
+    AdmissionInput, SessionAdmission, admit_received_session_inbox_payload,
+    apply_session_cancellation, cancels_turn,
 };
 use crate::session::input_queue::{SessionInputQueue, is_steering_delivery};
 use crate::session::route_selected_delivery::{RoutedTurnSelection, route_selected_delivery};
@@ -268,9 +267,11 @@ impl SessionExecution {
                         // the same step, so the model sees it before the blocking action
                         // resolves.
                         next_step_input = Some(TurnStepPayload {
-                            control: None,
-                            delivery: self.take_steering(turn, cursor, queue).await?,
                             runtime_results: Some(runtime_results),
+                            ..self
+                                .take_steering(turn, cursor, queue)
+                                .await?
+                                .unwrap_or_default()
                         });
                         continue;
                     }
@@ -302,7 +303,7 @@ impl SessionExecution {
                         return self.finish_cancelled_turn(cursor).await;
                     }
                     let steering = self.take_steering(turn, cursor, queue).await?;
-                    next_step_input = steering.map(TurnStepPayload::delivery);
+                    next_step_input = steering;
                 }
                 DurableStepAction::Cancelled => unreachable!("handled above"),
             }
@@ -652,7 +653,7 @@ impl SessionExecution {
             if let Some(event) = turn.runtime_events.lock().pop() {
                 return Ok(event);
             }
-            let Some(payload) = self.inbox.next().await? else {
+            let Some(payload) = self.inbox.next_received().await? else {
                 return Err(SessionError::message(
                     "Session inbox closed before runtime actions completed.",
                 ));
@@ -669,7 +670,7 @@ impl SessionExecution {
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
     ) -> SessionResult<()> {
-        for payload in self.inbox.drain()? {
+        for payload in self.inbox.drain_received()? {
             self.admit(turn, cursor, queue, &payload).await?;
         }
         Ok(())
@@ -680,7 +681,7 @@ impl SessionExecution {
         turn: &ActiveTurn,
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
-        payload: &SessionInboxPayload,
+        payload: &crate::session_inbox::ReceivedSessionInboxPayload,
     ) -> SessionResult<()> {
         let owner_run_id = self.ctx.run_id();
         let mut input = AdmissionInput {
@@ -690,7 +691,7 @@ impl SessionExecution {
             children: self.children.as_ref(),
             owner_run_id: &owner_run_id,
         };
-        let admitted = admit_session_inbox_payload(payload, &mut input).await?;
+        let admitted = admit_received_session_inbox_payload(payload, &mut input).await?;
         match admitted {
             SessionAdmission::Delivery(admission) => {
                 turn.admitted.lock().insert(admission.sequence);
@@ -706,7 +707,7 @@ impl SessionExecution {
                     .insert(0, RuntimeEvent::Workflow(message));
             }
             SessionAdmission::Cancel(command) => {
-                if cancels_turn(payload, &turn.expected_turn_id) {
+                if cancels_turn(payload.payload(), &turn.expected_turn_id) {
                     apply_session_cancellation(&command, &mut input).await?;
                     turn.abort.cancel();
                 }
@@ -722,7 +723,7 @@ impl SessionExecution {
         turn: &ActiveTurn,
         cursor: &mut SessionStateCursor,
         queue: &mut SessionInputQueue,
-    ) -> SessionResult<Option<DeliverHookPayload>> {
+    ) -> SessionResult<Option<TurnStepPayload>> {
         loop {
             let admitted = turn.admitted.lock().clone();
             let Some(selection) = queue.take_steering(
@@ -745,7 +746,9 @@ impl SessionExecution {
                     break;
                 }
                 RoutedTurnSelection::Consumed => continue,
-                RoutedTurnSelection::Turn(selection) => return Ok(Some(selection.delivery)),
+                RoutedTurnSelection::Turn(selection) => {
+                    return Ok(Some(selection.into_step_payload()));
+                }
             }
         }
         Ok(None)
@@ -788,6 +791,7 @@ impl SessionExecution {
                     cursor.serialized_context(),
                     cursor.session_state(),
                     delivery,
+                    &queue.native_receipts_for_admission(sequence),
                 )
                 .await?;
             cursor.apply(routed.transition()).await?;

@@ -107,7 +107,17 @@ pub async fn handle_task_input_response_request(
             serde_json::to_value(responder).expect("public responder identity");
     }
     match resume_session_inbox(engine, &SessionAddress::Token(target_token), payload).await {
-        Ok(_) => ChannelResponse::json(StatusCode::ACCEPTED, &serde_json::json!({ "ok": true })),
+        Ok(accepted) => {
+            let mut body = serde_json::json!({ "ok": true });
+            if let Some(receipt) = accepted
+                .receipt
+                .filter(|receipt| receipt.belongs_to(&accepted.session_id))
+            {
+                body["sessionId"] = serde_json::Value::String(accepted.session_id);
+                body["receipt"] = serde_json::to_value(receipt).expect("receipt string fields");
+            }
+            ChannelResponse::json(StatusCode::ACCEPTED, &body)
+        }
         Err(_) => json_error(StatusCode::NOT_FOUND, "Task input target is not pending."),
     }
 }

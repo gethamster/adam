@@ -186,6 +186,7 @@ async fn does_not_invent_a_channel_request_id_when_vercel_did_not_send_one() {
     let runtime = Arc::new(RecordingRuntime::default());
     *runtime.answer.lock() = Some(SessionCommandResult::Send(
         SessionSendCommandResult::Accepted {
+            receipt: None,
             session_id: "sess_route".into(),
             delivery_id: None,
         },

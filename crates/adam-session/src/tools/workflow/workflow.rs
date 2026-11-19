@@ -269,6 +269,7 @@ async fn run_background_owner(
         parent_session_id: input.session.id.clone(),
         answer_hooks: std::collections::HashMap::new(),
         input_request_owner: None,
+        answer_receipts: Vec::new(),
         update_index: 0,
         consumed_reports: 0,
         view,
@@ -404,6 +405,9 @@ struct BackgroundOwner {
     answer_hooks: std::collections::HashMap<String, String>,
     /// Runtime-owned source of the current child input batch, rebuilt by durable replay.
     input_request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
+    /// Rebuilt from completed delivery steps, never a controller-inbox acknowledgement.
+    /// A full collection is not evicted into apparent uniqueness.
+    answer_receipts: Vec<adam_protocol::TaskAnswerReceipt>,
     update_index: u64,
     /// Body reports delivered so far (`consumedReports`).
     consumed_reports: u64,
@@ -489,7 +493,7 @@ impl BackgroundOwner {
     /// `resolveAnsweredCommand`: the outstanding requests `answer` covers, forwarded through
     /// `deliverTaskInputResponsesStep`; `None` when nothing was outstanding or the child is gone.
     async fn resolve_answered_command(
-        &self,
+        &mut self,
         answer: &adam_protocol::TaskInboundAnswerInput,
     ) -> Result<Option<TaskCommand>, WorkflowError> {
         let adam_protocol::TaskViewState::InputRequired { input_requests } = &self.view.state
@@ -557,12 +561,38 @@ impl BackgroundOwner {
                     )
                     .await
                     .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
-                    Ok(JsonValue::Bool(
-                        outcome == crate::tasks::child::notify::DeliverTaskInputOutcome::Delivered,
-                    ))
+                    serde_json::to_value(outcome)
+                        .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))
                 },
             )
             .await?;
+        // Historical successful step results are already accepted work, without receipt
+        // evidence. Reading that result must never repeat the delivery to manufacture credit.
+        let outcome = match delivered {
+            JsonValue::Bool(true) => {
+                crate::tasks::child::DeliverTaskInputOutcome::Delivered { receipt: None }
+            }
+            JsonValue::Bool(false) => crate::tasks::child::DeliverTaskInputOutcome::Unreachable,
+            value => serde_json::from_value(value)
+                .map_err(|error| WorkflowError::failed(error.to_string()))?,
+        };
+        if let crate::tasks::child::DeliverTaskInputOutcome::Delivered {
+            receipt: Some(receipt),
+        } = &outcome
+            && let Some(forwarding_id) = answer
+                .forwarding_id
+                .as_ref()
+                .filter(|id| adam_protocol::is_receipt_identifier(id))
+            && receipt.is_valid()
+        {
+            let report = adam_protocol::TaskAnswerReceipt {
+                forwarding_id: forwarding_id.clone(),
+                receipt: receipt.clone(),
+            };
+            if self.answer_receipts.len() < 64 && !self.answer_receipts.contains(&report) {
+                self.answer_receipts.push(report);
+            }
+        }
         // A child may reject this responder after accepting the delivery. Keep its approval
         // outstanding until approval.settled, while ordinary questions and the workflow's own
         // one-shot answer hooks finish as soon as they are delivered.
@@ -576,11 +606,9 @@ impl BackgroundOwner {
             .filter(|id| request_ids.iter().any(|request_id| request_id == id))
             .map(str::to_string)
             .collect();
-        Ok(
-            (delivered == JsonValue::Bool(true)).then_some(TaskCommand::Answered {
-                request_ids: completed_ids,
-            }),
-        )
+        Ok(outcome.is_delivered().then_some(TaskCommand::Answered {
+            request_ids: completed_ids,
+        }))
     }
 
     /// One message the body sent its owner (`handleMessage`).
@@ -662,9 +690,16 @@ impl BackgroundOwner {
                 let closes_prompt = own_event && event_type == "authorization.completed";
                 let reply_to = message.reply_to.clone();
                 if !self.view.status().is_terminal() || closes_prompt {
-                    self.notify_parent(TaskParentNotification::Request {
+                    let answer_receipts = self
+                        .answer_receipts
+                        .iter()
+                        .filter(|report| report.receipt.belongs_to(&event.child_session_id))
+                        .cloned()
+                        .collect();
+                    self.notify_parent(TaskParentNotification::Authorization {
                         task_id,
-                        request: message,
+                        hook_payload: event.clone(),
+                        answer_receipts,
                     })
                     .await?;
                 }

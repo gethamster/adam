@@ -35,6 +35,7 @@ pub async fn route_selected_delivery(
             cursor.serialized_context(),
             cursor.session_state(),
             delivery,
+            &selection.receipt_evidence,
         )
         .await?;
     cursor.apply(routed.transition()).await?;

@@ -52,6 +52,9 @@ const APPROVAL_TOOL: &str = "send_email";
 static PARENT_PAYLOADS: Mutex<Vec<JsonValue>> = Mutex::new(Vec::new());
 static CHILD_JOURNEY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[path = "local_subagent_hitl/answer_receipts.rs"]
+mod answer_receipts;
+
 #[path = "local_subagent_hitl/forwarded_delivery_identity.rs"]
 mod forwarded_delivery_identity;
 
@@ -563,6 +566,7 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
                 }],
                 ..Default::default()
             },
+            &[],
         )
         .await
         .expect("route the answer to the child");
@@ -789,10 +793,15 @@ async fn an_answer_reaches_a_task_child_through_the_task_input_route() {
     .await;
     assert_eq!(response.status, http::StatusCode::ACCEPTED);
     match &response.body {
-        ResponseBody::Bytes(bytes) => assert_eq!(
-            serde_json::from_slice::<JsonValue>(bytes).expect("json"),
-            serde_json::json!({ "ok": true })
-        ),
+        ResponseBody::Bytes(bytes) => {
+            let body: JsonValue = serde_json::from_slice(bytes).expect("json");
+            assert_eq!(body["ok"], true);
+            let receipt =
+                adam_protocol::read_accepted_delivery_receipt(&body["receipt"], "task-child-1")
+                    .expect("actual child inbox acknowledgement");
+            assert_eq!(body["sessionId"], "task-child-1");
+            assert!(!receipt.receipt_id.is_empty());
+        }
         other => panic!("unexpected body {other:?}"),
     }
 

@@ -9,6 +9,7 @@ pub mod resume;
 
 pub use address::*;
 pub use inbox::{
-    SessionInbox, SessionInboxPayload, is_delivery, is_interrupt, is_workflow_message,
+    ReceivedSessionInboxPayload, SessionInbox, SessionInboxPayload, is_delivery, is_interrupt,
+    is_workflow_message,
 };
 pub use protocol::*;

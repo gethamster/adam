@@ -97,7 +97,7 @@ pub(crate) struct HookOp {
     pub materializing: bool,
     /// `Some(None)` once registration is confirmed, `Some(Some(run))` on a token conflict.
     pub registration: Option<Option<String>>,
-    pub payloads: VecDeque<JsonValue>,
+    pub payloads: VecDeque<ReceivedHookPayload>,
     pub dispose_requested: bool,
     pub disposed_in_log: bool,
     pub disposing: bool,
@@ -523,6 +523,12 @@ impl HookHandle {
         HookNextFuture { hook: self.clone() }
     }
 
+    /// The same next delivery, with its committed journal identity. No new operation or step
+    /// key is allocated; ordinary `next()` remains the payload projection of this stream.
+    pub fn next_received(&self) -> HookNextReceivedFuture {
+        HookNextReceivedFuture { hook: self.clone() }
+    }
+
     /// Disposes the hook, releasing its token. Pending `next()` awaiters never resolve.
     pub fn dispose(&self) {
         if self.step_mode {
@@ -575,31 +581,74 @@ pub struct HookNextFuture {
     hook: HookHandle,
 }
 
+/// Host-owned information from the committed HookReceived event. It cannot be deserialized
+/// or constructed by a caller-supplied payload; the journal delivery path creates it.
+#[derive(Clone, Debug)]
+pub struct ReceivedHookPayload {
+    pub(crate) payload: JsonValue,
+    pub(crate) event_id: String,
+    pub(crate) hook_metadata: Option<JsonValue>,
+}
+
+impl ReceivedHookPayload {
+    pub fn payload(&self) -> &JsonValue {
+        &self.payload
+    }
+    pub fn event_id(&self) -> &str {
+        &self.event_id
+    }
+    pub fn hook_metadata(&self) -> Option<&JsonValue> {
+        self.hook_metadata.as_ref()
+    }
+    pub fn into_payload(self) -> JsonValue {
+        self.payload
+    }
+}
+
+pub struct HookNextReceivedFuture {
+    hook: HookHandle,
+}
+
+impl Future for HookNextReceivedFuture {
+    type Output = Result<ReceivedHookPayload, WorkflowError>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        poll_hook_received(&self.hook, cx)
+    }
+}
+
 impl Future for HookNextFuture {
     type Output = Result<JsonValue, WorkflowError>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.hook.step_mode {
-            return Poll::Ready(Err(step_mode_hook_error()));
-        }
-        let mut state = self.hook.ctx.state.lock();
-        let Some(Op::Hook(op)) = state.ops.get_mut(&self.hook.id) else {
-            return Poll::Ready(Err(WorkflowError::ReplayDivergence(format!(
-                "hook {} vanished",
-                self.hook.id
-            ))));
-        };
-        if let Some(Some(conflicting_run_id)) = &op.registration {
-            return Poll::Ready(Err(WorkflowError::HookConflict {
-                token: op.token.clone(),
-                conflicting_run_id: conflicting_run_id.clone(),
-            }));
-        }
-        if let Some(payload) = op.payloads.pop_front() {
-            return Poll::Ready(Ok(payload));
-        }
-        op.waker = Some(cx.waker().clone());
-        Poll::Pending
+        poll_hook_received(&self.hook, cx)
+            .map(|result| result.map(ReceivedHookPayload::into_payload))
     }
+}
+
+fn poll_hook_received(
+    hook: &HookHandle,
+    cx: &mut Context<'_>,
+) -> Poll<Result<ReceivedHookPayload, WorkflowError>> {
+    if hook.step_mode {
+        return Poll::Ready(Err(step_mode_hook_error()));
+    }
+    let mut state = hook.ctx.state.lock();
+    let Some(Op::Hook(op)) = state.ops.get_mut(&hook.id) else {
+        return Poll::Ready(Err(WorkflowError::ReplayDivergence(format!(
+            "hook {} vanished",
+            hook.id
+        ))));
+    };
+    if let Some(Some(conflicting_run_id)) = &op.registration {
+        return Poll::Ready(Err(WorkflowError::HookConflict {
+            token: op.token.clone(),
+            conflicting_run_id: conflicting_run_id.clone(),
+        }));
+    }
+    if let Some(payload) = op.payloads.pop_front() {
+        return Poll::Ready(Ok(payload));
+    }
+    op.waker = Some(cx.waker().clone());
+    Poll::Pending
 }
 
 /// Future returned by [`WorkflowCtx::sleep_until`].

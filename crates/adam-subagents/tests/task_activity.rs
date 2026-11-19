@@ -1007,6 +1007,7 @@ impl Runtime for RecordingRuntime {
         self.dispatched.lock().unwrap().push(command);
         Ok(SessionCommandResult::Send(
             SessionSendCommandResult::Accepted {
+                receipt: None,
                 session_id: "child-session".into(),
                 delivery_id: None,
             },

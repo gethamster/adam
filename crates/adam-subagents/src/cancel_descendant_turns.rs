@@ -409,7 +409,7 @@ mod tests {
                     output_schema: None,
                     path: "/custom-create-path".into(),
                     tool: None,
-                    url: "https://registry.example.com".into(),
+                    url: "https://remote.example.com".into(),
                     source: adam_definitions::source_ref::ModuleSourceRef::new(
                         "src",
                         "agent/subagents/remote",
@@ -436,6 +436,7 @@ mod tests {
         dynamic: Option<DynamicRemoteAgentConfig>,
     ) -> ContextContainer {
         let mut ctx = ContextContainer::new();
+        ctx.set(&adam_context::keys::SESSION_ID_KEY, "parent-session".into());
         ctx.set(&BUNDLE_KEY, bundle_with(None, None, registry).await);
         if let Some(remote_agent) = dynamic {
             let mut selections = indexmap::IndexMap::new();
@@ -497,13 +498,40 @@ mod tests {
             runtimes.runtime.dispatched.lock().unwrap().clone(),
             vec!["local-child".to_string()]
         );
-        // Cancels at the dispatch-recorded URL, not the registry URL.
+        // The retained static opener agrees with the recorded child destination.
+        // Its create path is not reused as the session cancellation route.
         let request = http.last_request().expect("a cancel request");
         assert!(
             request.url.starts_with("https://remote.example.com/"),
             "{}",
             request.url
         );
+    }
+
+    #[tokio::test]
+    async fn a_changed_static_destination_cannot_replace_the_retained_remote_opener() {
+        let runtimes = RecordingRuntimes::new("unused", None);
+        let http = FakeRemoteHttp::constant(200, "{}");
+        let mut registry = remote_registry();
+        let ResolvedRuntimeDelegationNode::Remote(remote) = &mut registry
+            .subagents_by_node_id
+            .get_mut("subagents/remote.ts")
+            .unwrap()
+            .definition
+        else {
+            panic!("static remote fixture");
+        };
+        remote.url = "https://new-deployment.example.com".into();
+        let context = context_with_registry(registry, None).await;
+        let remote = remote_cancel_context(&context);
+
+        cancel_running_handles(&[remote_running_handle()], &runtimes, &http, Some(&remote)).await;
+
+        assert!(
+            http.requests().is_empty(),
+            "drift must not dispatch with another destination's credentials"
+        );
+        assert!(runtimes.runtime.dispatched.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

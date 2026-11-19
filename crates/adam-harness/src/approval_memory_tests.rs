@@ -57,6 +57,7 @@ fn settle(session: &HarnessSession, id: &str, approve: bool, order: u64) -> Harn
         session.state.as_ref(),
         None,
         Some(order),
+        None,
     );
     session.with_state(settled.state)
 }

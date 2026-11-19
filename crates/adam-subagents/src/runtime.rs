@@ -277,7 +277,7 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
         child_continuation_token: &'a str,
         child_session_inbox: Option<&'a adam_protocol::inbox::SessionInboxAddress>,
         delivery: DeliverHookPayload,
-    ) -> BoxFuture<'a, SessionResult<()>> {
+    ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>> {
         Box::pin(async move {
             // The persisted session address wins: the continuation token the child was proxied
             // under may have been aliased since.
@@ -295,7 +295,7 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
                 serde_json::to_value(&delivery)?,
             )
             .await
-            .map(|_| ())
+            .map(|accepted| accepted.receipt)
         })
     }
 
@@ -303,7 +303,7 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
         &'a self,
         url: &'a str,
         responses: Vec<adam_protocol::InputResponse>,
-    ) -> BoxFuture<'a, SessionResult<()>> {
+    ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>> {
         Box::pin(async move {
             // eve's task input delivery posts with `redirect: "error"`.
             let request = HttpRequest::post(url)
@@ -316,7 +316,7 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
                 .await
                 .map_err(|error| SessionError::message(error.to_string()))?;
             if response.ok() {
-                Ok(())
+                Ok(None)
             } else {
                 Err(SessionError::message(format!(
                     "Child task-input delivery failed with HTTP {}.",
@@ -333,7 +333,7 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
         responder: Option<adam_protocol::ResponderIdentity>,
         child_token: &'a str,
         target: Option<adam_protocol::RemoteWorkflowAnswerTarget>,
-    ) -> BoxFuture<'a, SessionResult<()>> {
+    ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>> {
         Box::pin(async move {
             match crate::workflow_answer::post_answers(crate::workflow_answer::PostRemoteAnswers {
                 http: self.http(),
@@ -349,10 +349,12 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
             .await
             .map_err(SessionError::message)?
             {
-                true => Ok(()),
-                false => Err(SessionError::message(
-                    "Child task-input target is no longer pending.",
-                )),
+                adam_session::tasks::child::DeliverTaskInputOutcome::Delivered { receipt } => {
+                    Ok(receipt)
+                }
+                adam_session::tasks::child::DeliverTaskInputOutcome::Unreachable => Err(
+                    SessionError::message("Child task-input target is no longer pending."),
+                ),
             }
         })
     }
@@ -364,12 +366,14 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
+        receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         Box::pin(crate::proxied_deliver::route_proxied_deliver(
             self,
             serialized_context,
             session_state,
             delivery,
+            receipt_evidence,
         ))
     }
 
@@ -669,9 +673,11 @@ impl ChildSessionRuntime for SubagentChildRuntime {
             ) {
                 return Ok(SessionStateTransition::default());
             }
+            let state =
+                crate::event_proxy_step::apply_task_answer_receipts(session_state, delivery)?;
             self.proxy_event(
                 serialized_context,
-                session_state,
+                &state,
                 HookPayload::SubagentAuthorizationEvent(delivery.hook_payload.clone()),
                 None,
                 Some(&delivery.task_id),
@@ -1676,7 +1682,7 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
         &'a self,
         url: &'a str,
         input_responses: &'a [adam_protocol::InputResponse],
-    ) -> BoxFuture<'a, Result<bool, String>> {
+    ) -> BoxFuture<'a, Result<adam_session::tasks::child::DeliverTaskInputOutcome, String>> {
         Box::pin(async move {
             // eve's `deliverTaskInputResponsesStep` posts with `redirect: "error"`.
             let request = HttpRequest::post(url)
@@ -1689,7 +1695,7 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
                 .await
                 .map_err(|error| error.to_string())?;
             if response.status == 404 {
-                return Ok(false);
+                return Ok(adam_session::tasks::child::DeliverTaskInputOutcome::Unreachable);
             }
             if !response.ok() {
                 return Err(format!(
@@ -1697,7 +1703,7 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
                     response.status
                 ));
             }
-            Ok(true)
+            Ok(adam_session::tasks::child::DeliverTaskInputOutcome::Delivered { receipt: None })
         })
     }
     fn post_input_responses_with_responder<'a>(
@@ -1708,7 +1714,7 @@ impl adam_session::tasks::child::RemoteTaskInputDelivery for HttpRemoteTaskInput
         responder: Option<&'a adam_protocol::ResponderIdentity>,
         child_token: &'a str,
         target: Option<&'a adam_protocol::RemoteWorkflowAnswerTarget>,
-    ) -> BoxFuture<'a, Result<bool, String>> {
+    ) -> BoxFuture<'a, Result<adam_session::tasks::child::DeliverTaskInputOutcome, String>> {
         Box::pin(crate::workflow_answer::post_answers(
             crate::workflow_answer::PostRemoteAnswers {
                 http: self.http.as_ref(),
@@ -1931,3 +1937,7 @@ mod notify_turn_caller_tests {
         assert!(!warning["error_id"].is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "receipt_transport_tests.rs"]
+mod receipt_transport_tests;

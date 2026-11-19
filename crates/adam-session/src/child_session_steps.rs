@@ -184,6 +184,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
+        receipt_evidence: &'a [crate::session::delivery_receipts::DeliveryReceiptEvidence],
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         // `routeDeliverToChildren` short-circuits via `hasProxyInputRequests` so the common
         // no-active-descendant path skips a durable step boundary: nothing in the delivery can be
@@ -192,12 +193,20 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
             return Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) });
         }
         let (context, state) = (serialized_context.clone(), session_state.clone());
+        // These data-only sidecars are rebuilt from the actual committed inbox events.
+        // Keep the established step name/input projection and invocation order unchanged.
+        let receipt_evidence = receipt_evidence.to_vec();
         let input = serde_json::json!({ "delivery": to_json(&delivery) });
         Box::pin(self.step("routeProxiedDeliver", input, move |inner| {
-            let (context, state, delivery) = (context.clone(), state.clone(), delivery.clone());
+            let (context, state, delivery, receipt_evidence) = (
+                context.clone(),
+                state.clone(),
+                delivery.clone(),
+                receipt_evidence.clone(),
+            );
             async move {
                 inner
-                    .route_deliver_to_children(&context, &state, delivery)
+                    .route_deliver_to_children(&context, &state, delivery, &receipt_evidence)
                     .await
             }
         }))

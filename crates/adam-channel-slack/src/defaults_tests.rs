@@ -686,6 +686,7 @@ async fn previews_the_triggering_message_and_updates_the_routed_dm_card_after_se
         .clone()
         .unwrap())(
         ApprovalSettledData {
+            deciding_receipt_id: None,
             outcome: ApprovalSettledOutcome::Approved,
             request_id: "approval-1".to_string(),
             responder_principal_id: "slack:T1:U_REVIEWER".to_string(),
@@ -857,6 +858,7 @@ async fn updates_the_shared_card_only_after_settlement() {
         .clone()
         .unwrap())(
         ApprovalSettledData {
+            deciding_receipt_id: None,
             outcome: ApprovalSettledOutcome::Approved,
             request_id: "approval-1".to_string(),
             responder_principal_id: "slack:T1:U777".to_string(),
@@ -918,6 +920,7 @@ async fn settles_the_request_when_its_buttons_carry_tool_approval_metadata() {
         .clone()
         .unwrap())(
         ApprovalSettledData {
+            deciding_receipt_id: None,
             outcome: ApprovalSettledOutcome::Approved,
             request_id: "approval-1".to_string(),
             responder_principal_id: "slack:T1:U777".to_string(),
@@ -978,6 +981,7 @@ async fn keeps_earlier_grouped_cards_settled_when_approvals_are_answered_out_of_
             .clone()
             .unwrap())(
             ApprovalSettledData {
+                deciding_receipt_id: None,
                 outcome: ApprovalSettledOutcome::Approved,
                 request_id: request_id.to_string(),
                 responder_principal_id: "slack:T1:U777".to_string(),

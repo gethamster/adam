@@ -116,6 +116,22 @@ Once adam publishes an input request or begins publishing turn completion or fai
 
 Every built-in and custom channel accepts a default turn policy, and imperative message sends can override it. The policy is part of the same durable delivery command as the message, so concurrent senders cannot separate replacement ownership from cancellation intent. Separate sessions still run independently.
 
+### Native delivery receipts
+
+`HookHandle::next_received()` reads the same ordered hook delivery as `next()` and
+also exposes its committed event ID and registered hook metadata. Both consume the
+same operation; choosing the richer view does not allocate another step or hook.
+Replay retains the historical hook metadata even when the current body declares
+new metadata. `next()` continues to return the payload alone.
+
+`SessionInbox::next_received()` keeps that evidence beside the caller payload.
+A JSON field named `receipt` cannot supply it. Restoring bare payloads retains their
+input and leaves their receipt unknown. `AcceptedDeliveryReceipt` contains
+`sessionId` and `receiptId`; both must have 1–256 UTF-16 code units, at most 1,024
+UTF-8 bytes, and no control characters. Consumers validate the acknowledged session
+against the captured child. This records acceptance; it does not authorize an
+answer or identify which response the child ultimately applied.
+
 ## Subagents
 
 A turn can hand work off to a [subagent](../subagents). Each subagent gets its own context and its own durable session; a declared subagent also gets its own sandbox, skills, and state. Nothing crosses the boundary implicitly.

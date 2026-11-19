@@ -235,6 +235,14 @@ pub enum SessionSendCommandResult {
             skip_serializing_if = "Option::is_none"
         )]
         delivery_id: Option<String>,
+        /// Optional committed inbox acknowledgement. Validate its exact session before credit;
+        /// missing or malformed evidence never reverses acceptance or permits resending work.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::delivery_receipt::deserialize_optional_receipt"
+        )]
+        receipt: Option<crate::AcceptedDeliveryReceipt>,
     },
     /// The workflow exists but its inbox is not yet available; no delivery was accepted.
     SessionNotActive {
@@ -257,6 +265,50 @@ pub enum SessionCommandResult {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn optional_inbox_receipt_never_rejects_an_accepted_send() {
+        for evidence in [
+            json!(null),
+            json!(false),
+            json!({}),
+            json!({"sessionId":"child","receiptId":""}),
+            json!({"sessionId":"child","receiptId":"event\n1"}),
+            json!({"sessionId":"child","receiptId":"a".repeat(257)}),
+            json!({"sessionId":"child","receiptId":"event","unknown":true}),
+        ] {
+            let result: SessionSendCommandResult = serde_json::from_value(json!({
+                "ok":true,"status":"accepted","sessionId":"child","receipt":evidence
+            }))
+            .expect("malformed evidence does not reverse successful acceptance");
+            assert!(matches!(
+                result,
+                SessionSendCommandResult::Accepted { receipt: None, .. }
+            ));
+        }
+        let old: SessionSendCommandResult = serde_json::from_value(json!({
+            "status":"accepted","sessionId":"child"
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(old).unwrap(),
+            json!({"status":"accepted","sessionId":"child"})
+        );
+        let current: SessionSendCommandResult = serde_json::from_value(json!({
+            "status":"accepted","sessionId":"child",
+            "receipt":{"sessionId":"child","receiptId":"actual-event"}
+        }))
+        .unwrap();
+        let SessionSendCommandResult::Accepted {
+            receipt: Some(receipt),
+            ..
+        } = current
+        else {
+            panic!("valid native acknowledgement evidence")
+        };
+        assert!(receipt.belongs_to("child"));
+        assert!(!receipt.belongs_to("different-child"));
+    }
 
     #[test]
     fn cancel_turn_response_is_strict() {

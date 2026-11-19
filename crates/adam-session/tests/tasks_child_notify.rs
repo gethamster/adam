@@ -406,6 +406,7 @@ mod deliver_task_input_responses_step_tests {
 
     fn answer() -> TaskInboundAnswerInput {
         TaskInboundAnswerInput {
+            forwarding_id: None,
             workflow_responder: None,
             remote_target: None,
             auth: None,
@@ -496,7 +497,7 @@ mod deliver_task_input_responses_step_tests {
         )
         .await
         .expect("delivery succeeds");
-        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+        assert!(outcome.is_delivered());
         let received = drive_and_read(&engine, &run_id).await;
         let delivery_id = received["taskDeliveryId"].as_str().expect("delivery ID");
         assert!(delivery_id.starts_with("task-1:answer:"));
@@ -563,7 +564,7 @@ mod deliver_task_input_responses_step_tests {
         )
         .await
         .expect("delivery succeeds");
-        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+        assert!(outcome.is_delivered());
         let received = drive_and_read(&engine, &run_id).await;
         assert_eq!(
             received["payload"]["inputResponses"],
@@ -579,9 +580,15 @@ mod deliver_task_input_responses_step_tests {
             &'a self,
             _url: &'a str,
             _input_responses: &'a [InputResponse],
-        ) -> adam_definitions::BoxFuture<'a, Result<bool, String>> {
+        ) -> adam_definitions::BoxFuture<'a, Result<DeliverTaskInputOutcome, String>> {
             let ok = self.ok;
-            Box::pin(async move { Ok(ok) })
+            Box::pin(async move {
+                Ok(if ok {
+                    DeliverTaskInputOutcome::Delivered { receipt: None }
+                } else {
+                    DeliverTaskInputOutcome::Unreachable
+                })
+            })
         }
     }
 
@@ -601,7 +608,7 @@ mod deliver_task_input_responses_step_tests {
         )
         .await
         .expect("delivery succeeds");
-        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+        assert!(outcome.is_delivered());
     }
 
     #[tokio::test]
@@ -638,7 +645,7 @@ mod deliver_task_input_responses_step_tests {
         )
         .await
         .expect("delivery succeeds");
-        assert_eq!(outcome, DeliverTaskInputOutcome::Delivered);
+        assert!(outcome.is_delivered());
         let received = drive_and_read(&engine, &run_id).await;
         assert_eq!(received, json!({ "optionId": "approve", "text": null }));
     }

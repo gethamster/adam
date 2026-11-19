@@ -48,6 +48,12 @@ pub enum TaskParentNotification {
         /// A subagent progress report and its zero-based index into the update stream.
         update: Option<(WorkflowToolRunReport, u64)>,
     },
+    /// Child authorization together with actual downstream delivery acknowledgements.
+    Authorization {
+        task_id: String,
+        hook_payload: SubagentAuthorizationEventHookPayload,
+        answer_receipts: Vec<adam_protocol::TaskAnswerReceipt>,
+    },
     /// A request the run makes of its owner, forwarded verbatim.
     Request {
         task_id: String,
@@ -120,6 +126,31 @@ fn task_notification_command(input: &TaskParentNotification) -> SendCommand {
                 task_delivery_id: Some(format!("{}:ready:{status}", view.task_id)),
                 ..Default::default()
             }
+        }
+        TaskParentNotification::Authorization {
+            task_id,
+            hook_payload,
+            answer_receipts,
+        } => {
+            let mut command = task_authorization_command(hook_payload, task_id);
+            if let Some(event) = command
+                .payload
+                .task
+                .as_mut()
+                .and_then(|task| task.authorization_events.as_mut())
+                .and_then(|events| events.first_mut())
+            {
+                event.answer_receipts = answer_receipts
+                    .iter()
+                    .filter(|report| {
+                        report.receipt.belongs_to(&hook_payload.child_session_id)
+                            && adam_protocol::is_receipt_identifier(&report.forwarding_id)
+                    })
+                    .take(64)
+                    .cloned()
+                    .collect();
+            }
+            command
         }
         TaskParentNotification::Request { task_id, request } => {
             task_request_command(task_id, request)
@@ -250,6 +281,7 @@ fn task_authorization_command(
     )
     .then(|| UserContent::text(format!("Background task {task_id} needs authorization.")));
     let delivery = TaskAuthorizationEventDelivery {
+        answer_receipts: Vec::new(),
         hook_payload: hook_payload.clone(),
         task_id: task_id.to_string(),
     };
@@ -432,13 +464,12 @@ pub fn project_task_activity(
 /// A remote child's response to an answered task input request, delivered outside the durable
 /// engine, injected by the caller since this crate has no outbound HTTP transport of its own.
 pub trait RemoteTaskInputDelivery: Send + Sync {
-    /// Posts `input_responses` to `url`. `Ok(true)` means delivered; `Ok(false)` means the
-    /// remote reported 404 (its pending input is already gone).
+    /// Posts answers once. A successful older or malformed acknowledgement has no receipt.
     fn post_input_responses<'a>(
         &'a self,
         url: &'a str,
         input_responses: &'a [InputResponse],
-    ) -> BoxFuture<'a, Result<bool, String>>;
+    ) -> BoxFuture<'a, Result<DeliverTaskInputOutcome, String>>;
     /// Preserves legacy transports while the built-in transport authenticates static forwarding.
     fn post_input_responses_with_responder<'a>(
         &'a self,
@@ -448,7 +479,7 @@ pub trait RemoteTaskInputDelivery: Send + Sync {
         _responder: Option<&'a adam_protocol::ResponderIdentity>,
         _child_token: &'a str,
         _target: Option<&'a adam_protocol::RemoteWorkflowAnswerTarget>,
-    ) -> BoxFuture<'a, Result<bool, String>> {
+    ) -> BoxFuture<'a, Result<DeliverTaskInputOutcome, String>> {
         self.post_input_responses(url, input_responses)
     }
 }
@@ -474,10 +505,20 @@ pub fn remote_task_input_delivery() -> Option<std::sync::Arc<dyn RemoteTaskInput
 }
 
 /// What [`deliver_task_input_responses_step`] resolved.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum DeliverTaskInputOutcome {
-    Delivered,
+    Delivered {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
+    },
     Unreachable,
+}
+
+impl DeliverTaskInputOutcome {
+    pub fn is_delivered(&self) -> bool {
+        matches!(self, Self::Delivered { .. })
+    }
 }
 
 /// Forwards answered input to the blocked child (`deliverTaskInputResponsesStep`).
@@ -521,6 +562,7 @@ pub async fn deliver_task_input_responses_step(
         "childContinuationToken": answer.child_continuation_token,
         "childSessionInbox": answer.child_session_inbox,
         "responses": responses,
+        "forwardingId": answer.forwarding_id,
     });
     if answer.auth.is_none()
         && let Some(responder) = &answer.workflow_responder
@@ -551,8 +593,7 @@ pub async fn deliver_task_input_responses_step(
             )
             .await
         {
-            Ok(true) => Ok(DeliverTaskInputOutcome::Delivered),
-            Ok(false) => Ok(DeliverTaskInputOutcome::Unreachable),
+            Ok(outcome) => Ok(outcome),
             Err(error) => Err(SessionError::message(format!(
                 "Remote task input delivery failed: {error}"
             ))),
@@ -579,7 +620,7 @@ pub async fn deliver_task_input_responses_step(
                 Err(error) => return Err(SessionError::from(error)),
             }
         }
-        return Ok(DeliverTaskInputOutcome::Delivered);
+        return Ok(DeliverTaskInputOutcome::Delivered { receipt: None });
     }
 
     let address = match &answer.child_session_inbox {
@@ -603,7 +644,9 @@ pub async fn deliver_task_input_responses_step(
     };
     let command_value = serde_json::to_value(&command)?;
     match resume_session_inbox(engine, &address, command_value).await {
-        Ok(_) => Ok(DeliverTaskInputOutcome::Delivered),
+        Ok(accepted) => Ok(DeliverTaskInputOutcome::Delivered {
+            receipt: accepted.receipt,
+        }),
         Err(error) if error.is_inactive_command_target() => {
             tracing::warn!(
                 task_id = %answer.task_id,

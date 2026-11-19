@@ -101,6 +101,7 @@ mod tests {
         turn_id: &str,
     ) -> TaskAuthorizationEventDelivery {
         TaskAuthorizationEventDelivery {
+            answer_receipts: Vec::new(),
             hook_payload: SubagentAuthorizationEventHookPayload {
                 call_id: "call-1".into(),
                 child_session_id: child_session_id.into(),
@@ -207,6 +208,7 @@ mod tests {
         turn_id: &str,
     ) -> TaskAuthorizationEventDelivery {
         TaskAuthorizationEventDelivery {
+            answer_receipts: Vec::new(),
             hook_payload: SubagentAuthorizationEventHookPayload {
                 call_id: "call-1".into(),
                 child_session_id: child_session_id.into(),

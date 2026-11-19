@@ -441,10 +441,28 @@ async fn a_second_send_runs_another_turn_on_the_same_session() {
         )
         .await
         .expect("send");
-    assert!(matches!(
-        result,
-        SessionCommandResult::Send(SessionSendCommandResult::Accepted { .. })
-    ));
+    let SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+        receipt: Some(receipt),
+        ..
+    }) = result
+    else {
+        panic!("native accepted send must expose its committed hook receipt")
+    };
+    assert!(receipt.belongs_to(&handle.session_id));
+    let journal = harness
+        .engine
+        .store()
+        .list_events(&handle.session_id, 0, 10_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        journal
+            .iter()
+            .filter(|event| event.event_id == receipt.receipt_id)
+            .count(),
+        1,
+        "the receipt identifies one already committed workflow event"
+    );
     drive(&harness.engine, &handle.session_id).await;
     let all = recorded_events(&harness.runtime, &handle.session_id).await;
     assert!(

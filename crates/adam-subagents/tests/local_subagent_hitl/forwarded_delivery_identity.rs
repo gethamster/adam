@@ -3,7 +3,7 @@ use adam_definitions::approval::ApprovalResponseDecision;
 use adam_protocol::{ChannelDeliveryMetadata, ChannelDeliveryMetadataEntry, SessionAuthContext};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-fn actor(id: &str) -> SessionAuthContext {
+pub(super) fn actor(id: &str) -> SessionAuthContext {
     serde_json::from_value(serde_json::json!({
         "attributes": {"role": id}, "authenticator": "test", "issuer": "test-issuer",
         "principalId": id, "principalType": "user",
@@ -11,7 +11,7 @@ fn actor(id: &str) -> SessionAuthContext {
     .unwrap()
 }
 
-async fn start_parked_child(harness: &Harness, call_id: &str) -> String {
+pub(super) async fn start_parked_child(harness: &Harness, call_id: &str) -> String {
     let action = adam_protocol::RuntimeAgentDispatchRequest::SubagentCall {
         call_id: call_id.into(),
         description: "writes drafts".into(),
@@ -93,7 +93,11 @@ async fn start_parked_child(harness: &Harness, call_id: &str) -> String {
     id
 }
 
-fn answer_delivery(request_ids: &[String], responder: &str, source_id: &str) -> DeliverHookPayload {
+pub(super) fn answer_delivery(
+    request_ids: &[String],
+    responder: &str,
+    source_id: &str,
+) -> DeliverHookPayload {
     let payload = serde_json::from_value(serde_json::json!({
         "state": {"parentOnly": "preserved"},
         "inputResponses": request_ids.iter().map(|id| serde_json::json!({
@@ -232,7 +236,7 @@ async fn state_bearing_answers_keep_each_parked_child_identity_and_requester_acr
     ] {
         let delivery = answer_delivery(&request_ids, responder, source_id);
         let routed = children
-            .route_deliver_to_children(&context, &state, delivery.clone())
+            .route_deliver_to_children(&context, &state, delivery.clone(), &[])
             .await
             .unwrap();
         let RoutedDelivery::Remainder {
@@ -265,7 +269,7 @@ async fn state_bearing_answers_keep_each_parked_child_identity_and_requester_acr
         state = transition.session_state.unwrap_or(state);
         // The identical accepted envelope may be replayed after forwarding, before either child runs.
         children
-            .route_deliver_to_children(&context, &state, delivery)
+            .route_deliver_to_children(&context, &state, delivery, &[])
             .await
             .unwrap();
         for id in [&child_a, &child_b] {

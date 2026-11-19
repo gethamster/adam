@@ -105,6 +105,7 @@ fn response() -> InputResponse {
 
 fn task_answer(reply: &str) -> TaskInboundAnswerInput {
     TaskInboundAnswerInput {
+        forwarding_id: None,
         workflow_responder: None,
         remote_target: None,
         auth: Some(serde_json::to_value(actor("answerer")).unwrap()),
@@ -227,14 +228,20 @@ impl ProxiedDeliverTransport for OwnerCheckedTransport {
         _: &'a str,
         _: Option<&'a adam_protocol::inbox::SessionInboxAddress>,
         _: adam_protocol::DeliverHookPayload,
-    ) -> BoxFuture<'a, adam_session::error::SessionResult<()>> {
+    ) -> BoxFuture<
+        'a,
+        adam_session::error::SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>,
+    > {
         unreachable!("remote child")
     }
     fn post_remote_answers<'a>(
         &'a self,
         _: &'a str,
         _: Vec<InputResponse>,
-    ) -> BoxFuture<'a, adam_session::error::SessionResult<()>> {
+    ) -> BoxFuture<
+        'a,
+        adam_session::error::SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>,
+    > {
         unreachable!("attributed transport required")
     }
     fn post_remote_answers_with_responder<'a>(
@@ -245,7 +252,10 @@ impl ProxiedDeliverTransport for OwnerCheckedTransport {
         responder: Option<ResponderIdentity>,
         child_token: &'a str,
         target: Option<RemoteWorkflowAnswerTarget>,
-    ) -> BoxFuture<'a, adam_session::error::SessionResult<()>> {
+    ) -> BoxFuture<
+        'a,
+        adam_session::error::SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>,
+    > {
         assert_eq!(
             target
                 .as_ref()
@@ -372,6 +382,7 @@ async fn remote_proxy_binds_credentials_to_the_retained_parent_runtime_node() {
                 &serialized,
                 &adam_session::durable_session_store::create_durable_session_state(&parent),
                 delivery,
+                &[],
             )
             .await
             .unwrap();

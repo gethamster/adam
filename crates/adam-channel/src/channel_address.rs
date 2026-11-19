@@ -367,6 +367,7 @@ mod tests {
             self.received.lock().unwrap().push(command);
             Ok(SessionCommandResult::Send(
                 SessionSendCommandResult::Accepted {
+                    receipt: None,
                     session_id: "sess_existing".to_string(),
                     delivery_id: None,
                 },

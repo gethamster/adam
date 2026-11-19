@@ -540,6 +540,33 @@ async fn run_session_step_with_completion_journal(
                             })
                             .collect()
                     });
+                // Adapter output cannot manufacture acknowledgement credit. Match only the
+                // exact structured answer retained beside this native turn input.
+                result.native_approval_receipts = result
+                    .attributed_input_responses
+                    .iter()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let evidence = input
+                            .input
+                            .as_ref()
+                            .map(|input| input.receipt_evidence.as_slice())
+                            .unwrap_or_default();
+                        let receipt = super::delivery_receipts::receipt_for_response(
+                            evidence,
+                            &initial_session.session_id,
+                            payload.approval_response_source_id.as_deref(),
+                            &entry.response,
+                        )?;
+                        adam_protocol::NativeApprovalReceipt::for_admitted_response(
+                            receipt,
+                            &initial_session.session_id,
+                            entry.auth.clone(),
+                            entry.source_delivery_id.clone(),
+                            entry.response.clone(),
+                        )
+                    })
+                    .collect();
                 adam_channel::input_text::bind_delivered_input_text(
                     payload,
                     &mut result,

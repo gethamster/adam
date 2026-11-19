@@ -121,10 +121,15 @@ impl ChildSessionRuntime for Counting {
         serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
+        receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         record("route_deliver_to_children", serialized_context);
-        self.0
-            .route_deliver_to_children(serialized_context, session_state, delivery)
+        self.0.route_deliver_to_children(
+            serialized_context,
+            session_state,
+            delivery,
+            receipt_evidence,
+        )
     }
     fn cancel_descendant_turns<'a>(
         &'a self,

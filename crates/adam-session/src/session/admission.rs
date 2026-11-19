@@ -39,6 +39,29 @@ pub struct AdmissionInput<'a> {
     pub owner_run_id: &'a str,
 }
 
+/// Native inbox admission retains only the receipt proven by that reader. The public JSON
+/// admission path deliberately supplies no evidence, even if the payload contains receipt keys.
+pub(crate) async fn admit_received_session_inbox_payload(
+    received: &crate::session_inbox::ReceivedSessionInboxPayload,
+    input: &mut AdmissionInput<'_>,
+) -> SessionResult<SessionAdmission> {
+    let admitted = admit_session_inbox_payload(received.payload(), input).await?;
+    if let SessionAdmission::Delivery(admission) = &admitted
+        && let Some(receipt) = received.receipt()
+        && receipt.belongs_to(&input.cursor.session_state().session_id)
+    {
+        input.queue.bind_native_receipt(
+            admission.sequence,
+            receipt.clone(),
+            input
+                .cursor
+                .serialized_context()
+                .get(adam_context::keys::AUTH_KEY.name()),
+        );
+    }
+    Ok(admitted)
+}
+
 /// Decodes and admits one inbox payload.
 pub async fn admit_session_inbox_payload(
     value: &SessionInboxPayload,

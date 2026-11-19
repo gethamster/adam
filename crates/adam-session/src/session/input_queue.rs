@@ -71,12 +71,24 @@ impl QueuedSessionInput {
 /// One selected turn: the (possibly coalesced) delivery plus the admissions folded into it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnSelection {
+    #[doc(hidden)]
+    pub receipt_evidence: Vec<super::delivery_receipts::DeliveryReceiptEvidence>,
     pub delivery: DeliverHookPayload,
     /// True only for a lone, callerless conversational delivery that arrived while nothing else
     /// was pending.
     pub handoff_eligible: bool,
     /// Sequences of every admission folded into this turn.
     pub sequences: Vec<u64>,
+}
+
+impl TurnSelection {
+    pub(crate) fn into_step_payload(self) -> super::turn_step_types::TurnStepPayload {
+        super::turn_step_types::TurnStepPayload {
+            receipt_evidence: self.receipt_evidence,
+            delivery: Some(self.delivery),
+            ..Default::default()
+        }
+    }
 }
 
 /// What the queue hands the owner next.
@@ -111,6 +123,7 @@ pub struct TakeNextOptions {
 /// The owner's ordered input queue.
 #[derive(Debug, Default)]
 pub struct SessionInputQueue {
+    accepted_receipts: BTreeMap<u64, Vec<super::delivery_receipts::DeliveryReceiptEvidence>>,
     entries: Vec<QueuedSessionInput>,
     cancelled_task_ids: BTreeSet<String>,
     seen_task_delivery_ids: BTreeSet<String>,
@@ -126,6 +139,65 @@ impl SessionInputQueue {
 
     pub fn pending_count(&self) -> usize {
         self.entries.len()
+    }
+
+    pub(crate) fn bind_native_receipt(
+        &mut self,
+        sequence: u64,
+        receipt: adam_protocol::AcceptedDeliveryReceipt,
+        inherited_auth: Option<&JsonValue>,
+    ) {
+        let pending: BTreeSet<u64> = self
+            .entries
+            .iter()
+            .map(QueuedSessionInput::sequence)
+            .collect();
+        self.accepted_receipts
+            .retain(|sequence, _| pending.contains(sequence));
+        if pending.contains(&sequence) {
+            let captured = self
+                .delivery(sequence)
+                .map(|delivery| {
+                    super::delivery_receipts::capture_delivery_receipts(
+                        delivery,
+                        &receipt,
+                        inherited_auth,
+                    )
+                })
+                .unwrap_or_default();
+            self.accepted_receipts.entry(sequence).or_insert(captured);
+        }
+    }
+
+    fn receipt_evidence(
+        &self,
+        entries: &[(DeliverHookPayload, u64)],
+    ) -> Vec<super::delivery_receipts::DeliveryReceiptEvidence> {
+        entries
+            .iter()
+            .enumerate()
+            .flat_map(|(index, (_, sequence))| {
+                self.accepted_receipts
+                    .get(sequence)
+                    .map(|evidence| {
+                        super::delivery_receipts::prefix_receipt_evidence(
+                            evidence,
+                            (entries.len() > 1).then_some(index),
+                        )
+                    })
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    pub(crate) fn native_receipts_for_admission(
+        &self,
+        sequence: u64,
+    ) -> Vec<super::delivery_receipts::DeliveryReceiptEvidence> {
+        self.accepted_receipts
+            .get(&sequence)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub(crate) fn admitted_keys(&self) -> Arc<Mutex<IndexSet<String>>> {
@@ -347,6 +419,7 @@ impl SessionInputQueue {
             return Ok(None);
         }
         let selection = TurnSelection {
+            receipt_evidence: self.receipt_evidence(&selected),
             delivery: combine(
                 &selected
                     .iter()
@@ -419,6 +492,7 @@ impl SessionInputQueue {
             let (answer, later) = split_foreign_answers(delivery);
             self.replace_delivery(sequence, later);
             return Ok(Some(SessionInputSelection::Turn(TurnSelection {
+                receipt_evidence: self.receipt_evidence(&[(answer.clone(), sequence)]),
                 delivery: answer,
                 handoff_eligible: false,
                 sequences: vec![sequence],
@@ -601,6 +675,7 @@ impl SessionInputQueue {
                 .collect::<Vec<_>>(),
         )?;
         Ok(SessionInputSelection::Turn(TurnSelection {
+            receipt_evidence: self.receipt_evidence(&turn_entries),
             handoff_eligible: sequences.len() == 1
                 && Some(sequences[0]) == fresh_sequence
                 && combined.caller.is_none()
@@ -782,6 +857,58 @@ fn terminal_task_id(delivery: &DeliverHookPayload) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_receipts_follow_queue_coalescing_into_private_turn_input() {
+        let mut queue = SessionInputQueue::new();
+        let response = adam_protocol::InputResponse {
+            request_id: "approval".into(),
+            option_id: Some("approve".into()),
+            text: None,
+        };
+        for event in ["event-a", "event-b"] {
+            let admission = queue
+                .enqueue_delivery(DeliverHookPayload {
+                    auth: auth("responder"),
+                    payloads: vec![DeliverPayload {
+                        input_responses: Some(vec![response.clone()]),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap();
+            queue.bind_native_receipt(
+                admission.sequence,
+                adam_protocol::AcceptedDeliveryReceipt::new("child".into(), event.into()).unwrap(),
+                None,
+            );
+        }
+        let Some(SessionInputSelection::Turn(selected)) = queue
+            .take_next(&TaskCohorts::new(), &TakeNextOptions::default())
+            .unwrap()
+        else {
+            panic!("one coalesced turn")
+        };
+        assert_eq!(selected.sequences, vec![0, 1]);
+        let input = selected.into_step_payload();
+        let journal = serde_json::to_value(&input).unwrap();
+        assert!(!journal["delivery"].to_string().contains("event-a"));
+        let restored: super::super::turn_step_types::TurnStepPayload =
+            serde_json::from_value(journal).unwrap();
+        for (index, event) in ["event-a", "event-b"].into_iter().enumerate() {
+            let group = restored.delivery.as_ref().unwrap().payloads[index]
+                .approval_response_source_id
+                .as_deref();
+            let receipt = super::super::delivery_receipts::receipt_for_response(
+                &restored.receipt_evidence,
+                "child",
+                group,
+                &response,
+            )
+            .unwrap();
+            assert_eq!(receipt.receipt_id, event);
+        }
+    }
 
     #[test]
     fn caller_supplied_approval_delivery_origins_are_cleared_before_admission() {

@@ -94,6 +94,7 @@ impl Runtime for RecordingRuntime {
                 }
                 Ok(SessionCommandResult::Send(
                     adam_protocol::SessionSendCommandResult::Accepted {
+                        receipt: None,
                         session_id: session_id.to_string(),
                         delivery_id: None,
                     },

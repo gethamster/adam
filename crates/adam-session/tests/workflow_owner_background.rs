@@ -40,6 +40,9 @@ use adam_workflow::{HookOptions, StartOptions, WorkflowError};
 use serde_json::{Value, json};
 use support::World;
 
+#[path = "workflow_owner_background/answer_receipts.rs"]
+mod answer_receipts;
+
 const OWNER_RUN: &str = "owner-run";
 const TASK_TOKEN: &str = "task-token";
 const SESSION_ID: &str = "session-1";

@@ -1125,6 +1125,7 @@ mod tests {
                     .push((continuation_token.to_string(), send));
                 return Ok(SessionCommandResult::Send(
                     SessionSendCommandResult::Accepted {
+                        receipt: None,
                         session_id: "existing-session".to_string(),
                         delivery_id: None,
                     },

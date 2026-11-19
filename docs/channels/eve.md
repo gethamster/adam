@@ -136,6 +136,41 @@ curl -X POST https://<deployment>/eve/v1/session/wrun_A \
   -d '{"inputResponses":[{"requestId":"req_A","optionId":"approve"}]}'
 ```
 
+A successful `POST /eve/v1/session/:sessionId` follow-up may include `receipt: { sessionId, receiptId }`. This identifies the
+committed session inbox event acknowledged by that request. It is separate from `deliveryId`,
+which can repeat a submitted delivery label, and does not authenticate an answerer or authorize
+a decision. Use a receipt only when its `sessionId` exactly matches the addressed session and
+both identifiers contain 1–256 UTF-16 code units, no control characters, and at most 1024 UTF-8
+bytes. Missing, malformed, or mismatched receipts mean accepted work with no receipt credit;
+they are not a reason to resend the accepted request. Session creation, with or without initial input, does not issue a
+follow-up inbox receipt.
+
+An `approval.settled` event may include `decidingReceiptId`, identifying the first admitted
+answer saved on the candidate that actually decided that child request. Match it only to an
+acknowledgement for that same child session. An absent or unknown value gives no answer credit;
+the responder label or the turn's accumulated delivery IDs cannot substitute for it.
+
+`POST /eve/v1/task-input/:token` returns the same optional receipt for the addressed
+child inbox. A background task controller's own acknowledgement is not a child delivery
+receipt. The controller forwards the actual downstream receipt with the child's later
+settlement; it keeps accepted answers outstanding until that child decides them.
+
+When relaying a settlement, Adam selects only the original delivery associated with that
+exact acknowledged child receipt. Missing evidence, conflicting original sources, or a full
+receipt window produce an empty `meta.deliveryIds` on the relayed settlement. They never
+fall back to the entire turn's delivery list. A relayed `decidingReceiptId` identifies the
+relay's own original inbox event, so a further parent can perform the same exact match.
+
+Custom Rust implementations of `RemoteTaskInputDelivery` now return
+`DeliverTaskInputOutcome` instead of a boolean. Map accepted delivery to
+`Delivered { receipt: None }` when no same-child committed receipt is available, and a
+known inactive target to `Unreachable`. Return `Delivered { receipt: Some(receipt) }`
+only with validated acknowledgement evidence. Never invent a receipt from a submitted
+label, child identifier, responder, or controller acknowledgement.
+The child-inbox and remote-answer methods on `ProxiedDeliverTransport` likewise return
+an optional receipt; `None` still means accepted delivery, without attribution evidence.
+
+
 ### Turn and durable context
 
 Create and follow-up message requests accept two kinds of caller context, both a string or an

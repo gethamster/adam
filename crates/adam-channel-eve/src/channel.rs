@@ -195,10 +195,17 @@ async fn require_session_owner_with_expired_metadata(
     Ok(())
 }
 
-fn accepted_response(session_id: &str, delivery_id: Option<&str>) -> ChannelResponse {
+fn accepted_response(
+    session_id: &str,
+    delivery_id: Option<&str>,
+    receipt: Option<&adam_protocol::AcceptedDeliveryReceipt>,
+) -> ChannelResponse {
     let mut body = serde_json::json!({ "ok": true, "sessionId": session_id, "status": "accepted" });
     if let Some(delivery_id) = delivery_id {
         body["deliveryId"] = serde_json::Value::String(delivery_id.to_string());
+    }
+    if let Some(receipt) = receipt.filter(|receipt| receipt.belongs_to(session_id)) {
+        body["receipt"] = serde_json::to_value(receipt).expect("receipt has string fields");
     }
     no_store(ChannelResponse::json(StatusCode::ACCEPTED, &body))
         .with_header(EVE_SESSION_ID_HEADER, session_id)
@@ -207,7 +214,7 @@ fn accepted_response(session_id: &str, delivery_id: Option<&str>) -> ChannelResp
 fn accepted_creation_response(session_id: &str, operation_id: Option<&str>) -> ChannelResponse {
     match operation_id {
   Some(operation)=>no_store(ChannelResponse::json(StatusCode::ACCEPTED,&serde_json::json!({"ok":true,"sessionId":session_id,"status":"accepted","operationId":operation}))).with_header(EVE_SESSION_ID_HEADER,session_id),
-  None=>accepted_response(session_id,None),
+  None=>accepted_response(session_id,None,None),
  }
 }
 fn routes(input: Arc<EveChannelInput>, upload_policy: Arc<UploadPolicy>) -> Vec<RouteDefinition> {
@@ -687,9 +694,11 @@ async fn session_message_route(
         SessionSendCommandResult::Accepted {
             session_id,
             delivery_id,
+            receipt,
         } => Ok(accepted_response(
             &session_id,
             body.delivery_id.as_deref().or(delivery_id.as_deref()),
+            receipt.as_ref(),
         )),
         SessionSendCommandResult::SessionNotActive { retryable } => {
             let retryable = retryable == Some(true);

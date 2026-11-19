@@ -295,7 +295,8 @@ mod tests {
                         output_schema: None,
                         path: "/research".into(),
                         tool: None,
-                        url: "https://new.example".into(),
+                        // Cancellation retains the original static opener, not a later selection.
+                        url: "https://original.example".into(),
                         source: adam_definitions::source_ref::ModuleSourceRef::new(
                             "src",
                             "agent/subagents/research",
@@ -306,6 +307,7 @@ mod tests {
             },
         );
         let mut ctx = ContextContainer::new();
+        ctx.set(&SESSION_ID_KEY, "parent-session".into());
         ctx.set(
             &BUNDLE_KEY,
             crate::test_support::bundle_with(None, None, registry).await,

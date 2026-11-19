@@ -149,6 +149,7 @@ impl ChildSessionRuntime for Children {
         _serialized_context: &'a JsonObject,
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
+        _receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         // Only a task-owned answer (eve's mocked `routeDeliverToChildren` in this one test) is
         // addressed to a child; every other delivery is this session's own steering, exactly as
@@ -454,6 +455,7 @@ fn delivery(message: &str) -> JsonValue {
 
 fn deliver_payload(value: JsonValue) -> TurnStepPayload {
     TurnStepPayload {
+        receipt_evidence: Vec::new(),
         control: None,
         delivery: Some(serde_json::from_value::<DeliverHookPayload>(value).expect("delivery")),
         runtime_results: None,

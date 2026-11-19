@@ -17,6 +17,8 @@ use crate::session_inbox::address::{
 pub struct ResumedSessionInboxHook {
     pub owner_run_id: String,
     pub session_id: String,
+    /// Present only when actual registered hook metadata proves the acknowledged session.
+    pub receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
 }
 
 /// Either addressing form accepted by the ingress: an opaque continuation token or an exact
@@ -78,9 +80,21 @@ pub async fn resume_session_inbox(
             )
         })?,
     };
+    let receipt = require_session_id(resumed.metadata.as_ref())
+        .ok()
+        .and_then(|actual| {
+            if address
+                .session_id()
+                .is_some_and(|expected| expected != actual)
+            {
+                return None;
+            }
+            adam_protocol::AcceptedDeliveryReceipt::new(actual, resumed.event.event_id)
+        });
     Ok(ResumedSessionInboxHook {
         owner_run_id: resumed.run_id,
         session_id,
+        receipt,
     })
 }
 

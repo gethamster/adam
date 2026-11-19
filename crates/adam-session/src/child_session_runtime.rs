@@ -97,6 +97,7 @@ pub trait ChildSessionRuntime: Send + Sync {
         _serialized_context: &'a JsonObject,
         _session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
+        _receipt_evidence: &'a [crate::session::delivery_receipts::DeliveryReceiptEvidence],
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) })
     }
@@ -472,7 +473,7 @@ mod tests {
             &adam_harness::types::HarnessSession::default(),
         );
         let routed = runtime
-            .route_deliver_to_children(&JsonObject::new(), &state, delivery.clone())
+            .route_deliver_to_children(&JsonObject::new(), &state, delivery.clone(), &[])
             .await
             .unwrap();
         assert_eq!(routed, RoutedDelivery::passthrough(delivery));
