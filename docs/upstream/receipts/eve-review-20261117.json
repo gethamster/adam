@@ -21591,9 +21591,10 @@
       "source_merge_commit": "c6b90e392b4b7ab4a01a64ed3ce02f9f654c621e",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Record every provider-billed discarded attempt, including empty retries and content-filter failures, exactly once with its run; native interrupted_usage is overwritten/cleared and only accepted result usage is accumulated. This is a surviving current contract. Confirmed remaining behavior: Record every provider-billed discarded attempt, including empty retries and content-filter failures, exactly once with its run; native interrupted_usage is overwritten/cleared and only accepted result usage is accumulated.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-discarded-model-answer-usage-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-discarded-model-answer-usage-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:2643",
           "crates/adam-harness/src/tool_loop.rs:2793",
@@ -21603,7 +21604,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L179",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L218"
         ],
-        "adam_commit": null,
+        "adam_commit": "c603f1a1a2d57d22f5f0a217cfe83472c0eb1764",
         "release": null
       }
     },

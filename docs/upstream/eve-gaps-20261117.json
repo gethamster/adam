@@ -4744,7 +4744,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L179",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L218"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "c603f1a1a2d57d22f5f0a217cfe83472c0eb1764",
+        "verification": "1141 distinct native cases pass: full Harness1125, inline integration9, actual failed-input/SQLite/cancellation6 and Done/Park watermark1. All14 new functions are included, not counted again. Strict Harness/Session production, Harness all test targets, Session library and owning integration target, formatting and diff checks pass. Two function-scoped disallowed_methods allowances bound live test drivers outside WorkflowCtx bodies; no global lint/config relaxation. Root verified37 immutable artifacts,18 exact source hashes and whole patch. Exact native session/turn/step/attempt owner is frozen before provider entry. Only observed typed Finish usage/cost contributes, once per attempt across kept/retry/reissue/filter/failure/steer/cancel dispositions. Latest reported token group and cost replace independently, including valid zeros; omitted/default/Custom frames do not fabricate or erase known dimensions. Usage-only AppliedSession adoption and current-invocation checkpoint merge preserve unrelated/delegated state; synchronous checkpoint ACK prevents duplicate old credit. Done now persists existing reported watermark as Park does. Actual SQLite reopen and repeated/fresh projection prove delta once, cancellation with/without prior checkpoint, no stale whole-session adoption, accepted-work-only zero usage and unchanged next-call limit checks. Existing six-attempt sink failure recovery charges every reported attempt without policy changes. Three fixture corrections reflect real retry budget, public result API and accepted chronological provider-history split; all raw failures and unchanged canonical assertion proof retained.",
+        "evidence": "docs/upstream/integration/eve-discarded-model-answer-usage-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "failed-model-call-retains-input",
@@ -22394,15 +22403,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "0480240978484a35f7c82c96c48a702caae99d13",
-    "implemented_gap_entries": 95,
-    "open_gap_entries": 553,
-    "evidence": "docs/upstream/integration/eve-cancelled-approval-tail-20261118.json",
+    "source_commit": "c603f1a1a2d57d22f5f0a217cfe83472c0eb1764",
+    "implemented_gap_entries": 96,
+    "open_gap_entries": 552,
+    "evidence": "docs/upstream/integration/eve-discarded-model-answer-usage-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22992,6 +23001,14 @@
           "eve-4396-72"
         ],
         "evidence": "docs/upstream/integration/eve-cancelled-approval-tail-20261118.json"
+      },
+      {
+        "source_commit": "c603f1a1a2d57d22f5f0a217cfe83472c0eb1764",
+        "gap_entries": 1,
+        "gap_keys": [
+          "discarded-model-answer-usage"
+        ],
+        "evidence": "docs/upstream/integration/eve-discarded-model-answer-usage-20261118.json"
       }
     ],
     "partial_batches": [

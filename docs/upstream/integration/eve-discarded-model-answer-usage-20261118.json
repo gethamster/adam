@@ -1,0 +1,45 @@
+{
+  "source_commit": "c603f1a1a2d57d22f5f0a217cfe83472c0eb1764",
+  "gap_keys": [
+    "discarded-model-answer-usage"
+  ],
+  "worker_commit": "f0c3dc57df7941ce005e8df056d643a949d4bd8c",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/discarded-model-answer-usage-native/native-f0c3dc57/worker-qualified.json",
+  "worker_receipt_sha256": "d4d19c736a81d268da8145f74c8b2505aee957a14860093ac9521f4e18548182",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/discarded-model-answer-usage-native/native-f0c3dc57/source.patch",
+  "source_patch_sha256": "58b3707cf3046754312fb6860a751e849f781410ed93f8b9a50e22a309646410",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_original_accepted_source_build"
+  },
+  "verification_limits": [
+    "Only actually observed reports survive; no unobserved/mid-provider-crash billing recovery or price estimation. All-default tokens with no previous typed observation remain unknown; no generic new ledger, public event/protocol or pricing/limit/retry/model/provider policy changes.",
+    "Native attempt owner is existing session/turn/step/attempt tuple, not Workflow.run_id. Private session turn totals/reporting watermarks provide current attribution; no invented usage.recorded wire.",
+    "No provider HTTP, credentials/messages, Docker or deployment; canonical acceptance/register/component publication remain Root responsibility."
+  ],
+  "observed_corrections": [
+    {
+      "raw": "raw/usage-harness-first.log",
+      "cause": "New final-event sink-error fixture assumed1 provider; current recovery policy uses MAX_FAILURES+1=6. Fixture now emits distinct typed billed(index+1) snapshots and asserts exact all6 totals with caches/cost, no kept step.completed and terminal turn.failed. No retry/budget policy change."
+    },
+    {
+      "raw": "raw/usage-session-first.log",
+      "cause": "New fixture struct update touched private StepResult.model_calls; replaced with existing public kept.with_session(reported.clone()), preserving projection assertions."
+    },
+    {
+      "raw": "raw/usage-harness-full.log",
+      "cause": "Full Harness1124/1 caught canonical old ordering fixture still expecting post-provider answer in first assistant fragment, contrary to accepted#3966 split. Exact unchanged baseline assertion SHA saved in canonical-ordered-history-fixture.json. Adapted only fixture to two chronological fragments/exactanswer and retained every emitted-event assertion; full1125 rerun passes."
+    },
+    {
+      "raw": "raw/usage-session-test-clippy.log",
+      "cause": "Two newly added live native test-driver timeouts triggered workflow-determinism lint. Scoped allowances only on those two native tests with explicit outside-WorkflowCtx rationale; no global lint/protocol/config or production timeout change."
+    }
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1141 distinct native cases pass: full Harness1125, inline integration9, actual failed-input/SQLite/cancellation6 and Done/Park watermark1. All14 new functions are included, not counted again. Strict Harness/Session production, Harness all test targets, Session library and owning integration target, formatting and diff checks pass. Two function-scoped disallowed_methods allowances bound live test drivers outside WorkflowCtx bodies; no global lint/config relaxation. Root verified37 immutable artifacts,18 exact source hashes and whole patch. Exact native session/turn/step/attempt owner is frozen before provider entry. Only observed typed Finish usage/cost contributes, once per attempt across kept/retry/reissue/filter/failure/steer/cancel dispositions. Latest reported token group and cost replace independently, including valid zeros; omitted/default/Custom frames do not fabricate or erase known dimensions. Usage-only AppliedSession adoption and current-invocation checkpoint merge preserve unrelated/delegated state; synchronous checkpoint ACK prevents duplicate old credit. Done now persists existing reported watermark as Park does. Actual SQLite reopen and repeated/fresh projection prove delta once, cancellation with/without prior checkpoint, no stale whole-session adoption, accepted-work-only zero usage and unchanged next-call limit checks. Existing six-attempt sink failure recovery charges every reported attempt without policy changes. Three fixture corrections reflect real retry budget, public result API and accepted chronological provider-history split; all raw failures and unchanged canonical assertion proof retained."
+}
