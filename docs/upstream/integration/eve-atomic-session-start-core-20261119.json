@@ -1,0 +1,55 @@
+{
+  "source_commit": "65ded87c1984b1e0f5835b94baa2cc80a220fe1c",
+  "gap_keys": [],
+  "partial_gap_keys": [
+    "atomic-session-start-address-claim"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/native-65ded87c/worker-qualified.json",
+  "worker_receipt_sha256": "e22693a33c62bc866d5293e4a5b5b059505107fbc48835cc3081ce6c5088fc00",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/native-65ded87c/qualified.patch",
+  "source_patch_sha256": "6e972a06bb4afff778a1d0ff8913d8e57634dc68f1910ba2753882c92f283d11",
+  "source_manifest_sha256": "fe872f21e02bca6a5424ac20b3f3997c68bd23665a50c3d32ef94a6f2be0a04a",
+  "artifact_manifest_sha256": "5115a8263e895abeeaa96c31ce17bb9e0459c5288e2db78f5b1921a4d48befea",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/root-native-verification-65ded87c.json",
+  "whole_gap_credit": 0,
+  "scope_complete": true,
+  "full_atomic_session_scope_complete": false,
+  "acceptance_and_limits": {
+    "functional_passes": 95,
+    "groups": {
+      "engine": 33,
+      "workflow_library": 18,
+      "hook_receipt": 3,
+      "explicit_sqlite_custom_begin": 2,
+      "session_runtime": 32,
+      "invocation_idempotency": 6,
+      "held_request_admission": 1
+    },
+    "proven": [
+      "Atomic run/address admission uses existing Memory mutex and SQLite BEGIN IMMEDIATE. Only winning typed initial hook/run committed; unsupported capability, validation, corrupt owner reads and conflicts fail closed.",
+      "Strict replay seeds and adopts exact initial hook; pre-boot exact-ID send/cancel/clear/compact/reset retain native committed receipts and refuse foreign/successor identity.",
+      "Lost primary ACK reconciles exact pinned run; collector is prepared without writing before admission, launched by admitted durable boot and reconciled exactly after lost ACK on its pinned deployment. No loser collector records.",
+      "Actual native Engine/Session warm and same-process SQLite reopen/compatible-worker proof preserve key/caller/fingerprint/tombstone/idempotency, receipt/mint order, queue fence and original pre-boot terminal stream."
+    ],
+    "scope_adaptation": "Adam documents same-run compatible lease takeover with persistent per-run streams instead of Eve successor/stream-anchor machinery. Existing compatible-worker Engine proof and new pre-boot SQLite owner proof qualify this bounded startup ownership equivalent; separate atomic-session-successor-handoff remains open. Client creation-time controls and scoped documentation correction still require their implementation/native proof before whole5948 closure.",
+    "observed_corrections": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-session-start-address-claim-plan-00661bc3/native-65ded87c/observed-corrections.json",
+    "proof_limits": [
+      "No OS-process restart, paid/mid-provider/after-handoff crash or external exactly-once claim. Existing worker-crash fixture now truthfully targets exact pre-provider turnStep start append.",
+      "Explicit custom-BEGIN proof is two native store outer tests/six cells, 540KiB within counted target; ordinary existing panic diagnostic84KiB separately preserved. It is not Engine/model/historical-race proof.",
+      "Whole Session/Runtime/provider/workspace suites and aggregate Session test lint unclaimed. Three affected production libraries, Workflow owning tests and three selected Session targets strict; 24-path formatting pass.",
+      "No new client controls, automatic successor handoff, current remote protocol or SDK consumer/Hamster deployment from this server-core cohort."
+    ]
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "95 distinct native tests pass: Engine33, Workflow library18, receipt3, explicitly opted SQLite store cancellation2, actual SessionRuntime32, invocation idempotency6 and actual held approval journey1. Strict three production libraries, Workflow owning lib/tests, selected three Session targets and 24-path formatting pass. Root verified all69 artifacts,24 source hashes, exact full patch,95 raw passing functions and synthetic SQLite archive. Server core complete; client controls still in progress, whole5948 credit0."
+}
