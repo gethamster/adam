@@ -66,12 +66,45 @@
   "scope_complete": true,
   "full_protocol_scope_complete": false,
   "financial_guard_unchanged": true,
-  "fixture_checkpoint_correction": "Exact unchanged canonical cold fixture failed at the same prior-usage guard. Fixture now waits for the unique new owned turnStep checkpoint, with actual Running→Completed metadata before exit. No arbitrary sleep/older step, financial validation, protocol or crash-before-handoff recovery changed.",
+  "fixture_checkpoint_correction": "Exact unchanged canonical cold fixture failed at the same prior-usage guard. Fixture now waits for the unique new owned turnStep checkpoint, with actual Running\u2192Completed metadata before exit. No arbitrary sleep/older step, financial validation, protocol or crash-before-handoff recovery changed.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
-    "source_revision": null,
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "a7a042893bd3f1e361b6c23d3fab44f9600f47f2",
+    "product_source": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
+    "build_id": "fd5a363e2fd52b529cc202735c524f18dd906ff84dca88eca48a441067069d83",
+    "publication_generation": 6487,
+    "artifact": {
+      "bytes": 23086338,
+      "sha256": "23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/a7a042893bd3f1e361b6c23d3fab44f9600f47f2/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "89edfd0928bdb4ae6f366c7d79ab9466ea8ba82ee17d7dcca6269c5b6220a16f",
+      "signature_verified": true,
+      "preview_generation": 6487,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "a7a042893bd3f1e361b6c23d3fab44f9600f47f2",
+        "version": "a7a042893bd3f1e361b6c23d3fab44f9600f47f2"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "d8ebd308363e6ba1427e37b7ae1f3a12c79ce65c74c32236935f15c16c4f4142",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/a7a042893bd3f1e361b6c23d3fab44f9600f47f2/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-remote-start-disposition/managed-adam-publication-proof.json",
+    "proof_sha256": "673c4b2bd5a97aaa78f6f733bd8a0f0e7a56ced054dd100247eae6c13e543006",
+    "fresh_packaging_smoke_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-remote-start-disposition/managed-adam-packaging-smoke.json",
+    "fresh_packaging_smoke_proof_sha256": "7c984ab950d5e1ae9ba0bb8ffda3eb015616366cea8ac4443405456f6310f824",
+    "packaging_smoke_completed_at": "2026-11-19T16:19:48.928451+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 279.928,
+    "queue_wait_seconds": 10,
+    "build_execution_seconds": 208,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
