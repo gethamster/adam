@@ -28,7 +28,6 @@ use crate::session::turn::SessionExecution;
 use crate::session::turn_step::TurnStepDependencies;
 use crate::session::turn_step_types::{TurnOutcome, TurnStepControl, TurnStepPayload};
 use crate::session_inbox::SessionInbox;
-use crate::settle_cancelled_turn_step::settle_cancelled_turn_step;
 
 /// One prepared owner, ready to run its session.
 pub struct SessionBoot {
@@ -267,7 +266,7 @@ async fn run_loop_body(
             return Ok(SessionTerminalOutcome::Done(action));
         }
         if action.is_cancelled() {
-            let settled = settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
+            let settled = settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor, None).await?;
             let caller = progress.caller.take();
             execution
                 .children
@@ -371,12 +370,12 @@ async fn run_loop_body(
                 )
                 .await?;
             }
-            NextTurnInstruction::CancelTurn => {
+            NextTurnInstruction::CancelTurn { held_signin_turn_id } => {
                 execution
                     .children
                     .cancel_descendant_turns(cursor.serialized_context(), cursor.session_state())
                     .await?;
-                settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor).await?;
+                settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor, held_signin_turn_id.as_deref()).await?;
                 if let Some(timeout) = progress.timeout.as_mut() {
                     timeout.record_activity();
                 }
@@ -384,6 +383,7 @@ async fn run_loop_body(
                 // caller before this wait.
                 action = TurnOutcome::Park {
                     authorization_attempt_ids: match &action {
+                        _ if held_signin_turn_id.is_some() => None,
                         TurnOutcome::Park {
                             authorization_attempt_ids,
                             ..
@@ -579,12 +579,14 @@ async fn settle_cancelled_turn_and_apply(
     ctx: &WorkflowCtx,
     boot: &SessionBoot,
     cursor: &mut SessionStateCursor,
+    held_signin_turn_id: Option<&str>,
 ) -> SessionResult<Option<adam_protocol::TokenUsage>> {
-    let settled = settle_cancelled_turn_step(
+    let settled = crate::settle_cancelled_turn_step::settle_cancelled_turn_for_owner_step(
         ctx,
         cursor.serialized_context(),
         cursor.session_state(),
         &boot.session_writable,
+        held_signin_turn_id,
     )
     .await?;
     cursor.apply(&settled.transition).await?;

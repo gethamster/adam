@@ -32,7 +32,7 @@ pub enum NextTurnInstruction {
     AuthorizationResume { payloads: Vec<DeliverPayload> },
     Control(SessionControl),
     Closed,
-    CancelTurn,
+    CancelTurn { held_signin_turn_id: Option<String> },
     Turn(TurnSelection),
 }
 
@@ -81,7 +81,7 @@ pub async fn next_turn_delivery(
             match routed {
                 RoutedDelivery::CancelTurn { .. } => {
                     queue.replace_delivery(admission.sequence, None);
-                    return Ok(NextTurnInstruction::CancelTurn);
+                    return Ok(NextTurnInstruction::CancelTurn { held_signin_turn_id: None });
                 }
                 RoutedDelivery::Remainder { remainder, .. } => {
                     queue.replace_delivery(admission.sequence, remainder);
@@ -164,7 +164,7 @@ pub async fn next_turn_delivery(
             Some(SessionInputSelection::Turn(selection)) => {
                 match route_selected_delivery(selection, cursor, children).await? {
                     RoutedTurnSelection::CancelTurn => {
-                        return Ok(NextTurnInstruction::CancelTurn);
+                        return Ok(NextTurnInstruction::CancelTurn { held_signin_turn_id: None });
                     }
                     RoutedTurnSelection::Consumed => continue,
                     RoutedTurnSelection::Turn(selection) => {
@@ -199,7 +199,19 @@ pub async fn next_turn_delivery(
                 return Ok(NextTurnInstruction::Workflow(message));
             }
             SessionAdmission::Cancel(command) => {
+                let durable = crate::durable_session_store::read_durable_session(input.cursor.session_state())?;
+                let held_signin_turn_id = adam_harness::clear_context::held_signin_cancel_turn(
+                    &adam_harness::types::HarnessSession {
+                        session_id: input.cursor.session_state().session_id.clone(),
+                        state: durable.state,
+                        ..Default::default()
+                    },
+                    command.turn_id.as_deref(),
+                )?;
                 apply_session_cancellation(&command, &mut input).await?;
+                if held_signin_turn_id.is_some() {
+                    return Ok(NextTurnInstruction::CancelTurn { held_signin_turn_id });
+                }
             }
             SessionAdmission::Delivery(_)
             | SessionAdmission::Consumed

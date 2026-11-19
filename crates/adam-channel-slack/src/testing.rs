@@ -128,6 +128,7 @@ pub struct ObservedDelivery {
 }
 
 type SendOutcome = fn() -> Result<SessionSendCommandResult, BoxError>;
+type CancelOutcome = fn() -> Result<adam_protocol::CancelTurnResult, BoxError>;
 
 /// A [`Runtime`] that records every session creation and continuation dispatch.
 #[derive(Default)]
@@ -142,6 +143,8 @@ pub struct FakeRuntime {
     pub resolved: Mutex<HashSet<String>>,
     /// Overrides the native send admission after recording the exact caller and payload.
     pub send_outcome: Option<SendOutcome>,
+    /// Overrides cancellation admission for signed sign-in controls.
+    pub cancel_outcome: Option<CancelOutcome>,
     next_id: AtomicU64,
 }
 
@@ -164,6 +167,11 @@ impl Runtime for FakeRuntime {
         self.dispatch_calls
             .lock()
             .push((continuation_token.to_string(), command.clone()));
+        if matches!(command, SessionCommand::Cancel(_))
+            && let Some(outcome) = self.cancel_outcome
+        {
+            return outcome().map(SessionCommandResult::Cancel);
+        }
         if let Some(outcome) = self.send_outcome {
             return outcome().map(SessionCommandResult::Send);
         }
@@ -224,6 +232,11 @@ impl Runtime for FakeRuntime {
 }
 
 impl FakeRuntime {
+    /// Supplies a native cancellation result without creating a session.
+    pub fn with_cancel_outcome(outcome: CancelOutcome) -> Self {
+        Self { cancel_outcome: Some(outcome), ..Self::default() }
+    }
+
     /// A native admission outcome for signed interaction tests.
     pub fn with_send_outcome(outcome: SendOutcome) -> Self {
         Self {

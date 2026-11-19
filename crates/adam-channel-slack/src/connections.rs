@@ -108,6 +108,26 @@ pub fn build_auth_ephemeral_blocks(
     blocks
 }
 
+pub(crate) fn build_auth_ephemeral_blocks_for_turn(
+    display_name: &str,
+    url: &str,
+    user_code: Option<&str>,
+    target: crate::sign_in_cancel::Target,
+) -> Vec<JsonValue> {
+    let mut blocks = build_auth_ephemeral_blocks(display_name, url, user_code);
+    if !target.turn_id.is_empty() && !target.channel_id.is_empty() && !target.thread_ts.is_empty() {
+        blocks.last_mut().expect("sign-in actions")["elements"]
+            .as_array_mut().expect("sign-in elements")
+            .push(json!({
+                "type": "button",
+                "text": { "type": "plain_text", "text": "Cancel" },
+                "action_id": crate::sign_in_cancel::ACTION_ID,
+                "value": serde_json::to_string(&target).expect("typed sign-in target"),
+            }));
+    }
+    blocks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

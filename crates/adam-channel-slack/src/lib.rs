@@ -54,6 +54,9 @@ pub mod privacy;
 pub mod private_approval_delivery;
 pub mod reply_delivery;
 pub mod session_operations;
+mod sign_in_cancel;
+#[cfg(test)]
+mod sign_in_cancel_tests;
 pub mod slack_channel;
 #[cfg(test)]
 mod slack_channel_events_tests;

@@ -314,6 +314,24 @@ pub fn has_cancelled_signins(session: &HarnessSession, turn_id: &str) -> Harness
         .is_empty())
 }
 
+/// Resolves only the current private held sign-in owner, never a historical turn label.
+#[doc(hidden)]
+pub fn held_signin_cancel_turn(
+    session: &HarnessSession,
+    requested_turn_id: Option<&str>,
+) -> HarnessResult<Option<String>> {
+    let Some(held) = crate::held_turn::event(session) else {
+        return Ok(None);
+    };
+    if held.turn_id.is_empty()
+        || requested_turn_id.is_some_and(|requested| requested != held.turn_id)
+        || !has_cancelled_signins(session, &held.turn_id)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(held.turn_id))
+}
+
 /// Retires only ordinary captured calls owned by the native cancelled execution turn.
 #[doc(hidden)]
 pub async fn retire_cancelled_signins(

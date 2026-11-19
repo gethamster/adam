@@ -245,6 +245,9 @@ async fn handle_block_actions(
     deps: &InteractionHandlerDeps,
 ) -> ChannelResponse {
     let ack = ChannelResponse::text(StatusCode::OK, "ok");
+    if crate::sign_in_cancel::dispatch(&payload.raw, ctx) {
+        return ack;
+    }
     let Some(interaction) = parse_block_actions_payload(payload) else {
         return ack;
     };

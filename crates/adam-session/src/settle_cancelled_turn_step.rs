@@ -56,6 +56,16 @@ pub async fn settle_cancelled_turn_step(
     session_state: &DurableSessionState,
     session_writable: &RunWritable,
 ) -> SessionResult<CancelledTurnSettleResult> {
+    settle_cancelled_turn_for_owner_step(ctx, serialized_context, session_state, session_writable, None).await
+}
+
+pub(crate) async fn settle_cancelled_turn_for_owner_step(
+    ctx: &adam_workflow::WorkflowCtx,
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    session_writable: &RunWritable,
+    held_signin_turn_id: Option<&str>,
+) -> SessionResult<CancelledTurnSettleResult> {
     let writable = session_writable.clone();
     let completion_log = crate::inline_completion::CompletionLog::for_workflow(ctx);
     let value = ctx
@@ -64,6 +74,7 @@ pub async fn settle_cancelled_turn_step(
             serde_json::json!({
                 "serializedContext": serialized_context,
                 "sessionState": session_state,
+                "heldSignInTurnId": held_signin_turn_id,
             }),
             move |_step, input| {
                 let writable = writable.clone();
@@ -91,6 +102,7 @@ pub async fn settle_cancelled_turn_step(
                         &session_state,
                         &writable,
                         Some(&completion_log),
+                        input.get("heldSignInTurnId").and_then(adam_protocol::JsonValue::as_str),
                     )
                     .await
                     .map_err(|error| fatal(error.to_string()))?;
@@ -123,7 +135,7 @@ pub async fn settle_cancelled_turn(
     session_state: &DurableSessionState,
     session_writable: &RunWritable,
 ) -> SessionResult<CancelledTurnSettleResult> {
-    settle_cancelled_turn_with_log(serialized_context, session_state, session_writable, None).await
+    settle_cancelled_turn_with_log(serialized_context, session_state, session_writable, None, None).await
 }
 
 async fn settle_cancelled_turn_with_log(
@@ -131,6 +143,7 @@ async fn settle_cancelled_turn_with_log(
     session_state: &DurableSessionState,
     session_writable: &RunWritable,
     completion_log: Option<&crate::inline_completion::CompletionLog>,
+    held_signin_turn_id: Option<&str>,
 ) -> SessionResult<CancelledTurnSettleResult> {
     let durable_session = read_durable_session(session_state)?;
     let container = deserialize_context(serialized_context.clone()).await?;
@@ -154,10 +167,13 @@ async fn settle_cancelled_turn_with_log(
     // A descendant HITL wait already streamed this turn's waiting boundary (the proxy epilogue
     // clears the turn id); re-emitting would fabricate a turn id and duplicate the boundary.
     let already_epilogued = is_harness_between_turns(&session)
-        && has_proxy_input_requests(durable_session.state.as_ref());
-    let owning_turn_id = get_pending_coordination_batch(session.state.as_ref())
+        && (held_signin_turn_id.is_some() || has_proxy_input_requests(durable_session.state.as_ref()));
+    let owning_turn_id = if let Some(selected) = held_signin_turn_id {
+        adam_harness::clear_context::held_signin_cancel_turn(&session, Some(selected))?
+            .ok_or_else(|| SessionError::message("The held sign-in cancellation owner is no longer available."))?
+    } else { get_pending_coordination_batch(session.state.as_ref())
         .map(|batch| batch.event.turn_id)
-        .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+        .unwrap_or_else(|| session_state.emission_state.turn_id.clone()) };
     if let Some(log) = completion_log {
         session = crate::inline_completion::authorization::fold(log, &session).await?;
     }

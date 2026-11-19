@@ -22,7 +22,7 @@ use crate::auth::{
 };
 use crate::clock::{SharedClock, now_ms};
 use crate::connections::{
-    build_auth_completed_text, build_auth_ephemeral_blocks, build_auth_required_public_text,
+    build_auth_completed_text, build_auth_ephemeral_blocks_for_turn, build_auth_required_public_text,
     format_connection_display_name,
 };
 use crate::error_hint::{extract_error_id, format_error_hint};
@@ -845,10 +845,15 @@ pub fn default_events(clock: SharedClock) -> SlackChannelInternalEvents {
                     }
                     None => format!("Sign in with {display_name}: {challenge_url}"),
                 };
-                let blocks = build_auth_ephemeral_blocks(
+                let blocks = build_auth_ephemeral_blocks_for_turn(
                     &display_name,
                     &challenge_url,
                     user_code.as_deref(),
+                    crate::sign_in_cancel::Target {
+                        channel_id: channel.channel.slack.channel_id().to_string(),
+                        thread_ts: channel.channel.slack.thread_ts(),
+                        turn_id: event.turn_id.clone(),
+                    },
                 );
                 if let Err(error) = channel
                     .channel
