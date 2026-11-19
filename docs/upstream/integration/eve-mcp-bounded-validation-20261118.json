@@ -10,7 +10,18 @@
   "source_patch_sha256": "7b55f52c165fb32e3746f07abeba5b7863579bb57d18fb4e46fd3b70bb71ba07",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified_forward",
+    "accepted_source": "e3679eba56c4c67af980edf6188726bb34216cb4",
+    "qualified_source": "2bd39dd71f738416b9bc8f1ae140841a14aca8ff",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-mcp-bounded-validation/forward-publication-proof.json",
+    "proof_sha256": "e6403fefca7711a9d506360cc5d2746f920c35d9c7db9c632a6fce304b9b5352",
+    "original_build_status": "superseded_before_execution",
+    "own_artifact": false,
+    "observed_feed_generation": 6046,
+    "publication_receipt_generation": 6045,
+    "artifact_sha256": "e6b07d7b4c6e6ecc5cfb2c93bed88e6c5870741938c20945b2e9cfcea6252052",
+    "verified_at": "2026-11-19T00:22:37.180289+00:00",
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Custom validators retain reason-only semantics; typed operation-error feedback outside input validation is unchanged.",

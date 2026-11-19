@@ -96,7 +96,11 @@ compiled. See [Subagents](../subagents/index#conditional-availability).
 Return a map of tools built at runtime instead of one fixed `#[adam::tool]` function — one query
 tool per warehouse table, in this example. Unlike a static tool, a dynamic resolver builds a
 `ToolDefinition` directly against raw JSON, since there is no per-call `Input`/`Output` struct to
-derive a schema from when the set of tools is only known at runtime:
+derive a schema from when the set of tools is only known at runtime.
+
+Tool selection combines static authored tools before dynamic tools and keeps the first entry
+for each name. Current connection names and their `<connection>__` namespaces are reserved.
+A pending approval retains the definition and policy captured for that call.
 
 ```rust title="agent/tools/query.rs"
 use std::collections::BTreeMap;

@@ -11,7 +11,18 @@
   "source_patch_sha256": "9b38063d96ce7ef7049b363db5ee8d8d46e898f897546a3912c4705be20c615d",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified_forward",
+    "accepted_source": "1daa0ab49e4c851b6043aa1d9e9bd6da01d227a4",
+    "qualified_source": "2bd39dd71f738416b9bc8f1ae140841a14aca8ff",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-explicit-pr-consumer/forward-publication-proof.json",
+    "proof_sha256": "626d9c6fc1621aaf82b3ffa83486baddc311cfa24fb66668995796c7e358072d",
+    "original_build_status": "superseded_before_execution",
+    "own_artifact": false,
+    "observed_feed_generation": 6046,
+    "publication_receipt_generation": 6045,
+    "artifact_sha256": "e6b07d7b4c6e6ecc5cfb2c93bed88e6c5870741938c20945b2e9cfcea6252052",
+    "verified_at": "2026-11-19T00:22:37.180289+00:00",
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "This prerequisite closes zero original entries. General brokered Git commands and cross-SDK shared-sandbox credential serialization remain open; foreign SDK owner guard is unchanged.",

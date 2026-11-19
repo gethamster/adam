@@ -4840,16 +4840,17 @@
       "source_merge_commit": "022814b7345866c11f72bbe9044fae3947e4c3ba",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve verifies staged attachment byte count and content-address prefix before presenting it to the model. Adam reads the sandbox path and immediately constructs FileData::Bytes without verifying length or staged hash; overwritten bytes can be presented as the original upload. Confirmed remaining behavior: Verify staged attachment bytes against their recorded length and content address at hydration.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/attachment_staging.rs:259",
           "crates/adam-harness/src/attachment_staging.rs:278",
           "https://github.com/vercel/eve/commit/022814b7345866c11f72bbe9044fae3947e4c3ba.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L410"
         ],
-        "adam_commit": null,
+        "adam_commit": "e819380d2a8d4e81c6843e98ef3c3111330b8364",
         "release": null
       }
     },
@@ -4858,16 +4859,17 @@
       "source_merge_commit": "f234b513067f8dc315d4cfc5703174dd7e243fd0",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source checks staged-file byte count and content-address hash before hydrating it for the model. Native hydrate_part reads the staged path and sends returned bytes without comparing size or hash, so same-sized sandbox replacements are not detected. Confirmed remaining behavior: Verify staged attachment content-address integrity before sending bytes to the model; degrade changed files to the missing-file note.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/attachment_staging.rs:274",
           "crates/adam-harness/src/attachment_staging.rs:301",
           "https://github.com/vercel/eve/commit/f234b513067f8dc315d4cfc5703174dd7e243fd0.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L410"
         ],
-        "adam_commit": null,
+        "adam_commit": "e819380d2a8d4e81c6843e98ef3c3111330b8364",
         "release": null
       }
     },
@@ -18185,8 +18187,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Cumulative original ends at the same e58844b62 definitions-stack tree; its own model/context and internal composition refactors have native alternatives, while surviving instruction/skill table behavior, static tool/provider slot precedence remain incomplete in Adam. The common two-file merge tail is not substituted for the original scope. Confirmed remaining behavior: Track each announcement value, initial value and the digest of the actual history message; preserve declaration order, silently record undefined renders, and reannounce static/dynamic user instructions after clear/compaction removes that message or a deployment changes content. Retaining tool-result messages must not reannounce them. Keep the first dynamic skill for a duplicate name, warn on later dynamic collisions, let dynamic override static, and use exactly that winning entry for sandbox files and prompt listing. Combine the per-call table first-wins with static authored tools before dynamic tools; validate names against connections kept in the current call after connection evaluation, not last-call dynamic connections. Offer provider memory/schedule tools from their owner while allowing only actual authored/extension tool files or disableTool in the corresponding slot to replace or remove them; builtin names alone must not suppress a provider slot, and preserve stable approval definition identity.",
+        "reason": "Partial implementation update: static-tool-precedence, eve-4289-53 shipped at e819380d2a8d4e81c6843e98ef3c3111330b8364, with focused behavior verification in docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. This source still contributes open gaps: memory-tools-authored-slot-override, announcement-history-retention, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/dynamic_tools.rs:363",
           "crates/adam-harness/src/current_messages.rs:130",
@@ -18318,8 +18321,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Cumulative original ends at the same e58844b62 definitions-stack tree; its own model/context and internal composition refactors have native alternatives, while surviving instruction/skill table behavior, static tool/provider slot precedence and history/fact ownership contracts remain incomplete in Adam. The common two-file merge tail is not substituted for the original scope. Confirmed remaining behavior: Track each announcement value, initial value and the digest of the actual history message; preserve declaration order, silently record undefined renders, and reannounce static/dynamic user instructions after clear/compaction removes that message or a deployment changes content. Retaining tool-result messages must not reannounce them. Keep the first dynamic skill for a duplicate name, warn on later dynamic collisions, let dynamic override static, and use exactly that winning entry for sandbox files and prompt listing. Combine the per-call table first-wins with static authored tools before dynamic tools; validate names against connections kept in the current call after connection evaluation, not last-call dynamic connections. Offer provider memory/schedule tools from their owner while allowing only actual authored/extension tool files or disableTool in the corresponding slot to replace or remove them; builtin names alone must not suppress a provider slot, and preserve stable approval definition identity. Build and validate committed runtime facts through one owning transition path, derive call/turn/task lifecycle and latest approval settlement from the published fold, and reject malformed commits in development checks. Preserve task-owned relay authority after a serving call is settled.",
+        "reason": "Partial implementation update: static-tool-precedence, eve-4289-53 shipped at e819380d2a8d4e81c6843e98ef3c3111330b8364, with focused behavior verification in docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. This source still contributes open gaps: v27-delivery-line-facts, memory-tools-authored-slot-override, announcement-history-retention, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/dynamic_tools.rs:363",
           "crates/adam-harness/src/current_messages.rs:130",
@@ -18451,8 +18455,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Cumulative original ends at the same e58844b62 definitions-stack tree; its own model/context and internal composition refactors have native alternatives, while surviving instruction/skill table behavior, static tool/provider slot precedence and history/fact ownership contracts remain incomplete in Adam. The common two-file merge tail is not substituted for the original scope. Confirmed remaining behavior: Track each announcement value, initial value and the digest of the actual history message; preserve declaration order, silently record undefined renders, and reannounce static/dynamic user instructions after clear/compaction removes that message or a deployment changes content. Retaining tool-result messages must not reannounce them. Keep the first dynamic skill for a duplicate name, warn on later dynamic collisions, let dynamic override static, and use exactly that winning entry for sandbox files and prompt listing. Combine the per-call table first-wins with static authored tools before dynamic tools; validate names against connections kept in the current call after connection evaluation, not last-call dynamic connections. Offer provider memory/schedule tools from their owner while allowing only actual authored/extension tool files or disableTool in the corresponding slot to replace or remove them; builtin names alone must not suppress a provider slot, and preserve stable approval definition identity. Build and validate committed runtime facts through one owning transition path, derive call/turn/task lifecycle and latest approval settlement from the published fold, and reject malformed commits in development checks. Preserve task-owned relay authority after a serving call is settled. Validate every history shape through one mutation contract and, under development checks, reject orphan tool results, duplicate answers and extensions that rewrite prior messages, including inline provider-executed results. Commit the built final turn input and announcement/history state before the first model call so a failed model response leaves the accepted user message in durable history; compaction preparation must open its change lazily and not fabricate summary runs when no summary call can start.",
+        "reason": "Partial implementation update: static-tool-precedence, eve-4289-53 shipped at e819380d2a8d4e81c6843e98ef3c3111330b8364, with focused behavior verification in docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. This source still contributes open gaps: turn-input-commit-before-model, v27-delivery-line-facts, memory-tools-authored-slot-override, announcement-history-retention, history-answer-order-validation, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/dynamic_tools.rs:363",
           "crates/adam-harness/src/current_messages.rs:130",
@@ -18584,8 +18589,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Cumulative original ends at the same e58844b62 definitions-stack tree; its own model/context and internal composition refactors have native alternatives, while surviving instruction/skill table behavior, static tool/provider slot precedence and history/fact ownership contracts remain incomplete in Adam. The common two-file merge tail is not substituted for the original scope. Confirmed remaining behavior: Track each announcement value, initial value and the digest of the actual history message; preserve declaration order, silently record undefined renders, and reannounce static/dynamic user instructions after clear/compaction removes that message or a deployment changes content. Retaining tool-result messages must not reannounce them. Keep the first dynamic skill for a duplicate name, warn on later dynamic collisions, let dynamic override static, and use exactly that winning entry for sandbox files and prompt listing. Combine the per-call table first-wins with static authored tools before dynamic tools; validate names against connections kept in the current call after connection evaluation, not last-call dynamic connections. Offer provider memory/schedule tools from their owner while allowing only actual authored/extension tool files or disableTool in the corresponding slot to replace or remove them; builtin names alone must not suppress a provider slot, and preserve stable approval definition identity. Build and validate committed runtime facts through one owning transition path, derive call/turn/task lifecycle and latest approval settlement from the published fold, and reject malformed commits in development checks. Preserve task-owned relay authority after a serving call is settled. Validate every history shape through one mutation contract and, under development checks, reject orphan tool results, duplicate answers and extensions that rewrite prior messages, including inline provider-executed results. Commit the built final turn input and announcement/history state before the first model call so a failed model response leaves the accepted user message in durable history; compaction preparation must open its change lazily and not fabricate summary runs when no summary call can start.",
+        "reason": "Partial implementation update: static-tool-precedence, eve-4289-53 shipped at e819380d2a8d4e81c6843e98ef3c3111330b8364, with focused behavior verification in docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. This source still contributes open gaps: turn-input-commit-before-model, v27-delivery-line-facts, memory-tools-authored-slot-override, announcement-history-retention, history-answer-order-validation, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/dynamic_tools.rs:363",
           "crates/adam-harness/src/current_messages.rs:130",

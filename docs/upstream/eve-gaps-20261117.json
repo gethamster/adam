@@ -3885,7 +3885,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L410"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e819380d2a8d4e81c6843e98ef3c3111330b8364",
+        "verification": "112 distinct current-canonical tests pass, counted once for this two-gap batch: static3, attachment56 plus inline/noninline controls2, approval coordinator13, scoped approval keys6, runtime3, private opener captures5, ordered resolver1, current recovery once-only seam3, native framework2, full workflow approval3983 target15 and mounted Git3. Ordered first-wins composition retains authored tools before dynamic tools across model schema, policy and dispatch. Current retained connection namespaces validate equality/prefix collisions, including actual compiled static entries and zero dynamic resolvers. Newly parked static calls exclude shadowed dynamic captures; older native-selected dynamicA retains its exact captured schema/callback/policy/requester after staticB appears. Inlinable staged bytes must match recorded length and exact native16-character SHA256 content-address prefix before model input; eight overwrite/length/address cases degrade to the existing missing-file note. Actual three-model checkpoint/approval journey retains pending work and executes completed siblings once. Harness library/tests, Runtime library and two affected native targets pass strict Clippy;15 changed Rust files pass format/diff checks. All62 absolute artifacts and15 source hashes are parent-verified.",
+        "evidence": "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4834-121",
@@ -5745,7 +5754,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/catalog.ts#L9"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e819380d2a8d4e81c6843e98ef3c3111330b8364",
+        "verification": "112 distinct current-canonical tests pass, counted once for this two-gap batch: static3, attachment56 plus inline/noninline controls2, approval coordinator13, scoped approval keys6, runtime3, private opener captures5, ordered resolver1, current recovery once-only seam3, native framework2, full workflow approval3983 target15 and mounted Git3. Ordered first-wins composition retains authored tools before dynamic tools across model schema, policy and dispatch. Current retained connection namespaces validate equality/prefix collisions, including actual compiled static entries and zero dynamic resolvers. Newly parked static calls exclude shadowed dynamic captures; older native-selected dynamicA retains its exact captured schema/callback/policy/requester after staticB appears. Inlinable staged bytes must match recorded length and exact native16-character SHA256 content-address prefix before model input; eight overwrite/length/address cases degrade to the existing missing-file note. Actual three-model checkpoint/approval journey retains pending work and executes completed siblings once. Harness library/tests, Runtime library and two affected native targets pass strict Clippy;15 changed Rust files pass format/diff checks. All62 absolute artifacts and15 source hashes are parent-verified.",
+        "evidence": "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "unanswered-delegation-terminal-failure",
@@ -22158,15 +22176,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "87b3fa91bb9c1007f16aa9ac8fc6c71cd032f9d5",
-    "implemented_gap_entries": 69,
-    "open_gap_entries": 579,
-    "evidence": "docs/upstream/integration/eve-explicit-pr-consumer-20261118.json",
+    "source_commit": "e819380d2a8d4e81c6843e98ef3c3111330b8364",
+    "implemented_gap_entries": 71,
+    "open_gap_entries": 577,
+    "evidence": "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22585,6 +22603,15 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-explicit-pr-consumer-20261118.json"
+      },
+      {
+        "source_commit": "e819380d2a8d4e81c6843e98ef3c3111330b8364",
+        "gap_entries": 2,
+        "gap_keys": [
+          "static-tool-precedence",
+          "eve-4289-53"
+        ],
+        "evidence": "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json"
       }
     ],
     "partial_batches": [
