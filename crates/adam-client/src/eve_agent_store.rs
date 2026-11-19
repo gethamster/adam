@@ -25,7 +25,9 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use adam_protocol::command_results::CancelTurnResult;
+use adam_protocol::command_results::{
+    CancelTurnResult, ResetSessionResult, SessionMaintenanceResult,
+};
 use adam_protocol::input::InputResponse;
 use adam_protocol::message::StreamEvent;
 use adam_protocol::user_content::UserContent;
@@ -41,6 +43,7 @@ use crate::open_stream::OpenStreamError;
 use crate::optimistic_message_submissions::{OptimisticMessageSubmissions, Reconciled};
 use crate::reducer::{ClientInputRespondedEvent, EveAgentReducer, EveAgentReducerEvent};
 use crate::session::{ClientSession, SessionError};
+use crate::session_controls::{CancelOptions, ResetOptions};
 use crate::session_event_stream::{
     Latch, SessionEventReader, SessionEventStream, SessionEventStreamOptions, SharedStreamError,
     StreamTransportOptions, reader_as_event_stream,
@@ -348,7 +351,7 @@ struct ActiveTurn {
     cancel: TurnCancel,
     counters: Mutex<TurnCounters>,
     dispatches_idle: tokio::sync::Notify,
-    response: Latch<Option<Arc<MessageResponse>>>,
+    response: Latch<Result<Option<Arc<MessageResponse>>, StoreError>>,
     completion: Latch<()>,
 }
 
@@ -435,6 +438,19 @@ async fn follow_steered_turns(
     Ok(())
 }
 
+enum ControlTarget {
+    Session(ClientSession),
+    Prewarm(SharedOutcome),
+    Submitted(Arc<ActiveTurn>),
+    Absent,
+}
+
+struct ControlSession {
+    session: ClientSession,
+    generation: u64,
+    signal: CancelSignal,
+}
+
 struct Core<TData> {
     attached: bool,
     stream: Option<SessionEventStream>,
@@ -447,6 +463,8 @@ struct Core<TData> {
     error: Option<StoreError>,
     events: Vec<StreamEvent>,
     prewarm_generation: u64,
+    /// Bound to the same generation as reset/detach, including controls awaiting creation.
+    lifetime_signal: CancelSignal,
     /// The shared in-flight `prewarm()`, tagged so it clears only itself once settled.
     prewarm: Option<(u64, SharedOutcome)>,
     prewarm_signal: Option<CancelSignal>,
@@ -513,6 +531,8 @@ impl<TData: Clone> Core<TData> {
     /// `#resetPrewarm`.
     fn reset_prewarm(&mut self) {
         self.prewarm_generation += 1;
+        self.lifetime_signal.cancel();
+        self.lifetime_signal = CancelSignal::new();
         if let Some(signal) = self.prewarm_signal.take() {
             signal.cancel();
         }
@@ -580,6 +600,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             error: None,
             events: initial_events,
             prewarm_generation: 0,
+            lifetime_signal: CancelSignal::new(),
             prewarm: None,
             prewarm_signal: None,
             resume: None,
@@ -687,13 +708,10 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             return futures::future::ready(Ok(())).boxed();
         }
         if let Some(turn) = core.active_turn.clone() {
-            let store = self.clone();
             return async move {
-                match turn.response.wait().await {
+                match turn.response.wait().await? {
                     Some(_) => Ok(()),
-                    None => Err(store.lock().error.clone().unwrap_or_else(|| {
-                        StoreError::Aborted("Session creation was aborted.".into())
-                    })),
+                    None => Err(StoreError::Aborted("Session creation was aborted.".into())),
                 }
             }
             .boxed();
@@ -853,6 +871,9 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         let outcome = self
             .run_submitted_turn(&turn, input, prepare, &mut reader)
             .await;
+        if let Err(error) = &outcome {
+            turn.response.set(Err(error.clone()));
+        }
         if let Err(error) = outcome
             && self.is_active_turn(&turn)
         {
@@ -935,7 +956,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         if !self.is_active_turn(turn) {
             return Ok(());
         }
-        turn.response.set(Some(response.clone()));
+        turn.response.set(Ok(Some(response.clone())));
 
         let reconciled = {
             let mut core = self.lock();
@@ -1025,7 +1046,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             };
             let turn = ActiveTurn::new(TurnCancel::Session(session.clone()));
             core.active_turn = Some(turn.clone());
-            turn.response.set(None);
+            turn.response.set(Ok(None));
             core.error = None;
             core.status = EveAgentStoreStatus::Resuming;
             (session, turn)
@@ -1148,40 +1169,185 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         Ok(())
     }
 
+    fn check_control_generation(&self, generation: u64) -> Result<(), StoreError> {
+        if self.lock().prewarm_generation != generation {
+            return Err(StoreError::aborted());
+        }
+        Ok(())
+    }
+
+    async fn control_target(self: &Arc<Self>) -> Result<Option<ControlSession>, StoreError> {
+        let (generation, signal, target) = {
+            let core = self.lock();
+            let target = if let Some(session) = &core.session {
+                ControlTarget::Session(session.clone())
+            } else if let Some((_, prewarm)) = &core.prewarm {
+                ControlTarget::Prewarm(prewarm.clone())
+            } else if let Some(turn) = &core.active_turn {
+                ControlTarget::Submitted(turn.clone())
+            } else {
+                ControlTarget::Absent
+            };
+            (
+                core.prewarm_generation,
+                core.lifetime_signal.clone(),
+                target,
+            )
+        };
+        let resolve = async {
+            match target {
+                ControlTarget::Session(session) => Ok(Some(session)),
+                ControlTarget::Absent => Ok(None),
+                ControlTarget::Prewarm(prewarm) => {
+                    prewarm.await?;
+                    self.check_control_generation(generation)?;
+                    self.lock().session.clone().map(Some).ok_or_else(|| {
+                        StoreError::Failed("Session creation completed without a session.".into())
+                    })
+                }
+                ControlTarget::Submitted(turn) => {
+                    let Some(response) = turn.response.wait().await? else {
+                        return Ok(None);
+                    };
+                    self.check_control_generation(generation)?;
+                    let session = self.lock().session.clone();
+                    match session {
+                        Some(session) if session.session_id() == response.session_id => {
+                            Ok(Some(session))
+                        }
+                        _ => Err(StoreError::aborted()),
+                    }
+                }
+            }
+        };
+        let session = wait_with_signal(resolve, Some(&signal)).await??;
+        self.check_control_generation(generation)?;
+        Ok(session.map(|session| ControlSession {
+            session,
+            generation,
+            signal,
+        }))
+    }
+
+    /// Queues a clear on this session, waiting for its current creation attempt if needed.
+    pub async fn clear(self: &Arc<Self>) -> Result<SessionMaintenanceResult, StoreError> {
+        let Some(target) = self.control_target().await? else {
+            return Ok(SessionMaintenanceResult::NoActiveSession);
+        };
+        self.ensure_stream_in_generation(None, None, Some(target.generation))?;
+        let result = wait_with_signal(
+            target
+                .session
+                .clear_with_signal(Some(target.signal.clone())),
+            Some(&target.signal),
+        )
+        .await??;
+        self.check_control_generation(target.generation)?;
+        Ok(result)
+    }
+
+    /// Queues compaction on this session without sending model input or resetting its view.
+    pub async fn compact(self: &Arc<Self>) -> Result<SessionMaintenanceResult, StoreError> {
+        let Some(target) = self.control_target().await? else {
+            return Ok(SessionMaintenanceResult::NoActiveSession);
+        };
+        self.ensure_stream_in_generation(None, None, Some(target.generation))?;
+        let result = wait_with_signal(
+            target
+                .session
+                .compact_with_signal(Some(target.signal.clone())),
+            Some(&target.signal),
+        )
+        .await??;
+        self.check_control_generation(target.generation)?;
+        Ok(result)
+    }
+
+    /// Terminally retires this exact server session while retaining its terminal stream output.
+    pub async fn end(self: &Arc<Self>) -> Result<ResetSessionResult, StoreError> {
+        let Some(target) = self.control_target().await? else {
+            return Ok(ResetSessionResult::NoActiveSession);
+        };
+        self.ensure_stream_in_generation(None, None, Some(target.generation))?;
+        let result = wait_with_signal(
+            target.session.reset(Some(ResetOptions {
+                reason: None,
+                signal: Some(target.signal.clone()),
+            })),
+            Some(&target.signal),
+        )
+        .await??;
+        self.check_control_generation(target.generation)?;
+        Ok(result)
+    }
+
     /// Requests cooperative cancellation of the active durable turn. If the server has not
     /// emitted `turn.started` yet, the request waits for that turn id. The event stream stays
     /// attached until the turn settles.
     pub async fn cancel(&self) -> Result<CancelTurnResult, StoreError> {
-        let (turn, status, session) = {
+        let (turn, status, session, generation, signal) = {
             let core = self.lock();
-            (core.active_turn.clone(), core.status, core.session.clone())
+            (
+                core.active_turn.clone(),
+                core.status,
+                core.session.clone(),
+                core.prewarm_generation,
+                core.lifetime_signal.clone(),
+            )
         };
-        let Some(turn) = turn else {
-            return match session {
-                Some(session) if status == EveAgentStoreStatus::Streaming => {
-                    Ok(session.cancel(None).await?)
-                }
-                _ => Ok(CancelTurnResult::NoActiveTurn),
-            };
+        let cancel_session = |session: ClientSession, turn_id: Option<String>| {
+            let signal = signal.clone();
+            async move {
+                session
+                    .cancel(Some(CancelOptions {
+                        signal: Some(signal),
+                        tasks: None,
+                        turn_id,
+                    }))
+                    .await
+            }
         };
-        match &turn.cancel {
-            TurnCancel::Session(session) => Ok(session.cancel(None).await?),
-            TurnCancel::Submit => {
-                let steered = turn.counters().accepted_follow_ups > 0;
-                let session = if steered {
-                    self.lock().session.clone()
-                } else {
-                    None
+        let cancellation = async {
+            let Some(turn) = turn else {
+                return match session {
+                    Some(session) if status == EveAgentStoreStatus::Streaming => {
+                        Ok(cancel_session(session, None).await?)
+                    }
+                    _ => Ok(CancelTurnResult::NoActiveTurn),
                 };
-                if let Some(session) = session {
-                    return Ok(session.cancel(None).await?);
-                }
-                match turn.response.wait().await {
-                    None => Ok(CancelTurnResult::NoActiveTurn),
-                    Some(response) => Ok(response.cancel().await?),
+            };
+            match &turn.cancel {
+                TurnCancel::Session(session) => Ok(cancel_session(session.clone(), None).await?),
+                TurnCancel::Submit => {
+                    if turn.counters().accepted_follow_ups > 0
+                        && let Some(session) = session
+                    {
+                        return Ok(cancel_session(session, None).await?);
+                    }
+                    match turn.response.wait().await? {
+                        None => Ok(CancelTurnResult::NoActiveTurn),
+                        Some(response) => {
+                            // Bind to the accepted response, never a later store session.
+                            let session = ClientSession::from_state(
+                                self.context.clone(),
+                                ClientSessionState {
+                                    session_id: response.session_id.clone(),
+                                    stream_index: 0,
+                                },
+                            );
+                            Ok(response
+                                .cancel_with(|turn_id| cancel_session(session, Some(turn_id)))
+                                .await?)
+                        }
+                    }
                 }
             }
+        };
+        let result = wait_with_signal(cancellation, Some(&signal)).await;
+        if self.check_control_generation(generation).is_err() {
+            return Ok(CancelTurnResult::NoActiveTurn);
         }
+        result?
     }
 
     /// Starts mount-scoped session work after the framework commits (`attachEveAgentStore`).
@@ -1244,7 +1410,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             stream.close();
         }
         if let Some(turn) = turn {
-            turn.response.set(None);
+            turn.response.set(Ok(None));
             turn.completion.set(());
             turn.abort.cancel();
         }
@@ -1342,7 +1508,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             return Err(StoreError::RespondCannotSteer);
         };
         let signal = create_abort_signal(options.signal.as_ref(), &turn.abort);
-        wait_with_signal(turn.response.wait(), Some(&signal)).await?;
+        let _ = wait_with_signal(turn.response.wait(), Some(&signal)).await??;
         let session = {
             let core = self.lock();
             if !core.is_active_turn(turn) {
@@ -1457,7 +1623,19 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         transport: Option<StreamTransportOptions>,
         catch_up_from: Option<i64>,
     ) -> Result<SessionEventStream, StoreError> {
+        self.ensure_stream_in_generation(transport, catch_up_from, None)
+    }
+
+    fn ensure_stream_in_generation(
+        self: &Arc<Self>,
+        transport: Option<StreamTransportOptions>,
+        catch_up_from: Option<i64>,
+        expected_generation: Option<u64>,
+    ) -> Result<SessionEventStream, StoreError> {
         let mut core = self.lock();
+        if expected_generation.is_some_and(|expected| expected != core.prewarm_generation) {
+            return Err(StoreError::aborted());
+        }
         if let Some(stream) = &core.stream
             && !stream.ended()
         {
@@ -1521,7 +1699,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             if !core.is_active_turn(turn) {
                 return;
             }
-            turn.response.set(None);
+            turn.response.set(Ok(None));
             core.active_turn = None;
         }
         self.report_session_change();

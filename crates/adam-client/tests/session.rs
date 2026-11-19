@@ -1462,3 +1462,115 @@ async fn hands_the_cursor_from_an_aborted_idle_follow_to_the_next_send() {
         [None, Some("2".to_string())]
     );
 }
+
+#[tokio::test]
+async fn aborted_controls_skip_header_resolution_and_transport() {
+    for reset in [false, true] {
+        let transport =
+            TestTransport::new(|_, _| panic!("aborted control must not reach transport"));
+        let headers = Arc::new(AtomicUsize::new(0));
+        let counted = headers.clone();
+        let session = create_session_with(
+            transport.clone(),
+            7,
+            Setup {
+                headers: Some(HeadersValue::Resolver(Arc::new(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async { Vec::new() })
+                }))),
+                ..Default::default()
+            },
+        );
+        let signal = CancelSignal::new();
+        signal.cancel();
+        let error = if reset {
+            session
+                .reset(Some(ResetOptions {
+                    signal: Some(signal),
+                    reason: None,
+                }))
+                .await
+                .unwrap_err()
+        } else {
+            session
+                .cancel(Some(CancelOptions {
+                    signal: Some(signal),
+                    tasks: None,
+                    turn_id: Some("turn_1".into()),
+                }))
+                .await
+                .unwrap_err()
+        };
+        assert!(matches!(
+            error,
+            SessionControlError::Transport(TransportError::Aborted)
+        ));
+        assert_eq!(headers.load(Ordering::SeqCst), 0);
+        assert_eq!(transport.calls(), 0);
+        assert_eq!(session.state().stream_index, 7);
+    }
+}
+
+#[tokio::test]
+async fn a_control_aborted_during_headers_does_not_send_after_headers_resolve() {
+    for reset in [false, true] {
+        let transport = TestTransport::new(|_, _| panic!("stale headers must not issue control"));
+        let (release_tx, release_rx) = futures::channel::oneshot::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        let session = create_session_with(
+            transport.clone(),
+            7,
+            Setup {
+                headers: Some(HeadersValue::Resolver(Arc::new(move || {
+                    let gate = release_rx.lock().unwrap().take().unwrap();
+                    Box::pin(async move {
+                        gate.await.unwrap();
+                        vec![("authorization".into(), "test-header".into())]
+                    })
+                }))),
+                ..Default::default()
+            },
+        );
+        let signal = CancelSignal::new();
+        let mut control: futures::future::BoxFuture<'static, Result<(), SessionControlError>> =
+            if reset {
+                let signal = signal.clone();
+                let session = session.clone();
+                Box::pin(async move {
+                    session
+                        .reset(Some(ResetOptions {
+                            signal: Some(signal),
+                            reason: None,
+                        }))
+                        .await
+                        .map(|_| ())
+                })
+            } else {
+                let signal = signal.clone();
+                let session = session.clone();
+                Box::pin(async move {
+                    session
+                        .cancel(Some(CancelOptions {
+                            signal: Some(signal),
+                            tasks: None,
+                            turn_id: Some("turn_1".into()),
+                        }))
+                        .await
+                        .map(|_| ())
+                })
+            };
+        assert!(futures::poll!(control.as_mut()).is_pending());
+        signal.cancel();
+        release_tx.send(()).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(5), control)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            SessionControlError::Transport(TransportError::Aborted)
+        ));
+        assert_eq!(transport.calls(), 0);
+        assert_eq!(session.state().stream_index, 7);
+    }
+}

@@ -1,19 +1,16 @@
 ---
 title: "Rust Client (replacing useEveAgent for Vue and Svelte)"
-description: "adam has no Vue or Svelte hook; drive the same message-tree model from adam-client instead."
+description: "Use the framework-agnostic Rust store or Leptos hook to project sessions and send controls."
 ---
 
-eve ships `useEveAgent()` for Vue and Svelte (alongside React), each a thin per-framework wrapper
-around the same framework-agnostic store: a reducer that folds the NDJSON event stream into a UI
-message tree — participant messages, tool call blocks, reasoning, pending HITL requests — plus
-send/cancel/respond actions a component binds to.
+`adam_client::eve_agent_store::AgentStore` owns a session's message projection and asynchronous commands. Its
+`subscribe`/`snapshot` pair lets a Rust application connect that state to its own UI.
+`adam_web::use_agent::use_agent` supplies the Leptos browser binding, compiled to WASM, through the same
+`AgentBridge` and store.
 
-adam has that same framework-agnostic core — `adam-client`'s message reducer
-(`crates/adam-client/src/message_reducer*.rs`, `eve_agent_store.rs`'s `AgentStore`) — but no Vue or
-Svelte (or React) hook layered on top of it, since there is no adam-side JS/WASM client at all.
-This page merges eve's two framework-specific pages because, with the hook layer gone, there's
-nothing framework-specific left to document twice: both would say the same thing, "use
-`adam-client`'s reducer from wherever your UI logic runs."
+The Leptos helpers expose the current message tree, events, session, status, and errors, plus
+send/respond/cancel and session maintenance controls. JavaScript frameworks can use the
+supported `/eve/v1/*` routes and NDJSON protocol directly.
 
 ## What the reducer gives you
 
@@ -38,23 +35,33 @@ Keep the complete reducer value in memory, or replay typed server events, to pre
 live approval and background-task state across updates. This source API change does
 not change the event wire format or make the rendered message list a durable execution state.
 
-## Where UI logic runs today
+## Session controls during creation
 
-Since there's no browser-side WASM client, "drive the agent from the UI" currently means one of:
+`clear()`, `compact()`, and `end()` on the store, bridge, or Leptos helpers wait for an existing
+prewarm or first-send creation attempt. Once accepted, each requested action targets that exact
+session ID. A control does not create a session or submit model input. If creation fails, the
+control returns that attempt's error. Resetting or detaching the local view abandons its queued
+controls; late acceptance cannot attach them to a new conversation.
 
-- A Rust web server (using `adam-client`/`AgentStore` to hold conversation state) that renders
-  HTML or serializes the message tree to whatever your actual frontend consumes — this is the
-  direct Rust-native equivalent of what a Vue/Svelte component's `useEveAgent()` call did
-  client-side, just moved server-side.
-- A JavaScript/TypeScript frontend that skips adam's client entirely and talks to `/eve/v1/*`
-  directly with its own NDJSON parsing and reducer logic, using
-  [Sessions, runs & streaming](../../concepts/sessions-runs-and-streaming) as the protocol
-  reference (the wire format is unchanged from eve, so an existing eve-compatible frontend reducer
-  would keep working against an adam backend without modification).
+`cancel()` waits for the submitted turn's identity when needed and keeps its successful
+cancellation result for duplicate callers. A failed cancellation can be retried. A message-free
+prewarm has no submitted turn, so cancellation returns `NoActiveTurn`.
 
-Neither is a drop-in replacement for a `useEveAgent()` hook. If your project specifically needs a
-Vue or Svelte component that calls one function and gets reactive state back, that layer doesn't
-exist in adam yet.
+Store/helper `reset()` clears the local projection and disconnects its transport. `end()` ends
+the exact remote session through `ClientSession::reset` and the existing session reset route.
+The store retains its session identity and terminal stream output; local state stays available
+until the application resets it. Clear and compact also preserve the local stream cursor and
+apply the server's events.
+
+## Where UI logic runs
+
+- A Leptos browser app uses `adam_web::use_agent::use_agent` and the existing same-origin browser transport.
+- A Rust server or another Rust UI can hold `adam_client::eve_agent_store::AgentStore` and consume its snapshots.
+- A JavaScript/TypeScript frontend can call `/eve/v1/*` with its own NDJSON parsing and reducer.
+
+These surfaces share the [session protocol](../../concepts/sessions-runs-and-streaming). They do
+not add a separate session lifecycle for a framework. Worker restart or admitted compatible
+lease takeover keeps the native run and its persistent stream identity.
 
 ## What to read next
 
