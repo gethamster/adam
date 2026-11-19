@@ -6278,15 +6278,22 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/channel.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/slackChannel.ts#L1"
       ],
-      "status": "implemented",
-      "resolution": {
+      "status": "in_progress",
+      "partial_implementation": {
         "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
         "verification": "2054 distinct functional tests: full Harness1169,Channel285,Slack544,SessionTurnStep53,normal production deciding-child1 and downstream task/ACK race2;17 new functions included once. Root verified25 exact source files,69 artifacts,whole patch and raw2054 count. Public answer_text omission/override/empty/drop and shared budget-first/oldest-unanswered native matching preserve actual caller/receipts; partial typed questions retain owner-bound provenance through native serde reopen with no interim model/false settlement. Actual Session callbacks observe updated head before InputRequested/Resolved/Waiting and Clear reset, with authored yes-to-no override, original requester and no model. Signed Slack preserves exact mentions/edit/config guards; filtered-all original attachments send explicit empty raw carrier and block fallback. Strict five production libraries,Harness/Channel tests,selected Session native target,fmt/diff pass. Baseline-confirmed default-stack regression fixed by one-line boxing of owning StepExecution future; unchanged connection fixture passes with no stack-limit/API/policy change.",
         "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
         "runtime_sdk_deployed": false,
-        "requested_scope_complete": true,
-        "hamster_deployment": "excluded_by_user"
-      }
+        "requested_scope_complete": false,
+        "hamster_deployment": "excluded_by_user",
+        "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
+        "scope": "Verified published local answer/head implementation; global proxy head and raw proxy matching remain required."
+      },
+      "remaining_implementation": [
+        "Compose authoritative global local/proxy head using native owner-bound publication order and liveness.",
+        "Use private raw answer carrier for the selected native proxy while preserving unrelated questions, sign-ins, caller and route authority.",
+        "Restore and retire the same global public head without reading mutable public view as authority."
+      ]
     },
     {
       "key": "discord-hitl-responder-authentication",
@@ -22473,14 +22480,14 @@
   ],
   "implementation_updates": {
     "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
-    "implemented_gap_entries": 103,
-    "open_gap_entries": 545,
+    "implemented_gap_entries": 102,
+    "open_gap_entries": 546,
     "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 5,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23146,11 +23153,14 @@
       },
       {
         "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
-        "gap_entries": 1,
-        "gap_keys": [
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
+        "partial_gap_keys": [
           "custom-channel-raw-typed-answer"
         ],
-        "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json"
+        "initially_counted_gap_entries": 1,
+        "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23318,7 +23328,16 @@
         "closure_credit": 0,
         "source_candidate": "280190c3b827d5edc9010182b35fb94483e20f33",
         "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
+      },
+      "custom-channel-raw-typed-answer": {
+        "status": "reopened_global_proxy_head_repair_plan_pending",
+        "published_partial_source": "9297c085c593cf12554837a13a40a8946cbc1ee9",
+        "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
+        "closure_credit": 0
       }
-    }
+    },
+    "scope_corrections": [
+      "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json"
+    ]
   }
 }
