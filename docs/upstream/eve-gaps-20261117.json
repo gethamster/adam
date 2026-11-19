@@ -23558,7 +23558,7 @@
         "publication_source": "07c67c79160970538967299a0b379bfb3b5c2308"
       },
       "atomic-session-start-address-claim": {
-        "status": "server_core_accepted_native_verified_publication_pending",
+        "status": "server_core_accepted_native_verified_published",
         "branch": "codex/p1-atomic-start-native",
         "source_base": "ac2efc96a11744861675af157eff49b65a307506",
         "closure_credit": 0,
@@ -23571,8 +23571,11 @@
         "evidence": "docs/upstream/integration/eve-atomic-session-start-core-20261119.json",
         "client_branch": "codex/p1-creation-controls",
         "client_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/atomic-client-handoff-plan-b0d1d770/plan.md",
-        "client_status": "source_implementation_in_progress",
-        "handoff_scope": "Supported #5948 adaptation is same-run compatible lease takeover and persistent streams, supported by owning native proof; separate successor handoff remains open."
+        "client_status": "native_qualification_in_progress",
+        "handoff_scope": "Supported #5948 adaptation is same-run compatible lease takeover and persistent streams, supported by owning native proof; separate successor handoff remains open.",
+        "publication_generation": 6502,
+        "publication_source": "3d5ce795c1898448b609b5b49e2735765d76d2e2",
+        "client_candidate": "af513797929902af787ad59578ba1ecb71dc5c37"
       },
       "session-signin-callback-settlement-and-call-resume": {
         "status": "source_implementation_in_progress",
