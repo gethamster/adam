@@ -22427,10 +22427,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "760e828442f978b19ce60a71855e1b95ac320719",
+    "source_commit": "eaa76849512d156f21998560059178caea946e60",
     "implemented_gap_entries": 98,
     "open_gap_entries": 550,
-    "evidence": "docs/upstream/integration/eve-git-signed-working-directory-20261118.json",
+    "evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23060,6 +23060,12 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-git-signed-working-directory-20261118.json"
+      },
+      {
+        "source_commit": "eaa76849512d156f21998560059178caea946e60",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23178,13 +23184,16 @@
       "source_base": "8214c9a8f550eedd7ded7064b527dc3435171a44",
       "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-plan-578d/plan.md",
       "plan_sha256": "b8f60de025dc2d2488f8ff2975affacb919e3e3db332ce17b1f12b0072ba8915",
-      "status": "unqualified_paid_retry_regression_repair_source_underway_not_delivered",
-      "scope": "Actual writer native sentinel, sink-local first failure and immediate rethrow to existing durable step retry; no new owner/Abandoned/result-journal/billing/retry framework. Full gap remains open.",
-      "source_candidate": "a1f9e9e8bdcf17038ab837e451894e5cfd2948ab",
+      "status": "partial_native1177_verified_publication_pending",
+      "scope": "Native writer boundary plus private Session-owned observed usage handoff. Full6264 remains open; explicit abandonment, bare-inline result recovery and stale engine completion fencing excluded.",
+      "source_candidate": "eaa76849512d156f21998560059178caea946e60",
       "native_regression_evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-native/paid-durability-first/actual-outcome.json",
       "native_regression_evidence_sha256": "03f351f4da6642af62b67219d52786e74d3ff89ed0abd13ef8ae752411c87d3e",
       "repair_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-source/paid-retry-repair-plan.md",
-      "repair_plan_sha256": "3f964f275651a228f2dd87f7a03857a2476c8198762b98ff499c2e7f0197d93e"
+      "repair_plan_sha256": "3f964f275651a228f2dd87f7a03857a2476c8198762b98ff499c2e7f0197d93e",
+      "source_commit": "eaa76849512d156f21998560059178caea946e60",
+      "evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
+      "gap_closures": 0
     },
     "git_signed_directory_in_progress": {
       "gap_key": "brokered-github-shell",

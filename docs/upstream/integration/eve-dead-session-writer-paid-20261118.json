@@ -1,0 +1,39 @@
+{
+  "source_commit": "eaa76849512d156f21998560059178caea946e60",
+  "gap_keys": [],
+  "partial_gap_keys": [
+    "dead-session-stream-step-retry-owner"
+  ],
+  "worker_commit": "eaa76849512d156f21998560059178caea946e60",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-paid-native/native-eaa76849/worker-qualified.json",
+  "worker_receipt_sha256": "f2be33e06aca90c31573f664b2ec7aa9e033b1176cee8021d5245583df8351bf",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-paid-native/native-eaa76849/source.patch",
+  "source_patch_sha256": "601ebcc577bb4608ce0eb813f3091877001990061ef52e8e09064c7c4665b6e5",
+  "verification_limits": [
+    "Full dead-session-stream-step-retry-owner#6264 remainsOPEN; thispartial earnszeroclosurecredit.",
+    "Crash before complete verifiedhandoff remainsunknown andfailclosed; no midprovider/unobservedbilling/crashaccounting claim.",
+    "Engine schedulinglease/nativeattempt reads are notatomic stalewriter/lateStepCompleted fencing; full staleenginecompletion exclusion remainsOPEN.",
+    "Successful-body StepCompleted commit failure without a failed-attempt receipt isunknown; no automaticzero/replay claim.",
+    "Retryexhaustion mayleave verifiedpendingusage without successful authoritativeSessioncheckpoint; no externalbillingreport recoveryclaim.",
+    "Manual compact_only summary_usage=None remainsunchanged/unobserved; onlyordinary/in-turnsummaryreports collected.",
+    "Arbitrary directHarness/WorkflowCtx callers bypass SessionTurn andarenotautomaticallyrepaired; original desiredRED/baseline probes remainpreserved separately.",
+    "No Abandoned wireevent/general durablemodel owner migration/completedbare-inline recovery/pricing/retrybudget/provider-modelpolicy/Engine/Protocol changes.",
+    "AggregateSession testlint/unit-onlylint notclaimed due unchangedunrelatedtestimport; strict owningproduction+selectednative/Harnessalltestspass."
+  ],
+  "observed_corrections": [
+    "Fixture-only imports/auth shape in session/turn/usage_handoff_tests.rs.",
+    "Requested concise existing sessions-runs-and-streaming.md usage paragraph; no newconfig/links."
+  ],
+  "cli_component_publication": {
+    "status": "pending_accepted_source"
+  },
+  "scope_complete": false,
+  "gap_closure": "Zero; full6264 remains open for abandoned attempt outcomes, complete result recovery and stale engine completion fencing.",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1177 distinct functional tests pass: full Harness1145, Session paid handoff12, actual parent cancellation catch1, fresh/reentrant sink2, pending-inline refusal1, actual SQLite/input/summary7 and inline9. Actual production SessionTurn failed-writer durable retry preserves independently reopened SQLite totals input30/output6/cost0.375, two durable attempts, original requester, reusable parent and one workflow effect. Multiple failures, completed in-turn summaries, restart before StepRetrying, success replay, capacity and uncertainty controls pass. Strict production Harness/Session, all Harness tests, three affected Session integration targets and formatting pass. Aggregate Session test and unit-only Clippy remain unclaimed for unchanged canonical unused BTreeMap import. Root verified25 source files,38 artifacts and exact patch."
+}
