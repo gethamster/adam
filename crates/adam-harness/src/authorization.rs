@@ -51,6 +51,23 @@ pub struct NamedAuthorizationResult {
     pub result: AuthorizationResult,
 }
 
+mod completion;
+#[doc(hidden)]
+pub use completion::{
+    AuthorizationCompletionReporter, BeforeAuthorizationCompletion, CancelledSignInPublication,
+    CompletionReport, CompletionReportOwner, NativeAuthorizationScope,
+    SignInPublicationObservation, before_authorization_completion, cancelled_signin_publications,
+    captured_signin_fingerprint, check_completion_report, check_unhandled_completion_report,
+    completion_report_owner, current_completion_report, fold_completion_reports,
+    fold_logged_signin_publications, install_before_authorization_completion,
+    install_completion_reporter, install_native_authorization_scope,
+    report_authorization_completion, require_captured_signin_calls,
+};
+pub(crate) use completion::{
+    completion_failure_settled, current_native_authorization_scope, is_matched_completion,
+    report_completion_to, required_signin_calls, restore_completion_report,
+};
+
 /// Creates an authorization signal. Return this from a tool's execute to suspend the session.
 pub fn request_authorization(challenges: Vec<AuthorizationChallenge>) -> AuthorizationSignal {
     AuthorizationSignal { challenges }

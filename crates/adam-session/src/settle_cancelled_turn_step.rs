@@ -57,6 +57,7 @@ pub async fn settle_cancelled_turn_step(
     session_writable: &RunWritable,
 ) -> SessionResult<CancelledTurnSettleResult> {
     let writable = session_writable.clone();
+    let completion_log = crate::inline_completion::CompletionLog::for_workflow(ctx);
     let value = ctx
         .step(
             "settleCancelledTurn",
@@ -66,6 +67,7 @@ pub async fn settle_cancelled_turn_step(
             }),
             move |_step, input| {
                 let writable = writable.clone();
+                let completion_log = completion_log.clone();
                 async move {
                     let fatal = |error: String| adam_workflow::StepError::fatal(error);
                     let serialized_context: JsonObject = input
@@ -84,10 +86,14 @@ pub async fn settle_cancelled_turn_step(
                         .ok_or_else(|| {
                             fatal("settleCancelledTurn requires a session state.".into())
                         })?;
-                    let settled =
-                        settle_cancelled_turn(&serialized_context, &session_state, &writable)
-                            .await
-                            .map_err(|error| fatal(error.to_string()))?;
+                    let settled = settle_cancelled_turn_with_log(
+                        &serialized_context,
+                        &session_state,
+                        &writable,
+                        Some(&completion_log),
+                    )
+                    .await
+                    .map_err(|error| fatal(error.to_string()))?;
                     Ok(serde_json::json!({
                         "serializedContext": settled.transition.serialized_context,
                         "sessionState": settled.transition.session_state,
@@ -117,6 +123,15 @@ pub async fn settle_cancelled_turn(
     session_state: &DurableSessionState,
     session_writable: &RunWritable,
 ) -> SessionResult<CancelledTurnSettleResult> {
+    settle_cancelled_turn_with_log(serialized_context, session_state, session_writable, None).await
+}
+
+async fn settle_cancelled_turn_with_log(
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    session_writable: &RunWritable,
+    completion_log: Option<&crate::inline_completion::CompletionLog>,
+) -> SessionResult<CancelledTurnSettleResult> {
     let durable_session = read_durable_session(session_state)?;
     let container = deserialize_context(serialized_context.clone()).await?;
     let adapter = container
@@ -140,12 +155,31 @@ pub async fn settle_cancelled_turn(
     // clears the turn id); re-emitting would fabricate a turn id and duplicate the boundary.
     let already_epilogued = is_harness_between_turns(&session)
         && has_proxy_input_requests(durable_session.state.as_ref());
-    if !already_epilogued {
+    let owning_turn_id = get_pending_coordination_batch(session.state.as_ref())
+        .map(|batch| batch.event.turn_id)
+        .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+    if let Some(log) = completion_log {
+        session = crate::inline_completion::authorization::fold(log, &session).await?;
+    }
+    let has_signins =
+        adam_harness::clear_context::has_cancelled_signins(&session, &owning_turn_id)?;
+    if has_signins && completion_log.is_none() {
+        return Err(SessionError::from_box(Box::new(
+            adam_harness::HarnessError::boundary_hook(adam_harness::HarnessError::message(
+                "The cancelled sign-in publication journal is unavailable.",
+            )),
+        )));
+    }
+    if !already_epilogued || has_signins {
         // The durable context omits this virtual projection. Restore it before either append
         // when a callback needs it; seedless historical contexts without subscribers still settle.
-        if ["turn.cancelled", "session.waiting"]
-            .iter()
-            .any(|event| !bundle.hook_registry().subscribers(event).is_empty())
+        if [
+            "authorization.completed",
+            "turn.cancelled",
+            "session.waiting",
+        ]
+        .iter()
+        .any(|event| !bundle.hook_registry().subscribers(event).is_empty())
         {
             let projection =
                 adam_context::session_provider::derive_session(&ctx, session.state.as_ref())
@@ -168,18 +202,69 @@ pub async fn settle_cancelled_turn(
             is_first_turn: false,
             extensions: Arc::new(NoSessionEventSinkExtensions),
         });
-        emission_state = emit_cancelled_turn(
-            &sink.handle_event,
-            &emission_state,
-            &session.continuation_token,
+        let publications =
+            adam_harness::authorization::cancelled_signin_publications(&session, &owning_turn_id)?;
+        let publishers = publications
+            .into_iter()
+            .map(|publication| {
+                let publisher =
+                    crate::inline_completion::authorization::AuthorizationPublisher::new(
+                        completion_log
+                            .expect("captured sign-ins require native log above")
+                            .clone(),
+                        session.clone(),
+                        publication.current.clone(),
+                    );
+                (publication, publisher)
+            })
+            .collect::<Vec<_>>();
+        let emit = sink.handle_event.clone();
+        let guarded: adam_harness::types::HarnessEmitFn = Arc::new(move |event, messages| {
+            let matched =
+                if let adam_protocol::StreamEventBody::AuthorizationCompleted(data) = &event {
+                    publishers
+                        .iter()
+                        .find(|(publication, _)| {
+                            publication.challenge.attempt_id == data.attempt_id
+                                && publication.challenge.name == data.name
+                                && publication.original.turn_id == data.turn_id
+                                && publication.original.sequence == data.sequence
+                                && publication.original.step_index == data.step_index
+                        })
+                        .map(|(publication, publisher)| {
+                            (publication.clone(), publisher.clone(), data.clone())
+                        })
+                } else {
+                    None
+                };
+            let emit = emit.clone();
+            Box::pin(async move {
+                match matched {
+                    Some((publication, publisher, data)) => {
+                        publisher.publish_cancelled(&publication, data, &emit).await
+                    }
+                    None => emit(event, messages).await,
+                }
+            })
+        });
+        session = adam_harness::clear_context::retire_cancelled_signins(
+            &session,
+            &owning_turn_id,
+            &guarded,
         )
         .await?;
+        if !already_epilogued {
+            emission_state = emit_cancelled_turn(
+                &sink.handle_event,
+                &emission_state,
+                &session.continuation_token,
+            )
+            .await?;
+        }
     }
 
     // The turn that owned the pending batch is the one whose runs are abandoned here.
-    let owning_turn_id = get_pending_coordination_batch(session.state.as_ref())
-        .map(|batch| batch.event.turn_id)
-        .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
+
     // Descendant cancellation already ran and the cancelled turn's inbox is gone, so a child
     // settlement can never reach this store again: this is the last write that can park
     // turn-owned `running` and workflow-owned `claimed` handles. Without these two calls a

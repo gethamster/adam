@@ -55,6 +55,74 @@ fn is_standalone_authorization() -> bool {
     })
 }
 
+type StartSlot = Arc<tokio::sync::Mutex<Option<AuthorizationSignal>>>;
+type CompletionSlot = Arc<tokio::sync::Mutex<Option<Result<TokenResult, ConnectionAuthError>>>>;
+
+#[derive(Default)]
+struct SignInScope {
+    starts: Mutex<std::collections::HashMap<String, StartSlot>>,
+    completions: Mutex<std::collections::HashMap<String, CompletionSlot>>,
+}
+
+adam_context::context_key!(transient static SIGN_IN_SCOPE: Arc<SignInScope> = "eve.internal.signInScope");
+
+/// Shares native sign-in work only within this Session invocation and its caller-isolated forks.
+#[doc(hidden)]
+pub fn install_signin_scope(context: &mut adam_context::ContextContainer) {
+    let scope = Arc::new(SignInScope::default());
+    adam_harness::authorization::install_native_authorization_scope(
+        context,
+        Arc::new(move |context| {
+            context.set_virtual_context(&SIGN_IN_SCOPE, scope.clone());
+        }),
+    );
+}
+
+fn signin_scope() -> Option<Arc<SignInScope>> {
+    current_context().and_then(|context| context.lock().get(&SIGN_IN_SCOPE).cloned())
+}
+
+fn signin_key(
+    input: &ScopedAuthorization,
+    principal: &ConnectionPrincipal,
+    purpose: SignInPurpose,
+) -> String {
+    let context = current_context();
+    let owner = context.as_ref().map(|context| {
+        let context = context.lock();
+        (
+            context.get(&adam_context::keys::SESSION_ID_KEY).cloned(),
+            context
+                .get(&adam_context::keys::SESSION_KEY)
+                .map(|session| {
+                    (
+                        session.session_id.clone(),
+                        session.turn.id.clone(),
+                        session.turn.sequence,
+                    )
+                }),
+            context.get(&AUTH_KEY).cloned(),
+        )
+    });
+    // Pointer identity only isolates live provider capabilities within this one invocation;
+    // it is neither durable identity nor a source of credential authority.
+    serde_json::to_string(&(
+        input.authorization.interactive().map(|strategy| {
+            strategy as *const dyn adam_definitions::connection::InteractiveAuthorization
+                as *const () as usize
+        }),
+        input.authorization.connector(),
+        &input.scope,
+        &input.instance_id,
+        &input.connection,
+        principal_key(principal),
+        &input.bound_responder,
+        matches!(purpose, SignInPurpose::ApprovalCandidate),
+        owner,
+    ))
+    .expect("native sign-in identity serializes")
+}
+
 /// Loopback hosts a connector-marked provider requires to be spelled `localhost`.
 const LOCAL_HTTP_CONNECTOR_HOSTNAMES: [&str; 2] = ["127.0.0.1", "[::1]"];
 
@@ -277,15 +345,60 @@ async fn complete_scoped_authorization_for(
         Some(principal) => principal,
         None => resolve_scoped_principal(input)?,
     };
-    let token = interactive
-        .complete_authorization(CompleteAuthorizationRequest {
-            principal: principal.clone(),
-            connection: input.connection.clone(),
-            callback_url: result.hook_url.clone(),
-            resume: result.resume.clone(),
-            callback: result.callback.clone(),
-        })
-        .await
+    let scope = signin_scope();
+    let key = serde_json::to_string(&(
+        signin_key(input, &principal, purpose),
+        &result.attempt_id,
+        &result.instance_id,
+        &result.hook_url,
+        &result.principal,
+        &result.resume,
+    ))
+    .expect("native completion identity serializes");
+    let slot = scope
+        .as_ref()
+        .map(|scope| scope.completions.lock().entry(key).or_default().clone());
+    let mut completions = match &slot {
+        Some(slot) => Some(slot.lock().await),
+        None => None,
+    };
+    let completed = match completions.as_ref().and_then(|slot| slot.as_ref()).cloned() {
+        Some(completed) => completed,
+        None => {
+            adam_harness::authorization::before_authorization_completion(&result)
+                .await
+                .map_err(|_| {
+                    ConnectionAuthError::Other(
+                        "Authorization completion could not be verified.".into(),
+                    )
+                })?;
+            let completed = interactive
+                .complete_authorization(CompleteAuthorizationRequest {
+                    principal: principal.clone(),
+                    connection: input.connection.clone(),
+                    callback_url: result.hook_url.clone(),
+                    resume: result.resume.clone(),
+                    callback: result.callback.clone(),
+                })
+                .await;
+            let reported = adam_harness::authorization::report_authorization_completion(
+                result.clone(),
+                completed.as_ref().map(|_| ()).map_err(Clone::clone),
+            )
+            .await;
+            let completed = match reported {
+                Ok(()) => completed,
+                Err(_) => Err(ConnectionAuthError::Other(
+                    "Authorization completion could not be reported.".into(),
+                )),
+            };
+            if let Some(cache) = &mut completions {
+                **cache = Some(completed.clone());
+            }
+            completed
+        }
+    };
+    let token = completed
         .inspect_err(|error| remember_sign_in_failure(input, &principal, error, purpose))?;
 
     if let Some(ctx) = current_context() {
@@ -331,6 +444,18 @@ async fn start_scoped_authorization_for(
     if let Some(error) = remembered_sign_in_failure(input, &principal, purpose) {
         return Err(error);
     }
+    let scope = signin_scope();
+    let key = signin_key(input, &principal, purpose);
+    let slot = scope
+        .as_ref()
+        .map(|scope| scope.starts.lock().entry(key).or_default().clone());
+    let mut starts = match &slot {
+        Some(slot) => Some(slot.lock().await),
+        None => None,
+    };
+    if let Some(signal) = starts.as_ref().and_then(|slot| slot.as_ref()) {
+        return Ok(Some(signal.clone()));
+    }
     let callback_url = resolve_authorization_callback_url(input.authorization.as_ref(), &hook_url);
     let started = interactive
         .start_authorization(
@@ -343,7 +468,7 @@ async fn start_scoped_authorization_for(
         .await
         .inspect_err(|error| remember_sign_in_failure(input, &principal, error, purpose))?;
 
-    Ok(Some(request_authorization(vec![AuthorizationChallenge {
+    let signal = request_authorization(vec![AuthorizationChallenge {
         attempt_id: Some(attempt_id),
         candidate_id: None,
         instance_id: input.instance_id.clone(),
@@ -353,7 +478,11 @@ async fn start_scoped_authorization_for(
         principal: Some(principal),
         principal_identity,
         resume: started.resume,
-    }])))
+    }]);
+    if let Some(cache) = &mut starts {
+        **cache = Some(signal.clone());
+    }
+    Ok(Some(signal))
 }
 
 fn sign_in_identity(input: &ScopedAuthorization, principal: &ConnectionPrincipal) -> String {

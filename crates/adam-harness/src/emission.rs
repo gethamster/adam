@@ -341,6 +341,9 @@ pub struct EmittedStreamContent {
 }
 
 pub struct StreamActionEmissionOptions {
+    /// Native captured call owners, used only for their eventual action result.
+    pub result_origins:
+        std::collections::BTreeMap<String, crate::pending_input_batches::PendingInputBatchEvent>,
     pub attempt_calls: Option<AttemptCalls>,
     pub excluded_action_tool_names: HashSet<String>,
     pub tools: HarnessToolMap,
@@ -361,6 +364,19 @@ pub async fn emit_stream_content(
             || emit_fn.clone(),
             |calls| calls.acknowledged_by(emit_fn.clone()),
         );
+    let result_origins = options
+        .map(|options| options.result_origins.clone())
+        .unwrap_or_default();
+    let acknowledged_emit: HarnessEmitFn = Arc::new(move |mut event, messages| {
+        if let StreamEventBody::ActionResult(result) = &mut event
+            && let Some(origin) = result_origins.get(result.result.call_id())
+        {
+            result.sequence = origin.sequence;
+            result.step_index = origin.step_index;
+            result.turn_id = origin.turn_id.clone();
+        }
+        acknowledged_emit(event, messages)
+    });
     let emitter = OrderedStreamEmitter::new(acknowledged_emit);
     let ordered_emit = emitter.emit_fn();
     let mut provider_batch = ProviderStreamActionBatch::new(ordered_emit.clone(), state);
@@ -1181,6 +1197,7 @@ mod tests {
 
     fn options(tools: HarnessToolMap) -> StreamActionEmissionOptions {
         StreamActionEmissionOptions {
+            result_origins: Default::default(),
             attempt_calls: None,
             excluded_action_tool_names: HashSet::new(),
             tools,
@@ -1679,6 +1696,7 @@ mod tests {
                 },
             ]),
             Some(&StreamActionEmissionOptions {
+                result_origins: Default::default(),
                 attempt_calls: None,
                 excluded_action_tool_names: HashSet::from(["hidden".to_string()]),
                 tools: HarnessToolMap::new(),

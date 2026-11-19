@@ -103,7 +103,7 @@ async fn corrupt_private_records_fail_closed_without_exposing_their_contents() {
     assert!(!error.to_string().contains("private-marker"));
 }
 
-async fn harness_admission(log: CompletionLog, should_block: bool, compact: bool) {
+pub(super) async fn harness_admission(log: CompletionLog, should_block: bool, compact: bool) {
     if should_block {
         assert!(log.check_admission().await.unwrap_err().is_boundary_hook());
     }

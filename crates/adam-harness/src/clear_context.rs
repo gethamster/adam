@@ -163,6 +163,18 @@ pub fn prune_authorization_coordinates(state: Option<JsonObject>) -> Option<Json
     Some(state)
 }
 
+/// The exact privately captured publication coordinate, never inferred from a callback payload.
+#[doc(hidden)]
+pub fn authorization_coordinates(
+    state: Option<&JsonObject>,
+    challenge: &AuthorizationChallenge,
+) -> HarnessResult<Option<PendingInputBatchEvent>> {
+    Ok(origins(state, AUTH_EVENTS)?
+        .get(&authorization_attempt_key(challenge))
+        .filter(|origin| fingerprint(challenge).ok().as_ref() == Some(&origin.fingerprint))
+        .map(|origin| origin.event.clone()))
+}
+
 fn authorization_owners(
     session: &HarnessSession,
     event: Option<&StreamEventBody>,
@@ -283,13 +295,63 @@ pub(crate) async fn withdraw_held_authorizations(
         .into_iter()
         .map(|(id, _, _)| id)
         .collect::<Vec<_>>();
-    let next = session.with_state(clear_pending_authorization(
-        session.state.as_ref(),
-        Some(&ids),
-    ));
+    let next = crate::signin_resume::retire_attempts(
+        &session.with_state(clear_pending_authorization(
+            session.state.as_ref(),
+            Some(&ids),
+        )),
+        &ids,
+    )?;
     Ok(next
         .with_state(prune_authorization_coordinates(next.state.clone()))
         .without_state_entry(crate::held_turn::KEY))
+}
+
+#[doc(hidden)]
+pub fn has_cancelled_signins(session: &HarnessSession, turn_id: &str) -> HarnessResult<bool> {
+    Ok(!crate::signin_resume::cancelled(session, turn_id)?
+        .calls
+        .is_empty())
+}
+
+/// Retires only ordinary captured calls owned by the native cancelled execution turn.
+#[doc(hidden)]
+pub async fn retire_cancelled_signins(
+    session: &HarnessSession,
+    turn_id: &str,
+    emit: &HarnessEmitFn,
+) -> HarnessResult<HarnessSession> {
+    let selected = crate::signin_resume::cancelled(session, turn_id)?;
+    if selected.calls.is_empty() {
+        return Ok(session.clone());
+    }
+    for (challenge, origin) in &selected.challenges {
+        emit(
+            StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
+                name: challenge.name.clone(),
+                outcome: AuthorizationOutcome::Failed,
+                sequence: origin.sequence,
+                step_index: origin.step_index,
+                turn_id: origin.turn_id.clone(),
+                attempt_id: challenge.attempt_id.clone(),
+                authorization: Some(challenge.challenge.clone()),
+                candidate_id: None,
+                reason: Some("The turn was cancelled.".into()),
+            }),
+            None,
+        )
+        .await?;
+    }
+    let attempts = selected
+        .challenges
+        .iter()
+        .map(|(challenge, _)| authorization_attempt_key(challenge))
+        .collect::<Vec<_>>();
+    let retired = crate::signin_resume::retire_calls(session, &selected.calls)?;
+    Ok(retired.with_state(clear_pending_authorization(
+        retired.state.as_ref(),
+        Some(&attempts),
+    )))
 }
 
 /// Includes malformed private records, which must refuse rather than disappear in a tolerant reader.
@@ -436,7 +498,9 @@ pub async fn withdraw_interactions(
             crate::approval_candidates::ApprovalCandidateStatus::Stale,
         ));
     }
-    next = next.with_state(clear_pending_authorization(next.state.as_ref(), None));
+    next = crate::signin_resume::retire(
+        &next.with_state(clear_pending_authorization(next.state.as_ref(), None)),
+    );
     next = clear_all_proxy_input_requests(&next);
     Ok(next
         .without_state_entry(PROXY_EVENTS)

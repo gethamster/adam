@@ -42,6 +42,26 @@ impl<'de> Deserialize<'de> for TerminalSignInFailures {
 
 adam_context::context_key!(static TERMINAL_SIGN_IN_FAILURES: TerminalSignInFailures = "eve.internal.terminalSignInFailures");
 
+adam_context::context_key!(transient static RESUMED_EXECUTION_FAILURES: TerminalSignInFailures = "eve.internal.resumedSignInFailures");
+
+/// Only the verified captured-call owner installs this after original resource preparation.
+/// The authored session stays on its original turn; the safe failure memo belongs to the
+/// actual turn executing the resumed call and shares that parent's existing Arc.
+pub(crate) fn bind_execution_turn(
+    parent: &ContextContainer,
+    fork: &mut ContextContainer,
+    turn_id: &str,
+) -> crate::HarnessResult<()> {
+    let memo = parent
+        .get(&TERMINAL_SIGN_IN_FAILURES)
+        .filter(|memo| !turn_id.is_empty() && memo.turn_id == turn_id)
+        .ok_or_else(|| {
+            crate::HarnessError::type_error("The resumed sign-in execution turn is unavailable.")
+        })?;
+    fork.set_virtual_context(&RESUMED_EXECUTION_FAILURES, memo.clone());
+    Ok(())
+}
+
 /// Must run before requester execution forks are made. Replacing the value leaves old-turn
 /// forks attached to their own memo, including when a delayed callback fails after a new turn.
 pub fn prepare_terminal_sign_in_turn(ctx: &mut ContextContainer, turn_id: &str) {
@@ -62,6 +82,9 @@ pub fn prepare_terminal_sign_in_turn(ctx: &mut ContextContainer, turn_id: &str) 
 fn current_memo() -> Option<TerminalSignInFailures> {
     let ctx = current_context()?;
     let mut guard = ctx.lock();
+    if let Some(memo) = guard.get(&RESUMED_EXECUTION_FAILURES) {
+        return Some(memo.clone());
+    }
     let turn_id = guard.get(&SESSION_KEY)?.turn.id.clone();
     if turn_id.is_empty() {
         return None;

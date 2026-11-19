@@ -817,3 +817,267 @@ async fn standalone_required_evicts_without_starting_flow_and_does_not_change_no
     assert_eq!(normal.challenges[0].name, "standalone-boundary");
     assert_eq!(starts.load(Ordering::SeqCst), 1);
 }
+
+#[derive(Default)]
+struct SignInScopeCalls {
+    starts: AtomicUsize,
+    completes: AtomicUsize,
+    reports: AtomicUsize,
+}
+
+fn counted_signin_provider(calls: Arc<SignInScopeCalls>) -> Arc<dyn Authorization> {
+    let started = calls.clone();
+    define_interactive_authorization(InteractiveAuthorizationDefinition {
+        display_name: Some("Shared native sign-in".into()),
+        connector: Some("shared-native-signin".into()),
+        get_token: token("old"),
+        evict: None,
+        start_authorization: Arc::new(move |_, _| {
+            started.starts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                Ok(StartedAuthorization {
+                    challenge: ConnectionAuthorizationChallenge {
+                        url: Some("https://idp.example/native-signin".into()),
+                        ..Default::default()
+                    },
+                    resume: Some(serde_json::json!({"privateVerifier":"verifier"})),
+                })
+            })
+        }),
+        complete_authorization: Arc::new(move |request| {
+            calls.completes.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(
+                request.callback.params.get("code").map(String::as_str),
+                Some("native-code")
+            );
+            Box::pin(async {
+                Ok(TokenResult {
+                    token: "native-fresh-token".into(),
+                    expires_at: None,
+                    provider_subject: None,
+                })
+            })
+        }),
+    })
+}
+
+fn callback_for_signal(signal: &AuthorizationSignal) -> NamedAuthorizationResult {
+    let challenge = &signal.challenges[0];
+    NamedAuthorizationResult {
+        name: challenge.name.clone(),
+        result: adam_harness::authorization::AuthorizationResult {
+            attempt_id: challenge.attempt_id.clone(),
+            instance_id: challenge.instance_id.clone(),
+            resume: challenge.resume.clone(),
+            callback: AuthorizationCallback {
+                method: "GET".into(),
+                params: std::collections::BTreeMap::from([("code".into(), "native-code".into())]),
+                body: None,
+            },
+            hook_url: challenge.hook_url.clone(),
+            principal: challenge.principal.clone(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn native_signin_scope_shares_exact_start_completion_and_report_across_caller_forks() {
+    let calls = Arc::new(SignInScopeCalls::default());
+    let input = scoped(counted_signin_provider(calls.clone()));
+    let mut container = turn_context();
+    install_signin_scope(&mut container);
+    let left = share(container.fork());
+    let right = share(container.fork());
+    let (left_signal, right_signal) = tokio::join!(
+        adam_context::scoped(left, start_scoped_authorization(&input)),
+        adam_context::scoped(right, start_scoped_authorization(&input)),
+    );
+    let signal = left_signal.unwrap().unwrap();
+    assert_eq!(right_signal.unwrap().unwrap(), signal);
+    assert_eq!(calls.starts.load(Ordering::SeqCst), 1);
+    let callback = callback_for_signal(&signal);
+    container.set(&PENDING_AUTHORIZATION_RESULT_KEY, vec![callback.clone()]);
+    let reports = calls.clone();
+    let expected = callback.result.clone();
+    adam_harness::authorization::install_completion_reporter(
+        &mut container,
+        vec![callback.result],
+        Arc::new(move |result, outcome| {
+            assert_eq!(result, expected);
+            assert!(outcome.is_ok());
+            reports.reports.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }),
+    );
+    let left = share(container.fork());
+    let right = share(container.fork());
+    let (first, second) = tokio::join!(
+        adam_context::scoped(left.clone(), complete_scoped_authorization(&input)),
+        adam_context::scoped(right.clone(), complete_scoped_authorization(&input)),
+    );
+    assert!(first.unwrap());
+    assert!(second.unwrap());
+    assert_eq!(calls.completes.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.reports.load(Ordering::SeqCst), 1);
+    for context in [left, right] {
+        let value = adam_context::scoped(context, resolve_scoped_token(&input))
+            .await
+            .unwrap();
+        assert_eq!(value.token, "native-fresh-token");
+    }
+}
+
+#[tokio::test]
+async fn native_signin_scope_keeps_other_principals_issuers_instances_and_provider_capabilities_separate()
+ {
+    for different in ["principal", "issuer", "instance", "provider"] {
+        let calls = Arc::new(SignInScopeCalls::default());
+        let first = scoped(counted_signin_provider(calls.clone()));
+        let mut second = first.clone();
+        let mut container = turn_context();
+        install_signin_scope(&mut container);
+        let mut other = container.fork();
+        match different {
+            "principal" => {
+                let mut auth = user_auth();
+                auth.principal_id = "u2".into();
+                other.set(&AUTH_KEY, Some(auth));
+            }
+            "issuer" => {
+                let mut auth = user_auth();
+                auth.issuer = Some("other-idp".into());
+                other.set(&AUTH_KEY, Some(auth));
+            }
+            "instance" => second.instance_id = Some("connection:other-linear".into()),
+            "provider" => second.authorization = counted_signin_provider(calls.clone()),
+            _ => unreachable!(),
+        }
+        let left = share(container.fork());
+        let right = share(other.fork());
+        let first_signal = adam_context::scoped(left, start_scoped_authorization(&first))
+            .await
+            .unwrap()
+            .unwrap();
+        let second_signal = adam_context::scoped(right, start_scoped_authorization(&second))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(
+            first_signal.challenges[0].attempt_id, second_signal.challenges[0].attempt_id,
+            "{different}"
+        );
+        assert_eq!(calls.starts.load(Ordering::SeqCst), 2, "{different}");
+        let first_callback = callback_for_signal(&first_signal);
+        let second_callback = callback_for_signal(&second_signal);
+        let matched = vec![
+            first_callback.result.clone(),
+            second_callback.result.clone(),
+        ];
+        let reports = calls.clone();
+        let reporter: adam_harness::authorization::AuthorizationCompletionReporter =
+            Arc::new(move |result, outcome| {
+                assert!(matched.contains(&result));
+                assert!(outcome.is_ok());
+                reports.reports.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            });
+        container.set(
+            &PENDING_AUTHORIZATION_RESULT_KEY,
+            vec![first_callback.clone()],
+        );
+        other.set(
+            &PENDING_AUTHORIZATION_RESULT_KEY,
+            vec![second_callback.clone()],
+        );
+        adam_harness::authorization::install_completion_reporter(
+            &mut container,
+            vec![first_callback.result],
+            reporter.clone(),
+        );
+        adam_harness::authorization::install_completion_reporter(
+            &mut other,
+            vec![second_callback.result],
+            reporter,
+        );
+        assert!(
+            adam_context::scoped(share(container), complete_scoped_authorization(&first))
+                .await
+                .unwrap()
+        );
+        assert!(
+            adam_context::scoped(share(other), complete_scoped_authorization(&second))
+                .await
+                .unwrap()
+        );
+        assert_eq!(calls.completes.load(Ordering::SeqCst), 2, "{different}");
+        assert_eq!(calls.reports.load(Ordering::SeqCst), 2, "{different}");
+    }
+}
+
+#[tokio::test]
+async fn native_signin_report_failure_keeps_original_boundary_and_caches_only_a_safe_failure() {
+    let calls = Arc::new(SignInScopeCalls::default());
+    let input = scoped(counted_signin_provider(calls.clone()));
+    let mut container = turn_context();
+    install_signin_scope(&mut container);
+    let mut callback = named_result("linear", Some("connection:linear"));
+    callback
+        .result
+        .callback
+        .params
+        .insert("code".into(), "native-code".into());
+    container.set(&PENDING_AUTHORIZATION_RESULT_KEY, vec![callback.clone()]);
+    let original = adam_harness::HarnessError::boundary_hook(adam_harness::HarnessError::message(
+        "private sink failure",
+    ));
+    let failure = original.clone();
+    let reports = calls.clone();
+    adam_harness::authorization::install_completion_reporter(
+        &mut container,
+        vec![callback.result.clone()],
+        Arc::new(move |_, _| {
+            reports.reports.fetch_add(1, Ordering::SeqCst);
+            let failure = failure.clone();
+            Box::pin(async move { Err(failure) })
+        }),
+    );
+    let context = share(container);
+    let report = with_context(
+        &context,
+        adam_harness::authorization::current_completion_report,
+    )
+    .unwrap();
+    for _ in 0..2 {
+        context
+            .lock()
+            .set(&PENDING_AUTHORIZATION_RESULT_KEY, vec![callback.clone()]);
+        let error = adam_context::scoped(context.clone(), complete_scoped_authorization(&input))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ConnectionAuthError::Other("Authorization completion could not be reported.".into())
+        );
+        assert!(!error.to_string().contains("private sink failure"));
+        assert!(!error.to_string().contains("native-fresh-token"));
+        assert!(
+            crate::authorization_tokens::read_cached_token(
+                &context.lock(),
+                "connection:linear",
+                &callback.result.principal.clone().unwrap().key(),
+                0
+            )
+            .is_none()
+        );
+    }
+    assert_eq!(calls.completes.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.reports.load(Ordering::SeqCst), 1);
+    let retained = adam_harness::authorization::check_completion_report(Some(&report)).unwrap_err();
+    assert!(retained.is_boundary_hook());
+    assert_eq!(retained.to_string(), original.to_string());
+    assert!(
+        retained
+            .chain()
+            .any(|error| error.to_string() == "private sink failure")
+    );
+}

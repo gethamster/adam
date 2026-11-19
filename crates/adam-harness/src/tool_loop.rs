@@ -106,7 +106,7 @@ use crate::messages::{
 };
 use crate::model_call::{
     ModelCallSettings, ModelToolSet, find_approval_resumes, layout_system_instructions,
-    merge_system_instructions, run_accepted_work, run_model_step,
+    merge_system_instructions,
 };
 use crate::model_call_error::{
     ModelCallErrorClass, ModelCallFailure, ModelCallRecovery, UpstreamRejectionSummary,
@@ -190,7 +190,16 @@ impl ToolLoopHarness {
             let turn_id = active_turn_id(&get_harness_emission_state(session.state.as_ref()));
             crate::terminal_sign_in::prepare_terminal_sign_in_turn(&mut ctx.lock(), &turn_id);
         }
+        let completion_report_at_entry = crate::authorization::current_completion_report();
+        if let Some(refused) =
+            crate::signin_resume::refuse_missing_calls(&session, input.as_ref(), &self.config)
+                .await?
+        {
+            return Ok(refused);
+        }
+        crate::signin_resume::check_admission(&session)?;
         let session = crate::approval_tool_bindings::prune(&session)?;
+        let session = crate::signin_resume::prune(&session)?;
         let session = crate::prompt_selection::prune(&session)?;
         let session = crate::task_prompt_publication::prune(&session, self.config.clock.now_ms())?;
         crate::prompt_selection::publish_prompt_view(&session)?;
@@ -211,7 +220,18 @@ impl ToolLoopHarness {
         if step.attempt_index == 0 {
             result = result.without_model_call();
         }
+        if let Some(report) = completion_report_at_entry {
+            result.session =
+                result
+                    .session
+                    .with_state(crate::authorization::fold_completion_reports(
+                        &result.session.session_id,
+                        result.session.state.as_ref(),
+                        &[report],
+                    )?);
+        }
         result.session = crate::approval_tool_bindings::prune(&result.session)?;
+        result.session = crate::signin_resume::prune(&result.session)?;
         result.session = crate::prompt_selection::prune(&result.session)?;
         result.session =
             crate::task_prompt_publication::prune(&result.session, self.config.clock.now_ms())?;
@@ -958,7 +978,7 @@ impl<'a> StepExecution<'a> {
     ) -> HarnessResult<StepResult> {
         let config = self.config;
         crate::applied_session::enter();
-        let mut session = initial_session;
+        let mut session = crate::signin_resume::rebind_ready(&initial_session)?;
         let mut prepare_history = HistoryViewPreparer::new(
             config.history_view.clone(),
             config.history_projector.clone(),
@@ -966,6 +986,8 @@ impl<'a> StepExecution<'a> {
         prepare_history.prepare(&session.history, session.state.as_ref());
         let mut emission_state = get_harness_emission_state(session.state.as_ref());
         let store = current_context();
+        let completion_report = crate::authorization::current_completion_report();
+        let authorization_scope = crate::authorization::current_native_authorization_scope();
         if let Some(store) = &store {
             let mut guard = store.lock();
             if !guard.has(&STATIC_MODEL_REFERENCE_KEY) {
@@ -1720,13 +1742,38 @@ impl<'a> StepExecution<'a> {
             }
         }
 
-        let approval_replay_tools = crate::approval_tool_bindings::prepare(
+        if let Some(context) = &store {
+            if let Some(report) = &completion_report {
+                crate::authorization::restore_completion_report(
+                    &mut context.lock(),
+                    report.clone(),
+                );
+            }
+            if let Some(install) = &authorization_scope {
+                crate::authorization::install_native_authorization_scope(
+                    &mut context.lock(),
+                    install.clone(),
+                );
+            }
+        }
+        let signin =
+            crate::signin_resume::prepare(store.as_ref(), &pending.session, config).await?;
+        let mut approval_replay_tools = crate::approval_tool_bindings::prepare(
             store.as_ref(),
             &pending.session,
             &pending.messages,
             config,
         )
         .await?;
+
+        for (id, tool) in signin.tools {
+            if approval_replay_tools.tools.insert(id, tool).is_some() {
+                return Err(HarnessError::type_error(
+                    "A call has conflicting retained executors.",
+                ));
+            }
+        }
+        approval_replay_tools.contexts.extend(signin.contexts);
 
         // --- Turn preamble --------------------------------------------------------------
         let turn_id = active_turn_id(&emission_state);
@@ -2008,8 +2055,9 @@ impl<'a> StepExecution<'a> {
 
         // Accepted callbacks retain their opening capture. Finish that work before invoking
         // any current resolver; the next Continue prepares the actual provider call.
-        let accepted_work_only = config.prepare_dynamic_definitions.is_some()
-            && !find_approval_resumes(&messages).is_empty();
+        let accepted_work_only = !signin.calls.is_empty()
+            || (config.prepare_dynamic_definitions.is_some()
+                && !find_approval_resumes(&messages).is_empty());
 
         // --- Model + tools --------------------------------------------------------------
         let resolved_model: ResolvedRuntimeModel = {
@@ -2175,6 +2223,10 @@ impl<'a> StepExecution<'a> {
             cache_path,
             attribution_headers,
             approved_tools,
+            completion_report,
+            authorization_scope,
+            signin_calls: signin.calls,
+            signin_origins: signin.origins,
             approval_replay_tools: approval_replay_tools.tools,
             approval_replay_contexts: approval_replay_tools.contexts,
             delivery_instruction: delivery_policy.instruction.map(str::to_string),
@@ -2230,12 +2282,16 @@ impl<'a> StepExecution<'a> {
                 Ok(result) => result,
                 Err(error) => {
                     throw_if_session_stream_dead(&error)?;
+                    if error.is_boundary_hook() {
+                        let failed = call.fail_model_call(error).await?;
+                        crate::authorization::completion_failure_settled(
+                            call.completion_report.as_ref(),
+                        );
+                        return Ok(failed);
+                    }
                     throw_if_turn_aborted(config.abort.as_ref())?;
                     if self.generation.interrupted() {
                         return call.finish_steered_step();
-                    }
-                    if error.is_boundary_hook() {
-                        return call.fail_model_call(error).await;
                     }
                     return Err(error);
                 }
@@ -2298,7 +2354,9 @@ impl<'a> StepExecution<'a> {
             };
             throw_if_session_stream_dead(&error)?;
             if error.is_boundary_hook() {
-                return call.fail_model_call(error).await;
+                let failed = call.fail_model_call(error).await?;
+                crate::authorization::completion_failure_settled(call.completion_report.as_ref());
+                return Ok(failed);
             }
             throw_if_turn_aborted(config.abort.as_ref())?;
             // A summary failure owns this turn's failure; neither ordinary model reissue nor
@@ -2837,6 +2895,10 @@ struct ModelCallState<'a> {
     cache_path: PromptCachePath,
     attribution_headers: BTreeMap<String, String>,
     approved_tools: HashSet<String>,
+    authorization_scope: Option<crate::authorization::NativeAuthorizationScope>,
+    completion_report: Option<Arc<crate::authorization::CompletionReport>>,
+    signin_calls: Vec<crate::model_call::ResumedCall>,
+    signin_origins: BTreeMap<String, crate::pending_input_batches::PendingInputBatchEvent>,
     approval_replay_tools: HarnessToolMap,
     approval_replay_contexts: std::collections::HashMap<String, SharedContext>,
     delivery_instruction: Option<String>,
@@ -3327,11 +3389,24 @@ impl<'a> ModelCallState<'a> {
         let advertised_harness_tools = prepared.advertised_harness_tools.clone();
         let emit_step_started_flag = !opts.suppress_step_started_emission;
 
-        let run = if opts.accepted_work_only {
-            run_accepted_work
-        } else {
-            run_model_step
+        if let (Some(context), Some(install)) = (&self.store, &self.authorization_scope) {
+            crate::authorization::install_native_authorization_scope(
+                &mut context.lock(),
+                install.clone(),
+            );
+        }
+        let signin_calls = self.signin_calls.clone();
+        let completion_report = self.completion_report.clone();
+        let run = move |settings, messages| {
+            crate::model_call::run_prepared_work(
+                settings,
+                messages,
+                signin_calls.clone(),
+                opts.accepted_work_only,
+                completion_report.clone(),
+            )
         };
+
         let outcome: HarnessResult<HarnessStepResult> = async {
             if let Some(emit) = self.emit.clone() {
                 if emit_step_started_flag {
@@ -3364,6 +3439,7 @@ impl<'a> ModelCallState<'a> {
                     stream,
                     Some(&StreamActionEmissionOptions {
                         attempt_calls: Some(self.attempt_calls.clone()),
+                        result_origins: self.signin_origins.clone(),
                         excluded_action_tool_names: excluded.clone(),
                         tools: advertised_harness_tools.clone(),
                     }),
@@ -4351,6 +4427,12 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 .await?;
             }
         }
+        let base_session = crate::signin_resume::capture(
+            &base_session,
+            &result.tool_results,
+            &coordination_tools,
+            &authorization_origin,
+        )?;
         let parked = HarnessSession {
             history: validate_harness_model_messages(interrupt.history)?,
             state: Some(crate::clear_context::remember_authorization_coordinates(

@@ -2,8 +2,8 @@
 //! (`execution/authorization-callback-match.ts`).
 //!
 //! A callback is an answer to an open challenge, never model input: it is taken out of the
-//! delivery before the adapter sees it, clears its attempt from the pending state, and is
-//! announced with an `authorization.completed` event on the first model call of the turn.
+//! delivery before the adapter sees it. Actual strategy completion, not receipt of the callback,
+//! settles its `authorization.completed` event.
 
 use adam_context::ContextContainer;
 use adam_context::emission_state::HarnessEmissionState;
@@ -15,7 +15,6 @@ use adam_harness::authorization::{
 use adam_harness::types::HarnessEmitFn;
 use adam_protocol::{
     AuthorizationCompletedData, DeliverHookPayload, DeliverPayload, JsonValue, SessionAuthContext,
-    StreamEventBody,
 };
 
 use crate::durable_session_store::DurableSession;
@@ -25,6 +24,7 @@ use crate::error::SessionResult;
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchedAuthorizationCallback {
     pub challenge: AuthorizationChallenge,
+    pub origin: Option<adam_harness::pending_input_batches::PendingInputBatchEvent>,
     /// Private full execution identity; never included in completion events.
     pub requester: Option<Option<SessionAuthContext>>,
     pub attempt_id: String,
@@ -77,6 +77,7 @@ pub fn match_authorization_callbacks(
         };
         matches.push(MatchedAuthorizationCallback {
             challenge: challenge.clone(),
+            origin: None,
             requester: challenge
                 .candidate_id
                 .is_none()
@@ -119,7 +120,13 @@ pub fn take_authorization_callbacks(
         .filter(|(_, part)| !part.extra.contains_key("authorizationCallback"))
         .map(|(index, _)| index)
         .collect();
-    let (matches, remaining) = match_authorization_callbacks(&pending, &payload.payloads);
+    let (mut matches, remaining) = match_authorization_callbacks(&pending, &payload.payloads);
+    for matched in &mut matches {
+        matched.origin = adam_harness::clear_context::authorization_coordinates(
+            session.state.as_ref(),
+            &matched.challenge,
+        )?;
+    }
     payload.original_delivery_auth = payload.select_original_delivery_auth(&remaining_indexes);
     payload.payloads = remaining;
     if matches.is_empty() {
@@ -164,30 +171,131 @@ pub fn take_authorization_callbacks(
     })
 }
 
-/// Announces the completed authorizations on the first model call of the turn.
-pub async fn emit_authorization_completions(
+/// Installs reports for the exact privately matched attempts; callback data cannot mint a report.
+pub(crate) fn install_authorization_completions(
+    ctx: &mut ContextContainer,
     emit: &HarnessEmitFn,
     matches: &[MatchedAuthorizationCallback],
     state: &HarnessEmissionState,
-) -> SessionResult<()> {
-    for matched in matches {
-        emit(
-            StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
+    publisher: crate::inline_completion::authorization::AuthorizationPublisher,
+) {
+    let matches = matches.to_vec();
+    let emit = emit.clone();
+    let state = state.clone();
+    let reported = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new()));
+    let required_calls = matches
+        .iter()
+        .filter(|matched| matched.challenge.candidate_id.is_none())
+        .map(|matched| NamedAuthorizationResult {
+            name: matched.name.clone(),
+            result: AuthorizationResult {
                 attempt_id: Some(matched.attempt_id.clone()),
-                authorization: Some(matched.challenge.challenge.clone()),
-                candidate_id: matched.challenge.candidate_id.clone(),
-                name: matched.name.clone(),
-                outcome: adam_protocol::AuthorizationOutcome::Authorized,
-                reason: None,
-                sequence: state.sequence,
-                step_index: state.step_index,
-                turn_id: state.turn_id.clone(),
-            }),
-            None,
-        )
-        .await?;
-    }
-    Ok(())
+                instance_id: matched.challenge.instance_id.clone(),
+                resume: matched.challenge.resume.clone(),
+                callback: matched.callback.clone(),
+                hook_url: matched.challenge.hook_url.clone(),
+                principal: matched.challenge.principal.clone(),
+            },
+        })
+        .collect();
+    let before_matches = matches.clone();
+    let before_publisher = publisher.clone();
+    let matched_results = matches
+        .iter()
+        .map(|matched| AuthorizationResult {
+            attempt_id: Some(matched.attempt_id.clone()),
+            instance_id: matched.challenge.instance_id.clone(),
+            resume: matched.challenge.resume.clone(),
+            callback: matched.callback.clone(),
+            hook_url: matched.challenge.hook_url.clone(),
+            principal: matched.challenge.principal.clone(),
+        })
+        .collect();
+    adam_harness::authorization::install_completion_reporter(
+        ctx,
+        matched_results,
+        std::sync::Arc::new(move |result, outcome| {
+            let matched = matches
+                .iter()
+                .find(|matched| {
+                    result.attempt_id.as_ref() == Some(&matched.attempt_id)
+                        && result.instance_id == matched.challenge.instance_id
+                        && result.principal == matched.challenge.principal
+                        && result.hook_url == matched.challenge.hook_url
+                        && result.resume == matched.challenge.resume
+                        && result.callback == matched.callback
+                })
+                .cloned();
+            let (emit, state, reported, publisher) = (
+                emit.clone(),
+                state.clone(),
+                reported.clone(),
+                publisher.clone(),
+            );
+            Box::pin(async move {
+                let matched = matched.ok_or_else(|| {
+                    adam_harness::HarnessError::type_error(
+                        "The authorization completion owner changed.",
+                    )
+                })?;
+                let mut reported = reported.lock().await;
+                if reported.contains(&matched.attempt_id) {
+                    return Ok(());
+                }
+                let (outcome, reason) = match outcome {
+                    Ok(()) => (adam_protocol::AuthorizationOutcome::Authorized, None),
+                    Err(adam_definitions::connection::ConnectionAuthError::Failed(error)) => {
+                        (adam_protocol::AuthorizationOutcome::Failed, error.reason)
+                    }
+                    Err(_) => (
+                        adam_protocol::AuthorizationOutcome::Failed,
+                        Some("Authorization could not be completed.".into()),
+                    ),
+                };
+                let event = AuthorizationCompletedData {
+                    attempt_id: Some(matched.attempt_id.clone()),
+                    authorization: Some(matched.challenge.challenge.clone()),
+                    candidate_id: matched.challenge.candidate_id.clone(),
+                    name: matched.name.clone(),
+                    outcome,
+                    reason,
+                    sequence: state.sequence,
+                    step_index: state.step_index,
+                    turn_id: state.turn_id,
+                };
+                publisher.publish(&matched, event, &emit).await?;
+                // Underlying sink acknowledgement owns settlement; a failed publication is not success.
+                reported.insert(matched.attempt_id);
+                Ok(())
+            })
+        }),
+    );
+    adam_harness::authorization::install_before_authorization_completion(
+        ctx,
+        std::sync::Arc::new(move |result| {
+            let matched = before_matches
+                .iter()
+                .find(|matched| {
+                    result.attempt_id.as_ref() == Some(&matched.attempt_id)
+                        && result.instance_id == matched.challenge.instance_id
+                        && result.principal == matched.challenge.principal
+                        && result.resume == matched.challenge.resume
+                        && result.hook_url == matched.challenge.hook_url
+                        && result.callback == matched.callback
+                })
+                .cloned();
+            let publisher = before_publisher.clone();
+            Box::pin(async move {
+                let matched = matched.ok_or_else(|| {
+                    adam_harness::HarnessError::type_error(
+                        "The authorization completion owner changed.",
+                    )
+                })?;
+                publisher.before_completion(&matched).await
+            })
+        }),
+    );
+    adam_harness::authorization::require_captured_signin_calls(ctx, required_calls);
 }
 
 #[cfg(test)]

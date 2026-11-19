@@ -44,41 +44,45 @@ pub(crate) fn capture(requests: &[InputRequest]) -> BTreeMap<String, CurrentDyna
         .iter()
         .filter(|request| crate::input_request_class::is_approval_request(request))
         .filter_map(|request| {
-            [
-                (
-                    &STEP_DYNAMIC_TOOL_METADATA_KEY,
-                    DynamicToolCallbackScope::Step,
-                ),
-                (
-                    &TURN_DYNAMIC_TOOL_METADATA_KEY,
-                    DynamicToolCallbackScope::Turn,
-                ),
-                (
-                    &SESSION_DYNAMIC_TOOL_METADATA_KEY,
-                    DynamicToolCallbackScope::Session,
-                ),
-            ]
-            .into_iter()
-            .find_map(|(key, scope)| {
-                context
-                    .get(key)
-                    .and_then(|entries| {
-                        entries
-                            .iter()
-                            .find(|entry| entry.name() == request.action.tool_name)
-                    })
-                    .map(|entry| (entry, scope))
-            })
-            .and_then(|(entry, scope)| match entry {
-                PersistedDynamicToolMetadata::Current(metadata) => {
-                    let mut metadata = metadata.clone();
-                    metadata.callback_scope = Some(metadata.callback_scope.unwrap_or(scope));
-                    Some((request.action.call_id.clone(), metadata))
-                }
-                _ => None,
-            })
+            capture_tool_metadata(&context, &request.action.tool_name)
+                .map(|metadata| (request.action.call_id.clone(), metadata))
         })
         .collect()
+}
+
+pub(crate) fn capture_tool_metadata(
+    context: &adam_context::ContextContainer,
+    name: &str,
+) -> Option<CurrentDynamicToolMetadata> {
+    [
+        (
+            &STEP_DYNAMIC_TOOL_METADATA_KEY,
+            DynamicToolCallbackScope::Step,
+        ),
+        (
+            &TURN_DYNAMIC_TOOL_METADATA_KEY,
+            DynamicToolCallbackScope::Turn,
+        ),
+        (
+            &SESSION_DYNAMIC_TOOL_METADATA_KEY,
+            DynamicToolCallbackScope::Session,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(key, scope)| {
+        context
+            .get(key)
+            .and_then(|entries| entries.iter().find(|entry| entry.name() == name))
+            .map(|entry| (entry, scope))
+    })
+    .and_then(|(entry, scope)| match entry {
+        PersistedDynamicToolMetadata::Current(metadata) => {
+            let mut metadata = metadata.clone();
+            metadata.callback_scope = Some(metadata.callback_scope.unwrap_or(scope));
+            Some(metadata)
+        }
+        _ => None,
+    })
 }
 
 fn read(session: &HarnessSession) -> HarnessResult<BTreeMap<String, ApprovedBinding>> {
@@ -90,6 +94,27 @@ fn read(session: &HarnessSession) -> HarnessResult<BTreeMap<String, ApprovedBind
         })
         .transpose()
         .map(Option::unwrap_or_default)
+}
+
+pub(crate) struct RetainedExecution {
+    pub origin: PendingInputBatchEvent,
+    pub metadata: Option<CurrentDynamicToolMetadata>,
+    pub requester: Option<SessionAuthContext>,
+    pub responder: Option<SessionAuthContext>,
+}
+
+pub(crate) fn retained_execution(
+    session: &HarnessSession,
+    call_id: &str,
+) -> HarnessResult<Option<RetainedExecution>> {
+    Ok(read(session)?
+        .remove(call_id)
+        .map(|binding| RetainedExecution {
+            origin: binding.origin,
+            metadata: binding.metadata,
+            requester: binding.requester,
+            responder: binding.responder,
+        }))
 }
 
 pub(crate) fn retain(

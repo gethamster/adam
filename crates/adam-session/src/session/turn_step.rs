@@ -148,7 +148,19 @@ pub async fn run_session_step(
     let journal = crate::inline_completion::CompletionLog::for_workflow(workflow_ctx);
     // This private stream exists independently of the deployment's current mounts or checkpoint.
     journal.validate().await?;
+    crate::inline_completion::authorization::validate_session(
+        &journal,
+        Some(&input.session_state.session_id),
+    )
+    .await?;
     let outcome = run_session_step_with_completion_journal(input, deps, workflow_ctx).await;
+    if outcome.as_ref().err().is_some_and(|error| {
+        adam_harness::session_stream_write_error::find_session_stream_write_error(error).is_some()
+    }) {
+        // The public writer's native failure remains the current invocation's cause. The
+        // durable authorization begin independently blocks every subsequent admission.
+        return outcome;
+    }
     if outcome.is_err() {
         // A failed hydration or cancellation cannot hide an unresolved earlier effect.
         // A settled failure may still checkpoint; the journal guards the next model call.
@@ -334,6 +346,11 @@ async fn run_session_step_with_completion_journal(
     {
         initial_session = reconciled;
     }
+    initial_session = crate::inline_completion::authorization::fold(
+        &crate::inline_completion::CompletionLog::for_workflow(workflow_ctx),
+        &initial_session,
+    )
+    .await?;
     // A failed legacy read leaves native matching unavailable. Explicit structured admission
     // remains governed by its original owner; publish_prompt_view marks the read API unavailable.
 
@@ -885,6 +902,9 @@ async fn run_session_step_with_completion_journal(
     // commits it rather than discarding the work it already did.
     let completed_model_call: Arc<parking_lot::Mutex<Option<CompletedModelCallCheckpoint>>> =
         Arc::new(parking_lot::Mutex::new(None));
+    let authorization_reports: Arc<
+        parking_lot::Mutex<Vec<Arc<adam_harness::authorization::CompletionReport>>>,
+    > = Arc::default();
     let outcome = {
         // A signal already aborted at entry (cancellation during an in-line runtime-action wait)
         // must settle before the park-resume stages run, or the pending batch would re-park and
@@ -905,6 +925,7 @@ async fn run_session_step_with_completion_journal(
                 let emit = emit.clone();
                 let history_view = history_view.clone();
                 let completed_model_call = completed_model_call.clone();
+                let authorization_reports = authorization_reports.clone();
                 let background_tool_execution_provider = background_tool_execution_provider.clone();
                 let refresh_turn_agent = effective_agent.turn_agent.clone();
                 let refresh_threshold = effective_agent.threshold_percent;
@@ -937,6 +958,7 @@ async fn run_session_step_with_completion_journal(
                     let scripted_emit = emit.clone();
                     let scripted_history = history_view.clone();
                     let completion_workflow = workflow_ctx.clone();
+                    let report_sink = authorization_reports.clone();
                     let result: SessionResult<StepResult> = scoped(
                         ctx.clone(),
                         adam_runtime::lifecycles::run_step::run_harness_step(
@@ -960,6 +982,7 @@ async fn run_session_step_with_completion_journal(
                                         &resume_ctx,
                                         &completion_workflow,
                                     );
+                                    adam_connections::scoped_authorization::install_signin_scope(&mut resume_ctx.lock());
                                     // The authorization-resume preamble runs inside the provider
                                     // scope (eve's `runBackgroundStep`), so memory recall and
                                     // resolvers see `eve.session`.
@@ -985,6 +1008,7 @@ async fn run_session_step_with_completion_journal(
                                     }
                                     let session = if resume_auths {
                                         resume_authorization_turn(ResumeAuthorizationTurn {
+                                            workflow: &completion_workflow,
                                             ctx: &resume_ctx,
                                             emit: &resume_emit,
                                             completed_auths: &completed_auths,
@@ -1008,7 +1032,10 @@ async fn run_session_step_with_completion_journal(
                                         refresh_threshold,
                                     )
                                     .map_err(adam_channel::BoxError::from)?;
-                                    match scripted_step {
+                                    let _completion_owner = adam_harness::authorization::completion_report_owner();
+                                    let completion_report = adam_harness::authorization::current_completion_report();
+                                    if let Some(report) = &completion_report { report_sink.lock().push(report.clone()); }
+                                    let result = match scripted_step {
                                         Some(scripted) => {
                                             scripted(HarnessStepCall {
                                                 session,
@@ -1022,14 +1049,20 @@ async fn run_session_step_with_completion_journal(
                                             .run_step(session, step_input)
                                             .await
                                             .map_err(adam_channel::BoxError::from),
-                                    }
+                                    };
+                                    adam_harness::authorization::check_unhandled_completion_report(completion_report.as_ref())
+                                        .map_err(adam_channel::BoxError::from)?;
+                                    result
                                 })
                             },
                         ),
                     )
                     .await
                     .map_err(SessionError::from_box);
-                    let result = result?;
+                    let mut result = result?;
+                    result.session = result.session.with_state(adam_harness::authorization::fold_completion_reports(
+                        &result.session.session_id,result.session.state.as_ref(),&authorization_reports.lock(),
+                    )?);
                     // The waiting boundary may reach the client before this step returns; its
                     // settled result wins over a cancellation of that completed turn.
                     if result.settled_turn.is_none() {
@@ -1069,14 +1102,25 @@ async fn run_session_step_with_completion_journal(
                 return Err(error);
             }
             let checkpoint = completed_model_call.lock().clone();
-            return create_cancelled_model_call_batch_result(
+            let mut cancelled = create_cancelled_model_call_batch_result(
                 &input.serialized_context,
                 checkpoint.as_ref(),
                 &ctx,
                 &initial_session,
                 resolved.as_ref(),
             )
-            .await;
+            .await?;
+            for state in std::iter::once(&mut cancelled.fields.session_state)
+                .chain(cancelled.fields.background_task_state.iter_mut())
+            {
+                state.snapshot.session.state =
+                    adam_harness::authorization::fold_completion_reports(
+                        &state.session_id,
+                        state.snapshot.session.state.as_ref(),
+                        &authorization_reports.lock(),
+                    )?;
+            }
+            return Ok(cancelled);
         }
     };
 
@@ -1134,6 +1178,7 @@ async fn emit_actor_scope_rejection(
 }
 
 struct ResumeAuthorizationTurn<'a> {
+    workflow: &'a adam_workflow::WorkflowCtx,
     ctx: &'a adam_context::SharedContext,
     emit: &'a adam_harness::types::HarnessEmitFn,
     completed_auths: &'a [crate::authorization_callback_match::MatchedAuthorizationCallback],
@@ -1153,6 +1198,7 @@ async fn resume_authorization_turn(
     input: ResumeAuthorizationTurn<'_>,
 ) -> SessionResult<HarnessSession> {
     let ResumeAuthorizationTurn {
+        workflow,
         ctx,
         emit,
         completed_auths,
@@ -1233,12 +1279,22 @@ async fn resume_authorization_turn(
         session =
             adam_harness::emission_state::set_harness_emission_state(&session, &emission_state);
     }
-    crate::authorization_callback_match::emit_authorization_completions(
+    let publisher = crate::inline_completion::authorization::AuthorizationPublisher::new(
+        crate::inline_completion::CompletionLog::for_workflow(workflow),
+        session.clone(),
+        adam_harness::pending_input_batches::PendingInputBatchEvent {
+            sequence: emission_state.sequence,
+            step_index: emission_state.step_index,
+            turn_id: emission_state.turn_id.clone(),
+        },
+    );
+    crate::authorization_callback_match::install_authorization_completions(
+        &mut ctx.lock(),
         emit,
         completed_auths,
         &emission_state,
-    )
-    .await?;
+        publisher,
+    );
     Ok(session)
 }
 

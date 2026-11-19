@@ -286,17 +286,20 @@ fn executed_boundary_error(results: &[Executed]) -> Option<&HarnessError> {
     })
 }
 
-pub(crate) struct ResumedApproval {
+#[derive(Clone)]
+pub(crate) struct ResumedCall {
+    pub(crate) sign_ins: Vec<crate::authorization::AuthorizationResult>,
     pub(crate) tool_call_id: String,
     pub(crate) tool_name: String,
-    input: JsonValue,
+    pub(crate) input: JsonValue,
 }
 
 fn failed_approved_resume(
-    resume: &ResumedApproval,
+    resume: &ResumedCall,
     message: String,
     applied: Option<&crate::applied_session::AppliedSession>,
     parts: &mpsc::UnboundedSender<HarnessStreamPart>,
+    emit_result: bool,
 ) -> Executed {
     let error = StepToolError {
         tool_call_id: resume.tool_call_id.clone(),
@@ -314,12 +317,14 @@ fn failed_approved_resume(
             }),
         );
     }
-    let _ = parts.send(HarnessStreamPart::ToolError(error.clone()));
+    if emit_result {
+        let _ = parts.send(HarnessStreamPart::ToolError(error.clone()));
+    }
     Executed::Error(error)
 }
 
 /// Finds approved calls in a tail approval response that still lack a result.
-pub(crate) fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApproval> {
+pub(crate) fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedCall> {
     let Some(ModelMessage::Tool { content, .. }) = messages.last() else {
         return Vec::new();
     };
@@ -384,7 +389,8 @@ pub(crate) fn find_approval_resumes(messages: &[ModelMessage]) -> Vec<ResumedApp
                 return None;
             }
             let (tool_name, input) = calls.get(call_id)?;
-            Some(ResumedApproval {
+            Some(ResumedCall {
+                sign_ins: Vec::new(),
                 tool_call_id: (*call_id).to_string(),
                 tool_name: (*tool_name).to_string(),
                 input: (*input).clone(),
@@ -399,7 +405,13 @@ fn approval_id_for(tool_call_id: &str) -> String {
 
 /// Runs one model call with inline tool execution.
 pub fn run_model_step(settings: ModelCallSettings, messages: Vec<ModelMessage>) -> ModelStepRun {
-    run_driver(settings, messages, DriverMode::Model)
+    run_driver(
+        settings,
+        messages,
+        DriverMode::Model,
+        Vec::new(),
+        crate::authorization::current_completion_report(),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -412,13 +424,43 @@ pub(crate) fn run_accepted_work(
     settings: ModelCallSettings,
     messages: Vec<ModelMessage>,
 ) -> ModelStepRun {
-    run_driver(settings, messages, DriverMode::AcceptedWork)
+    run_driver(
+        settings,
+        messages,
+        DriverMode::AcceptedWork,
+        Vec::new(),
+        crate::authorization::current_completion_report(),
+    )
+}
+
+pub(crate) fn run_prepared_work(
+    settings: ModelCallSettings,
+    messages: Vec<ModelMessage>,
+    calls: Vec<ResumedCall>,
+    accepted_work_only: bool,
+    report: Option<Arc<crate::authorization::CompletionReport>>,
+) -> ModelStepRun {
+    if calls.is_empty() && report.is_none() {
+        return if accepted_work_only {
+            run_accepted_work(settings, messages)
+        } else {
+            run_model_step(settings, messages)
+        };
+    }
+    let mode = if accepted_work_only {
+        DriverMode::AcceptedWork
+    } else {
+        DriverMode::Model
+    };
+    run_driver(settings, messages, mode, calls, report)
 }
 
 fn run_driver(
     settings: ModelCallSettings,
     messages: Vec<ModelMessage>,
     mode: DriverMode,
+    signin_calls: Vec<ResumedCall>,
+    report: Option<Arc<crate::authorization::CompletionReport>>,
 ) -> ModelStepRun {
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let (part_tx, part_rx) = mpsc::unbounded_channel::<HarnessStreamPart>();
@@ -427,7 +469,7 @@ fn run_driver(
     let driver_finished = finished.clone();
     let driver = async move {
         let _finish = FinishStream(driver_finished);
-        let outcome = drive(settings, messages, part_tx, mode).await;
+        let outcome = drive(settings, messages, part_tx, mode, signin_calls, report).await;
         let _ = result_tx.send(outcome);
     };
     match ambient {
@@ -522,6 +564,27 @@ async fn abort_tools(
         let _ = parts.send(HarnessStreamPart::Abort { reason: None });
     }
     error
+}
+
+async fn abort_resumed_tools(
+    selected: &HashMap<String, u32>,
+    done: &mut mpsc::UnboundedReceiver<Executed>,
+    completed: &mut Vec<Executed>,
+    parts: &mpsc::UnboundedSender<HarnessStreamPart>,
+    report: Option<&Arc<crate::authorization::CompletionReport>>,
+) -> HarnessError {
+    if let Err(error) = crate::authorization::check_completion_report(report) {
+        let _ = parts.send(HarnessStreamPart::Error(error.clone()));
+        return error;
+    }
+    let aborted = abort_tools(selected, done, completed, parts).await;
+    match crate::authorization::check_completion_report(report) {
+        Err(error) => {
+            let _ = parts.send(HarnessStreamPart::Error(error.clone()));
+            error
+        }
+        Ok(()) => aborted,
+    }
 }
 
 /// `logToolExecutionError`: logs a failed tool execution with its full source chain (the model
@@ -633,6 +696,7 @@ struct ToolTask {
     project: Option<ToModelOutputFn>,
     applied: Option<crate::applied_session::AppliedSession>,
     context: Option<adam_context::SharedContext>,
+    defer_result_event: bool,
 }
 
 fn spawn_tool(
@@ -752,9 +816,29 @@ fn spawn_tool(
                 tool_call_id,
             );
         }
+        // A failed completion publication is not an ordinary tool error or a settled result.
+        let report_failure = crate::authorization::check_completion_report(
+            crate::authorization::current_completion_report().as_ref(),
+        )
+        .err();
+        if let Some(error) = &report_failure {
+            finished = Executed::Boundary {
+                result: StepToolError {
+                    tool_call_id: tool_call_id.clone(),
+                    tool_name: tool_name.clone(),
+                    input: input.clone(),
+                    error: "Authorization completion could not be reported.".into(),
+                    provider_executed: false,
+                },
+                error: error.clone(),
+            };
+        }
         let writer_failed = matches!(&finished, Executed::Boundary { error, .. }
             if crate::session_stream_write_error::find_session_stream_write_error(error).is_some());
-        if !writer_failed && let Some(applied) = &task.applied {
+        if !writer_failed
+            && report_failure.is_none()
+            && let Some(applied) = &task.applied
+        {
             let output = match &finished {
                 Executed::Result(result) => project_output(task.project.as_ref(), result).await,
                 Executed::Error(error) | Executed::Boundary { result: error, .. } => {
@@ -783,15 +867,18 @@ fn spawn_tool(
             });
         }
         match &finished {
-            Executed::Result(result) => {
+            Executed::Result(result) if !task.defer_result_event => {
                 let _ = part_tx.send(HarnessStreamPart::ToolResult(result.clone()));
             }
-            Executed::Boundary { error, .. } if writer_failed => {
+            Executed::Boundary { error, .. } if writer_failed || report_failure.is_some() => {
                 let _ = part_tx.send(HarnessStreamPart::Error(error.clone()));
             }
-            Executed::Error(error) | Executed::Boundary { result: error, .. } => {
+            Executed::Error(error) | Executed::Boundary { result: error, .. }
+                if !task.defer_result_event =>
+            {
                 let _ = part_tx.send(HarnessStreamPart::ToolError(error.clone()));
             }
+            _ => {}
         }
         let _ = done_tx.send(finished);
     };
@@ -810,6 +897,8 @@ async fn drive(
     messages: Vec<ModelMessage>,
     part_tx: mpsc::UnboundedSender<HarnessStreamPart>,
     mode: DriverMode,
+    signin_calls: Vec<ResumedCall>,
+    report: Option<Arc<crate::authorization::CompletionReport>>,
 ) -> HarnessResult<HarnessStepResult> {
     let applied = crate::applied_session::current();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Executed>();
@@ -841,7 +930,38 @@ async fn drive(
     check_inline_admission(&settings, &part_tx).await?;
 
     // --- Approval resume -----------------------------------------------------------------
-    let resumes = find_approval_resumes(&messages);
+    let signin_ids: HashSet<_> = signin_calls
+        .iter()
+        .map(|call| call.tool_call_id.clone())
+        .collect();
+    let mut resumes = find_approval_resumes(&messages);
+    if resumes
+        .iter()
+        .any(|call| signin_ids.contains(&call.tool_call_id))
+    {
+        return Err(HarnessError::type_error(
+            "A call cannot resume from two pending owners.",
+        ));
+    }
+    if !signin_calls.is_empty() {
+        let message = ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(
+                signin_calls
+                    .iter()
+                    .map(crate::signin_resume::call_part)
+                    .collect(),
+            ),
+            provider_options: None,
+        };
+        prompt.push(message.clone());
+        response_messages.push(message);
+    }
+    let sign_ins: Vec<_> = signin_calls
+        .iter()
+        .flat_map(|call| call.sign_ins.iter().cloned())
+        .collect();
+    resumes.extend(signin_calls);
+    let mut signin_result_events = Vec::new();
     if !resumes.is_empty() {
         let mut resumed_parts: Vec<ToolContentPart> = Vec::new();
         let mut resumed_results: Vec<Executed> = Vec::new();
@@ -852,7 +972,11 @@ async fn drive(
             let runnable = settings
                 .approval_resume_tools
                 .get(&resume.tool_call_id)
-                .or_else(|| settings.tools.get(&resume.tool_name))
+                .or_else(|| {
+                    (!signin_ids.contains(&resume.tool_call_id))
+                        .then(|| settings.tools.get(&resume.tool_name))
+                        .flatten()
+                })
                 .and_then(|tool| tool.execute.clone().map(|execute| (tool, execute)));
             let Some((tool, execute)) = runnable else {
                 resumed_results.push(failed_approved_resume(
@@ -860,6 +984,7 @@ async fn drive(
                     crate::input_request_resolution::TOOL_UNAVAILABLE_MESSAGE.into(),
                     applied.as_ref(),
                     &part_tx,
+                    !signin_ids.contains(&resume.tool_call_id),
                 ));
                 continue;
             };
@@ -877,6 +1002,7 @@ async fn drive(
                     format!("The approved input is no longer valid for tool \"{}\". Request a new tool call and approval.", resume.tool_name),
                     applied.as_ref(),
                     &part_tx,
+                    !signin_ids.contains(&resume.tool_call_id),
                 ));
                 continue;
             }
@@ -897,6 +1023,32 @@ async fn drive(
                     Some(context) => scoped(context.clone(), recheck).await?,
                     None => recheck.await?,
                 };
+                let status = if signin_ids.contains(&resume.tool_call_id)
+                    && matches!(
+                        &status,
+                        Some(
+                            ApprovalStatus::UserApproval
+                                | ApprovalStatus::UserApprovalWithMemory(_)
+                        )
+                    )
+                    && !settings
+                        .approval_resume_contexts
+                        .get(&resume.tool_call_id)
+                        .is_some_and(|context| {
+                            use adam_context::ContextReaderExt;
+                            context
+                                .lock()
+                                .get(&adam_context::approved_call::APPROVED_CALL_BINDING_KEY)
+                                .is_some_and(|binding| {
+                                    binding.call_id == resume.tool_call_id && binding.is_pending()
+                                })
+                        }) {
+                    Some(ApprovalStatus::Denied {
+                        reason: Some("The tool now requires a new approval.".into()),
+                    })
+                } else {
+                    status
+                };
                 if let Some(ApprovalStatus::Denied { reason }) = status {
                     let error = StepToolError {
                         tool_call_id: resume.tool_call_id.clone(),
@@ -908,7 +1060,11 @@ async fn drive(
                         provider_executed: false,
                     };
                     content.push(StepContentPart::ToolError(error.clone()));
-                    let _ = part_tx.send(HarnessStreamPart::ToolError(error));
+                    if signin_ids.contains(&resume.tool_call_id) {
+                        signin_result_events.push(HarnessStreamPart::ToolError(error));
+                    } else {
+                        let _ = part_tx.send(HarnessStreamPart::ToolError(error));
+                    }
                     resumed_parts.push(ToolContentPart::ToolResult {
                         tool_call_id: resume.tool_call_id.clone(),
                         tool_name: resume.tool_name.clone(),
@@ -920,11 +1076,12 @@ async fn drive(
             }
             if settings.abort.is_cancelled() {
                 drop(resume_tx);
-                return Err(abort_tools(
+                return Err(abort_resumed_tools(
                     &selected_resumes,
                     &mut resume_rx,
                     &mut resumed_results,
                     &part_tx,
+                    report.as_ref(),
                 )
                 .await);
             }
@@ -935,6 +1092,7 @@ async fn drive(
             }
             spawn_tool(
                 ToolTask {
+                    defer_result_event: signin_ids.contains(&resume.tool_call_id),
                     tool_call_id: resume.tool_call_id.clone(),
                     tool_name: resume.tool_name.clone(),
                     input: resume.input.clone(),
@@ -957,12 +1115,29 @@ async fn drive(
                 part_tx.clone(),
                 resume_tx.clone(),
             );
+            if signin_ids.contains(&resume.tool_call_id) {
+                let executed = tokio::select! {
+                    biased;
+                    () = settings.abort.cancelled() => return Err(abort_resumed_tools(&selected_resumes, &mut resume_rx, &mut resumed_results, &part_tx, report.as_ref()).await),
+                    executed = resume_rx.recv() => executed,
+                };
+                let executed = executed.ok_or_else(|| {
+                    completion_boundary("The resumed sign-in call did not settle.")
+                })?;
+                selected_resumes.remove(executed_call_id(&executed));
+                spawned -= 1;
+                resumed_results.push(executed);
+                crate::authorization::check_completion_report(report.as_ref())?;
+                if let Some(error) = executed_boundary_error(&resumed_results) {
+                    return Err(error.clone());
+                }
+            }
         }
         drop(resume_tx);
         while spawned > 0 {
             let executed = tokio::select! {
                 biased;
-                () = settings.abort.cancelled() => return Err(abort_tools(&selected_resumes, &mut resume_rx, &mut resumed_results, &part_tx).await),
+                () = settings.abort.cancelled() => return Err(abort_resumed_tools(&selected_resumes, &mut resume_rx, &mut resumed_results, &part_tx, report.as_ref()).await),
                 executed = resume_rx.recv() => executed,
             };
             let Some(executed) = executed else {
@@ -982,6 +1157,17 @@ async fn drive(
             return Err(error.clone());
         }
         for executed in &resumed_results {
+            if signin_ids.contains(executed_call_id(executed)) {
+                match executed {
+                    Executed::Result(result) => {
+                        signin_result_events.push(HarnessStreamPart::ToolResult(result.clone()))
+                    }
+                    Executed::Error(error) => {
+                        signin_result_events.push(HarnessStreamPart::ToolError(error.clone()))
+                    }
+                    Executed::Boundary { error, .. } => return Err(error.clone()),
+                }
+            }
             let part = match executed {
                 Executed::Boundary { error, .. } => return Err(error.clone()),
                 Executed::Result(result) => {
@@ -1026,6 +1212,22 @@ async fn drive(
         }
     }
 
+    for sign_in in sign_ins {
+        // Successful/rejected actual completion already settled its shared attempt. Only a
+        // call refused before reaching its strategy is left to report as failed here.
+        crate::authorization::report_completion_to(
+            report.as_ref(),
+            sign_in,
+            Err(adam_definitions::connection::ConnectionAuthError::Other(
+                "The interrupted call could not complete authorization.".into(),
+            )),
+        )
+        .await?;
+    }
+    crate::authorization::check_completion_report(report.as_ref())?;
+    for event in signin_result_events {
+        let _ = part_tx.send(event);
+    }
     check_inline_admission(&settings, &part_tx).await?;
 
     if mode == DriverMode::AcceptedWork {
@@ -1211,6 +1413,7 @@ async fn drive(
                         }
                         spawn_tool(
                             ToolTask {
+                                defer_result_event: false,
                                 tool_call_id: tool_call_id.clone(),
                                 tool_name: tool_name.clone(),
                                 input: execute_input.clone(),
@@ -2729,6 +2932,151 @@ mod tests {
         let (_, retried) = run(failing(tools()), messages).await;
         assert!(retried.is_err());
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn signin_completion_does_not_satisfy_a_new_human_approval_requirement() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let effects = Arc::new(AtomicUsize::new(0));
+        let counter = effects.clone();
+        let mut tool = ModelTool::client_side("protected", None, object(json!({"type":"object"})));
+        tool.approval = Some(Arc::new(|_, _, _| {
+            Box::pin(async { Ok(Some(ApprovalStatus::UserApproval)) })
+        }));
+        tool.execute = Some(Arc::new(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(NormalizedToolOutcome::Value(json!("must not execute"))) })
+        }));
+        let model = MockModel::text("must not run");
+        let observed = model.clone();
+        let mut settings = settings(model, ModelToolSet::new());
+        settings
+            .approval_resume_tools
+            .insert("original".into(), tool);
+        let run = run_prepared_work(
+            settings,
+            Vec::new(),
+            vec![ResumedCall {
+                sign_ins: Vec::new(),
+                tool_call_id: "original".into(),
+                tool_name: "protected".into(),
+                input: json!({}),
+            }],
+            true,
+            None,
+        );
+        let (stream, result) = run.into_parts();
+        let _parts: Vec<_> = stream.collect().await;
+        let result = result.wait().await.unwrap();
+        assert_eq!(effects.load(Ordering::SeqCst), 0);
+        assert!(observed.calls().is_empty());
+        assert!(result.response_messages.iter().any(|message| matches!(message,ModelMessage::Tool {content,..} if content.iter().any(|part| matches!(part,ToolContentPart::ToolResult {output:ToolResultOutput::ExecutionDenied {..},..})))));
+    }
+
+    #[tokio::test]
+    async fn signin_report_failure_blocks_result_provider_and_later_siblings_even_on_observed_cancel()
+     {
+        use adam_context::{ContextContainer, scoped, share};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for cancel in [false, true] {
+            let abort = CancelToken::new();
+            let ctx = share(ContextContainer::new());
+            let callback = crate::authorization::AuthorizationResult {
+                attempt_id: Some("attempt".into()),
+                instance_id: None,
+                resume: None,
+                principal: None,
+                callback: adam_definitions::connection::AuthorizationCallback {
+                    method: "GET".into(),
+                    params: Default::default(),
+                    body: None,
+                },
+                hook_url: "https://agent.example/callback".into(),
+            };
+            crate::authorization::install_completion_reporter(
+                &mut ctx.lock(),
+                vec![callback.clone()],
+                Arc::new(|_, _| {
+                    Box::pin(async {
+                        Err(HarnessError::boundary_hook(HarnessError::message(
+                            "Completion sink failed.",
+                        )))
+                    })
+                }),
+            );
+            let effects = Arc::new(AtomicUsize::new(0));
+            let effect = effects.clone();
+            let mut tool = ModelTool::client_side("work", None, object(json!({"type":"object"})));
+            let signal = abort.clone();
+            tool.execute = Some(Arc::new(move |_, _| {
+                let (callback, signal) = (callback.clone(), signal.clone());
+                Box::pin(async move {
+                    let outcome =
+                        crate::authorization::report_authorization_completion(callback, Ok(()))
+                            .await;
+                    if cancel {
+                        signal.cancel();
+                    }
+                    outcome.map_err(|_| {
+                        ToolError::message("Authorization completion could not be reported.")
+                    })?;
+                    Ok(NormalizedToolOutcome::Value(json!("unreachable")))
+                })
+            }));
+            let mut sibling =
+                ModelTool::client_side("sibling", None, object(json!({"type":"object"})));
+            sibling.execute = Some(Arc::new(move |_, _| {
+                effect.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(NormalizedToolOutcome::Value(json!("must not execute"))) })
+            }));
+            let model = MockModel::text("must not run");
+            let observed = model.clone();
+            let mut settings = settings(model, ModelToolSet::new());
+            settings.abort = abort;
+            settings.approval_resume_tools =
+                ModelToolSet::from_iter([("call".into(), tool), ("sibling".into(), sibling)]);
+            settings.approval_resume_contexts = HashMap::from_iter([
+                ("call".into(), ctx.clone()),
+                ("sibling".into(), ctx.clone()),
+            ]);
+            scoped(ctx.clone(), async {
+                let run = run_prepared_work(
+                    settings,
+                    Vec::new(),
+                    vec![
+                        ResumedCall {
+                            sign_ins: Vec::new(),
+                            tool_call_id: "call".into(),
+                            tool_name: "work".into(),
+                            input: json!({}),
+                        },
+                        ResumedCall {
+                            sign_ins: Vec::new(),
+                            tool_call_id: "sibling".into(),
+                            tool_name: "sibling".into(),
+                            input: json!({}),
+                        },
+                    ],
+                    true,
+                    crate::authorization::current_completion_report(),
+                );
+                let (stream, result) = run.into_parts();
+                let parts: Vec<_> = stream.collect().await;
+                let error = result
+                    .wait()
+                    .await
+                    .expect_err("original native failure must win");
+                assert!(error.is_boundary_hook());
+                assert!(error.to_string().contains("Completion sink failed"));
+                assert!(!parts.iter().any(|part| matches!(
+                    part,
+                    HarnessStreamPart::ToolResult(_) | HarnessStreamPart::ToolError(_)
+                )));
+            })
+            .await;
+            assert!(observed.calls().is_empty());
+            assert_eq!(effects.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]

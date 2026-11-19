@@ -14,6 +14,8 @@
 mod connection_recovery;
 #[path = "session_turn_step/signin_requester.rs"]
 mod signin_requester;
+#[path = "session_turn_step/signin_resume.rs"]
+mod signin_resume;
 mod support;
 #[path = "session_turn_step/task_prompt_receipts.rs"]
 mod task_prompt_receipts;
@@ -565,6 +567,7 @@ struct Step {
     /// (`TurnStepDependencies::bundle_override`, the `test-seams` feature).
     bundle_override: Option<CompiledBundle>,
     history_identity_stage: Option<adam_session::history_view::HistoryIdentityStage>,
+    extensions: Option<Arc<dyn adam_session::session::event_sink::SessionEventSinkExtensions>>,
 }
 
 impl Step {
@@ -582,6 +585,7 @@ impl Step {
             harness_step,
             bundle_override: None,
             history_identity_stage: None,
+            extensions: None,
         }
     }
 }
@@ -612,6 +616,9 @@ async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>,
                     deps.harness_step = Some(step.harness_step.clone());
                     deps.bundle_override = step.bundle_override.clone();
                     deps.history_identity_stage = step.history_identity_stage.clone();
+                    if let Some(extensions) = &step.extensions {
+                        deps.extensions = extensions.clone();
+                    }
                     let input = TurnStepInput {
                         abort: step.abort.clone(),
                         steering: None,
@@ -3088,39 +3095,187 @@ async fn authorization_resume_bundle(
     )
 }
 
-fn session_parked_for_tool_authorization(turn_id: &str) -> HarnessSession {
-    let challenge = serde_json::from_value(json!({
-        "attemptId": "authorization-preamble-attempt",
-        "name": "statuspage",
-        "challenge": {"url": "https://idp.example/authorize", "instructions": "Sign in"},
-        "hookUrl": "https://app.example/callback",
-        "principal": {"type": "app"},
-    }))
-    .expect("tool-hosted authorization challenge");
-    let session = set_harness_emission_state(
+fn authorization_resume_tool(
+    audit: Arc<AuthorizationResumeAudit>,
+) -> adam_harness::HarnessToolDefinition {
+    use adam_definitions::connection::{
+        ConnectionAuthError, InteractiveAuthorizationDefinition, StartedAuthorization, TokenResult,
+        ToolAuthOptions, define_interactive_authorization,
+    };
+    let completed = audit.clone();
+    let provider = define_interactive_authorization(InteractiveAuthorizationDefinition {
+        display_name: Some("Status page".into()),
+        connector: Some("authorization-preamble".into()),
+        evict: None,
+        get_token: Arc::new(|_| {
+            Box::pin(async { Err(ConnectionAuthError::required("statuspage")) })
+        }),
+        start_authorization: Arc::new(|request, _| {
+            assert_eq!(request.principal.user_id(), Some("alice"));
+            Box::pin(async {
+                Ok(StartedAuthorization {
+                    challenge: serde_json::from_value(
+                        json!({"url":"https://idp.example/authorize","instructions":"Sign in"}),
+                    )
+                    .unwrap(),
+                    resume: Some(json!({"verifier":"private-preamble-verifier"})),
+                })
+            })
+        }),
+        complete_authorization: Arc::new(move |request| {
+            completed
+                .milestones
+                .lock()
+                .push("actual-authorization-completed");
+            assert_eq!(request.principal.user_id(), Some("alice"));
+            assert_eq!(
+                request.resume,
+                Some(json!({"verifier":"private-preamble-verifier"}))
+            );
+            assert_eq!(
+                request.callback.params.get("code").map(String::as_str),
+                Some("private-callback-code")
+            );
+            Box::pin(async {
+                Ok(TokenResult {
+                    token: "private-preamble-token".into(),
+                    expires_at: None,
+                    provider_subject: None,
+                })
+            })
+        }),
+    });
+    let mut tool = adam_harness::HarnessToolDefinition::new(
+        "statuspage",
+        "Read status",
+        serde_json::from_value(json!({
+            "type":"object", "properties":{"project":{"type":"string"}}, "required":["project"]
+        }))
+        .unwrap(),
+    );
+    tool.execute = Some(adam_harness::tool_auth::create_tool_execute_with_auth(
+        "statuspage",
+        Arc::new(move |input, ctx| {
+            let (provider, audit) = (provider.clone(), audit.clone());
+            Box::pin(async move {
+                assert_eq!(ctx.session().auth.current, Some(original_auth()));
+                let token = ctx
+                    .get_token(
+                        provider,
+                        Some(ToolAuthOptions {
+                            auth_key: Some("statuspage".into()),
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                    .map_err(adam_definitions::tool::ToolError::Authorization)?;
+                assert_eq!(token.token, "private-preamble-token");
+                assert_eq!(input, json!({"project":"demo"}));
+                audit
+                    .milestones
+                    .lock()
+                    .push("actual-protected-call-executed");
+                Ok(adam_definitions::tool::ToolOutcome::Value(
+                    json!({"status":"ready"}),
+                ))
+            })
+        }),
+    ));
+    tool
+}
+
+async fn session_parked_for_tool_authorization(
+    turn_id: &str,
+    audit: Arc<AuthorizationResumeAudit>,
+) -> HarnessSession {
+    let mode = if turn_id.is_empty() {
+        RunMode::Conversation
+    } else {
+        RunMode::Task
+    };
+    let initial = if turn_id.is_empty() {
+        emission(3, true, 2, "turn_3")
+    } else {
+        emission(4, true, 3, turn_id)
+    };
+    let mut session = set_harness_emission_state(
         &stub_session().with_history(vec![
             adam_protocol::ModelMessage::user_text("earlier user intent"),
             assistant("earlier assistant response"),
         ]),
-        &emission(4, true, 3, turn_id),
+        &initial,
     );
-    let session = session.with_state(Some(
-        adam_harness::authorization::set_pending_authorization(
-            session.state.as_ref(),
-            &[challenge],
-        ),
-    ));
+    let tool = authorization_resume_tool(audit);
+    session.agent.tools = vec![adam_harness::types::SessionToolDefinition {
+        name: tool.name.clone(),
+        description: tool.description.clone(),
+        input_schema: Some(tool.input_schema.clone()),
+        ..Default::default()
+    }];
+    session.agent.model_reference = Some(adam_context::keys::RuntimeModelReference {
+        model: support::bundle::model_reference("authorization/mock"),
+        reasoning: None,
+    });
+    session.compaction.threshold = 100_000;
+    let model: adam_model::SharedModel = Arc::new(adam_model::mock::MockModel::respond(|_| {
+        adam_model::mock::MockModelResponse {
+            tool_calls: vec![adam_model::mock::MockModelToolCall {
+                id: Some("authorization-preamble-call".into()),
+                ..adam_model::mock::MockModelToolCall::new("statuspage", json!({"project":"demo"}))
+            }],
+            ..Default::default()
+        }
+    }));
+    let mut config = adam_harness::ToolLoopHarnessConfig::new(
+        mode,
+        adam_harness::HarnessToolMap::from_iter([("statuspage".into(), tool)]),
+        adam_harness::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
+            let model = model.clone();
+            async move { Ok(model) }
+        }),
+    );
+    // The seed's real publication/capture path runs, but its setup events are not part of the
+    // callback step's assertions.
+    config.handle_event = Some(Arc::new(|_, _| Box::pin(async { Ok(()) })));
+    let mut context = adam_context::deserialize_context(serialized_context(mode).await)
+        .await
+        .unwrap();
+    context.set(&AUTH_KEY, Some(original_auth()));
+    context.set(
+        &adam_harness::authorization::CALLBACK_BASE_URL_KEY,
+        "https://app.example".into(),
+    );
+    adam_connections::install_tool_authorization_factory(&mut context);
+    let context = adam_context::share(context);
+    let projection =
+        adam_context::session_provider::derive_session(&context, session.state.as_ref()).unwrap();
+    context
+        .lock()
+        .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
+    let parked = adam_context::scoped(
+        context,
+        Box::pin(adam_harness::ToolLoopHarness::new(config).run_step(session, None)),
+    )
+    .await
+    .expect("a native model-selected call parks for sign-in")
+    .session;
+    assert!(
+        adam_harness::authorization::get_pending_authorization(parked.state.as_ref()).is_some()
+    );
     adam_harness::pending_input_batches::queue_deferred_step_input(
-        &session,
-        &serde_json::from_value(json!({"message": "queued-original-input"}))
+        &parked,
+        &serde_json::from_value(json!({"message":"queued-original-input"}))
             .expect("deferred input"),
     )
 }
 
-fn completed_tool_authorization_payload() -> TurnStepPayload {
+fn completed_tool_authorization_payload(session: &HarnessSession) -> TurnStepPayload {
+    let pending = adam_harness::authorization::get_pending_authorization(session.state.as_ref())
+        .expect("native sign-in owner");
+    let challenge = &pending.challenges[0];
     deliver(json!({"payloads": [
         {"authorizationCallback": {
-            "attemptId": "authorization-preamble-attempt", "connectionName": "statuspage",
+            "attemptId": challenge.attempt_id, "connectionName": challenge.name,
             "callback": {"method": "GET", "params": {"code": "private-callback-code"}},
         }},
         {"message": "current-resume-input"},
@@ -3188,13 +3343,30 @@ async fn authorization_resume_model_call(
             assert!(text.contains("current-resume-input"));
             assert!(!text.contains("private-callback-code"));
             assert_eq!(model_audit.recalls.lock().len(), usize::from(with_memory));
+            assert!(
+                request
+                    .tool_results
+                    .iter()
+                    .any(|result| result.id == "authorization-preamble-call")
+            );
+            assert_eq!(
+                model_audit
+                    .milestones
+                    .lock()
+                    .iter()
+                    .filter(|milestone| **milestone == "actual-protected-call-executed")
+                    .count(),
+                1
+            );
             model_audit.model_requests.lock().push(request.messages);
             "authorized continuation"
         },
     ));
+    let tool = authorization_resume_tool(audit.clone());
+    let tools = adam_harness::HarnessToolMap::from_iter([("statuspage".into(), tool)]);
     let mut config = adam_harness::types::ToolLoopHarnessConfig::new(
         RunMode::Conversation,
-        Default::default(),
+        tools.clone(),
         adam_harness::types::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
             let model = model.clone();
             async move { Ok(model) }
@@ -3225,6 +3397,15 @@ async fn authorization_resume_model_call(
     );
     lifecycles.install(&mut config);
     let mut session = call.session;
+    session.agent.tools = tools
+        .values()
+        .map(|tool| adam_harness::types::SessionToolDefinition {
+            name: tool.name.clone(),
+            description: tool.description.clone(),
+            input_schema: Some(tool.input_schema.clone()),
+            ..Default::default()
+        })
+        .collect();
     session.agent.model_reference = Some(adam_context::keys::RuntimeModelReference {
         model: support::bundle::model_reference("authorization/mock"),
         reasoning: None,
@@ -3241,9 +3422,11 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
         let audit = Arc::new(AuthorizationResumeAudit::default());
         let instruction_inputs = Arc::new(Mutex::new(Vec::new()));
         let call_audit = audit.clone();
+        let parked = session_parked_for_tool_authorization("", audit.clone()).await;
+        let callback = completed_tool_authorization_payload(&parked);
         let mut step = Step::new(
             serialized_context(RunMode::Conversation).await,
-            durable_state(&session_parked_for_tool_authorization("")),
+            durable_state(&parked),
             script_call(move |call| {
                 let call_audit = call_audit.clone();
                 async move {
@@ -3297,7 +3480,7 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
             .await,
         );
         step.history_identity_stage = Some(authorization_resume_projection_spy(audit.clone()));
-        step.input = Some(completed_tool_authorization_payload());
+        step.input = Some(callback);
         let (result, events) =
             bounded_authorization_resume(step, &audit, &instruction_inputs).await;
         let result = result.expect("authorization resume succeeds");
@@ -3314,17 +3497,41 @@ async fn completed_tool_authorization_runs_current_turn_instruction_and_memory_p
             .collect();
         assert_eq!(started.len(), 1);
         assert_eq!(completed.len(), 1);
-        assert!(
-            started[0].0 < completed[0].0,
-            "new turn owns the completed authorization"
-        );
-        assert_eq!(started[0].1["data"]["turnId"], "turn_4");
-        assert_eq!(completed[0].1["data"]["turnId"], "turn_4");
-        assert_eq!(
-            completed[0].1["data"]["attemptId"],
-            "authorization-preamble-attempt"
-        );
         assert_eq!(completed[0].1["data"]["outcome"], "authorized");
+        assert_eq!(completed[0].1["data"]["turnId"], "turn_4");
+        let result_at = events
+            .iter()
+            .position(|event| event["type"] == "action.result")
+            .expect("actual protected call result");
+        assert!(completed[0].0 < result_at);
+        assert_eq!(
+            events[result_at]["data"]["turnId"], "turn_3",
+            "the result retains the original call's native origin"
+        );
+        let public = serde_json::to_string(&(
+            &events,
+            &result.fields.session_state.snapshot.session.history,
+        ))
+        .unwrap();
+        for private in [
+            "private-callback-code",
+            "private-preamble-verifier",
+            "private-preamble-token",
+        ] {
+            assert!(
+                !public.contains(private),
+                "private sign-in data leaked: {private}"
+            );
+        }
+        assert_eq!(
+            audit
+                .milestones
+                .lock()
+                .iter()
+                .filter(|milestone| **milestone == "actual-authorization-completed")
+                .count(),
+            1
+        );
         assert_eq!(instruction_inputs.lock().len(), 1);
         let instructions = instruction_inputs.lock()[0]["messages"].to_string();
         assert!(instructions.contains("earlier user intent"));
@@ -3394,42 +3601,75 @@ async fn completed_tool_authorization_on_an_open_turn_keeps_its_existing_turn_wi
     let audit = Arc::new(AuthorizationResumeAudit::default());
     let instruction_inputs = Arc::new(Mutex::new(Vec::new()));
     let call_audit = audit.clone();
+    let parked = session_parked_for_tool_authorization("existing-turn", audit.clone()).await;
+    let callback = completed_tool_authorization_payload(&parked);
     let mut step = Step::new(
         serialized_context(RunMode::Conversation).await,
-        durable_state(&session_parked_for_tool_authorization("existing-turn")),
-        script(move |session, _| {
-            call_audit.calls.fetch_add(1, Ordering::SeqCst);
-            call_audit.milestones.lock().push("active-harness-entered");
-            let state =
-                adam_harness::emission_state::get_harness_emission_state(session.state.as_ref());
-            assert_eq!(state.turn_id, "existing-turn");
-            assert_eq!(state.step_index, 3);
-            assert!(
-                !serde_json::to_string(&session.history)
-                    .expect("history")
-                    .contains("authorization-recall:")
-            );
-            Ok(StepResult::new(
-                StepNext::Done(StepDone::output("continued existing turn")),
-                session,
-            ))
+        durable_state(&parked),
+        script_call(move |call| {
+            let call_audit = call_audit.clone();
+            async move {
+                call_audit.calls.fetch_add(1, Ordering::SeqCst);
+                call_audit.milestones.lock().push("active-harness-entered");
+                let state = adam_harness::emission_state::get_harness_emission_state(
+                    call.session.state.as_ref(),
+                );
+                assert_eq!(state.turn_id, "existing-turn");
+                assert_eq!(state.step_index, 3);
+                assert!(
+                    !serde_json::to_string(&call.session.history)
+                        .expect("history")
+                        .contains("authorization-recall:")
+                );
+                authorization_resume_model_call(call, call_audit, false).await
+            }
         }),
     );
     step.bundle_override =
         Some(authorization_resume_bundle(Some(audit.clone()), instruction_inputs.clone()).await);
-    step.input = Some(completed_tool_authorization_payload());
+    step.input = Some(callback);
     let (result, events) = bounded_authorization_resume(step, &audit, &instruction_inputs).await;
-    result.expect("open-turn authorization resumes");
+    let result = result.expect("open-turn authorization resumes");
+    let public = serde_json::to_string(&(
+        &events,
+        &result.fields.session_state.snapshot.session.history,
+    ))
+    .unwrap();
+    for private in [
+        "private-callback-code",
+        "private-preamble-verifier",
+        "private-preamble-token",
+    ] {
+        assert!(
+            !public.contains(private),
+            "private sign-in data leaked: {private}"
+        );
+    }
     assert!(audit.recalls.lock().is_empty());
-    assert!(instruction_inputs.lock().is_empty());
-    assert!(audit.model_requests.lock().is_empty());
+    assert_eq!(
+        instruction_inputs.lock().len(),
+        1,
+        "current per-model instructions still prepare at the actual request"
+    );
+    assert_eq!(instruction_inputs.lock()[0]["turnId"], "existing-turn");
+    assert_eq!(audit.model_requests.lock().len(), 1);
     assert!(!events.iter().any(|event| event["type"] == "turn.started"));
     let completed: Vec<_> = events
         .iter()
         .filter(|event| event["type"] == "authorization.completed")
         .collect();
     assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0]["data"]["outcome"], "authorized");
     assert_eq!(completed[0]["data"]["turnId"], "existing-turn");
+    assert_eq!(
+        audit
+            .milestones
+            .lock()
+            .iter()
+            .filter(|milestone| **milestone == "actual-authorization-completed")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

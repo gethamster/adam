@@ -69,6 +69,14 @@ pub struct WorkflowBodyAuthorization {
     /// Challenges reported to the owner and not yet settled, keyed by attempt id
     /// (`pending` in `executeAuthorizedStep`).
     pending: Mutex<IndexMap<String, AuthorizationChallenge>>,
+    completions: Arc<
+        Mutex<
+            Vec<(
+                adam_harness::authorization::AuthorizationResult,
+                Result<(), ConnectionAuthError>,
+            )>,
+        >,
+    >,
 }
 
 impl WorkflowBodyAuthorization {
@@ -90,6 +98,16 @@ impl WorkflowBodyAuthorization {
         if let Some(base_url) = callback_base_url {
             container.set(&CALLBACK_BASE_URL_KEY, base_url);
         }
+        let completions = Arc::new(Mutex::new(Vec::new()));
+        let observed = completions.clone();
+        adam_harness::authorization::install_completion_reporter(
+            &mut container,
+            Vec::new(),
+            Arc::new(move |result, outcome| {
+                observed.lock().push((result, outcome));
+                Box::pin(async { Ok(()) })
+            }),
+        );
         Self {
             ctx,
             from,
@@ -103,6 +121,7 @@ impl WorkflowBodyAuthorization {
                 session.auth.current.clone(),
             ))),
             pending: Mutex::new(IndexMap::new()),
+            completions,
         }
     }
 
@@ -120,6 +139,7 @@ impl WorkflowBodyAuthorization {
                 auth.get_token(provider.clone(), options.clone()),
             )
             .await;
+            self.report_completed_authorizations().await;
             match attempt {
                 Ok(token) => return Ok(token),
                 Err(error) if is_connection_authorization_required_error(&error) => {
@@ -164,6 +184,7 @@ impl WorkflowBodyAuthorization {
     /// were authorized (`reconcileCompletedAuthorizations`), everything else failed
     /// (`reportPendingAsFailed`).
     pub async fn settle(&self, succeeded: bool) {
+        self.report_completed_authorizations().await;
         if succeeded {
             let remaining: Vec<String> = {
                 let guard = self.context.lock();
@@ -345,6 +366,38 @@ impl WorkflowBodyAuthorization {
         }
     }
 
+    async fn report_completed_authorizations(&self) {
+        let completions = std::mem::take(&mut *self.completions.lock());
+        for (result, outcome) in completions {
+            let challenge = {
+                let mut pending = self.pending.lock();
+                result.attempt_id.as_ref().and_then(|id| {
+                    let challenge = pending.get(id)?;
+                    (challenge.instance_id == result.instance_id
+                        && challenge.principal == result.principal
+                        && challenge.hook_url == result.hook_url
+                        && challenge.resume == result.resume)
+                        .then(|| pending.shift_remove(id))
+                        .flatten()
+                })
+            };
+            if let Some(challenge) = challenge {
+                let (outcome, reason) = match outcome {
+                    Ok(()) => (AuthorizationOutcome::Authorized, None),
+                    Err(ConnectionAuthError::Failed(error)) => {
+                        (AuthorizationOutcome::Failed, error.reason)
+                    }
+                    Err(_) => (
+                        AuthorizationOutcome::Failed,
+                        Some("Authorization could not be completed.".into()),
+                    ),
+                };
+                self.report_with_reason(&challenge, Some(outcome), reason)
+                    .await;
+            }
+        }
+    }
+
     /// Reports every still-open challenge with `outcome` and forgets them.
     async fn report_pending(&self, outcome: AuthorizationOutcome) {
         let pending: Vec<AuthorizationChallenge> =
@@ -362,6 +415,15 @@ impl WorkflowBodyAuthorization {
         challenge: &AuthorizationChallenge,
         outcome: Option<AuthorizationOutcome>,
     ) {
+        self.report_with_reason(challenge, outcome, None).await;
+    }
+
+    async fn report_with_reason(
+        &self,
+        challenge: &AuthorizationChallenge,
+        outcome: Option<AuthorizationOutcome>,
+        reason: Option<String>,
+    ) {
         let event = match outcome {
             None => SubagentAuthorizationEvent::AuthorizationRequired(required_authorization_data(
                 challenge, &self.from,
@@ -376,7 +438,7 @@ impl WorkflowBodyAuthorization {
                     attempt_id: challenge.attempt_id.clone(),
                     authorization: Some(challenge.challenge.clone()),
                     candidate_id: None,
-                    reason: None,
+                    reason,
                 })
             }
         };

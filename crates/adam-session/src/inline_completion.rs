@@ -27,6 +27,8 @@ const PAGE_SIZE: usize = 128;
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 const PENDING_MESSAGE: &str =
     "An earlier inline operation has no confirmed completion. Model admission is blocked.";
+#[path = "inline_authorization_completion.rs"]
+pub(crate) mod authorization;
 #[path = "inline_channel_completion.rs"]
 pub(crate) mod channel;
 
@@ -55,12 +57,21 @@ enum Record {
     ChannelBegin { binding: channel::ChannelBinding },
     #[serde(rename = "channel.acknowledge")]
     ChannelAcknowledge { binding: channel::ChannelBinding },
+    #[serde(rename = "authorization.begin")]
+    AuthorizationBegin {
+        binding: authorization::AuthorizationBinding,
+    },
+    #[serde(rename = "authorization.acknowledge")]
+    AuthorizationAcknowledge {
+        binding: authorization::AuthorizationBinding,
+    },
 }
 
 #[derive(PartialEq, Eq)]
 enum CompletionBinding {
     Tool(Binding),
     Channel(channel::ChannelBinding),
+    Authorization(authorization::AuthorizationBinding),
 }
 
 impl CompletionBinding {
@@ -68,6 +79,7 @@ impl CompletionBinding {
         match self {
             Self::Tool(binding) => &binding.lease_id,
             Self::Channel(binding) => &binding.lease_id,
+            Self::Authorization(binding) => &binding.lease_id,
         }
     }
     fn valid_for_run(&self, run_id: &str) -> bool {
@@ -83,6 +95,7 @@ impl CompletionBinding {
                     && !binding.tool_call_id.is_empty()
             }
             Self::Channel(binding) => binding.valid_for_run(run_id),
+            Self::Authorization(binding) => binding.valid_for_run(run_id),
         }
     }
 }
@@ -139,6 +152,12 @@ impl CompletionLog {
             Record::Acknowledge { binding } => (CompletionBinding::Tool(binding), true),
             Record::ChannelBegin { binding } => (CompletionBinding::Channel(binding), false),
             Record::ChannelAcknowledge { binding } => (CompletionBinding::Channel(binding), true),
+            Record::AuthorizationBegin { binding } => {
+                (CompletionBinding::Authorization(binding), false)
+            }
+            Record::AuthorizationAcknowledge { binding } => {
+                (CompletionBinding::Authorization(binding), true)
+            }
         };
         if !binding.valid_for_run(self.writable.run_id()) {
             return Err(invalid());
@@ -211,7 +230,14 @@ impl InlineCompletionJournal for SessionJournal {
     }
 
     fn check_admission(&self) -> BoxFuture<'_, HarnessResult<()>> {
-        Box::pin(self.log.check_admission())
+        Box::pin(async {
+            let session = self
+                .context
+                .upgrade()
+                .and_then(|context| context.lock().get(&SESSION_ID_KEY).cloned());
+            authorization::validate_session(&self.log, session.as_deref()).await?;
+            self.log.check_admission().await
+        })
     }
 }
 
