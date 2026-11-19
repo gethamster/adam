@@ -496,6 +496,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reset_consumer_accepts_receipts_for_only_the_original_child_without_resending() {
+        let registry = registry(REMOTE_URL);
+        let remote = RemoteTerminationContext {
+            registry: &registry,
+            resolver_registries: vec![&registry],
+            bundle: None,
+            child_bindings: None,
+        };
+        let child: AgentIdentity = serde_json::from_value(identity("ag_remote:1")).unwrap();
+        for (body, succeeds) in [
+            (
+                json!({"ok":true,"sessionId":"session-remote","deliveryId":"reset-1"}),
+                true,
+            ),
+            (
+                json!({"ok":true,"previousSessionId":"session-remote","status":"reset"}),
+                true,
+            ),
+            (
+                json!({"ok":true,"sessionId":"other","deliveryId":"reset-1"}),
+                false,
+            ),
+            (
+                json!({"ok":true,"sessionId":"session-remote","deliveryId":""}),
+                false,
+            ),
+        ] {
+            let http = FakeRemoteHttp::constant(200, body.to_string());
+            let result = reset_remote_child(
+                &http,
+                &remote,
+                "parent-session",
+                &child,
+                "session-remote",
+                REMOTE_URL,
+                Some(Some("subagents/research")),
+            )
+            .await;
+            assert_eq!(result.is_ok(), succeeds);
+            assert_eq!(http.requests().len(), 1);
+            assert_eq!(
+                http.last_request().unwrap().url,
+                reset_url("session-remote")
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn skips_a_starting_handle_that_has_no_session_id_yet() {
         let terminated = terminate(vec![
             starting("ag_local:starting", "agent/local"),

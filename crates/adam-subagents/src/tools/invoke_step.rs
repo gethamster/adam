@@ -471,7 +471,7 @@ pub async fn dispatch_agent_invocation(
                     )
                 })
                 .collect();
-            let start_mint = match reserved.as_slice() {
+            let mut start_mint = match reserved.as_slice() {
                 [
                     AgentHandle::Reserved {
                         identity,
@@ -503,6 +503,42 @@ pub async fn dispatch_agent_invocation(
                 }
             };
             if reserved.is_empty() {
+                if let crate::tools::start::SubagentStartTarget::Remote {
+                    dynamic_remote_agent: None,
+                    ..
+                } = target
+                {
+                    // Only a fresh owner reservation may establish that no dispatch has occurred.
+                    // Existing reservations without this record may predate the dispatch barrier.
+                    let prepared = async {
+                        let bindings = child_bindings.ok_or_else(crate::child_binding::invalid)?;
+                        let callback =
+                            callback_base_url.ok_or_else(crate::child_binding::invalid)?;
+                        let remote = crate::remote_dispatch::resolve_remote_agent_for_action(
+                            bundle.subagent_registry(),
+                            &node_id,
+                            &delegation_name,
+                        )
+                        .map_err(|_| crate::child_binding::invalid())?;
+                        bindings
+                            .prepare_static(&start_mint, owner_id, &remote, callback)
+                            .await
+                    }
+                    .await;
+                    match prepared {
+                        Ok(original) => start_mint = original,
+                        Err(_) => {
+                            return AgentInvocationDispatchResult::Failed {
+                                result: create_agent_error_result(
+                                    &action,
+                                    AGENT_UNREACHABLE,
+                                    "The authored remote start could not be durably prepared.",
+                                ),
+                                session,
+                            };
+                        }
+                    }
+                }
                 let (result, next) = apply(
                     &session,
                     AgentHandleStoreCommand::Reserve {
