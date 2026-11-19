@@ -23630,7 +23630,7 @@
         "publication_source": "efe0f468aec33a284590b2cf52876b2c2a40e5d5"
       },
       "session-signin-callback-settlement-and-call-resume": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_published",
         "branch": "codex/p1-signin-resume-native",
         "source_base": "8525050808e0ad359de228c22be512afe8f63d2f",
         "closure_credit": 1,
@@ -23639,9 +23639,11 @@
         "plan_sha256": "e1b0aa560998b89a140f92fe5f8dfe6cf559e9a72242bc3efd2de02bf028d2c2",
         "source_candidate": "db96a868a825a0fb3d8b0a94c17906729e0fb52e",
         "source_evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-signin-resume-source-v2/worker-source-only-receipt.json",
-        "limits": "1280 distinct native tests/strict checks/Rustfmt26 qualify exact native call resume and actual completion/unknown-ACK boundaries. Active preamble proof uses Task, closed uses Conversation; no activeConversation Runtime or post-publication crash reconstruction. Component publication pending; no deployment.",
+        "limits": "1280 distinct native tests/strict checks/Rustfmt26 qualify exact native call resume and actual completion/unknown-ACK boundaries. Active preamble proof uses Task, closed uses Conversation; no activeConversation Runtime or post-publication crash reconstruction. Original signed publication6575 and fresh CLI smoke qualify component packaging; no deployment.",
         "source_commit": "0776a3f58302b152bea45f23392feb1fb55d6f9b",
-        "evidence": "docs/upstream/integration/eve-signin-exact-call-resume-20261119.json"
+        "evidence": "docs/upstream/integration/eve-signin-exact-call-resume-20261119.json",
+        "publication_generation": 6575,
+        "publication_source": "5e08c0b1ee532e15004c475b0b769304c3d22895"
       },
       "brokered-github-shell": {
         "status": "partial_accepted_native_verified_published",
@@ -23659,16 +23661,16 @@
         "publication_source": "ead640961435136669b96c4145dfe214144172fe"
       },
       "eve-5995-221": {
-        "status": "source_reviewed_waiting_qualified_dependency_restack_and_native",
-        "branch": "codex/p1-slack-signin-cancel",
-        "source_base": "db96a868a825a0fb3d8b0a94c17906729e0fb52e",
-        "source_base_status": "unaccepted_dependency_under_native_qualification",
+        "status": "native_qualification_in_progress",
+        "branch": "codex/p1-slack-signin-cancel-native",
+        "source_base": "5e08c0b1ee532e15004c475b0b769304c3d22895",
+        "source_base_status": "accepted_qualified_dependency",
         "closure_credit": 0,
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-plan/native-ead64096-candidate-1dd3dd09-20261119T201911Z/plan.json",
         "plan_sha256": "1c18de5deaa631437ba3f7512aebf8c2ade2825e3e0ef6b319e3c9055de1a9fa",
         "scope": "Held sign-in Cancel for supported native Slack thread targets and exact durable parked-owner retirement. Accepted dispatch is not retirement proof. No codeChannel mapping invented; no native test or deployment claim.",
-        "source_candidate": "a3d93e6169a941a69a506fb9d295a529a5ce5186",
-        "source_review": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-source/root-source-verification-a3d93e61.json"
+        "source_candidate": "0e28d9ba9ec3737581437d7eaa2720710e35e9f9",
+        "source_review": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/slack-signin-cancel-source/root-source-verification-0e28d9ba.json"
       }
     },
     "scope_corrections": [
