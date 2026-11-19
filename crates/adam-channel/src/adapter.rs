@@ -94,8 +94,9 @@ pub trait AdapterBehavior: Send + Sync {
         false
     }
 
-    /// Inbound hook: fires once per delivery before the harness starts. Return `Some` to override
-    /// the input the harness sees, or `None` for the default payload projection.
+    /// Native inbound hook: fires once per delivery before the harness starts. `Some` supplies
+    /// the resolved Harness input; `None` drops the delivery. Authored definitions translate
+    /// their public no-replacement contract at the `define_channel` boundary.
     fn deliver<'a>(
         &'a self,
         payload: &'a DeliverPayload,

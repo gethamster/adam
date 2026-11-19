@@ -91,7 +91,7 @@ fn approvals_channel() -> adam_channel::compiled_channel::Channel {
             .kind_hint("approvals")
             .state(json!({ "pendingApprovalCards": {} }))
             .deliver(
-                |payload: DeliverPayload, ctx: ChannelContext<()>| async move {
+                |payload: adam_channel::ChannelDelivery, ctx: ChannelContext<()>| async move {
                     if let Some(patch) = &payload.state {
                         APPROVALS_DELIVER_STATES
                             .lock()
@@ -113,7 +113,7 @@ fn approvals_channel() -> adam_channel::compiled_channel::Channel {
                             );
                         }
                     }
-                    Ok(adam_channel::adapter::default_deliver_result(&payload))
+                    Ok(None)
                 },
             ),
     )

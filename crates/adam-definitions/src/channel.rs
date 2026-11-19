@@ -9,6 +9,40 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+/// Public input to an authored channel delivery hook. Private runtime context stays outside
+/// this value; mutate durable channel state through the hook's channel context.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelDelivery {
+    pub message: Option<adam_protocol::UserContent>,
+    pub input_responses: Option<Vec<adam_protocol::InputResponse>>,
+    pub context: Option<Vec<String>>,
+    pub output_schema: Option<adam_protocol::JsonObject>,
+    /// Per-delivery patch. The hook chooses which entries to apply to channel state.
+    pub state: Option<adam_protocol::JsonObject>,
+}
+
+impl ChannelDelivery {
+    /// Keeps the public turn input while removing the input-only state patch.
+    pub fn into_replacement(self) -> ChannelDeliveryReplacement {
+        ChannelDeliveryReplacement {
+            message: self.message,
+            input_responses: self.input_responses,
+            context: self.context,
+            output_schema: self.output_schema,
+        }
+    }
+}
+
+/// Public replacement returned by an authored delivery hook. An empty replacement drops the
+/// delivery; returning no replacement preserves the original input and its private context.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChannelDeliveryReplacement {
+    pub message: Option<adam_protocol::UserContent>,
+    pub input_responses: Option<Vec<adam_protocol::InputResponse>>,
+    pub context: Option<Vec<String>>,
+    pub output_schema: Option<adam_protocol::JsonObject>,
+}
+
 /// Native admission for effects owned by one actual channel event callback. The session seals
 /// its identity; callers cannot supply session, source, event, or lease identifiers.
 pub trait ChannelEventCompletion: Send + Sync {

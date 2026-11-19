@@ -103,9 +103,29 @@ raw text while ordinary model input retains the displayed message. The runtime b
 to the accepted delivery's caller; raw text grants no approval authority. Custom response
 authorizers and channels that require authenticated controls still apply.
 
-The raw shortcut applies only to string messages. A real delivery replacement preserves it
-when `input_text` is unset and can explicitly replace it with another string. Combining two
-messages drops the raw shortcut so one message's answer cannot stand for the combined input.
+The raw shortcut applies only to string messages. An authored delivery replacement preserves
+what the person originally typed; replacement text cannot turn a file or structured input into
+a typed answer. Combining two messages drops the raw shortcut so one message's answer cannot
+stand for the combined input.
+
+An authored `ChannelDefinition::deliver` hook receives `ChannelDelivery`: `message`,
+`input_responses`, `context`, `output_schema`, and the delivery's `state` patch. It returns
+`Option<ChannelDeliveryReplacement>`, containing only those public input fields except `state`.
+This replaces the earlier Rust hook signature that returned `StepInput`. Change durable state
+through the channel context, and return `Ok(None)` to preserve the original delivery. Return
+`Ok(Some(ChannelDeliveryReplacement::default()))` to drop it. A meaningful replacement keeps
+the original private answer text and ephemeral client context; an empty replacement drops both.
+
+```rust
+use adam::channel::{ChannelDefinition, ChannelDeliveryReplacement, define_channel};
+
+let channel = define_channel(ChannelDefinition::<()>::new(Vec::new()).deliver(|payload, _| async move {
+    Ok(Some(ChannelDeliveryReplacement {
+        message: Some("Updated display text".into()),
+        ..payload.into_replacement()
+    }))
+}));
+```
 
 ```rust
 let source = (args.from)("thread-123")?;

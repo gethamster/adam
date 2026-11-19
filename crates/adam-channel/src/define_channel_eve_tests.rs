@@ -542,3 +542,6 @@ fn advertises_typed_cross_channel_receive_targets_from_raw_definechannel() {
     };
     assert!(missing.target_as::<ReceiveTarget>().is_err());
 }
+
+#[path = "typed_channel_delivery_tests.rs"]
+mod typed_channel_delivery_tests;

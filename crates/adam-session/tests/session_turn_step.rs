@@ -15,6 +15,8 @@ mod connection_recovery;
 #[path = "session_turn_step/signin_requester.rs"]
 mod signin_requester;
 mod support;
+#[path = "session_turn_step/typed_channel_delivery.rs"]
+mod typed_channel_delivery;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -303,6 +305,7 @@ async fn bundle() -> CompiledBundle {
     static BUNDLE: tokio::sync::OnceCell<CompiledBundle> = tokio::sync::OnceCell::const_new();
     BUNDLE
         .get_or_init(|| async {
+            typed_channel_delivery::register_adapters();
             adam_runtime::compiled_agent_cache::register_framework_adapter(
                 thread_context_adapter(),
             );

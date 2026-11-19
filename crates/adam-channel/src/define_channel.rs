@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use adam_context::{SharedContext, build_callback_context};
 use adam_definitions::channel::{
-    ChannelCors, DEFINE_CHANNEL_ADAPTER_KIND, HTTP_ADAPTER_KIND, normalize_channel_cors,
+    ChannelCors, ChannelDelivery, ChannelDeliveryReplacement, DEFINE_CHANNEL_ADAPTER_KIND,
+    HTTP_ADAPTER_KIND, normalize_channel_cors,
 };
 use adam_definitions::context::SessionContext;
 use adam_protocol::{
@@ -60,12 +61,13 @@ impl<C> ChannelContext<C> {
 pub type ContextFactory<C> =
     Arc<dyn Fn(SharedAdapterState, SessionHandle) -> Result<C, BoxError> + Send + Sync>;
 
-/// The `deliver(payload, ctx)` hook.
+/// The authored `deliver(payload, ctx)` hook: `None` preserves the original delivery; an
+/// empty replacement explicitly drops it.
 pub type DeliverFn<C> = Arc<
     dyn Fn(
-            DeliverPayload,
+            ChannelDelivery,
             ChannelContext<C>,
-        ) -> BoxFuture<'static, Result<Option<StepInput>, BoxError>>
+        ) -> BoxFuture<'static, Result<Option<ChannelDeliveryReplacement>, BoxError>>
         + Send
         + Sync,
 >;
@@ -304,8 +306,8 @@ impl<C: Send + Sync + 'static> ChannelDefinition<C> {
     }
     pub fn deliver<F, Fut>(mut self, f: F) -> Self
     where
-        F: Fn(DeliverPayload, ChannelContext<C>) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Option<StepInput>, BoxError>> + Send + 'static,
+        F: Fn(ChannelDelivery, ChannelContext<C>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Option<ChannelDeliveryReplacement>, BoxError>> + Send + 'static,
     {
         self.deliver = Some(Arc::new(move |payload, ctx| Box::pin(f(payload, ctx))));
         self
@@ -439,11 +441,47 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
         ctx: &'a AdapterContext,
     ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
         Box::pin(async move {
-            let Some(deliver) = &self.deliver else {
-                return Ok(default_deliver_result(payload));
+            let replacement = match &self.deliver {
+                Some(deliver) => {
+                    let channel = self.channel_context(ctx)?;
+                    deliver(
+                        ChannelDelivery {
+                            message: payload.message.clone(),
+                            input_responses: payload.input_responses.clone(),
+                            context: payload.context.clone(),
+                            output_schema: payload.output_schema.clone(),
+                            state: payload.state.clone(),
+                        },
+                        channel,
+                    )
+                    .await?
+                }
+                None => None,
             };
-            let channel = self.channel_context(ctx)?;
-            deliver(payload.clone(), channel).await
+            let public_payload = replacement.map(|replacement| DeliverPayload {
+                message: replacement.message,
+                input_responses: replacement.input_responses,
+                context: replacement.context,
+                output_schema: replacement.output_schema,
+                ..Default::default()
+            });
+            // Project before restoring private context: an explicit empty replacement must
+            // remain a drop even when the original delivery carried private client context.
+            let Some(mut delivered) =
+                default_deliver_result(public_payload.as_ref().unwrap_or(payload))
+            else {
+                return Ok(None);
+            };
+            delivered.client_context = adam_protocol::read_client_context(&payload.extra);
+            let original_is_text =
+                matches!(payload.message, Some(adam_protocol::UserContent::Text(_)));
+            let delivered_is_text =
+                matches!(delivered.message, Some(adam_protocol::UserContent::Text(_)));
+            delivered.input_text = (original_is_text && delivered_is_text)
+                .then(|| adam_protocol::read_input_text(&payload.extra))
+                .flatten();
+            delivered.text_responses_disabled |= !original_is_text && delivered_is_text;
+            Ok(Some(delivered))
         })
     }
 
@@ -504,7 +542,11 @@ fn build_adapter<C: Send + Sync + 'static>(
     let has_context = definition.context.is_some();
     let has_fetch_file = definition.fetch_file.is_some();
     let has_metadata = definition.metadata.is_some();
-    let has_behavior = has_state || has_context || has_metadata || upload_policy.is_some();
+    let has_behavior = has_state
+        || has_context
+        || has_metadata
+        || upload_policy.is_some()
+        || definition.deliver.is_some();
     let has_event_handlers = !definition.events.is_empty();
     let legacy_audience_kind = definition
         .kind_hint

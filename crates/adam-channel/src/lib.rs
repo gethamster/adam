@@ -92,10 +92,11 @@ pub use upload_policy::*;
 pub use websocket_upgrade::*;
 
 pub use adam_definitions::channel::{
-    CHANNEL_EVENT_TYPES, CHANNEL_SENTINEL, ChannelCors, ChannelCorsOptions, ChannelDescriptor,
-    ChannelExport, ChannelMethod, ChannelRouteMethod, CorsError, CorsMaxAge, CorsOrigin,
-    CorsPreflight, DEFINE_CHANNEL_ADAPTER_KIND, HTTP_ADAPTER_KIND, NormalizedChannelCorsOptions,
-    NormalizedMaxAge, RouteDescriptor, WildcardOrList, normalize_channel_cors,
+    CHANNEL_EVENT_TYPES, CHANNEL_SENTINEL, ChannelCors, ChannelCorsOptions, ChannelDelivery,
+    ChannelDeliveryReplacement, ChannelDescriptor, ChannelExport, ChannelMethod,
+    ChannelRouteMethod, CorsError, CorsMaxAge, CorsOrigin, CorsPreflight,
+    DEFINE_CHANNEL_ADAPTER_KIND, HTTP_ADAPTER_KIND, NormalizedChannelCorsOptions, NormalizedMaxAge,
+    RouteDescriptor, WildcardOrList, normalize_channel_cors,
 };
 pub use adam_protocol::{
     CancelTurnResult, ChannelDeliveryMetadata, ChannelDeliveryMetadataEntry, ClearSessionResult,
