@@ -1,4 +1,5 @@
 use super::*;
+use crate::session_inbox::SessionInbox;
 use adam_harness::pending_input_batches::{PendingInputBatchEvent, append_pending_input_batch};
 use adam_protocol::{InputRequest, InputRequestedData};
 use adam_workflow::{Engine, EngineConfig, MemoryStore, WorkflowError, WorkflowRegistry};
@@ -55,7 +56,7 @@ async fn committed_unpumped_ack_is_before_the_cut_and_sealed_publication_survive
                 assert!(!inbox.has_pending().unwrap(), "the committed ACK has not been pumped");
                 let receipt = ack.receipt.unwrap();
                 let slot = adam_workflow::event_id_to_slot(&receipt.receipt_id).unwrap();
-                let recorder = HeldRequestAdmission::new(inbox.clone(), &step);
+                let recorder = HeldRequestAdmission::new("session".into(), &step);
                 let (session, event) = pending();
                 let reservation = recorder.reserve(&event).await
                     .map_err(|e| adam_workflow::StepError::fatal(e.to_string()))?.unwrap();
@@ -69,7 +70,7 @@ async fn committed_unpumped_ack_is_before_the_cut_and_sealed_publication_survive
 
                 // No ACK from the actual publication path: reserved/failed sends are not facts.
                 assert!(read(&recorder.fold(&session).unwrap()).unwrap().is_empty());
-                let recorder = HeldRequestAdmission::new(inbox.clone(), &step);
+                let recorder = HeldRequestAdmission::new("session".into(), &step);
                 let reservation = recorder.reserve(&event).await
                     .map_err(|e| adam_workflow::StepError::fatal(e.to_string()))?;
                 let late = recorder.reserve(&event).await.unwrap();
@@ -89,7 +90,7 @@ async fn committed_unpumped_ack_is_before_the_cut_and_sealed_publication_survive
                 let changed = saved.with_state_entry(adam_harness::pending_input_batches::PENDING_INPUT_BATCHES_KEY, json!([]));
                 assert!(read(&recorder.fold(&changed).unwrap()).unwrap().is_empty());
 
-                let recorder = HeldRequestAdmission::new(inbox.clone(), &step);
+                let recorder = HeldRequestAdmission::new("session".into(), &step);
                 let reservation = recorder.reserve(&event).await.unwrap();
                 let mut normalized = event.clone();
                 if let StreamEventBody::InputRequested(e) = &mut normalized { e.requests[0].prompt = "changed descriptor".into(); }
@@ -98,7 +99,7 @@ async fn committed_unpumped_ack_is_before_the_cut_and_sealed_publication_survive
 
                 let unavailable_engine = Engine::new(Arc::new(MemoryStore::new()), WorkflowRegistry::new(), EngineConfig::for_deployment("unavailable-cut"));
                 let wrong_store = adam_workflow::StepCtx { engine: unavailable_engine, ..step.clone() };
-                let recorder = HeldRequestAdmission::new(inbox, &wrong_store);
+                let recorder = HeldRequestAdmission::new("session".into(), &wrong_store);
                 assert!(recorder.reserve(&event).await.is_err(), "snapshot failure cannot become a zero/fresh cut");
                 Ok(json!(null))
             }
@@ -117,8 +118,23 @@ async fn committed_unpumped_ack_is_before_the_cut_and_sealed_publication_survive
         )
         .await
         .unwrap();
-    engine.drive(run.run_id()).await.unwrap();
-    assert_eq!(run.return_value().await.unwrap(), json!(null));
+    assert_eq!(
+        bounded_completion(engine, run.run_id().into()).await,
+        json!(null)
+    );
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded host-side Engine/step completion outside the workflow body"
+)]
+async fn bounded_completion(engine: Arc<Engine>, id: String) -> adam_protocol::JsonValue {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async move {
+        engine.drive(&id).await.unwrap();
+        engine.get_run(&id).return_value().await.unwrap()
+    })
+    .await
+    .expect("bounded actual native cut proof")
 }
 
 #[test]

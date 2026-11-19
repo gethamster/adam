@@ -1,8 +1,4 @@
 //! Actual Queue admission before and after native prompt publication, through SQLite reopen.
-#![expect(
-    clippy::disallowed_methods,
-    reason = "bounded host-side gate/drive/stream waits outside durable workflow bodies"
-)]
 use adam_channel::adapter::ChannelAdapter;
 use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
 use adam_compiler::manifest::{
@@ -421,6 +417,10 @@ impl Fixture {
         assert!(receipt.belongs_to(id));
         receipt
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded host-side stream wait outside durable workflow bodies"
+    )]
     async fn events(&self, id: &str) -> Vec<Value> {
         tokio::time::timeout(Duration::from_secs(5), async {
             self.runtime
@@ -435,6 +435,10 @@ impl Fixture {
         .expect("bounded native snapshot")
     }
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded host-side drive wait outside durable workflow bodies"
+)]
 async fn drive(engine: Arc<Engine>, id: String) {
     let outcome = tokio::time::timeout(Duration::from_secs(10), engine.drive(&id))
         .await
@@ -445,11 +449,19 @@ async fn drive(engine: Arc<Engine>, id: String) {
         "conversation remains usable: {outcome:?}"
     );
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded host-side gate wait outside durable workflow bodies"
+)]
 async fn reached(gate: &Notify) {
     tokio::time::timeout(Duration::from_secs(5), gate.notified())
         .await
         .expect("native gate reached");
 }
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded host-side task join outside durable workflow bodies"
+)]
 async fn joined(owner: tokio::task::JoinHandle<()>) {
     tokio::time::timeout(Duration::from_secs(10), owner)
         .await

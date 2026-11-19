@@ -9,7 +9,6 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{SessionError, SessionResult};
-use crate::session_inbox::SessionInbox;
 
 const KEY: &str = "eve.runtime.heldRequestAdmission";
 
@@ -65,17 +64,18 @@ struct Recorder {
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct HeldRequestAdmission {
-    inbox: SessionInbox,
+    session_id: String,
     engine: Arc<adam_workflow::Engine>,
     run_id: String,
     recorder: Arc<Mutex<Recorder>>,
 }
 adam_context::context_key!(transient pub(crate) static RECORDER: HeldRequestAdmission = "eve.internal.heldRequestAdmission");
+tokio::task_local! { static PUBLICATION_RECORDER: HeldRequestAdmission; }
 
 impl HeldRequestAdmission {
-    pub(crate) fn new(inbox: SessionInbox, step: &adam_workflow::StepCtx) -> Self {
+    pub(crate) fn new(session_id: String, step: &adam_workflow::StepCtx) -> Self {
         Self {
-            inbox,
+            session_id,
             engine: step.engine().clone(),
             run_id: step.run_id.clone(),
             recorder: Arc::default(),
@@ -93,11 +93,6 @@ impl HeldRequestAdmission {
         {
             return Ok(None);
         }
-        if self.inbox.run_id() != self.run_id {
-            return Err(adam_harness::HarnessError::message(
-                "The held request admission run is unavailable.",
-            ));
-        }
         // Atomic committed log length covers ACKed HookReceived events even when the async
         // pump has not read them yet. A pumped-only maximum would falsely make those fresh.
         let run = self
@@ -111,7 +106,11 @@ impl HeldRequestAdmission {
                 "The held request admission run does not match.",
             ));
         }
-        let position = self.inbox.position_at(run.event_count);
+        let position = InboxPosition::cut(
+            self.session_id.clone(),
+            self.run_id.clone(),
+            run.event_count,
+        );
         Ok(Some(Reservation(Attempt {
             event: event.clone(),
             publication: Publication {
@@ -146,6 +145,9 @@ impl HeldRequestAdmission {
             recorder.sealed = true;
             std::mem::take(&mut recorder.committed)
         };
+        if session.session_id != self.session_id {
+            return Err(unavailable());
+        }
         // Unknown native ownership cannot grant freshness, but must not abort an otherwise
         // verified explicit response because an unrelated proxy/legacy row is unavailable.
         let Ok(live) = adam_harness::prompt_selection::live_request_publication_owners(session)
@@ -177,6 +179,34 @@ impl HeldRequestAdmission {
     pub(crate) fn guard(&self) -> RecorderGuard {
         RecorderGuard(self.clone())
     }
+    pub(crate) async fn scope<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+        PUBLICATION_RECORDER.scope(self.clone(), future).await
+    }
+    pub(crate) fn fold_transition(
+        &self,
+        transition: crate::child_session_runtime::SessionStateTransition,
+    ) -> SessionResult<crate::child_session_runtime::SessionStateTransition> {
+        let Some(state) = &transition.session_state else {
+            return Ok(transition);
+        };
+        let durable = crate::durable_session_store::read_durable_session(state)?;
+        let folded = self.fold(&HarnessSession {
+            session_id: durable.session_id.clone(),
+            state: durable.state.clone(),
+            ..Default::default()
+        })?;
+        let state = crate::durable_session_store::replace_durable_session_snapshot(
+            state,
+            &crate::durable_session_store::DurableSession {
+                state: folded.state,
+                ..durable
+            },
+        );
+        Ok(crate::child_session_runtime::SessionStateTransition {
+            session_state: Some(state),
+            ..transition
+        })
+    }
 }
 pub(crate) struct RecorderGuard(HeldRequestAdmission);
 impl Drop for RecorderGuard {
@@ -186,7 +216,10 @@ impl Drop for RecorderGuard {
 }
 pub(crate) struct Reservation(Attempt);
 pub(crate) fn current(ctx: &adam_context::SharedContext) -> Option<HeldRequestAdmission> {
-    ctx.lock().get(&RECORDER).cloned()
+    PUBLICATION_RECORDER
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| ctx.lock().get(&RECORDER).cloned())
 }
 fn read(session: &HarnessSession) -> SessionResult<Publications> {
     session

@@ -330,7 +330,7 @@ impl SessionExecution {
         let abort = input.abort.clone();
         let steering = input.steering.clone();
         let workflow_ctx = self.ctx.clone();
-        let inbox = self.inbox.clone();
+        let session_id = self.session_id.clone();
         let value = self
             .inbox
             .with_pump(self.ctx.step("turnStep", payload, move |step, payload| {
@@ -338,11 +338,13 @@ impl SessionExecution {
                 let abort = abort.clone();
                 let steering = steering.clone();
                 let workflow_ctx = workflow_ctx.clone();
-                let inbox = inbox.clone();
+                let session_id = session_id.clone();
                 async move {
                     let deps = TurnStepDependencies {
                         held_request_admission: Some(
-                            super::held_request_admission::HeldRequestAdmission::new(inbox, &step),
+                            super::held_request_admission::HeldRequestAdmission::new(
+                                session_id, &step,
+                            ),
                         ),
                         ..deps
                     };

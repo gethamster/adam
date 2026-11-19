@@ -528,13 +528,6 @@ impl SessionInbox {
             }
         }
     }
-
-    pub(crate) fn run_id(&self) -> String {
-        self.ctx.run_id()
-    }
-    pub(crate) fn position_at(&self, slot: u64) -> InboxPosition {
-        InboxPosition::cut(self.session_id.clone(), self.ctx.run_id(), slot)
-    }
 }
 
 #[cfg(test)]
