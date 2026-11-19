@@ -95,6 +95,11 @@ pub async fn next_turn_delivery(
         let resolved_task_ids =
             get_session_resolved_task_ids(cursor.session_state().session_state())
                 .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+        queue.bind_current_hold(&adam_harness::types::HarnessSession {
+            session_id: cursor.session_state().session_id.clone(),
+            state: cursor.session_state().session().state.clone(),
+            ..Default::default()
+        });
         let selected = queue.take_next(
             &cohorts,
             &TakeNextOptions {

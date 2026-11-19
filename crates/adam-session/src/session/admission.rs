@@ -47,6 +47,13 @@ pub(crate) async fn admit_received_session_inbox_payload(
 ) -> SessionResult<SessionAdmission> {
     let admitted = admit_session_inbox_payload(received.payload(), input).await?;
     if let SessionAdmission::Delivery(admission) = &admitted
+        && let Some(position) = received.position()
+    {
+        input
+            .queue
+            .bind_native_position(admission.sequence, position.clone());
+    }
+    if let SessionAdmission::Delivery(admission) = &admitted
         && let Some(receipt) = received.receipt()
         && receipt.belongs_to(&input.cursor.session_state().session_id)
     {
