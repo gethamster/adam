@@ -2166,8 +2166,12 @@ impl<'a> StepExecution<'a> {
             if error.is_boundary_hook() {
                 return call.fail_model_call(error).await;
             }
-            call.throw_if_compaction_failed()?;
             throw_if_turn_aborted(config.abort.as_ref())?;
+            // A summary failure owns this turn's failure; neither ordinary model reissue nor
+            // durable step replay should rerun compaction or lose the already-admitted input.
+            if let Some(compaction_error) = call.compaction_failure.clone() {
+                return call.fail_model_call(compaction_error).await;
+            }
             if self.generation.interrupted() {
                 return call.finish_steered_step();
             }
@@ -2680,13 +2684,6 @@ struct ModelCallState<'a> {
 }
 
 impl<'a> ModelCallState<'a> {
-    fn throw_if_compaction_failed(&self) -> HarnessResult<()> {
-        match &self.compaction_failure {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
-        }
-    }
-
     fn create_model_messages(&self, durable: &[ModelMessage]) -> Vec<ModelMessage> {
         let Some(context) = self
             .turn_client_context

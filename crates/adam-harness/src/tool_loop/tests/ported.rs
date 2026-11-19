@@ -16,6 +16,7 @@ mod audit;
 mod background;
 mod compaction_accounting;
 mod compaction_context;
+mod compaction_failure_containment;
 mod deferred_provider_results;
 mod discarded_usage;
 mod dynamic_model;
