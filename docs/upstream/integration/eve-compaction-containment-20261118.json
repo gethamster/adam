@@ -11,7 +11,18 @@
   "source_patch_sha256": "a63e8f30cb1961771e630d18cf279f0df7d2fcdd7022b5ac9ec1198ab529cba0",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_original_accepted_source_build"
+    "status": "qualified",
+    "accepted_source": "babdd36fc4bf752db40b1b9c3cc41bcb28ad2bb6",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-compaction-containment/managed-adam-publication-proof.json",
+    "proof_sha256": "f342a7afdb3c76a558cd4587dc46fb487047d7f6a1807004373aecdf8c293210",
+    "observed_feed_generation": 6312,
+    "publication_receipt_generation": 6312,
+    "artifact_sha256": "41a27cea8d5ad5ebe81f97d192a893e0d8a11bfae227511a0698089a0a10812b",
+    "artifact_bytes": 23087423,
+    "verified_at": "2026-11-19T09:23:47.623819+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1037.624,
+    "runtime_sdk_deployed": false,
+    "gap_closures": 0
   },
   "verification_limits": [
     "PARTIAL #5355: full closure awaits required completed-summary accounting proof. Current raw summary has one attempt; no exhausted-retry accounting/new summary budget claim.",

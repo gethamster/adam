@@ -23131,6 +23131,15 @@
       "plan_sha256": "c64829cf495c66e2a2cef6fbbaf46ff9c2ffd5814ae09b00fd994cf65a563b47",
       "status": "source_only_no_native_proof_or_gap_closure",
       "scope": "Live selected window guard, verified same-link overflow Stop classification and completed-summary observed usage using native owner/ordinal; preserve current summary retry and session policy."
+    },
+    "git_working_directory_in_progress": {
+      "gap_key": "brokered-github-shell",
+      "source_base": "242f2603528ccad159249a7d94abc8579337da4e",
+      "source_candidate": "0e5e89028ceb295130902bd372650351784060e7",
+      "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-working-directory-source/worker-source-only-receipt.json",
+      "worker_receipt_sha256": "4be414c580f47889e3da8598450210bebfca8005ac1ced58f61730b4e7f20d73",
+      "status": "source_only_root_verified13_files_native_pending",
+      "scope": "Partial explicit-fetch workingDirectory selection with no-follow identity chain/CAS/WAL; broader Git remains open."
     }
   }
 }
