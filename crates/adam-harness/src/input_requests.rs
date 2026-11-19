@@ -185,10 +185,11 @@ pub(crate) fn resolve_pending_input_with_policies(
     let batches = try_get_pending_input_batches(session.state.as_ref())?;
     let route = route_pending_input(&batches)?;
     // Finish already-approved work before another answer or turn input can hide its tail.
-    // Empty batches are an approval continuation too; question-only and limit routes retain
-    // their existing behavior, including priority for an open session-limit prompt.
+    // Without pending batches, only a positive response still owns approved work. A cancelled
+    // tail must allow the next input immediately; question and session-limit routes keep priority.
     if (batches.is_empty() || matches!(&route, PendingInputRoute::Approval { .. }))
         && has_tail_approval_response(&base_history)
+        && (!batches.is_empty() || has_approved_tail_response(&base_history))
     {
         return Ok(finish_resolved_input(FinishResolvedInput {
             defer_turn_input: true,
@@ -447,6 +448,16 @@ fn route_pending_input(batches: &[PendingInputBatch]) -> HarnessResult<PendingIn
         });
     }
     Ok(PendingInputRoute::Question)
+}
+
+fn has_approved_tail_response(messages: &[ModelMessage]) -> bool {
+    matches!(
+        messages.last(),
+        Some(ModelMessage::Tool { content, .. })
+            if content.iter().any(|part| matches!(part,
+                adam_protocol::ToolContentPart::ToolApprovalResponse { approved: true, .. }
+            ))
+    )
 }
 
 fn canonicalize_input_responses(responses: &[InputResponse]) -> Vec<InputResponse> {
@@ -1132,6 +1143,78 @@ mod tests {
             Some(message_input("Ignore that and say hi instead."))
         );
         assert!(!has_deferred_step_input(&next));
+    }
+
+    #[test]
+    fn cancelled_approval_tail_admits_new_input_only_when_no_approved_work_remains() {
+        for decisions in [
+            vec![],
+            vec![false],
+            vec![false, false],
+            vec![true],
+            vec![false, true],
+        ] {
+            let mut session = create_harness_session();
+            if !decisions.is_empty() {
+                session.history.push(tool_message(
+                    decisions
+                        .iter()
+                        .enumerate()
+                        .map(|(i, approved)| ToolContentPart::ToolApprovalResponse {
+                            approval_id: format!("approval-{i}"),
+                            approved: *approved,
+                            reason: Some("retained decision".into()),
+                        })
+                        .collect(),
+                ));
+            }
+            let history = session.history.clone();
+            let input = message_input("first next request");
+            let result = resolve(&session, Some(&input));
+            let approved = decisions.contains(&true);
+            assert_eq!(
+                result.outcome,
+                if approved {
+                    ResolutionOutcome::Resolved
+                } else {
+                    ResolutionOutcome::Continue
+                },
+                "{decisions:?}"
+            );
+            assert_eq!(result.deferred_message, approved, "{decisions:?}");
+            assert_eq!(
+                get_deferred_step_input(&result.session),
+                approved.then_some(input)
+            );
+            assert_eq!(result.messages, history, "decisions must remain in history");
+        }
+    }
+
+    #[test]
+    fn cancelled_approval_tail_preserves_isolation_of_a_remaining_approval_batch() {
+        let mut session = append(
+            &create_harness_session(),
+            None,
+            vec![bash_approval("pending", "pending-call", "pwd")],
+            Vec::new(),
+        );
+        session
+            .history
+            .push(tool_message(vec![ToolContentPart::ToolApprovalResponse {
+                approval_id: "cancelled".into(),
+                approved: false,
+                reason: None,
+            }]));
+        let history = session.history.clone();
+        let input = message_input("wait for the remaining approval");
+        let result = resolve(&session, Some(&input));
+        assert_eq!(result.outcome, ResolutionOutcome::Resolved);
+        assert_eq!(result.messages, history);
+        assert_eq!(
+            get_pending_input_batches(result.session.state.as_ref()),
+            get_pending_input_batches(session.state.as_ref())
+        );
+        assert_eq!(get_deferred_step_input(&result.session), Some(input));
     }
 
     #[test]

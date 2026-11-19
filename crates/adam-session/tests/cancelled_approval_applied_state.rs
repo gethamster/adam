@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use adam_context::keys::{AUTH_KEY, INITIATOR_AUTH_KEY, SESSION_ID_KEY, SESSION_KEY};
-use adam_context::{ContextContainer, SharedContext, share};
+use adam_context::{ContextContainer, ContextReaderExt, SharedContext, share};
 use adam_definitions::approval::Approval;
 use adam_definitions::context::CancelToken;
 use adam_definitions::tool::ToolOutcome;
@@ -261,10 +261,25 @@ async fn published_denial_and_one_queued_message_survive_cancellation_without_re
             1,
             "denial cancellation cannot admit another model"
         );
+        // Reopen the durable cancellation result, then inspect the very first real request.
+        let reopened: HarnessSession =
+            serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let observed_requests = requests.clone();
+        let resumed_model = MockModel::respond(move |request| {
+            observed_requests.lock().push(request.clone());
+            MockModelResponse::from("Continued safely")
+        });
+        let resumed_events = Arc::new(Mutex::new(Vec::new()));
+        let observed_events = resumed_events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            observed_events.lock().push(event);
+            Box::pin(async { Ok(()) })
+        });
         let resumed = adam_context::scoped(
             context(),
-            harness(mode, tools, model, None, None).run_step(
-                saved,
+            harness(mode, tools, resumed_model, None, Some(emit)).run_step(
+                reopened,
                 Some(StepInput {
                     message: Some(UserContent::text("next input")),
                     ..Default::default()
@@ -276,7 +291,166 @@ async fn published_denial_and_one_queued_message_survive_cancellation_without_re
         assert_eq!(effects.load(Ordering::SeqCst), 0);
         assert!(get_pending_input_batches(resumed.session.state.as_ref()).is_empty());
         assert_eq!(text_count(&resumed.session, "queued-follow-up-once"), 1);
+        assert_eq!(text_count(&resumed.session, "next input"), 1);
+        assert!(get_deferred_step_input(&resumed.session).is_none());
+        let requests = requests.lock();
+        assert_eq!(
+            requests.len(),
+            1,
+            "no preliminary reply to the cancelled call"
+        );
+        assert_eq!(requests[0].last_user_message.as_deref(), Some("next input"));
+        assert_eq!(
+            requests[0]
+                .user_messages
+                .iter()
+                .filter(|message| message.as_str() == "next input")
+                .count(),
+            1
+        );
+        assert_eq!(
+            resumed_events
+                .lock()
+                .iter()
+                .filter(|event| matches!(event, StreamEventBody::StepStarted(_)))
+                .count(),
+            1
+        );
+        assert!(
+            results(&resumed.session)
+                .iter()
+                .any(|(_, output)| matches!(output, ToolResultOutput::ExecutionDenied { .. }))
+        );
     }
+}
+
+#[tokio::test]
+async fn cancelled_approval_tail_positive_approval_finishes_once_before_the_next_model_request() {
+    let requester = adam_protocol::SessionAuthContext {
+        authenticator: "fixture".into(),
+        issuer: None,
+        principal_id: "alice".into(),
+        principal_type: "user".into(),
+        attributes: Default::default(),
+        subject: None,
+    };
+    let ctx = context();
+    ctx.lock().set(&AUTH_KEY, Some(requester.clone()));
+    let native_session = adam_context::session_provider::derive_session(&ctx, None).unwrap();
+    ctx.lock().set_virtual_context(&SESSION_KEY, native_session);
+    let effects = Arc::new(AtomicUsize::new(0));
+    let executed = effects.clone();
+    let original = requester.clone();
+    let mut tool = HarnessToolDefinition::new(
+        "publish",
+        "Publish",
+        json!({"type":"object","properties":{}})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    tool.approval = Some(Approval::always());
+    tool.execute = Some(HarnessToolDefinition::execute_fn(move |_, _| {
+        assert_eq!(
+            adam_context::current_context()
+                .unwrap()
+                .lock()
+                .get(&AUTH_KEY)
+                .cloned()
+                .flatten(),
+            Some(original.clone())
+        );
+        executed.fetch_add(1, Ordering::SeqCst);
+        async { Ok(ToolOutcome::Value(json!("approved effect"))) }
+    }));
+    let tools = HarnessToolMap::from_iter([("publish".into(), tool)]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let parked = adam_context::scoped(
+        ctx.clone(),
+        harness(
+            RunMode::Task,
+            tools.clone(),
+            model(&["publish"], calls.clone()),
+            None,
+            None,
+        )
+        .run_step(
+            session(&tools),
+            Some(StepInput {
+                message: Some(UserContent::text("start")),
+                ..Default::default()
+            }),
+        ),
+    )
+    .await
+    .unwrap()
+    .session;
+    assert_eq!(
+        get_pending_input_batches(parked.state.as_ref())[0].requester,
+        Some(requester.clone())
+    );
+    let reopened: HarnessSession =
+        serde_json::from_slice(&serde_json::to_vec(&parked).unwrap()).unwrap();
+    let mut input = answers(&reopened, "approve", "approved follow-up");
+    input.attributed_input_responses = input.input_responses.take().map(|responses| {
+        responses
+            .into_iter()
+            .map(|response| adam_protocol::AttributedInputResponse {
+                response,
+                auth: Some(requester.clone()),
+                source_delivery_id: None,
+            })
+            .collect()
+    });
+    let after_effect = effects.clone();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let observed = requests.clone();
+    let model = MockModel::respond(move |request| {
+        assert_eq!(
+            after_effect.load(Ordering::SeqCst),
+            1,
+            "approved work precedes the provider"
+        );
+        let index = observed.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(
+            request.last_user_message.as_deref(),
+            Some(if index == 0 {
+                "start"
+            } else {
+                "approved follow-up"
+            })
+        );
+        assert_eq!(
+            request
+                .user_messages
+                .iter()
+                .filter(|text| text.as_str() == "approved follow-up")
+                .count(),
+            usize::from(index > 0)
+        );
+        MockModelResponse::from("Approved work completed")
+    });
+    let resumed = adam_context::scoped(
+        ctx.clone(),
+        harness(RunMode::Task, tools.clone(), model.clone(), None, None)
+            .run_step(reopened, Some(input)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(get_pending_input_batches(resumed.session.state.as_ref()).is_empty());
+    assert!(get_deferred_step_input(&resumed.session).is_some());
+    let followup = adam_context::scoped(
+        ctx,
+        harness(RunMode::Task, tools, model, None, None).run_step(resumed.session, None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert!(get_deferred_step_input(&followup.session).is_none());
+    assert_eq!(text_count(&followup.session, "approved follow-up"), 1);
 }
 
 // Wall-clock bounds apply to this live harness fixture, outside any durable workflow body.
