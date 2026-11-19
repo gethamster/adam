@@ -5833,15 +5833,16 @@
       "source_merge_commit": "77c2d3ecd0e361681948b69cfc8e0d1bdca6a7b0",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve bypasses tail-approval deferral after a cancelled approval when no batches/approved tail remain. Adam defers for any tail approval response, including cancelled ones with no batch, so a new message can miss its first model step. Confirmed remaining behavior: Do not defer a new user message solely because cancelled approval responses remain at history tail.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-cancelled-approval-tail-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-cancelled-approval-tail-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/input_requests.rs:137",
           "https://github.com/vercel/eve/commit/77c2d3ecd0e361681948b69cfc8e0d1bdca6a7b0.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/e2e/fixtures/agent-tools-hitl/evals/hitl/cancelled-approval-followup.eval.ts#L8"
         ],
-        "adam_commit": null,
+        "adam_commit": "0480240978484a35f7c82c96c48a702caae99d13",
         "release": null
       }
     },

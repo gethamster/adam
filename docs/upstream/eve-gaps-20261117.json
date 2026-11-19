@@ -4345,7 +4345,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/e2e/fixtures/agent-tools-hitl/evals/hitl/cancelled-approval-followup.eval.ts#L8"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "0480240978484a35f7c82c96c48a702caae99d13",
+        "verification": "96 distinct native cases pass: input routing65 including new pure2, actual cancellation/reopen/requester3, approval resume25 and deferred-provider3. Actual tests-only reproduction fails on accepted current source because all-false tail returns Resolved instead of Continue; exact predicate fix passes it. Strict Harness/Session production, Harness tests, owning Session native target, formatting and diff checks pass. Root verified27 artifacts,2 exact source hashes and whole patch. With no remaining batch or positive approval, fresh input reaches the first actual model request once after real cancellation and durable JSON reopen; Conversation and Task paths retain denial history, one StepStarted and zero gated effects. True/mixed and pending batch isolation remains; actual approved control executes once as original Alice before provider, holds fresh input out of its first continuation request, then consumes queued followup once in the next request. Session-limit turn identities, authorization, receipt attribution and separate provider-result framing remain intact. Two fixture defects were corrected using existing contracts (missing context trait import and positive approved-tail isolation expectation); original diagnostics retained.",
+        "evidence": "docs/upstream/integration/eve-cancelled-approval-tail-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "in-turn-compaction-failure-containment",
@@ -22385,15 +22394,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "83628ba1c41d3dafbb6050c8a4cf772b09bdbac4",
-    "implemented_gap_entries": 94,
-    "open_gap_entries": 554,
-    "evidence": "docs/upstream/integration/eve-budget-prompt-identity-20261118.json",
+    "source_commit": "0480240978484a35f7c82c96c48a702caae99d13",
+    "implemented_gap_entries": 95,
+    "open_gap_entries": 553,
+    "evidence": "docs/upstream/integration/eve-cancelled-approval-tail-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22975,6 +22984,14 @@
           "eve-4361-71"
         ],
         "evidence": "docs/upstream/integration/eve-budget-prompt-identity-20261118.json"
+      },
+      {
+        "source_commit": "0480240978484a35f7c82c96c48a702caae99d13",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4396-72"
+        ],
+        "evidence": "docs/upstream/integration/eve-cancelled-approval-tail-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23075,14 +23092,6 @@
         "status": "verified_prerequisite_consumer_inactive",
         "closed_gap_entries": 0
       }
-    ],
-    "cancelled_approval_tail_in_progress": {
-      "gap_key": "eve-4396-72",
-      "source_base": "d9d73a1c1689a201d8f781363da666d6df852e56",
-      "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/cancelled-approval-tail-plan-154e/plan.md",
-      "plan_sha256": "4392f26b4039c34feff71f4ad7ff9b365e5a457d1f7b30233fabc8485c666e7b",
-      "scope": "Do not defer fresh input for an all-denied approval tail with no remaining batch; preserve approved/mixed/pending and provider framing.",
-      "status": "source_only_implementation_no_native_verification_yet"
-    }
+    ]
   }
 }
