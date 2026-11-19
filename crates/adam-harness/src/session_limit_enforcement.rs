@@ -186,6 +186,9 @@ async fn park_on_session_usage_limit(
         None,
         Vec::new(),
     );
+    let parked_session =
+        crate::prompt_selection::record_local_requests(&parked_session).unwrap_or(parked_session);
+    crate::prompt_selection::publish_prompt_view(&parked_session)?;
     emit(
         StreamEventBody::InputRequested(InputRequestedData {
             requests: vec![request],

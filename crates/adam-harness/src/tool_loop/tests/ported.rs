@@ -659,17 +659,36 @@ fn hello_model() -> StdArc<ScriptedModel> {
 async fn parks_on_a_deterministic_continuation_prompt_when_the_session_reaches_its_token_limit() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let view = adam_context::share(adam_context::ContextContainer::new());
+    let mut config = scripted_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
         &collector,
-    ));
-
-    let result = harness
-        .run_step(create_limit_reached_session(), Some(user_input("Hi again")))
-        .await
-        .unwrap();
+    );
+    let original = config.handle_event.clone().unwrap();
+    let callback_view = view.clone();
+    config.handle_event = Some(StdArc::new(move |event, messages| {
+        let original = original.clone();
+        let view = callback_view.clone();
+        Box::pin(async move {
+            if let StreamEventBody::InputRequested(requested) = &event {
+                let head = adam_channel::next_prompt(&*view.lock()).unwrap().unwrap();
+                assert_eq!(
+                    head, requested.requests[0],
+                    "native limit is bound before callback"
+                );
+            }
+            original(event, messages).await
+        })
+    }));
+    let harness = ToolLoopHarness::new(config);
+    let result = adam_context::scoped(
+        view,
+        harness.run_step(create_limit_reached_session(), Some(user_input("Hi again"))),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(model.calls(), 0);
     assert!(result.next.is_park(), "{:?}", result.next);
