@@ -7,6 +7,11 @@ use crate::api::slack_continuation_token;
 use crate::interactions::InteractionRouteContext;
 
 pub(crate) const ACTION_ID: &str = "eve_sign_in:cancel";
+// Admission bounds for this private control; existing Slack identifiers are much shorter.
+const MAX_TARGET_BYTES: usize = 1024;
+const MAX_CHANNEL_BYTES: usize = 256;
+const MAX_THREAD_BYTES: usize = 64;
+const MAX_TURN_BYTES: usize = 256;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,15 +21,28 @@ pub(crate) struct Target {
     pub turn_id: String,
 }
 
+impl Target {
+    pub(crate) fn is_valid(&self) -> bool {
+        fn component(value: &str, max_bytes: usize) -> bool {
+            !value.is_empty() && value.len() <= max_bytes
+                && !value.chars().any(|ch| ch == ':' || ch.is_control() || ch.is_whitespace())
+        }
+        component(&self.channel_id, MAX_CHANNEL_BYTES)
+            && component(&self.thread_ts, MAX_THREAD_BYTES)
+            && component(&self.turn_id, MAX_TURN_BYTES)
+    }
+}
+
 fn parse_target(value: Option<&str>) -> Option<Target> {
-    let value: JsonValue = serde_json::from_str(value?).ok()?;
+    let encoded = value?;
+    if encoded.len() > MAX_TARGET_BYTES { return None; }
+    let value: JsonValue = serde_json::from_str(encoded).ok()?;
     // Code-channel addresses have no owner in the native Slack adapter.
     if value.get("codeChannel").is_some_and(|value| value != &JsonValue::Bool(false)) {
         return None;
     }
     let target: Target = serde_json::from_value(value).ok()?;
-    (!target.channel_id.is_empty() && !target.thread_ts.is_empty() && !target.turn_id.is_empty())
-        .then_some(target)
+    target.is_valid().then_some(target)
 }
 
 /// Consumes reserved controls before generic actions require outer message/thread metadata.

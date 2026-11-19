@@ -115,7 +115,7 @@ pub(crate) fn build_auth_ephemeral_blocks_for_turn(
     target: crate::sign_in_cancel::Target,
 ) -> Vec<JsonValue> {
     let mut blocks = build_auth_ephemeral_blocks(display_name, url, user_code);
-    if !target.turn_id.is_empty() && !target.channel_id.is_empty() && !target.thread_ts.is_empty() {
+    if target.is_valid() {
         blocks.last_mut().expect("sign-in actions")["elements"]
             .as_array_mut().expect("sign-in elements")
             .push(json!({

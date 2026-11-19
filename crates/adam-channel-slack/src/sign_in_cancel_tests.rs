@@ -136,6 +136,37 @@ async fn malformed_or_unsupported_reserved_targets_never_cancel_or_reach_authore
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn signed_malformed_target_components_cannot_alias_another_continuation_pair() {
+    let server = MockServer::start().await;
+    let custom = Arc::new(AtomicUsize::new(0));
+    let channel = slack_channel(config(&server, custom.clone()));
+    let targets = [
+        json!({"channelId":"C_ORIGINAL:1","threadTs":"2","turnId":"held-original"}),
+        json!({"channelId":"C_ORIGINAL","threadTs":"1:2","turnId":"held-original"}),
+        json!({"channelId":"C_ORIGINAL\n","threadTs":"1.2","turnId":"held-original"}),
+        json!({"channelId":"C_ORIGINAL","threadTs":"1.2\u{7f}","turnId":"held-original"}),
+        json!({"channelId":"C_ORIGINAL","threadTs":"1.2","turnId":"held\u{0}original"}),
+        json!({"channelId":" ","threadTs":"1.2","turnId":"held-original"}),
+        json!({"channelId":"C".repeat(257),"threadTs":"1.2","turnId":"held-original"}),
+        json!({"channelId":"C_ORIGINAL","threadTs":"1".repeat(65),"turnId":"held-original"}),
+        json!({"channelId":"C_ORIGINAL","threadTs":"1.2","turnId":"t".repeat(257)}),
+        json!({"channelId":"C_ORIGINAL","threadTs":"1.2","turnId":"held-original","extra":"x".repeat(1025)}),
+    ];
+    for target in targets {
+        let runtime = Arc::new(FakeRuntime::default());
+        let mut click = payload(Some(format!("{}/must-not-delete",server.uri())));
+        click["actions"][0]["value"] = json!(target.to_string());
+        click["channel"] = json!({"id":"D_OTHER"});
+        click["message"] = json!({"ts":"9.9"});
+        fire_post_with_runtime(&channel,signed_interaction_request(&click),runtime.clone()).await;
+        assert!(runtime.dispatch_calls.lock().is_empty());
+        assert!(runtime.create_calls.lock().is_empty());
+    }
+    assert_eq!(custom.load(Ordering::SeqCst),0);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
 #[test]
 fn private_renderer_adds_exact_thread_and_turn_without_changing_signin_link_or_code() {
     let blocks = crate::connections::build_auth_ephemeral_blocks_for_turn("Example", "https://idp.example/signin", Some("PRIVATE-CODE"), Target {channel_id:"C_ORIGINAL".into(),thread_ts:"1.2".into(),turn_id:"held-original".into()});

@@ -71,11 +71,7 @@ pub(crate) async fn settle_cancelled_turn_for_owner_step(
     let value = ctx
         .step(
             "settleCancelledTurn",
-            serde_json::json!({
-                "serializedContext": serialized_context,
-                "sessionState": session_state,
-                "heldSignInTurnId": held_signin_turn_id,
-            }),
+            settlement_input(serialized_context, session_state, held_signin_turn_id),
             move |_step, input| {
                 let writable = writable.clone();
                 let completion_log = completion_log.clone();
@@ -127,6 +123,22 @@ pub(crate) async fn settle_cancelled_turn_for_owner_step(
         },
         usage: field("usage").map(serde_json::from_value).transpose()?,
     })
+}
+
+fn settlement_input(
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    held_signin_turn_id: Option<&str>,
+) -> adam_protocol::JsonValue {
+    let mut input = serde_json::json!({
+        "serializedContext": serialized_context,
+        "sessionState": session_state,
+    });
+    // Ordinary cancellation must replay against the exact existing two-field step input.
+    if let Some(turn_id) = held_signin_turn_id {
+        input["heldSignInTurnId"] = serde_json::json!(turn_id);
+    }
+    input
 }
 
 /// Settles the cancelled turn of one session (the body of [`settle_cancelled_turn_step`]).
@@ -318,4 +330,27 @@ async fn settle_cancelled_turn_with_log(
         },
         usage,
     })
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn ordinary_cancellation_preserves_the_existing_durable_step_input() {
+        let context = serde_json::json!({"eve.sessionId":"ordinary-session"})
+            .as_object().unwrap().clone();
+        let state = create_durable_session_state(&adam_harness::types::HarnessSession {
+            session_id: "ordinary-session".into(),
+            ..Default::default()
+        });
+        let old_input = serde_json::json!({"serializedContext":context,"sessionState":state});
+        let ordinary = settlement_input(&context, &state, None);
+        assert_eq!(ordinary, old_input, "no null owner field may change strict replay input");
+        assert!(ordinary.get("heldSignInTurnId").is_none());
+        let selected = settlement_input(&context, &state, Some("held-original"));
+        assert_eq!(selected["heldSignInTurnId"], "held-original");
+        assert_eq!(selected["serializedContext"], ordinary["serializedContext"]);
+        assert_eq!(selected["sessionState"], ordinary["sessionState"]);
+    }
 }

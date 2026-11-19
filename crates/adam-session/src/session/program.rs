@@ -383,7 +383,12 @@ async fn run_loop_body(
                 // caller before this wait.
                 action = TurnOutcome::Park {
                     authorization_attempt_ids: match &action {
-                        _ if held_signin_turn_id.is_some() => None,
+                        _ if held_signin_turn_id.is_some() => {
+                            adam_harness::authorization::get_pending_authorization(
+                                cursor.session_state().session_state(),
+                            ).map(|pending| pending.challenges.into_iter()
+                                .filter_map(|challenge| challenge.attempt_id).collect())
+                        }
                         TurnOutcome::Park {
                             authorization_attempt_ids,
                             ..
