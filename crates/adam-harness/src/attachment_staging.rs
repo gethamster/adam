@@ -292,14 +292,24 @@ async fn hydrate_part(
             size = reference.size,
             "sandbox-ref attachment bytes missing on hydration — degrading to text reference"
         );
-        return Ok(UserContentPart::Text {
-            text: format!(
-                "FileNotFound: Current snapshot may be newer and does not contain {}.",
-                reference.path
-            ),
-            provider_options: None,
-        });
+        return Ok(missing_sandbox_ref_part(&reference));
     };
+    let recorded_hash = std::path::Path::new(&reference.path)
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str());
+    // Sandbox tools may overwrite a staged path. Only the original content-addressed
+    // bytes may be presented to the model as this attachment, including after approval.
+    if bytes.len() as u64 != reference.size || recorded_hash != Some(sha256_prefix(&bytes).as_str())
+    {
+        tracing::warn!(
+            media_type = %reference.media_type,
+            path = %reference.path,
+            size = reference.size,
+            "sandbox-ref attachment bytes changed since staging — degrading to text reference"
+        );
+        return Ok(missing_sandbox_ref_part(&reference));
+    }
     let _ = media_type;
     Ok(UserContentPart::File {
         data: FileData::Bytes(bytes.to_vec()),
@@ -307,6 +317,16 @@ async fn hydrate_part(
         media_type: reference.media_type,
         provider_options: provider_options.clone(),
     })
+}
+
+fn missing_sandbox_ref_part(reference: &SandboxRef) -> UserContentPart {
+    UserContentPart::Text {
+        text: format!(
+            "FileNotFound: Current snapshot may be newer and does not contain {}.",
+            reference.path
+        ),
+        provider_options: None,
+    }
 }
 
 fn should_inline_sandbox_ref_as_bytes(reference: &SandboxRef) -> bool {
@@ -662,6 +682,7 @@ pub(crate) mod tests {
             let found = self
                 .writes()
                 .into_iter()
+                .rev()
                 .find(|write| write.path == path)
                 .map(|write| Bytes::from(write.content));
             Box::pin(async move { Ok(found) })

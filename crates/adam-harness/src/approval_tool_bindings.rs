@@ -229,6 +229,7 @@ pub(crate) fn execution_context(
 }
 
 pub(crate) struct SelectedMetadataScope {
+    selected_name: String,
     context: SharedContext,
     previous: Option<Vec<PersistedDynamicToolMetadata>>,
 }
@@ -252,6 +253,9 @@ pub(crate) fn enter_pending(
         })
 }
 impl SelectedMetadataScope {
+    pub(crate) fn selected_name(&self) -> &str {
+        &self.selected_name
+    }
     fn enter(context: &SharedContext, metadata: &CurrentDynamicToolMetadata) -> Self {
         let mut guard = context.lock();
         let previous = guard.get(&STEP_DYNAMIC_TOOL_METADATA_KEY).cloned();
@@ -260,6 +264,7 @@ impl SelectedMetadataScope {
             vec![PersistedDynamicToolMetadata::Current(metadata.clone())],
         );
         Self {
+            selected_name: metadata.base.name.clone(),
             context: context.clone(),
             previous,
         }

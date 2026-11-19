@@ -497,7 +497,15 @@ async fn cold_workflow_completion_keeps_approval_tail_and_restores_the_original_
     f.reopen().await;
     // After actual native completion, the approved local sibling must execute from its
     // original frame despite a new context and empty process-local callback registration.
-    f.complete().await;
+    let completed = f.complete().await;
+    assert_eq!(
+        completed.model_calls(),
+        0,
+        "the accepted sibling drains first"
+    );
+    assert!(completed.next.is_continue());
+    let continued = f.step(None).await;
+    assert_eq!(continued.model_calls(), 1);
     assert_eq!(f.world.bodies("notify"), 1);
     let executed = executed_frames.lock().unwrap().clone();
     assert_eq!(

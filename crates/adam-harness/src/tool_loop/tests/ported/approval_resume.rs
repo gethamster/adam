@@ -802,7 +802,9 @@ async fn records_the_scoped_key_for_an_approval_of_a_dynamic_tool(scope: &str, r
         };
         container.set(key, metadata);
     }
-    let (static_tool, static_executions) = bash_tool(None);
+    let (mut static_tool, static_executions) = bash_tool(None);
+    // This test exercises dynamic approval keys, not authored-name precedence.
+    static_tool.name = "unselected_static".into();
     let resolved = StdArc::new(std::sync::atomic::AtomicUsize::new(0));
     let model = generate_model();
     let mut config = scripted_config(

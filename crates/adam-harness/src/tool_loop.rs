@@ -64,7 +64,7 @@ use crate::coordination::{
     resolve_pending_coordination, set_pending_coordination_batch,
 };
 use crate::current_messages::{CurrentMessages, has_tail_approval_response};
-use crate::dynamic_tools::{build_dynamic_tools, build_response_authorization_tools_with_agent};
+use crate::dynamic_tools::build_response_authorization_tools_with_agent;
 use crate::emission::{
     StreamActionEmissionOptions, advance_step, emit_failed_step, emit_recoverable_failed_turn,
     emit_step_started, emit_stream_content, emit_turn_epilogue, emit_turn_preamble,
@@ -117,7 +117,7 @@ use crate::model_call_error::{
 };
 use crate::model_call_recovery::ModelCallRecoveryState;
 use crate::pending_input_batches::{
-    PendingInputBatchEvent, append_pending_input_batch, get_pending_input_batches,
+    PendingInputBatchEvent, append_pending_input_batch_for_tools, get_pending_input_batches,
     queue_deferred_step_input,
 };
 use crate::provider_safety::{merge_provider_safety_identifier, reference_provider_options};
@@ -1060,13 +1060,13 @@ impl<'a> StepExecution<'a> {
         } else {
             config.tools.clone()
         };
-        let policy_preparation = match (&store, &config.resolve_step_dynamic_tools) {
-            (Some(context), Some(resolve)) => Some(ApprovalPolicyPreparation {
+        let policy_preparation = match &store {
+            Some(context) => Some(ApprovalPolicyPreparation {
                 context: context.clone(),
                 authored_tools: config.tools.clone(),
                 agent_approval: config.agent_approval.clone(),
                 prepare_turn: config.prepare_approval_turn.clone(),
-                resolve: resolve.clone(),
+                resolve: config.resolve_step_dynamic_tools.clone(),
                 event: StepStartedData {
                     model_id: session
                         .agent
@@ -2667,6 +2667,14 @@ impl<'a> ModelCallState<'a> {
             &self.config.tools,
             self.store.as_ref(),
         )?;
+        let harness_tools = match &self.store {
+            Some(context) => build_response_authorization_tools_with_agent(
+                &harness_tools,
+                Some(&*context.lock()),
+                self.config.agent_approval.as_ref(),
+            )?,
+            None => harness_tools,
+        };
         let background_batch = create_background_tool_call_batch();
         let approval_memory = crate::approval_memory::approval_memory(&self.session);
         let advertised_harness_tools = get_advertised_tools(&self.session, &harness_tools);
@@ -2683,41 +2691,6 @@ impl<'a> ModelCallState<'a> {
             },
             &model_reference,
         )?;
-        if let Some(store) = &self.store {
-            // `build_dynamic_tools` orders its result narrowest-scope-first (step, then turn,
-            // then session) specifically so the narrower one wins a same-named collision; a
-            // plain `.collect()` into a map would instead let the *last* entry win (session
-            // overwriting turn/step), backwards from that contract, so this folds with
-            // `or_insert` instead — first write (narrowest scope) keeps its slot.
-            let mut dynamic_by_name = HarnessToolMap::new();
-            for tool in build_dynamic_tools(&*store.lock())? {
-                let tool = crate::agent_approval::with_agent_approval_on_tool(
-                    tool,
-                    self.config.agent_approval.as_ref(),
-                );
-                dynamic_by_name.entry(tool.name.clone()).or_insert(tool);
-            }
-            let dynamic = get_advertised_tools(&self.session, &dynamic_by_name);
-            let dynamic_definitions: Vec<HarnessToolDefinition> = dynamic.into_values().collect();
-            let dynamic_set = crate::tools::build_tool_set_from_definitions_with_memory(
-                &self.approved_tools,
-                &background_batch,
-                self.config.capabilities.as_ref(),
-                opts.disabled_provider_tools.as_ref(),
-                &dynamic_definitions,
-                Some(&approval_memory),
-            )?;
-            for (name, tool) in dynamic_set {
-                if let Some(advertised) = advertised_harness_tools.get(&name)
-                    && (advertised.runtime_action.is_some() || advertised.workflow_id.is_some())
-                {
-                    return Err(HarnessError::message(format!(
-                        "Dynamic tool \"{name}\" collides with a coordination-visible deferred tool."
-                    )));
-                }
-                flat_tools.insert(name, tool);
-            }
-        }
         if let Some(schema) = &self.session.output_schema {
             flat_tools.insert(
                 FINAL_OUTPUT_TOOL_NAME.to_string(),
@@ -3706,13 +3679,14 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             pending_response_messages,
             &base_session.with_history(parked_input_history),
         )?;
-        let parked = append_pending_input_batch(
+        let parked = append_pending_input_batch_for_tools(
             &parked,
             Some(batch_event),
             None,
             input_requests.clone(),
             Some(response_policy_request_ids(config, &approval_requests)?),
             Vec::new(),
+            &config.tools,
         );
         if let Some(emit) = emit {
             emit(
@@ -3735,13 +3709,14 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
     // --- Park on input requests -------------------------------------------------------
     if !input_requests.is_empty() {
         let response_auth_required = response_policy_request_ids(config, &approval_requests)?;
-        let mut parked = append_pending_input_batch(
+        let mut parked = append_pending_input_batch_for_tools(
             &base_session.with_history(parked_input_history),
             Some(batch_event),
             None,
             input_requests.clone(),
             Some(response_auth_required),
             pending_response_messages,
+            &config.tools,
         );
         if let Some(emit) = emit {
             emit(

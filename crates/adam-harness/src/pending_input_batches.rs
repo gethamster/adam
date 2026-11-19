@@ -207,6 +207,31 @@ pub fn append_pending_input_batch(
     set_pending_input_batches(session, batches)
 }
 
+/// Captures the selected model call without borrowing a shadowed dynamic descriptor.
+pub(crate) fn append_pending_input_batch_for_tools(
+    session: &HarnessSession,
+    event: Option<PendingInputBatchEvent>,
+    activity_root_turn_id: Option<String>,
+    requests: Vec<InputRequest>,
+    response_auth_required_request_ids: Option<Vec<String>>,
+    response_messages: Vec<ModelMessage>,
+    authored_tools: &crate::types::HarnessToolMap,
+) -> HarnessSession {
+    let mut batch = new_pending_input_batch(
+        event,
+        activity_root_turn_id,
+        requests,
+        response_auth_required_request_ids,
+        response_messages,
+    );
+    batch
+        .turn_tools
+        .retain(|_, metadata| !authored_tools.contains_key(&metadata.base.name));
+    let mut batches = get_pending_input_batches(session.state.as_ref());
+    batches.push(batch);
+    set_pending_input_batches(session, batches)
+}
+
 /// Appends one pending HITL batch, refusing to persist a duplicate request id.
 ///
 /// eve's `appendPendingInputBatch` throws on the duplicate-id invariant; this is that call.

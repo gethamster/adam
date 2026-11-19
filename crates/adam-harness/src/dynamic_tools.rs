@@ -384,6 +384,14 @@ fn require_current_dynamic_tool_metadata(
 
 /// Builds live dynamic tool definitions; narrower scopes appear first so they win on collision.
 pub fn build_dynamic_tools(ctx: &dyn ContextReader) -> HarnessResult<Vec<HarnessToolDefinition>> {
+    build_dynamic_tools_after(ctx, &HarnessToolMap::new())
+}
+
+fn build_dynamic_tools_after(
+    ctx: &dyn ContextReader,
+    first: &HarnessToolMap,
+) -> HarnessResult<Vec<HarnessToolDefinition>> {
+    let mut claimed = std::collections::HashSet::new();
     let session_id = ctx.get(&SESSION_ID_KEY).cloned().unwrap_or_default();
     let mut tools = Vec::new();
     for (key, scope) in [
@@ -400,7 +408,21 @@ pub fn build_dynamic_tools(ctx: &dyn ContextReader) -> HarnessResult<Vec<Harness
             DynamicToolCallbackScope::Session,
         ),
     ] {
-        let metadata = ctx.get(key).cloned().unwrap_or_default();
+        let mut metadata = Vec::new();
+        for entry in ctx.get(key).into_iter().flatten() {
+            if let Some(tool) = first.get(entry.name()) {
+                if tool.runtime_action.is_some() || tool.workflow_id.is_some() {
+                    return Err(HarnessError::message(format!(
+                        "Dynamic tool \"{}\" collides with a coordination-visible deferred tool.",
+                        entry.name()
+                    )));
+                }
+                continue;
+            }
+            if claimed.insert(entry.name().to_owned()) {
+                metadata.push(entry.clone());
+            }
+        }
         tools.extend(replay_dynamic_tools(
             &require_current_dynamic_tool_metadata(&metadata)?,
             &session_id,
@@ -410,7 +432,7 @@ pub fn build_dynamic_tools(ctx: &dyn ContextReader) -> HarnessResult<Vec<Harness
     Ok(tools)
 }
 
-/// Dynamic tools first (narrowest scope wins), then authored tools not shadowed by them.
+/// Authored tools first, followed by dynamic tools in their existing narrowest-scope order.
 pub fn build_response_authorization_tools(
     authored_tools: &HarnessToolMap,
     context: Option<&dyn ContextReader>,
@@ -423,15 +445,12 @@ pub(crate) fn build_response_authorization_tools_with_agent(
     context: Option<&dyn ContextReader>,
     agent: Option<&adam_definitions::approval::ApprovalPolicy>,
 ) -> HarnessResult<HarnessToolMap> {
-    let mut tools = HarnessToolMap::new();
+    let mut tools = authored_tools.clone();
     if let Some(ctx) = context {
-        for tool in build_dynamic_tools(ctx)? {
+        for tool in build_dynamic_tools_after(ctx, authored_tools)? {
             let tool = crate::agent_approval::with_agent_approval_on_tool(tool, agent);
             tools.entry(tool.name.clone()).or_insert(tool);
         }
-    }
-    for (name, tool) in authored_tools {
-        tools.entry(name.clone()).or_insert_with(|| tool.clone());
     }
     Ok(tools)
 }

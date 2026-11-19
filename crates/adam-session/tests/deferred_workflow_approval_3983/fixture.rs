@@ -531,20 +531,34 @@ impl Fixture {
         config.capabilities = Some(SessionCapabilities {
             request_input: Some(true),
         });
-        if self.instructions {
-            config.prepare_dynamic_definitions = Some(Arc::new(|input| {
+        if self.instructions || self.dynamic.is_some() {
+            let dynamic = self.dynamic.clone();
+            let instructions = self.instructions;
+            config.prepare_dynamic_definitions = Some(Arc::new(move |input| {
+                let dynamic = dynamic.clone();
                 Box::pin(async move {
-                    use adam_runtime::lifecycles::dynamic_instruction_lifecycle::{
-                        EvaluateDynamicInstructionsInput, evaluate_dynamic_instructions,
-                    };
-                    evaluate_dynamic_instructions(EvaluateDynamicInstructionsInput {
-                        ctx: &input.ctx,
-                        resolvers: &[instruction_resolver()],
-                        messages: &input.messages,
-                        channel_kind: None,
-                    })
-                    .await
-                    .map_err(adam_harness::error::HarnessError::from_box)
+                    if let Some(resolve) = dynamic {
+                        resolve(adam_harness::types::ResolveStepDynamicToolsInput {
+                            ctx: input.ctx.clone(),
+                            event: input.step,
+                            messages: input.messages.clone(),
+                        })
+                        .await?;
+                    }
+                    if instructions {
+                        use adam_runtime::lifecycles::dynamic_instruction_lifecycle::{
+                            EvaluateDynamicInstructionsInput, evaluate_dynamic_instructions,
+                        };
+                        evaluate_dynamic_instructions(EvaluateDynamicInstructionsInput {
+                            ctx: &input.ctx,
+                            resolvers: &[instruction_resolver()],
+                            messages: &input.messages,
+                            channel_kind: None,
+                        })
+                        .await
+                        .map_err(adam_harness::error::HarnessError::from_box)?;
+                    }
+                    Ok(())
                 })
             }));
         }
@@ -664,12 +678,9 @@ pub(super) fn dynamic_notify_with_execution_frames(
     };
     use adam_definitions::durable_callbacks::DurableDynamicCallbackPhase;
     use adam_harness::dynamic_tools::{DurableApprovalRequestCallback, DurableExecuteCallback};
-    let mut fallback = HarnessToolDefinition::new("notify", "Notify Alice.", JsonObject::new());
-    fallback.approval = Some(Approval::always());
-    fallback.execute = Some(HarnessToolDefinition::execute_fn(|_, _| async {
-        panic!("cold continuation must restore the dynamic callback, not authored fallback")
-    }));
-    f.tools.insert("notify".into(), fallback);
+    // This scenario selects a dynamic sibling. An authored tool of the same name
+    // would win before it could acquire the pending callback capture.
+    f.tools.remove("notify");
     let prepared = Arc::new(Mutex::new(Vec::new()));
     let observed = prepared.clone();
     let session = f.session.session_id.clone();

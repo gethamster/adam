@@ -29,6 +29,7 @@ mod provider_search;
 mod recovery;
 mod runtime_context;
 mod signed_compaction;
+mod static_tool_precedence;
 mod steering;
 mod stream_ordering;
 mod subagents;

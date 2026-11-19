@@ -822,3 +822,6 @@ async fn does_not_touch_the_sandbox_when_every_ref_is_non_inlinable_text_referen
 
 #[path = "attachment_final_policy.rs"]
 mod final_upload_policy;
+
+#[path = "attachment_integrity.rs"]
+mod staged_integrity;

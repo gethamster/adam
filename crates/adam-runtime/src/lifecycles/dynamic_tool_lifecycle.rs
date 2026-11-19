@@ -3,7 +3,6 @@
 //! Each ordinary evaluation replaces the model-visible set. Accepted callbacks remain registered
 //! under their immutable evaluation identity, and cold restoration uses the exact private capture.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_context::durable_callbacks::{
@@ -428,8 +427,55 @@ pub struct EvaluateDynamicToolsInput<'a> {
     pub channel_kind: Option<String>,
 }
 
+fn assert_not_connection_owned(name: &str, connections: &[String]) -> Result<(), BoxError> {
+    for connection in connections {
+        if name == connection || name.starts_with(&format!("{connection}__")) {
+            return Err(format!(
+                "Tool \"{name}\" belongs to connection \"{connection}\". Rename the tool or connection."
+            ).into());
+        }
+    }
+    Ok(())
+}
+
 /// Rebuilds tools for every model call while preserving earlier accepted callback owners.
 pub async fn evaluate_dynamic_tools(input: EvaluateDynamicToolsInput<'_>) -> Result<(), BoxError> {
+    let (registry, bundle) = {
+        let context = input.ctx.lock();
+        (
+            context
+                .get(&adam_tools::connections::CONNECTION_REGISTRY_KEY)
+                .cloned(),
+            context
+                .get(&crate::runtime_context_keys::BUNDLE_KEY)
+                .cloned(),
+        )
+    };
+    if let (Some(registry), Some(bundle)) = (registry, bundle) {
+        let connections = registry.connection_names();
+        for name in bundle
+            .tool_registry()
+            .tools_by_name
+            .keys()
+            .map(String::as_str)
+            .chain(
+                bundle
+                    .subagent_registry()
+                    .prepared_tools
+                    .iter()
+                    .map(|tool| tool.name.as_str()),
+            )
+            .chain(
+                bundle
+                    .subagent_registry()
+                    .dynamic_resolvers
+                    .iter()
+                    .map(|resolver| resolver.name.as_str()),
+            )
+        {
+            assert_not_connection_owned(name, &connections)?;
+        }
+    }
     let session_id = input
         .ctx
         .lock()
@@ -452,6 +498,19 @@ pub async fn evaluate_dynamic_tools(input: EvaluateDynamicToolsInput<'_>) -> Res
             .await?;
             let (result, commit) = evaluation.into_parts();
             let named = qualify_dynamic_tool_names(resolver, &result);
+            // Connections have already been replaced for this model call. Consult that live
+            // registry here, never the dynamic tool/connection captures from the preceding call.
+            let registry = input
+                .ctx
+                .lock()
+                .get(&adam_tools::connections::CONNECTION_REGISTRY_KEY)
+                .cloned();
+            if let Some(registry) = registry {
+                let connections = registry.connection_names();
+                for (name, _, _) in &named {
+                    assert_not_connection_owned(name, &connections)?;
+                }
+            }
             let mut metadata = Vec::with_capacity(named.len());
             for (name, entry_key, entry) in &named {
                 assert_ordinary_tool(resolver, entry)?;
@@ -471,7 +530,7 @@ pub async fn evaluate_dynamic_tools(input: EvaluateDynamicToolsInput<'_>) -> Res
     }))
     .await;
     check_dynamic_evaluation_abort(input.ctx)?;
-    let mut owners = BTreeMap::new();
+    let mut owners = std::collections::HashSet::new();
     let mut accepted = Vec::new();
     for outcome in outcomes {
         let (resolver, named, metadata, commit) = match outcome {
@@ -481,15 +540,11 @@ pub async fn evaluate_dynamic_tools(input: EvaluateDynamicToolsInput<'_>) -> Res
                 continue;
             }
         };
-        for entry in &metadata {
-            if let Some(previous) = owners.insert(entry.base.name.clone(), resolver.slug.clone()) {
-                return Err(format!(
-                    "Dynamic tool \"{}\" from resolver \"{}\" collides with \"{previous}\".",
-                    entry.base.name, resolver.slug
-                )
-                .into());
-            }
-        }
+        let (named, metadata): (Vec<_>, Vec<_>) = named
+            .into_iter()
+            .zip(metadata)
+            .filter(|(_, entry)| owners.insert(entry.base.name.clone()))
+            .unzip();
         accepted.push((resolver, named, metadata, commit));
     }
     let mut current = Vec::new();
@@ -711,6 +766,10 @@ mod cold_replay_tests;
 #[cfg(test)]
 #[path = "dynamic_tool_lifecycle_parity_tests.rs"]
 mod parity_tests;
+
+#[cfg(test)]
+#[path = "dynamic_tool_precedence_tests.rs"]
+mod precedence_tests;
 
 #[cfg(test)]
 #[path = "dynamic_tool_transform_parity_tests.rs"]
@@ -1130,11 +1189,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn throws_and_recommends_manual_namespacing_when_two_resolvers_emit_the_same_name() {
+    async fn keeps_the_first_resolver_when_two_resolvers_emit_the_same_name() {
         let ctx = test_context();
         let first = tool_resolver("a", |_| Ok(map(&[("shared", "A")])));
         let second = tool_resolver("b", |_| Ok(map(&[("shared", "B")])));
-        let error = evaluate_dynamic_tools(EvaluateDynamicToolsInput {
+        evaluate_dynamic_tools(EvaluateDynamicToolsInput {
             ctx: &ctx,
             resolvers: &[first, second],
             step: &step_started_data("turn_1", 0),
@@ -1142,8 +1201,16 @@ mod tests {
             channel_kind: None,
         })
         .await
-        .expect_err("colliding dynamic tool names are fatal");
-        assert!(error.to_string().contains("Namespace the map key manually"));
+        .unwrap();
+        let metadata = ctx
+            .lock()
+            .get(&STEP_DYNAMIC_TOOL_METADATA_KEY)
+            .cloned()
+            .unwrap();
+        let metadata = current_metadata(&metadata);
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[0].base.description, "A");
+        assert_eq!(metadata[0].base.resolver_slug, "a");
     }
 
     #[tokio::test]

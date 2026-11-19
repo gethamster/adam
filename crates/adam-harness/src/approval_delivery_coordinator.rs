@@ -227,7 +227,7 @@ pub(crate) struct ApprovalPolicyPreparation {
     pub authored_tools: HarnessToolMap,
     pub agent_approval: Option<adam_definitions::approval::ApprovalPolicy>,
     pub prepare_turn: Option<PrepareApprovalTurnFn>,
-    pub resolve: ResolveStepDynamicToolsFn,
+    pub resolve: Option<ResolveStepDynamicToolsFn>,
     pub event: StepStartedData,
     pub messages: Vec<ModelMessage>,
 }
@@ -270,7 +270,7 @@ impl ApprovalPolicyPreparation {
         request_id: &str,
         session: &HarnessSession,
     ) -> HarnessResult<HarnessToolMap> {
-        let _metadata =
+        let selected =
             crate::approval_tool_bindings::enter_pending(&self.context, session, request_id);
         let origin = get_pending_input_batches(session.state.as_ref())
             .into_iter()
@@ -296,14 +296,22 @@ impl ApprovalPolicyPreparation {
             },
             None => self.event.clone(),
         };
-        (self.resolve)(ResolveStepDynamicToolsInput {
-            ctx: self.context.clone(),
-            event,
-            messages: self.messages.clone(),
-        })
-        .await?;
+        if let Some(resolve) = &self.resolve {
+            resolve(ResolveStepDynamicToolsInput {
+                ctx: self.context.clone(),
+                event,
+                messages: self.messages.clone(),
+            })
+            .await?;
+        }
+        let mut authored_tools = self.authored_tools.clone();
+        if let Some(selected) = &selected {
+            // This request selected a dynamic definition before the current static table.
+            // Only its exact retained policy reconstruction uses that earlier selection.
+            authored_tools.remove(selected.selected_name());
+        }
         crate::dynamic_tools::build_response_authorization_tools_with_agent(
-            &self.authored_tools,
+            &authored_tools,
             Some(&*self.context.lock()),
             self.agent_approval.as_ref(),
         )
@@ -1486,7 +1494,7 @@ mod replay_preparation_tests {
                 authored_tools: HarnessToolMap::new(),
                 agent_approval: None,
                 prepare_turn: None,
-                resolve: Arc::new(|input| {
+                resolve: Some(Arc::new(|input| {
                     Box::pin(async move {
                         input
                             .ctx
@@ -1494,7 +1502,7 @@ mod replay_preparation_tests {
                             .set(&STEP_DYNAMIC_TOOL_METADATA_KEY, Vec::new());
                         Ok(())
                     })
-                }),
+                })),
                 event: StepStartedData {
                     model_id: "mock".into(),
                     sequence: 4,
@@ -1617,10 +1625,10 @@ mod replay_preparation_tests {
                 authored_tools: tools.clone(),
                 agent_approval: None,
                 prepare_turn: None,
-                resolve: Arc::new(move |input| {
+                resolve: Some(Arc::new(move |input| {
                     *resolver_frame.lock() = input.event.turn_id;
                     Box::pin(async { Ok(()) })
-                }),
+                })),
                 event: StepStartedData {
                     model_id: "mock".into(),
                     sequence: 4,
