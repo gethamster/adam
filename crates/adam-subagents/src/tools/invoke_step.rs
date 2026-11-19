@@ -281,6 +281,7 @@ pub async fn dispatch_agent_invocation(
         activity_work_identity,
         bundle,
         ctx,
+        callback_base_url,
         entry,
         owner_id,
         reply_to,

@@ -519,10 +519,6 @@ fn install_bundle() {
         let mut bindings = indexmap::IndexMap::new();
         bindings.insert("agent".to_string(), binding("agent.rs", false));
         bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
-        bindings.insert(
-            "remote-research".to_string(),
-            binding("remote-agents/research.rs", true),
-        );
         let manifest = create_compiled_agent_manifest(
             CreateCompiledAgentResourcesInput {
                 agent_root: "/app/agent".into(),
