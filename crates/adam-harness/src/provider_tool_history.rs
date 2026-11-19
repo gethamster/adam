@@ -13,7 +13,8 @@ pub struct NormalizedProviderHistory {
 /// Converts provider-executed tool outcomes into replay-safe model messages. Each matching call
 /// is rewritten as a normal call and consecutive results move into a tool message at their
 /// original position when the call lacks the marker or shares an assistant message with a local
-/// call. Native provider-only pairs remain untouched.
+/// call. Local calls and their approval requests stay together in the final assistant fragment,
+/// immediately before their results. Native provider-only pairs remain untouched.
 pub fn normalize_provider_tool_history(
     messages: &[ModelMessage],
     provider_executed_outcome_ids: &HashSet<String>,
@@ -53,6 +54,30 @@ pub fn normalize_provider_tool_history(
         };
         let mut assistant_content: Vec<AssistantContentPart> = Vec::new();
         let mut tool_content: Vec<ToolContentPart> = Vec::new();
+        let splits = parts.iter().any(|part| {
+            matches!(part, AssistantContentPart::ToolResult { tool_call_id, .. }
+                if to_normalize.contains(tool_call_id))
+        });
+        let local_call_ids: HashSet<&str> = if splits {
+            parts
+                .iter()
+                .filter_map(|part| match part {
+                    AssistantContentPart::ToolCall {
+                        tool_call_id,
+                        provider_executed,
+                        ..
+                    } if *provider_executed != Some(true)
+                        && !to_normalize.contains(tool_call_id) =>
+                    {
+                        Some(tool_call_id.as_str())
+                    }
+                    _ => None,
+                })
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut local_parts = Vec::new();
         for part in parts {
             match part {
                 AssistantContentPart::ToolResult {
@@ -76,6 +101,14 @@ pub fn normalize_provider_tool_history(
                         output: output.clone(),
                         provider_options: part_options.clone(),
                     });
+                }
+                AssistantContentPart::ToolCall { tool_call_id, .. }
+                | AssistantContentPart::ToolApprovalRequest { tool_call_id, .. }
+                    if local_call_ids.contains(tool_call_id.as_str()) =>
+                {
+                    // These results follow the whole response, rather than an intermediate
+                    // provider result. Preserve the complete native parts and their order.
+                    local_parts.push(part.clone());
                 }
                 other => {
                     if !tool_content.is_empty() {
@@ -118,16 +151,17 @@ pub fn normalize_provider_tool_history(
             }
             position += 1;
         }
-        if !assistant_content.is_empty() {
-            normalized.push(ModelMessage::Assistant {
-                content: AssistantMessageContent::Parts(assistant_content),
-                provider_options: provider_options.clone(),
-            });
-        }
         if !tool_content.is_empty() {
             normalized.push(ModelMessage::Tool {
                 content: tool_content,
                 provider_options: None,
+            });
+        }
+        assistant_content.extend(local_parts);
+        if !assistant_content.is_empty() {
+            normalized.push(ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(assistant_content),
+                provider_options: provider_options.clone(),
             });
         }
     }
@@ -436,6 +470,142 @@ mod tests {
                 tool(vec![tool_result("todo-1", "todo", json!({"todos": []}))]),
             ]
         );
+    }
+
+    #[test]
+    fn keeps_local_calls_and_approvals_after_later_provider_results() {
+        let local = AssistantContentPart::ToolCall {
+            tool_call_id: "fetch-1".into(),
+            tool_name: "web_fetch".into(),
+            input: json!({"url":"https://example.com/first"}),
+            provider_executed: Some(false),
+            provider_options: Some(
+                json!({"fixture":{"call":"retained"}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        };
+        let approval = AssistantContentPart::ToolApprovalRequest {
+            approval_id: "approval-fetch-1".into(),
+            tool_call_id: "fetch-1".into(),
+            is_automatic: Some(false),
+        };
+        let second_local = call(
+            "fetch-2",
+            "web_fetch",
+            json!({"url":"https://example.com/second"}),
+        );
+        let automatic = AssistantContentPart::ToolApprovalRequest {
+            approval_id: "approval-fetch-2".into(),
+            tool_call_id: "fetch-2".into(),
+            is_automatic: Some(true),
+        };
+        for after in [vec![], vec![text("After the second result.")]] {
+            let mut content = vec![
+                text("Before the first result."),
+                provider_call("search-1", "web_search", json!({"query":"First"})),
+                inline_result("search-1", "web_search", json!({"results":[1]})),
+                local.clone(),
+                approval.clone(),
+                text("Between the results."),
+                provider_call("search-2", "web_search", json!({"query":"Second"})),
+                inline_result("search-2", "web_search", json!({"results":[2]})),
+                second_local.clone(),
+                automatic.clone(),
+            ];
+            content.extend(after.clone());
+            let local_results = tool(vec![
+                tool_result("fetch-1", "web_fetch", json!("First page")),
+                tool_result("fetch-2", "web_fetch", json!("Second page")),
+            ]);
+            let message_options = Some(
+                json!({"fixture":{"message":"retained"}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            let messages = vec![
+                ModelMessage::Assistant {
+                    content: AssistantMessageContent::Parts(content),
+                    provider_options: message_options.clone(),
+                },
+                local_results.clone(),
+            ];
+            let marked_assistant = |parts| ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(parts),
+                provider_options: message_options.clone(),
+            };
+            let unmarked = |id, query| AssistantContentPart::ToolCall {
+                tool_call_id: id,
+                tool_name: "web_search".into(),
+                input: json!({"query":query}),
+                provider_executed: Some(false),
+                provider_options: None,
+            };
+            let mut final_parts = after.clone();
+            final_parts.extend([
+                local.clone(),
+                approval.clone(),
+                second_local.clone(),
+                automatic.clone(),
+            ]);
+            let normalized =
+                normalize_provider_tool_history(&messages, &ids(&["search-1", "search-2"]));
+            assert_eq!(
+                normalized.messages,
+                vec![
+                    marked_assistant(vec![
+                        text("Before the first result."),
+                        unmarked("search-1".into(), "First")
+                    ]),
+                    tool(vec![tool_result(
+                        "search-1",
+                        "web_search",
+                        json!({"results":[1]})
+                    )]),
+                    marked_assistant(vec![
+                        text("Between the results."),
+                        unmarked("search-2".into(), "Second")
+                    ]),
+                    tool(vec![tool_result(
+                        "search-2",
+                        "web_search",
+                        json!({"results":[2]})
+                    )]),
+                    marked_assistant(final_parts),
+                    local_results,
+                ]
+            );
+            assert_eq!(
+                normalized.outcome_ends_response,
+                after.is_empty(),
+                "Original text/result positions decide continuation."
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_local_parts_and_native_provider_pairs_unchanged_without_a_split() {
+        let messages = vec![
+            assistant(vec![
+                provider_call("search-1", "web_search", json!({"query":"First"})),
+                inline_result("search-1", "web_search", json!({"results":[]})),
+            ]),
+            assistant(vec![
+                call("fetch-1", "web_fetch", json!({"url":"https://example.com"})),
+                AssistantContentPart::ToolApprovalRequest {
+                    approval_id: "approval-fetch-1".into(),
+                    tool_call_id: "fetch-1".into(),
+                    is_automatic: None,
+                },
+                text("Waiting for the page."),
+            ]),
+            tool(vec![tool_result("fetch-1", "web_fetch", json!("Page"))]),
+        ];
+        let normalized = normalize_provider_tool_history(&messages, &ids(&["search-1"]));
+        assert_eq!(normalized.messages, messages);
+        assert!(!normalized.outcome_ends_response);
     }
 
     #[test]

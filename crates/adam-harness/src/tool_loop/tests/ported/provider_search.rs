@@ -463,3 +463,327 @@ async fn normalizes_provider_history_before_parking_on_an_input_request() {
         ])
     );
 }
+
+// #3850: provider outcomes may arrive after an already selected local call.
+type Fetches = StdArc<PlMutex<Vec<(String, JsonValue)>>>;
+
+fn mixed_local_fetch_parts() -> Vec<ModelStreamPart> {
+    let mut parts = text_parts("Before searching.");
+    parts.extend([
+        search_call("search-1", json!({"query":"First"}), true),
+        search_result("search-1", json!({"results":[1]}), false),
+        tool_call(
+            "fetch-1",
+            "web_fetch",
+            json!({"url":"https://example.com/page"}),
+        ),
+        search_call("search-2", json!({"query":"Second"}), true),
+        search_result("search-2", json!({"results":[2]}), false),
+        finish(FinishReason::ToolCalls, usage(1, 1)),
+    ]);
+    parts
+}
+
+fn local_fetch_tool(fetches: &Fetches, approval: bool) -> HarnessToolDefinition {
+    let mut tool = HarnessToolDefinition::new(
+        "web_fetch",
+        "Read the selected page",
+        object(
+            json!({"type":"object","properties":{"url":{"type":"string"}},"required":["url"],"additionalProperties":false}),
+        ),
+    );
+    if approval {
+        tool.approval = Some(Approval::always());
+    }
+    let fetches = fetches.clone();
+    tool.execute = Some(HarnessToolDefinition::execute_fn(move |input, options| {
+        let fetches = fetches.clone();
+        async move {
+            fetches.lock().push((options.tool_call_id, input));
+            Ok(ToolOutcome::Value(json!("Page body")))
+        }
+    }));
+    tool
+}
+
+fn mixed_model() -> StdArc<ScriptedModel> {
+    ScriptedModel::with_provider("anthropic.messages", |_, index| match index {
+        0 => Ok(mixed_local_fetch_parts()),
+        1 => Ok(reply("The page is ready.", FinishReason::Stop)),
+        _ => Err(ModelError::other("Unexpected duplicate model call")),
+    })
+}
+
+fn call_result_order(messages: &[ModelMessage]) -> Vec<String> {
+    let serialized = serde_json::to_value(messages).unwrap();
+    serialized
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|message| message["content"].as_array())
+        .flatten()
+        .filter_map(|part| match part["type"].as_str() {
+            Some("tool-call") => Some(format!("call:{}", part["toolCallId"].as_str().unwrap())),
+            Some("tool-result") => Some(format!("result:{}", part["toolCallId"].as_str().unwrap())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_mixed_model_request(request: &ModelRequest, approval_id: Option<&str>) {
+    assert_eq!(
+        call_result_order(&request.messages),
+        [
+            "call:search-1",
+            "result:search-1",
+            "call:search-2",
+            "result:search-2",
+            "call:fetch-1",
+            "result:fetch-1",
+        ]
+    );
+    let raw = serde_json::to_value(&request.messages).unwrap();
+    let raw = raw.as_array().unwrap();
+    let call_index = raw
+        .iter()
+        .position(|message| {
+            message["role"] == "assistant"
+                && message["content"].as_array().is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|part| part["type"] == "tool-call" && part["toolCallId"] == "fetch-1")
+                })
+        })
+        .unwrap();
+    let result_index = if let Some(approval_id) = approval_id {
+        // Native approval history retains its accepted control response before the result.
+        // It must be the exact captured approval, not another intervening call or message.
+        let control = &raw[call_index + 1];
+        assert_eq!(control["role"], "tool");
+        let parts = control["content"].as_array().unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0]["type"], "tool-approval-response");
+        assert_eq!(parts[0]["approvalId"], approval_id);
+        assert_eq!(parts[0]["approved"], true);
+        call_index + 2
+    } else {
+        call_index + 1
+    };
+    assert_eq!(raw[result_index]["role"], "tool");
+    assert!(
+        raw[result_index]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["type"] == "tool-result" && part["toolCallId"] == "fetch-1")
+    );
+
+    // Build the real provider body without any HTTP call or credential resolution.
+    let body = adam_model::providers::AnthropicModel::new("claude-opus-4-6", "unused-fixture-key")
+        .build_body(request)
+        .unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    let call_index = messages
+        .iter()
+        .position(|message| {
+            message["role"] == "assistant"
+                && message["content"].as_array().is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|part| part["type"] == "tool_use" && part["id"] == "fetch-1")
+                })
+        })
+        .unwrap();
+    assert_eq!(messages[call_index + 1]["role"], "user");
+    assert!(
+        messages[call_index + 1]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|part| part["type"] == "tool_result" && part["tool_use_id"] == "fetch-1")
+    );
+    for id in ["search-1", "search-2", "fetch-1"] {
+        let blocks = messages
+            .iter()
+            .flat_map(|message| message["content"].as_array().unwrap());
+        assert_eq!(
+            blocks
+                .clone()
+                .filter(|part| part["type"] == "tool_use" && part["id"] == id)
+                .count(),
+            1
+        );
+        assert_eq!(
+            blocks
+                .filter(|part| part["type"] == "tool_result" && part["tool_use_id"] == id)
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn keeps_local_results_adjacent_after_interleaved_provider_outcomes_in_the_next_request() {
+    let model = mixed_model();
+    let fetches = Fetches::default();
+    let collector = EventCollector::new();
+    let harness = ToolLoopHarness::new(scripted_config(
+        RunMode::Conversation,
+        tool_map(vec![local_fetch_tool(&fetches, false)]),
+        &model,
+        &collector,
+    ));
+    let first = adam_context::scoped(
+        test_context(),
+        harness.run_step(
+            search_session("anthropic/claude-opus-4.6"),
+            Some(user_input("Read the page after searching.")),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(first.next.is_continue());
+    assert_eq!(model.calls(), 1);
+    assert_eq!(fetches.lock().len(), 1);
+    let restored = serde_json::from_slice(&serde_json::to_vec(&first.session).unwrap()).unwrap();
+    let done = adam_context::scoped(test_context(), harness.run_step(restored, None))
+        .await
+        .unwrap();
+    assert!(done.next.is_park());
+    assert_eq!(model.calls(), 2);
+    assert_eq!(
+        *fetches.lock(),
+        vec![("fetch-1".into(), json!({"url":"https://example.com/page"}))]
+    );
+    assert_mixed_model_request(&model.requests.lock()[1], None);
+}
+
+#[tokio::test]
+async fn keeps_local_call_approval_identity_and_once_effect_through_mixed_provider_history_reopen()
+{
+    let context = test_context();
+    // This is the same native requester before and after the cold context roundtrip.
+    // The generic test context is anonymous and cannot approve an auth-required request.
+    let requester: adam_protocol::SessionAuthContext = serde_json::from_value(json!({
+        "attributes":{},"authenticator":"test","issuer":"provider-order-test",
+        "principalId":"requester","principalType":"user"
+    }))
+    .unwrap();
+    context
+        .lock()
+        .set(&adam_context::keys::AUTH_KEY, Some(requester.clone()));
+    context
+        .lock()
+        .set(&adam_context::keys::SESSION_ID_KEY, "sess-test".to_string());
+    let mut bound = context
+        .lock()
+        .get(&adam_context::keys::SESSION_KEY)
+        .unwrap()
+        .clone();
+    bound.auth.current = Some(requester.clone());
+    bound.auth.initiator = Some(requester.clone());
+    context.lock().delete(&adam_context::keys::SESSION_KEY);
+    context
+        .lock()
+        .set_virtual_context(&adam_context::keys::SESSION_KEY, bound.clone());
+    let model = mixed_model();
+    let fetches = Fetches::default();
+    let collector = EventCollector::new();
+    let preparations = StdArc::new(std::sync::atomic::AtomicUsize::new(0));
+    let config = || {
+        let mut config = scripted_config(
+            RunMode::Conversation,
+            tool_map(vec![local_fetch_tool(&fetches, true)]),
+            &model,
+            &collector,
+        );
+        // Current managed execution prepares definitions before actual model work. This
+        // static fixture has no dynamic definitions, but still uses that native phase.
+        let preparations = preparations.clone();
+        config.prepare_dynamic_definitions = Some(StdArc::new(move |_| {
+            preparations.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }));
+        config
+    };
+    let parked = adam_context::scoped(
+        context.clone(),
+        ToolLoopHarness::new(config()).run_step(
+            search_session("anthropic/claude-opus-4.6"),
+            Some(user_input("Approve reading the selected page.")),
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(parked.next.is_park());
+    assert_eq!(model.calls(), 1);
+    assert_eq!(preparations.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(fetches.lock().is_empty());
+    let batches =
+        crate::pending_input_batches::get_pending_input_batches(parked.session.state.as_ref());
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].requests.len(), 1);
+    let request_id = &batches[0].requests[0].request_id;
+    assert_eq!(
+        call_result_order(&batches[0].response_messages),
+        [
+            "call:search-1",
+            "result:search-1",
+            "call:search-2",
+            "result:search-2",
+            "call:fetch-1",
+        ]
+    );
+    let tail = batches[0].response_messages.last().unwrap();
+    let tail = serde_json::to_value(tail).unwrap();
+    assert_eq!(tail["role"], "assistant");
+    assert!(tail["content"].as_array().unwrap().iter().any(|part| {
+        part["type"] == "tool-approval-request"
+            && part["toolCallId"] == "fetch-1"
+            && part["approvalId"] == *request_id
+    }));
+    let bytes = serde_json::to_vec(&parked.session).unwrap();
+    let saved_context = adam_context::serialize_context(&context.lock()).unwrap();
+    let mut cold = adam_context::deserialize_context(saved_context)
+        .await
+        .unwrap();
+    cold.set_virtual_context(&adam_context::keys::SESSION_KEY, bound);
+    let cold = adam_context::share(cold);
+    let restored: HarnessSession = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        serde_json::to_value(crate::pending_input_batches::get_pending_input_batches(
+            restored.state.as_ref()
+        ))
+        .unwrap(),
+        serde_json::to_value(&batches).unwrap()
+    );
+    let harness = ToolLoopHarness::new(config());
+    let accepted = adam_context::scoped(
+        cold.clone(),
+        harness.run_step(restored, Some(respond_to(request_id, "approve"))),
+    )
+    .await
+    .unwrap();
+    assert!(
+        accepted.next.is_continue(),
+        "{:?}; events={:?}",
+        accepted.next,
+        collector.events.lock()
+    );
+    assert_eq!(
+        model.calls(),
+        1,
+        "Accepted work drains without a provider call"
+    );
+    assert_eq!(accepted.model_calls(), 0);
+    assert_eq!(preparations.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(fetches.lock().len(), 1);
+    let done = adam_context::scoped(cold, harness.run_step(accepted.session, None))
+        .await
+        .unwrap();
+    assert!(done.next.is_park());
+    assert_eq!(model.calls(), 2);
+    assert_eq!(preparations.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(fetches.lock().len(), 1);
+    assert_mixed_model_request(&model.requests.lock()[1], Some(request_id));
+}
