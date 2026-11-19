@@ -112,6 +112,24 @@ impl HeldCaller {
         }
         Ok(ids)
     }
+
+    pub fn owned_task_ids(
+        &self,
+        state: Option<&SessionStateMap>,
+    ) -> SessionResult<BTreeSet<String>> {
+        let mut ids = BTreeSet::new();
+        for run in adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(state)
+            .map_err(|error| SessionError::message(error.to_string()))?
+        {
+            if self.contributing_turn_ids.contains(&run.origin.turn_id) {
+                // Keep working siblings in cohort admission; validate terminal records too.
+                adam_tasks::workflow_tool_runs::read_workflow_task_view(&run.task)
+                    .map_err(|error| SessionError::message(error.to_string()))?;
+                ids.insert(run.task.task_id);
+            }
+        }
+        Ok(ids)
+    }
 }
 
 pub(super) fn clear(state: Option<&SessionStateMap>) -> Option<SessionStateMap> {

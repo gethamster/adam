@@ -18,7 +18,8 @@ use crate::session::admission::{
     apply_session_cancellation,
 };
 use crate::session::input_queue::{
-    SessionControl, SessionInputQueue, SessionInputSelection, TakeNextOptions, TurnSelection,
+    SessionControl, SessionInputQueue, SessionInputSelection, TakeNextOptions, TaskCohorts,
+    TurnSelection,
 };
 use crate::session::route_selected_delivery::{RoutedTurnSelection, route_selected_delivery};
 use crate::session::state_cursor::SessionStateCursor;
@@ -90,10 +91,11 @@ pub async fn next_turn_delivery(
                 }
             }
         }
-        let cohorts = get_session_task_cohort_map(cursor.session_state().session_state())
-            .map_err(|error| crate::error::SessionError::message(error.to_string()))?
-            .into_iter()
-            .collect();
+        let mut cohorts: TaskCohorts =
+            get_session_task_cohort_map(cursor.session_state().session_state())
+                .map_err(|error| crate::error::SessionError::message(error.to_string()))?
+                .into_iter()
+                .collect();
         let resolved_task_ids =
             get_session_resolved_task_ids(cursor.session_state().session_state())
                 .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
@@ -103,6 +105,10 @@ pub async fn next_turn_delivery(
             ..Default::default()
         });
         let held = super::held_caller::HeldCaller::read(cursor.session_state().session_state())?;
+        if let Some(held) = &held {
+            let owned = held.owned_task_ids(cursor.session_state().session_state())?;
+            cohorts.retain(|task_id, _| owned.contains(task_id));
+        }
         let owned_deliveries = held
             .as_ref()
             .map(|held| held.owned_deliveries(cursor.session_state().session_state()))
