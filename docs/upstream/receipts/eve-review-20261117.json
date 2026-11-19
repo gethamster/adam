@@ -17362,9 +17362,10 @@
       "source_merge_commit": "fd7496f847c60f0a4b815bd7ec91308f2f8fbd23",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The meaningful branch effects are request framing for deferred provider results plus a real-model mixed-tool/follow-up fixture. Native supports both provider and local tools and observed-result normalization, but lacks the pending-result tail guard across input, announcements, retry and compaction. The apparent4205-path feature is mostly a merge of canonical main; exact tree scope is archived. Confirmed remaining behavior: Native normalizes provider-executed results once observed and serializes Anthropic server_tool_use, but does not detect the unanswered provider call beside local results before the next request. New turn input and announcements can append user content, empty-response recovery always appends a user note, and compaction can append a replay or split before an assistant deferred result.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-deferred-provider-results-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-deferred-provider-results-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/provider_tool_history.rs:17",
           "crates/adam-harness/src/current_messages.rs:58",
@@ -17382,7 +17383,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/engine.ts#L439",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/engine.ts#L691"
         ],
-        "adam_commit": null,
+        "adam_commit": "a5c922c1e13d74d04f22914b8c66707f2c4ed976",
         "release": null
       }
     },
@@ -17463,9 +17464,10 @@
       "source_merge_commit": "02113a303bd0c2dd73db8fddded2c7d03eaa7ad9",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native provider-tool normalization repairs completed results but has no awaited-provider-result detector. CurrentMessages can append announcements/input and compaction may split mixed local/provider calls; retry notes are conversation messages. Current Eve defers input/announcements for one response, sends retry note as system framing, preserves mixed-call history through compaction, and closes dangling provider calls only once intervening input means the result cannot arrive. Tests/docs/fixture web-search change exercise these precise behaviors. Confirmed remaining behavior: Native provider-tool normalization repairs completed results but has no awaited-provider-result detector. CurrentMessages can append announcements/input and compaction may split mixed local/provider calls; retry notes are conversation messages. Current Eve defers input/announcements for one response, sends retry note as system framing, preserves mixed-call history through compaction, and closes dangling provider calls only once intervening input means the result cannot arrive. Tests/docs/fixture web-search change exercise these precise behaviors.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-deferred-provider-results-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-deferred-provider-results-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/current_messages.rs:61",
           "crates/adam-harness/src/provider_tool_history.rs:13",
@@ -17474,7 +17476,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/tool-history-repair.ts#L54",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L33"
         ],
-        "adam_commit": null,
+        "adam_commit": "a5c922c1e13d74d04f22914b8c66707f2c4ed976",
         "release": null
       }
     },
