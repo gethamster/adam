@@ -4,8 +4,9 @@
 //! [`run_model_step`] streams the model, validates tool calls, runs approval gates, executes
 //! approved tools in parallel while the model keeps streaming, resumes approved calls from a
 //! tail approval response, and projects everything into a [`HarnessStepResult`].
+//! New workflow and deferred calls wait for a completed answer before registration or approval.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use adam_context::{current_context, scoped};
@@ -61,6 +62,12 @@ pub type ToolApprovalFn = Arc<
         + Sync,
 >;
 
+struct PendingToolAdmission {
+    tool: ModelTool,
+    call: StepToolCall,
+    execute_input: JsonValue,
+}
+
 /// One tool as the model call sees it.
 #[derive(Clone)]
 pub struct ModelTool {
@@ -69,6 +76,8 @@ pub struct ModelTool {
     /// Trusted inline completion deadline after abort; absent for ordinary tools.
     pub completion_on_abort_ms: Option<u32>,
     pub on_input_available: Option<OnInputAvailableFn>,
+    /// Workflow admission waits for a completed provider answer, including its approval gate.
+    pub requires_completed_answer: bool,
     pub to_model_output: Option<ToModelOutputFn>,
     pub approval: Option<ToolApprovalFn>,
     pub output_schema: Option<JsonObject>,
@@ -85,6 +94,7 @@ impl ModelTool {
             execute: None,
             completion_on_abort_ms: None,
             on_input_available: None,
+            requires_completed_answer: false,
             to_model_output: None,
             approval: None,
             output_schema: None,
@@ -96,6 +106,7 @@ impl ModelTool {
             execute: None,
             completion_on_abort_ms: None,
             on_input_available: None,
+            requires_completed_answer: false,
             to_model_output: None,
             approval: None,
             output_schema: None,
@@ -1068,6 +1079,9 @@ async fn drive(
     let mut approval_requests: Vec<(String, String, bool)> = Vec::new(); // (approval_id, call_id, automatic)
     let mut denied: Vec<(String, StepToolCall, Option<String>)> = Vec::new();
     let mut executed: Vec<Executed> = Vec::new();
+    let mut ready = VecDeque::<PendingToolAdmission>::new();
+    let mut withheld = Vec::<PendingToolAdmission>::new();
+    let mut stream_done = false;
 
     let flush_text = |blocks: &IndexMap<String, (String, Option<JsonObject>)>,
                       reasoning: &IndexMap<String, (String, Option<JsonObject>)>,
@@ -1112,6 +1126,135 @@ async fn drive(
     };
 
     loop {
+        if settings.abort.is_cancelled() {
+            return Err(abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await);
+        }
+        if let Some(PendingToolAdmission {
+            tool,
+            call,
+            execute_input,
+        }) = ready.pop_front()
+        {
+            let StepToolCall {
+                tool_call_id,
+                tool_name,
+                input,
+                ..
+            } = call.clone();
+            let status = match (&tool.approval, settings.approvals_enabled) {
+                (Some(approval), true) => {
+                    approval(
+                        input.clone(),
+                        tool_call_id.clone(),
+                        Some(settings.abort.clone()),
+                    )
+                    .await?
+                }
+                _ => None,
+            };
+            match status {
+                None
+                | Some(ApprovalStatus::NotApplicable)
+                | Some(ApprovalStatus::Approved { .. }) => {
+                    if settings.abort.is_cancelled() {
+                        return Err(
+                            abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await,
+                        );
+                    }
+                    if let Some(execute) = tool.execute.clone() {
+                        pending_tools += 1;
+                        inline_work_ran = true;
+                        if let Some(ms) = tool.completion_on_abort_ms {
+                            selected.insert(tool_call_id.clone(), ms);
+                        }
+                        spawn_tool(
+                            ToolTask {
+                                tool_call_id: tool_call_id.clone(),
+                                tool_name: tool_name.clone(),
+                                input: execute_input.clone(),
+                                execute,
+                                completion_on_abort_ms: tool.completion_on_abort_ms,
+                                journal: settings.inline_completion_journal.clone(),
+                                project: tool.to_model_output.clone(),
+                                applied: applied.clone(),
+                                context: None,
+                            },
+                            ToolExecuteOptions {
+                                completion_lease: None,
+                                tool_call_id: tool_call_id.clone(),
+                                abort: settings.abort.clone(),
+                                messages: prompt.clone(),
+                            },
+                            part_tx.clone(),
+                            done_tx.clone(),
+                        );
+                    }
+                }
+                Some(ApprovalStatus::UserApproval | ApprovalStatus::UserApprovalWithMemory(_)) => {
+                    let approval_id = approval_id_for(&tool_call_id);
+                    assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
+                        approval_id: approval_id.clone(),
+                        tool_call_id: tool_call_id.clone(),
+                        is_automatic: None,
+                    });
+                    content.push(StepContentPart::ToolApprovalRequest {
+                        approval_id: approval_id.clone(),
+                        tool_call_id: tool_call_id.clone(),
+                        is_automatic: None,
+                    });
+                    approval_requests.push((approval_id, tool_call_id.clone(), false));
+                }
+                Some(ApprovalStatus::Denied { reason }) => {
+                    let approval_id = approval_id_for(&tool_call_id);
+                    assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
+                        approval_id: approval_id.clone(),
+                        tool_call_id: tool_call_id.clone(),
+                        is_automatic: Some(true),
+                    });
+                    content.push(StepContentPart::ToolApprovalRequest {
+                        approval_id: approval_id.clone(),
+                        tool_call_id: tool_call_id.clone(),
+                        is_automatic: Some(true),
+                    });
+                    approval_requests.push((approval_id.clone(), tool_call_id.clone(), true));
+                    denied.push((approval_id, call.clone(), reason));
+                }
+            }
+            continue;
+        }
+        if stream_done {
+            if withheld.is_empty() {
+                break;
+            }
+            let completed = stream_error.is_none()
+                && finish.as_ref().is_some_and(|(reason, _, _)| {
+                    matches!(reason, FinishReason::Stop | FinishReason::ToolCalls)
+                });
+            if completed {
+                // Register the entire validated batch before any approval callback can yield
+                // or an admitted workflow can start. Inline calls keep their streaming behavior.
+                for admission in &withheld {
+                    if let Some(on_input_available) = &admission.tool.on_input_available {
+                        on_input_available(&admission.call.tool_call_id, &admission.call.input)?;
+                    }
+                }
+                ready.extend(withheld.drain(..));
+            } else {
+                for admission in withheld.drain(..) {
+                    let error = StepToolError {
+                        tool_call_id: admission.call.tool_call_id,
+                        tool_name: admission.call.tool_name,
+                        input: admission.call.input,
+                        error: "The model answer did not complete. This workflow call was not run."
+                            .into(),
+                        provider_executed: false,
+                    };
+                    let _ = part_tx.send(HarnessStreamPart::ToolError(error.clone()));
+                    executed.push(Executed::Error(error));
+                }
+            }
+            continue;
+        }
         // Like the pending call above, an open stream is abandoned as soon as its signal fires,
         // even while the provider stalls between parts (`streamText` rejects on `abortSignal`).
         let next = tokio::select! {
@@ -1121,7 +1264,10 @@ async fn drive(
         };
         let part = match next {
             Some(Some(part)) => part,
-            Some(None) => break,
+            Some(None) => {
+                stream_done = true;
+                continue;
+            }
             None => {
                 return Err(abort_tools(&selected, &mut done_rx, &mut executed, &part_tx).await);
             }
@@ -1137,7 +1283,8 @@ async fn drive(
                 let error = HarnessError::from(error);
                 log_stream_error(&error);
                 stream_error = Some(error);
-                break;
+                stream_done = true;
+                continue;
             }
         };
         match part {
@@ -1335,93 +1482,18 @@ async fn drive(
                     continue;
                 }
                 let Some(tool) = tool else { continue };
-                if let Some(on_input_available) = &tool.on_input_available {
-                    on_input_available(&tool_call_id, &input)?;
-                }
-                let status = match (&tool.approval, settings.approvals_enabled) {
-                    (Some(approval), true) => {
-                        approval(
-                            input.clone(),
-                            tool_call_id.clone(),
-                            Some(settings.abort.clone()),
-                        )
-                        .await?
-                    }
-                    _ => None,
+                let admission = PendingToolAdmission {
+                    tool,
+                    call,
+                    execute_input,
                 };
-                match status {
-                    None
-                    | Some(ApprovalStatus::NotApplicable)
-                    | Some(ApprovalStatus::Approved { .. }) => {
-                        if settings.abort.is_cancelled() {
-                            return Err(abort_tools(
-                                &selected,
-                                &mut done_rx,
-                                &mut executed,
-                                &part_tx,
-                            )
-                            .await);
-                        }
-                        if let Some(execute) = tool.execute.clone() {
-                            pending_tools += 1;
-                            inline_work_ran = true;
-                            if let Some(ms) = tool.completion_on_abort_ms {
-                                selected.insert(tool_call_id.clone(), ms);
-                            }
-                            spawn_tool(
-                                ToolTask {
-                                    tool_call_id: tool_call_id.clone(),
-                                    tool_name: tool_name.clone(),
-                                    input: execute_input.clone(),
-                                    execute,
-                                    completion_on_abort_ms: tool.completion_on_abort_ms,
-                                    journal: settings.inline_completion_journal.clone(),
-                                    project: tool.to_model_output.clone(),
-                                    applied: applied.clone(),
-                                    context: None,
-                                },
-                                ToolExecuteOptions {
-                                    completion_lease: None,
-                                    tool_call_id: tool_call_id.clone(),
-                                    abort: settings.abort.clone(),
-                                    messages: prompt.clone(),
-                                },
-                                part_tx.clone(),
-                                done_tx.clone(),
-                            );
-                        }
+                if admission.tool.requires_completed_answer {
+                    withheld.push(admission);
+                } else {
+                    if let Some(on_input_available) = &admission.tool.on_input_available {
+                        on_input_available(&admission.call.tool_call_id, &admission.call.input)?;
                     }
-                    Some(
-                        ApprovalStatus::UserApproval | ApprovalStatus::UserApprovalWithMemory(_),
-                    ) => {
-                        let approval_id = approval_id_for(&tool_call_id);
-                        assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
-                            approval_id: approval_id.clone(),
-                            tool_call_id: tool_call_id.clone(),
-                            is_automatic: None,
-                        });
-                        content.push(StepContentPart::ToolApprovalRequest {
-                            approval_id: approval_id.clone(),
-                            tool_call_id: tool_call_id.clone(),
-                            is_automatic: None,
-                        });
-                        approval_requests.push((approval_id, tool_call_id.clone(), false));
-                    }
-                    Some(ApprovalStatus::Denied { reason }) => {
-                        let approval_id = approval_id_for(&tool_call_id);
-                        assistant_parts.push(AssistantContentPart::ToolApprovalRequest {
-                            approval_id: approval_id.clone(),
-                            tool_call_id: tool_call_id.clone(),
-                            is_automatic: Some(true),
-                        });
-                        content.push(StepContentPart::ToolApprovalRequest {
-                            approval_id: approval_id.clone(),
-                            tool_call_id: tool_call_id.clone(),
-                            is_automatic: Some(true),
-                        });
-                        approval_requests.push((approval_id.clone(), tool_call_id.clone(), true));
-                        denied.push((approval_id, call.clone(), reason));
-                    }
+                    ready.push_back(admission);
                 }
             }
             ModelStreamPart::ToolResult {

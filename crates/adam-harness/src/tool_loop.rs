@@ -3137,6 +3137,14 @@ impl<'a> ModelCallState<'a> {
             extract_gateway_cost_usd(result.provider_metadata.as_ref()),
             result.usage.as_ref(),
         );
+        if result.interrupted.is_some()
+            || !matches!(
+                result.finish_reason,
+                adam_model::FinishReason::Stop | adam_model::FinishReason::ToolCalls
+            )
+        {
+            return Ok(());
+        }
         for call in &result.tool_calls {
             if call.provider_executed || is_invalid_tool_call(call) {
                 continue;

@@ -88,6 +88,8 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
         )
         .with_output_schema(definition.output_schema.clone());
         tool.execute = wrap_tool_execute(definition, input.background_batch);
+        tool.requires_completed_answer =
+            definition.workflow_id.is_some() || definition.runtime_action.is_some();
         if let Some(PreparedToolHandling::Inline {
             completion_on_abort_ms,
         }) = definition.handling()
