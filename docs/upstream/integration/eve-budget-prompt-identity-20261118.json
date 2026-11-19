@@ -10,7 +10,27 @@
   "source_patch_sha256": "32f7a10f9acf733457f32a222319297c8faf5497ef3345dc979a99e251309165",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_original_accepted_source_build"
+    "status": "qualified_through_accepted_descendant",
+    "original_accepted_source": "255c4d6614eb2d090d4ff10ea6383e540ccbc7c6",
+    "accepted_source": "06dcf754b585343f3c53711dab886335193f1365",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-budget-prompt-identity/forward-publication-proof.json",
+    "proof_sha256": "063e955ed528c443be0bab9112a0f6ed8a347f4e48c99c533179c53bd84f2721",
+    "observed_feed_generation": 6292,
+    "publication_receipt_generation": 6292,
+    "artifact_sha256": "41a27cea8d5ad5ebe81f97d192a893e0d8a11bfae227511a0698089a0a10812b",
+    "artifact_bytes": 23087423,
+    "verified_at": "2026-11-19T08:55:22.205215+00:00",
+    "runtime_sdk_deployed": false,
+    "source_scope": "7/8 budget files unchanged; only input_requests.rs changed and exactly matches accepted/current qualified #4396 input source. Root verified all63 prior input cases are present in current65. Original97/current96 native cohorts stay separate, never summed or claimed one rerun. Parent owns final native evidence reuse judgment.",
+    "source_scope_proof": {
+      "path": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-budget-prompt-identity/forward-source-scope-verified-input.json",
+      "sha256": "8f10bae11f0418efa1ebc5cf260906053f4d5bb9abe21f55a483ed8b6ba5d3fc",
+      "bytes": 3557
+    },
+    "native_evidence_reuse_assessment": "Approved: all7 unchanged owning source files retain native97 proof, including actual SQLite/cancellation. Only input_requests changes exactly match accepted8605 qualified source; root raw-name comparison proves all63 prior cases remain in current65. Current96 cohort remains independent, not a claimed 193-case rerun.",
+    "original_build_outcome": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-budget-prompt-identity/original-superseded-build-outcome.json",
+    "original_build_outcome_sha256": "3ef9c7ccfa6a5139c0ba05dcd6792dfa15ada3e3b230ac0514a8aa78acb31abb",
+    "own_original_artifact": null
   },
   "verification_limits": [
     "No new budget/usage/pricing/window policy, model/provider choice, protocol field, workflow identity mechanism or consent policy. Pending requests keep saved IDs; no resume regeneration.",
