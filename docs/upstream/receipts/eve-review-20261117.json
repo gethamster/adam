@@ -5503,8 +5503,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The change adds budget/sign-in conformance contracts and driver plumbing rather than production logic. Native session-limit resolution stores unrelated input and retains tool history, but its fresh typed budget answer is coalesced with queued text before matching, so the queued-message typed-approval conformance rule remains missing as4375 proves; Telegram private renderer exposes URL/code only to requester and shared status excludes them, with requester-gated callbacks. Native session sign-in callback publication/resume still violates the actual completion-before-success/exact-call contract identified by4761. Other driver-specific snapshot/fixture changes are test plumbing, not new runtime machinery. Confirmed remaining behavior: The change adds budget/sign-in conformance contracts and driver plumbing rather than production logic. Native session-limit resolution queues unrelated input while pending, resumes from retained tool history after approval, and keeps stop over-budget; Telegram private renderer exposes URL/code only to requester and shared status excludes them, with requester-gated callbacks. Native session sign-in callback publication/resume still violates the actual completion-before-success/exact-call contract identified by4761. Other driver-specific snapshot/fixture changes are test plumbing, not new runtime machinery. Native consumes/coalesces deferred messages before pending limit text matching; prefer_current is only non-conversation approval mode. Therefore queued text plus a later approve/stop becomes one unmatched message. Current Eve matches fresh incoming limit text before queue coalescing, then releases queued content after approval. Conformance matrix/table reshaping is test presentation; the regression's ordering contract remains missing.",
+        "reason": "Partial implementation update: budget-answer-before-deferred-message-coalescing shipped at 877756b227d8d540be8df1c6f51d33acc19bdbef, with focused behavior verification in docs/upstream/integration/eve-budget-answer-order-20261118.json. This source still contributes open gaps: session-signin-callback-settlement-and-call-resume. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-budget-answer-order-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/hitl/session_limit_input_requests.rs:44",
           "crates/adam-harness/src/hitl/pending_input_resolution.rs:139",
@@ -5739,9 +5740,10 @@
       "source_merge_commit": "8df6c8365ef893b39a990b10facb9907af3ba2ee",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native consumes/coalesces deferred messages before pending limit text matching; prefer_current is only non-conversation approval mode. Therefore queued text plus a later approve/stop becomes one unmatched message. Current Eve matches fresh incoming limit text before queue coalescing, then releases queued content after approval. Conformance matrix/table reshaping is test presentation; the regression's ordering contract remains missing. Confirmed remaining behavior: Native consumes/coalesces deferred messages before pending limit text matching; prefer_current is only non-conversation approval mode. Therefore queued text plus a later approve/stop becomes one unmatched message. Current Eve matches fresh incoming limit text before queue coalescing, then releases queued content after approval. Conformance matrix/table reshaping is test presentation; the regression's ordering contract remains missing.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-budget-answer-order-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-budget-answer-order-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:751",
           "crates/adam-harness/src/pending_input_batches.rs:302",
@@ -5749,7 +5751,7 @@
           "https://github.com/vercel/eve/commit/8df6c8365ef893b39a990b10facb9907af3ba2ee",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/delivery.ts#L28"
         ],
-        "adam_commit": null,
+        "adam_commit": "877756b227d8d540be8df1c6f51d33acc19bdbef",
         "release": null
       }
     },

@@ -5324,7 +5324,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/delivery.ts#L28"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "877756b227d8d540be8df1c6f51d33acc19bdbef",
+        "verification": "1171 distinct functional tests pass: full Harness1155 (new helper7+Harness3 included once), actual Workflow SQLite/native Session codec budget1, Session cancellation/budget6 and Inline9. Root verified6 source files,36 artifacts, exact patch and raw1171 count. Fresh plain/native raw budget answers resolve before queued text coalesces; real ModelRequest receives queued query once, excludes decision/display text, resolves exact current prompt then tool executes once. Stop/stale-current prompt make zero calls/effects. Native policy/responder, structured precedence and unrelated receipt/response sidecars remain unchanged. Two real Engine/pool reopen boundaries retain requester/request/queue/settled ceiling. Strict Harness library/tests and Session production/two owning integration targets plus formatting pass.",
+        "evidence": "docs/upstream/integration/eve-budget-answer-order-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "budget-continuation-held-turn",
@@ -22445,15 +22454,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "b4c9a6da011b1c940fd22ec05ccb8a6126d8aed4",
-    "implemented_gap_entries": 100,
-    "open_gap_entries": 548,
-    "evidence": "docs/upstream/integration/eve-typed-channel-delivery-20261118.json",
+    "source_commit": "877756b227d8d540be8df1c6f51d33acc19bdbef",
+    "implemented_gap_entries": 101,
+    "open_gap_entries": 547,
+    "evidence": "docs/upstream/integration/eve-budget-answer-order-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23100,6 +23109,14 @@
           "typed-channel-delivery-preservation"
         ],
         "evidence": "docs/upstream/integration/eve-typed-channel-delivery-20261118.json"
+      },
+      {
+        "source_commit": "877756b227d8d540be8df1c6f51d33acc19bdbef",
+        "gap_entries": 1,
+        "gap_keys": [
+          "budget-answer-before-deferred-message-coalescing"
+        ],
+        "evidence": "docs/upstream/integration/eve-budget-answer-order-20261118.json"
       }
     ],
     "partial_batches": [
@@ -23249,13 +23266,6 @@
         "source_candidate": "0bac49a4f2a320faacf8f3dc14b1bfe1d323e1c9",
         "source_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/clear-turn-tasks-source/source-0bac49a4/worker-source-only-receipt.json",
         "source_receipt_sha256": "1066e5cbabf36993667c2ac4f20d9bccabb0d15eb3e4ae624602f5d1680f0f91"
-      },
-      "budget-answer-before-deferred-message-coalescing": {
-        "status": "native_qualification_in_progress",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-answer-before-deferred-coalescing-plan/plan.md",
-        "plan_sha256": "5b7772d2f60545dfac1af9920b499021a83c7f42d1dd81043a3fdb462bcaad48",
-        "closure_credit": 0,
-        "source_candidate": "3d017880064e6f46cf1ebe99857175e3fe9a9f86"
       }
     }
   }
