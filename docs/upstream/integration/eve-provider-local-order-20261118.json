@@ -1,0 +1,33 @@
+{
+  "source_commit": "e091c73412d45346d3f5476415f639bde82f6a67",
+  "gap_keys": [
+    "provider-results-before-local-calls"
+  ],
+  "worker_commit": "1108a2cd029182b2340a3d8740f7c3bfc7840792",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/provider-results-before-local-calls/native-1108a2cd/worker-qualified.json",
+  "worker_receipt_sha256": "305dc345e2ffd0c9b5d79b35b534cfa27ce26a18b1a021469b73c77bbc5ac84b",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/provider-results-before-local-calls/native-1108a2cd/source.patch",
+  "source_patch_sha256": "d266f42f2c6f913f59f04c848134e471b1bb45f0a213471b6f91161f3601c8f4",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "No credential acquisition, provider HTTP/model spend, external effects, deployments or product model selection changes. Anthropic class is exercised only as request-body projection with a clearly synthetic unused test key.",
+    "Cold evidence is actual Harness session/context JSON reopen; no new SQLite/OS-process restart claim is made or required by this message-ordering increment.",
+    "Original source-only candidate had not been run before integration; three actual fixture failures and all final raw results are preserved. Production normalizer bytes remain exactly original reviewed a31 checkpoint.",
+    "Does not claim abandoned-attempt settlement, broader provider recovery/input retention, remote outcome, Git shell or sandbox concurrency closures."
+  ],
+  "observed_fixture_corrections": [
+    "First actual approval case used anonymous generic test context and correctly Parked. Bound original synthetic native requester in AUTH_KEY/session ID/virtual Session before and after context roundtrip; authorization product code unchanged.",
+    "With requester corrected, direct Harness config intentionally executed local approved work and next provider call in the same invocation because prepare_dynamic_definitions was absent. Fixture now installs existing typed static managed preparation hook, counts phases, preserves provider-free accepted-work drain assertions; product execution lane unchanged.",
+    "With native managed drain enabled, raw history correctly retained an intervening native ToolApprovalResponse. Fixture now asserts exact captured approval ID/outcome then immediately following result, while keeping strict nonapproval raw adjacency and real provider-body adjacency/unique-ID checks. Control state was not removed or reordered."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "42 distinct native tests pass on accepted receipt source: normalizer9, actual provider-search8 and approval-resume25. Strict Harness library/test lint, formatting and diff checks pass. Local calls and matching approvals retain complete metadata in the final assistant fragment after interleaved provider results; native provider-only behavior and original text/outcome accounting remain unchanged. Actual next model requests and real Anthropic body projection preserve exact local call/result pairing and unique IDs. Cold session/context reopening preserves original approval identity and requester; current managed preparation proves zero provider/preparation calls while accepted work drains, then one new model preparation, with one local effect. Native raw approval control is preserved instead of removed for adjacency; provider body adjacency remains exact. Root verified15 raw artifacts,2 exact integrated source hashes and the whole patch. Current1498 receipt cohort is unchanged except this scoped normalizer/test delta and is reused without rerunning or recounting. Deferred pending-provider-result framing remains open; no protocol, provider/model selection, credentials, provider HTTP or deployment change."
+}

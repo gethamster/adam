@@ -4832,7 +4832,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/provider-tool-history.ts#L34",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/provider-tool-history.ts#L81"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e091c73412d45346d3f5476415f639bde82f6a67",
+        "verification": "42 distinct native tests pass on accepted receipt source: normalizer9, actual provider-search8 and approval-resume25. Strict Harness library/test lint, formatting and diff checks pass. Local calls and matching approvals retain complete metadata in the final assistant fragment after interleaved provider results; native provider-only behavior and original text/outcome accounting remain unchanged. Actual next model requests and real Anthropic body projection preserve exact local call/result pairing and unique IDs. Cold session/context reopening preserves original approval identity and requester; current managed preparation proves zero provider/preparation calls while accepted work drains, then one new model preparation, with one local effect. Native raw approval control is preserved instead of removed for adjacency; provider body adjacency remains exact. Root verified15 raw artifacts,2 exact integrated source hashes and the whole patch. Current1498 receipt cohort is unchanged except this scoped normalizer/test delta and is reused without rerunning or recounting. Deferred pending-provider-result framing remains open; no protocol, provider/model selection, credentials, provider HTTP or deployment change.",
+        "evidence": "docs/upstream/integration/eve-provider-local-order-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "provider-search-answer-order",
@@ -22313,15 +22322,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "1025403e995cacfb7e5ef6804a56a57969794cd7",
-    "implemented_gap_entries": 86,
-    "open_gap_entries": 562,
-    "evidence": "docs/upstream/integration/eve-forwarded-answer-receipts-20261118.json",
+    "source_commit": "e091c73412d45346d3f5476415f639bde82f6a67",
+    "implemented_gap_entries": 87,
+    "open_gap_entries": 561,
+    "evidence": "docs/upstream/integration/eve-provider-local-order-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22840,6 +22849,14 @@
           "forwarded-answer-decision-attribution"
         ],
         "evidence": "docs/upstream/integration/eve-forwarded-answer-receipts-20261118.json"
+      },
+      {
+        "source_commit": "e091c73412d45346d3f5476415f639bde82f6a67",
+        "gap_entries": 1,
+        "gap_keys": [
+          "provider-results-before-local-calls"
+        ],
+        "evidence": "docs/upstream/integration/eve-provider-local-order-20261118.json"
       }
     ],
     "partial_batches": [
