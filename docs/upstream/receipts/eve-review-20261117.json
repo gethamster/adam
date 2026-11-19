@@ -10252,16 +10252,17 @@
       "source_merge_commit": "566601bb2f019a6ed6926854a84717bb9dc90fdb",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Source regression cancels the workflow directly then presses an old approval and requires retired controls plus a visible inactive notice. Native ordinary Slack/Teams/Telegram input paths log dispatch errors instead of a common inactive prompt retirement. This is a source finding, not an executed regression. Confirmed remaining behavior: Retire stale approval controls and display inactive-session feedback after out-of-band cancellation.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-inactive-approval-controls-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-inactive-approval-controls-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-telegram/src/channel.rs:900",
           "crates/adam-channel-slack/src/interactions.rs:490",
           "https://github.com/vercel/eve/commit/566601bb2f019a6ed6926854a84717bb9dc90fdb.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/inactive-prompt.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "e360ab0aaf86a3b157c1f3d675ed85a65749ef9a",
         "release": null
       }
     },

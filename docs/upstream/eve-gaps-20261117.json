@@ -6119,7 +6119,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/inactive-prompt.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e360ab0aaf86a3b157c1f3d675ed85a65749ef9a",
+        "verification": "1011 distinct owning native tests pass: Channel277, Slack538, Teams120, Telegram76, including15 new signed/secret-verified adapter/fake HTTP/TLS cases counted once. Typed SessionNotActive preserves authoritative admission: only Some(true) remains retryable; None/false are terminal. Authorized Slack/Teams/Telegram stale interactions retire clicked controls without answer attribution/new runs and preserve actual responder/private feedback, unrelated cards and critical native boundary behavior. Unknown errors, arbitrary text/JSON, retryable results and authorization denial do not retire controls; edit/notice failures do not repeat the answer. Parent found a producer path swallowing status lookup errors; bounded followup2 native controls prove actual Runtime::dispatch_session preserves exact Storage error, recovers retryability, and returns terminal None after direct World cancellation, expiry and missing run. Prior1011 unchanged UI proof is reused, not a fresh full1013 suite claim. Four production libraries, clean Channel/Teams/Telegram test graphs and affected Session producer native target pass strict Clippy; formatting/diff pass. Parent verified45 artifact and21 source hashes.",
+        "evidence": "docs/upstream/integration/eve-inactive-approval-controls-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5517-204",
@@ -22212,10 +22221,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "80656a4c301da95c423a5e84c93c33c7753b8aa9",
-    "implemented_gap_entries": 75,
-    "open_gap_entries": 573,
-    "evidence": "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
+    "source_commit": "e360ab0aaf86a3b157c1f3d675ed85a65749ef9a",
+    "implemented_gap_entries": 76,
+    "open_gap_entries": 572,
+    "evidence": "docs/upstream/integration/eve-inactive-approval-controls-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22666,6 +22675,14 @@
           "eve-5772-220"
         ],
         "evidence": "docs/upstream/integration/eve-input-retention-refusal-20261118.json"
+      },
+      {
+        "source_commit": "e360ab0aaf86a3b157c1f3d675ed85a65749ef9a",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4838-131"
+        ],
+        "evidence": "docs/upstream/integration/eve-inactive-approval-controls-20261118.json"
       }
     ],
     "partial_batches": [
