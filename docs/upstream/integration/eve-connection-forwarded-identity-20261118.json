@@ -11,7 +11,17 @@
   "source_patch_sha256": "394fee748218d9c7baf9b2db423f5807ff6b20a4a7ccf9f6c44619b077e8e03c",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "08698a078f4c517a02fb72197643b95a9f1c02e4",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-connection-forwarded-identity/managed-adam-publication-proof.json",
+    "proof_sha256": "71c41a014708824fd35dbe896eade1e437185b88abb1c1cd84f34bdde6760666",
+    "observed_feed_generation": 6229,
+    "publication_receipt_generation": 6229,
+    "artifact_sha256": "0136d1e5f417c00123750382c10f29b583ee02602b7b406ff118065aca143ff3",
+    "artifact_bytes": 23091071,
+    "verified_at": "2026-11-19T03:47:44.806230+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 635.806,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Checkpoint JSON restoration is the current connection journey proof; no new physical SQLite close/reopen claim. Earlier separate durability proofs are retained.",

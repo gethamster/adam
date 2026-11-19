@@ -167,7 +167,7 @@
     },
     {
       "key": "brokered-github-shell",
-      "title": "Replay-safe authenticated GitHub shell tool registered at session start",
+      "title": "Complete general Git/GitHub command coverage and workspace-directory selection",
       "workstream": "authorization",
       "priority": "P1",
       "priority_reasons": [
