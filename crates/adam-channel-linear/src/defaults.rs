@@ -275,28 +275,51 @@ pub fn create_default_events(options: LinearDefaultEventOptions) -> LinearChanne
         })
         .input_requested({
             let options = options.clone();
-            move |data: adam_protocol::InputRequestedData,
-                  channel: ChannelContext<LinearChannelContext>,
-                  _ctx| {
+            move |_, channel: ChannelContext<LinearChannelContext>, _| {
                 let options = options.clone();
-                async move {
-                    let signal = linear_input_request_signal(&data.requests);
-                    post_activity(
-                        &channel,
-                        &options,
-                        LinearAgentActivityContent::Elicitation {
-                            body: render_linear_input_requests(&data.requests),
-                        },
-                        PostActivityOptions {
-                            ephemeral: None,
-                            signal: signal.signal,
-                            signal_metadata: signal.signal_metadata,
-                        },
-                    )
-                    .await
-                }
+                async move { refresh_prompt(&channel, &options).await }
             }
         })
+        .input_resolved({
+            let options = options.clone();
+            move |_, channel: ChannelContext<LinearChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .approval_candidate({
+            let options = options.clone();
+            move |_, channel: ChannelContext<LinearChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .approval_settled({
+            let options = options.clone();
+            move |_, channel: ChannelContext<LinearChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .session_waiting({
+            let options = options.clone();
+            move |_, channel: ChannelContext<LinearChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .context_cleared(
+            |_, channel: ChannelContext<LinearChannelContext>, _| async move {
+                adam_channel::prompt_queue::clear(&channel.state);
+                Ok(())
+            },
+        )
+        .session_completed(
+            |_, channel: ChannelContext<LinearChannelContext>, _| async move {
+                adam_channel::prompt_queue::clear(&channel.state);
+                Ok(())
+            },
+        )
         .authorization_required({
             let options = options.clone();
             move |data: AuthorizationRequiredData,
@@ -354,6 +377,7 @@ pub fn create_default_events(options: LinearDefaultEventOptions) -> LinearChanne
             move |data: SessionFailedData, channel: ChannelContext<LinearChannelContext>| {
                 let options = options.clone();
                 async move {
+                    adam_channel::prompt_queue::clear(&channel.state);
                     let hint = format_error_hint(&data.message, data.details.as_ref());
                     let error_id = extract_error_id(data.details.as_ref());
                     let mut lines = vec![
@@ -405,6 +429,47 @@ pub fn create_default_events(options: LinearDefaultEventOptions) -> LinearChanne
                 }
             }
         })
+}
+
+async fn refresh_prompt(
+    channel: &ChannelContext<LinearChannelContext>,
+    options: &LinearDefaultEventOptions,
+) -> Result<(), BoxError> {
+    // These local failures precede dispatch and remain eligible when configuration is fixed.
+    let state = channel.channel.read_state()?;
+    let Some(agent_session_id) = state.agent_session_id.filter(|id| !id.is_empty()) else {
+        return Ok(());
+    };
+    adam_channel::prompt_queue::refresh(channel, |show| async move {
+        let requests = std::slice::from_ref(show.request());
+        let signal = linear_input_request_signal(requests);
+        let activity = LinearAgentActivityCreateInput {
+            agent_session_id,
+            content: LinearAgentActivityContent::Elicitation {
+                body: render_linear_input_requests(requests),
+            },
+            ephemeral: None,
+            signal: signal.signal,
+            signal_metadata: signal.signal_metadata,
+        };
+        let acknowledgement = crate::api::create_linear_agent_activity_acknowledgement(
+            options.api.as_ref(),
+            options.credentials.as_ref(),
+            &activity,
+        )
+        .await?;
+        match (acknowledgement.success, acknowledgement.id) {
+            (Some(true), Some(id)) if !id.is_empty() => {
+                show.acknowledge_chunk(0, id)?;
+                Ok(adam_channel::prompt_queue::PromptShowOutcome::Shown)
+            }
+            (Some(false), id) if id.as_ref().is_none_or(String::is_empty) => {
+                Ok(adam_channel::prompt_queue::PromptShowOutcome::NotShown)
+            }
+            _ => Err("Linear prompt acknowledgement is unavailable".into()),
+        }
+    })
+    .await
 }
 
 async fn authorization_required(
@@ -953,12 +1018,44 @@ mod tests {
             .collect()
     }
 
+    fn bind_prompts(
+        channel: &ChannelContext<LinearChannelContext>,
+        requests: Vec<adam_protocol::InputRequest>,
+    ) {
+        adam_channel::next_prompt::bind_prompt_view(
+            &mut channel.ctx.lock(),
+            requests
+                .into_iter()
+                .map(|request| adam_channel::next_prompt::PromptViewEntry {
+                    owner_key: format!("native-owner:{}", request.request_id),
+                    request,
+                    event: Some(adam_channel::next_prompt::PromptEventCoordinates {
+                        sequence: 0,
+                        step_index: 0,
+                        turn_id: "t1".into(),
+                    }),
+                })
+                .collect(),
+            Default::default(),
+            Default::default(),
+        )
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn posts_input_requests_with_native_linear_select_metadata_and_no_visible_marker() {
         let server = mounted_activity_server().await;
         let events = create_default_events(options(&server.uri()));
         let channel = channel_stub("agent_session_1", &server.uri());
 
+        bind_prompts(
+            &channel,
+            vec![event(serde_json::json!({
+                "action":{"callId":"call_1","input":{},"kind":"tool-call","toolName":"ask_question"},
+                "allowFreeform":true, "kind":"question", "prompt":"Approve deployment?", "requestId":"call_1",
+                "options":[{"id":"alpha","label":"Alpha"},{"id":"beta","label":"Beta"}],
+            }))],
+        );
         (events.input_requested.as_ref().unwrap())(
             event(serde_json::json!({
                 "requests": [{
@@ -1126,5 +1223,142 @@ mod tests {
             channel.state.lock()["pendingToolCallMessage"],
             JsonValue::Null
         );
+    }
+
+    fn queued_request(
+        id: &str,
+        prompt: &str,
+        kind: adam_protocol::InputRequestKind,
+    ) -> adam_protocol::InputRequest {
+        event(
+            serde_json::json!({"requestId":id,"kind":kind,"prompt":prompt,"allowFreeform":false,
+            "action":{"callId":id,"kind":"tool-call","toolName":"ask","input":{}}}),
+        )
+    }
+    async fn refresh_queued_prompt(
+        events: &LinearChannelEvents,
+        channel: &ChannelContext<LinearChannelContext>,
+    ) -> Result<(), BoxError> {
+        (events.input_resolved.as_ref().unwrap())(
+            event(serde_json::json!({"resolutions":[],"sequence":0,"stepIndex":0,"turnId":"t1"})),
+            channel.clone(),
+            session_context(None),
+        )
+        .await
+    }
+    #[tokio::test]
+    async fn ordered_linear_prompt_acknowledgement_survives_progress_and_advances_one_head() {
+        let server = mounted_activity_server().await;
+        let events = create_default_events(options(&server.uri()));
+        let channel = channel_stub("agent_session_1", &server.uri());
+        let a = queued_request("a", "First", adam_protocol::InputRequestKind::Question);
+        let b = queued_request("b", "Second", adam_protocol::InputRequestKind::ToolApproval);
+        bind_prompts(&channel, vec![a.clone(), b.clone()]);
+        refresh_queued_prompt(&events, &channel).await.unwrap();
+        channel
+            .channel
+            .write_state(|state| state.pending_tool_call_message = Some("progress".into()))
+            .unwrap();
+        refresh_queued_prompt(&events, &channel).await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        bind_prompts(&channel, vec![b]);
+        refresh_queued_prompt(&events, &channel).await.unwrap();
+        let inputs = posted_inputs(&server).await;
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[0]["content"]["body"], "First");
+        assert_eq!(inputs[1]["content"]["body"], "Second");
+    }
+    #[tokio::test]
+    async fn ordered_linear_explicit_negative_ack_retries_but_missing_or_partial_ack_does_not() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for (payload, retries) in [
+            (serde_json::json!({"success":false}), true),
+            (serde_json::json!({}), false),
+            (serde_json::json!({"success":true}), false),
+            (serde_json::json!({"agentActivity":{"id":"partial"}}), false),
+            (
+                serde_json::json!({"success":false,"agentActivity":{"id":"possibly-created"}}),
+                false,
+            ),
+        ] {
+            let server = MockServer::start().await;
+            let count = Arc::new(AtomicUsize::new(0));
+            let sent = count.clone();
+            Mock::given(method("POST"))
+                .respond_with(move |_: &wiremock::Request| {
+                    let body = if sent.fetch_add(1, Ordering::SeqCst) == 0 {
+                        payload.clone()
+                    } else {
+                        serde_json::json!({"success":true,"agentActivity":{"id":"ack"}})
+                    };
+                    ResponseTemplate::new(200)
+                        .set_body_json(serde_json::json!({"data":{"agentActivityCreate":body}}))
+                })
+                .mount(&server)
+                .await;
+            let events = create_default_events(options(&server.uri()));
+            let channel = channel_stub("agent_session_1", &server.uri());
+            bind_prompts(
+                &channel,
+                vec![queued_request(
+                    "a",
+                    "Prompt",
+                    adam_protocol::InputRequestKind::Question,
+                )],
+            );
+            assert_eq!(
+                refresh_queued_prompt(&events, &channel).await.is_ok(),
+                retries
+            );
+            refresh_queued_prompt(&events, &channel).await.unwrap();
+            refresh_queued_prompt(&events, &channel).await.unwrap();
+            assert_eq!(count.load(Ordering::SeqCst), if retries { 2 } else { 1 });
+        }
+    }
+    #[tokio::test]
+    async fn ordered_linear_unknown_attempt_survives_budget_and_missing_target_is_not_sent() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let server = MockServer::start().await;
+        let count = Arc::new(AtomicUsize::new(0));
+        let sent = count.clone();
+        Mock::given(method("POST")).respond_with(move |_:&wiremock::Request| {
+            if sent.fetch_add(1,Ordering::SeqCst)==0 {ResponseTemplate::new(503)} else {
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"data":{"agentActivityCreate":{"success":true,"agentActivity":{"id":"budget"}}}}))
+            }
+        }).mount(&server).await;
+        let events = create_default_events(options(&server.uri()));
+        let channel = channel_stub("agent_session_1", &server.uri());
+        let a = queued_request(
+            "a",
+            "Possibly posted",
+            adam_protocol::InputRequestKind::Question,
+        );
+        bind_prompts(&channel, vec![a.clone()]);
+        channel
+            .channel
+            .write_state(|state| state.agent_session_id = None)
+            .unwrap();
+        refresh_queued_prompt(&events, &channel).await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+        channel
+            .channel
+            .write_state(|state| state.agent_session_id = Some("agent_session_1".into()))
+            .unwrap();
+        assert!(refresh_queued_prompt(&events, &channel).await.is_err());
+        bind_prompts(
+            &channel,
+            vec![
+                a.clone(),
+                queued_request(
+                    "budget",
+                    "Budget",
+                    adam_protocol::InputRequestKind::SessionLimit,
+                ),
+            ],
+        );
+        refresh_queued_prompt(&events, &channel).await.unwrap();
+        bind_prompts(&channel, vec![a]);
+        refresh_queued_prompt(&events, &channel).await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 }

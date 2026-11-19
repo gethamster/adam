@@ -15,6 +15,8 @@ mod connection_recovery;
 #[path = "session_turn_step/signin_requester.rs"]
 mod signin_requester;
 mod support;
+#[path = "session_turn_step/task_prompt_receipts.rs"]
+mod task_prompt_receipts;
 #[path = "session_turn_step/typed_channel_delivery.rs"]
 mod typed_channel_delivery;
 

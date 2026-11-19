@@ -45,6 +45,8 @@ pub mod invoke_tool;
 pub mod ip_allow_list;
 pub mod next_prompt;
 pub mod pending_authorization;
+#[doc(hidden)]
+pub mod prompt_queue;
 pub mod registry;
 pub mod resolve_text;
 pub mod resolved;

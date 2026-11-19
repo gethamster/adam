@@ -192,6 +192,7 @@ impl ToolLoopHarness {
         }
         let session = crate::approval_tool_bindings::prune(&session)?;
         let session = crate::prompt_selection::prune(&session)?;
+        let session = crate::task_prompt_publication::prune(&session, self.config.clock.now_ms())?;
         crate::prompt_selection::publish_prompt_view(&session)?;
         let generation = GenerationSteering::new(
             self.config.abort.clone(),
@@ -212,6 +213,12 @@ impl ToolLoopHarness {
         }
         result.session = crate::approval_tool_bindings::prune(&result.session)?;
         result.session = crate::prompt_selection::prune(&result.session)?;
+        result.session =
+            crate::task_prompt_publication::prune(&result.session, self.config.clock.now_ms())?;
+        result.session = crate::held_turn::prune(
+            &result.session,
+            result.settled_turn.is_some() || result.next.is_done(),
+        );
         crate::prompt_selection::publish_prompt_view(&result.session)?;
         Ok(result)
     }
@@ -1047,7 +1054,7 @@ impl<'a> StepExecution<'a> {
         let pending_coordination = get_pending_coordination_batch(session.state.as_ref());
         // A pending workflow owns the current result payload. Coalescing queued turn input
         // would discard runtime_action_results and replay follow-up text before it finishes.
-        let (step_input, next_session) = if pending_coordination.is_some()
+        let (mut step_input, next_session) = if pending_coordination.is_some()
             || (!is_harness_between_turns(&session)
                 && awaits_provider_tool_result(&session.history))
         {
@@ -1082,9 +1089,25 @@ impl<'a> StepExecution<'a> {
         )
         .await?;
         if resolved_coordination.outcome == CoordinationOutcome::Unresolved {
-            return Ok(StepResult::park(resolved_coordination.session));
+            let held = match pending_coordination.as_ref() {
+                Some(batch) => crate::task_prompt_publication::retain_answers(
+                    config.clock.now_ms(),
+                    &resolved_coordination.session,
+                    batch,
+                    step_input.as_ref(),
+                )?,
+                None => resolved_coordination.session,
+            };
+            return Ok(StepResult::park(held));
         }
         session = resolved_coordination.session.clone();
+        if resolved_coordination.outcome == CoordinationOutcome::Resolved {
+            (session, step_input) = crate::task_prompt_publication::take_answers(
+                config.clock.now_ms(),
+                &session,
+                step_input.as_ref(),
+            )?;
+        }
         let coordination_messages = resolved_coordination.messages.clone();
 
         let typed_step_input = crate::input_requests::promote_authenticated_typed_answers(
@@ -1121,6 +1144,14 @@ impl<'a> StepExecution<'a> {
                 (step_input.clone(), step_input.clone())
             }
         };
+
+        session = crate::steered_sign_in::withdraw_for_steering(
+            config.input_text_policy,
+            &session,
+            preamble_step_input.as_ref(),
+            emit.as_ref(),
+        )
+        .await?;
 
         let now = config.clock.now_ms();
         let expired_authorizations = expired_approval_authorizations(now, &session);
@@ -1853,6 +1884,7 @@ impl<'a> StepExecution<'a> {
                 &emission_state,
             );
         }
+        session = crate::held_turn::running(&session, &emission_state)?;
         // Recall and instruction messages precede the pending transcript: its final tool
         // approval response still identifies the original executable approved call.
         let mut messages: Vec<ModelMessage> = {
@@ -4145,11 +4177,13 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 response_messages,
                 &base_session.with_history(validate_harness_model_messages(prompt_messages)?),
             )?;
+            let parked = crate::held_turn::coordination(&parked)?;
             return Ok(StepResult::park(set_harness_emission_state(
                 &parked,
                 &advance_step(&emission_state),
             )));
         }
+        let has_tasks = !tasks.is_empty();
         let parked = set_pending_coordination_batch(
             runtime_actions,
             tasks,
@@ -4171,6 +4205,16 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &parked,
             &result.pending_workflow_calls,
         );
+        if has_tasks {
+            let parked = crate::task_prompt_publication::defer_current(&parked)?;
+            let parked = crate::held_turn::coordination(&parked)?;
+            crate::prompt_selection::publish_prompt_view(&parked)?;
+            return Ok(StepResult::park(set_harness_emission_state(
+                &parked,
+                &advance_step(&emission_state),
+            )));
+        }
+        let parked = crate::held_turn::latest_input(&parked)?;
         let parked = crate::prompt_selection::record_local_requests(&parked).unwrap_or(parked);
         crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {
@@ -4207,6 +4251,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &parked,
             &result.pending_workflow_calls,
         );
+        parked = crate::held_turn::latest_input(&parked)?;
         parked = crate::prompt_selection::record_local_requests(&parked).unwrap_or(parked);
         crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {

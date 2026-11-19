@@ -6,8 +6,8 @@ use std::sync::Arc;
 use adam_channel::define_channel::ChannelContext;
 use adam_definitions::SessionContext;
 use adam_protocol::{
-    AssistantStepFinishReason, AuthAttributeValue, AuthAttributes, MessageCompletedData,
-    SessionAuthContext, SessionFailedData, TurnFailedData,
+    AssistantStepFinishReason, AuthAttributeValue, AuthAttributes, InputRequestedData,
+    MessageCompletedData, SessionAuthContext, SessionFailedData, TurnFailedData,
 };
 
 use crate::BoxError;
@@ -88,6 +88,62 @@ pub fn default_on_voice_transcription(
     })
 }
 
+/// Shows only the current native pending head; the event's request array is not authority.
+pub async fn default_input_requested(
+    _event: InputRequestedData,
+    channel: ChannelContext<TwilioContext>,
+    _ctx: Arc<dyn SessionContext>,
+) -> Result<(), BoxError> {
+    default_prompt_refresh(channel).await
+}
+
+pub(crate) async fn default_prompt_refresh(
+    channel: ChannelContext<TwilioContext>,
+) -> Result<(), BoxError> {
+    use crate::api::TwilioApiResponse;
+    use adam_channel::prompt_queue::{self, PromptShowOutcome};
+    let context = channel.channel.clone();
+    prompt_queue::refresh(&channel, move |show| async move {
+        if show.acknowledged_chunks() > 0 {
+            return Ok(PromptShowOutcome::Shown);
+        }
+        let request = show.request();
+        let mut lines = vec![request.prompt.clone()];
+        if let Some(options) = &request.options {
+            lines.push(String::new());
+            lines.extend(
+                options
+                    .iter()
+                    .enumerate()
+                    .map(|(index, option)| format!("{}. {}", index + 1, option.label)),
+            );
+        }
+        match context.twilio.send_message(lines.join("\n"), None).await? {
+            TwilioApiResponse::Ok { body } => {
+                let Some(sid) = body
+                    .get("sid")
+                    .and_then(|sid| sid.as_str())
+                    .filter(|sid| !sid.is_empty())
+                else {
+                    return Err("Twilio did not acknowledge the prompt message.".into());
+                };
+                show.acknowledge_chunk(0, sid.into())?;
+                Ok(PromptShowOutcome::Shown)
+            }
+            // Twilio 21211 is an explicit invalid-To validation rejection, not an unknown send.
+            TwilioApiResponse::NotOk { status: 400, body }
+                if body.get("code").and_then(|code| code.as_i64()) == Some(21211) =>
+            {
+                Ok(PromptShowOutcome::NotShown)
+            }
+            TwilioApiResponse::NotOk { .. } => {
+                Err("Twilio did not confirm prompt delivery.".into())
+            }
+        }
+    })
+    .await
+}
+
 /// Built-in `message.completed` handler: relays the finished assistant message as an outbound
 /// text.
 pub async fn default_message_completed(
@@ -135,6 +191,7 @@ pub async fn default_session_failed(
     event: SessionFailedData,
     channel: ChannelContext<TwilioContext>,
 ) -> Result<(), BoxError> {
+    adam_channel::prompt_queue::clear(&channel.state);
     let hint = format_error_hint(Some(&event.message), event.details.as_ref());
     let error_id = extract_error_id(event.details.as_ref());
     let mut lines = vec![

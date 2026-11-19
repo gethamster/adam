@@ -142,6 +142,9 @@ fn insert_locals(
     batches: &[PendingInputBatch],
 ) -> HarnessResult<()> {
     for batch in batches {
+        if crate::task_prompt_publication::is_hidden(session, batch)? {
+            continue;
+        }
         let event = batch.event.clone().ok_or_else(unavailable)?;
         for request in &batch.requests {
             insert(
@@ -224,6 +227,9 @@ pub(crate) fn rows(
     }
     let mut result = Vec::new();
     for batch in batches {
+        if crate::task_prompt_publication::is_hidden(session, batch)? {
+            continue;
+        }
         for request in &batch.requests {
             let owner = local_owner(session, batch, request)?;
             match data.rows.get(&owner) {

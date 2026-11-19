@@ -37,12 +37,13 @@ use crate::verify::{LinearVerifyOptions, verify_linear_request};
 
 /// JSON-serializable state for one Linear Agent Session conversation.
 ///
-/// Every field is always present in the serialized state, with `None` written as JSON `null`
-/// (no `skip_serializing_if`) — this matches eve's `initialLinearState()`, which populates every
-/// key with an explicit `null` rather than omitting unset keys.
+/// Conversation fields retain explicit JSON `null`s, matching eve's `initialLinearState()`.
+/// Optional prompt display bookkeeping is omitted until the default sender first needs it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinearChannelState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_queue: Option<adam_channel::prompt_queue::PromptQueueState>,
     pub agent_session_id: Option<String>,
     #[serde(default)]
     pub agent_session_url: Option<String>,
@@ -578,6 +579,7 @@ fn state_to_json(state: LinearChannelState) -> JsonObject {
 
 fn state_from_agent_session_ref(session: &LinearAgentSessionRef) -> LinearChannelState {
     LinearChannelState {
+        prompt_queue: None,
         agent_session_id: Some(session.id.clone()),
         agent_session_url: session.url.clone(),
         comment_id: session.comment_id.clone(),
@@ -601,6 +603,7 @@ fn state_from_agent_session_ref(session: &LinearAgentSessionRef) -> LinearChanne
 /// session ref carries an organization id").
 fn state_from_agent_session_record(session: &LinearAgentSessionRecord) -> LinearChannelState {
     LinearChannelState {
+        prompt_queue: None,
         agent_session_id: Some(session.id.clone()),
         agent_session_url: session.url.clone(),
         comment_id: session.comment_id.clone(),

@@ -306,12 +306,18 @@ fn variables_with_input<T: Serialize>(input: &T) -> Result<JsonObject, BoxError>
     Ok(variables)
 }
 
-/// Emits one semantic Agent Activity into a Linear Agent Session.
-pub async fn create_linear_agent_activity(
+/// Presence-preserving acknowledgement for the default prompt sender. Missing fields do not
+/// prove that the mutation failed or that retrying it is safe.
+pub(crate) struct LinearActivityAcknowledgement {
+    pub id: Option<String>,
+    pub success: Option<bool>,
+}
+
+pub(crate) async fn create_linear_agent_activity_acknowledgement(
     api: Option<&LinearApiOptions>,
     credentials: Option<&LinearChannelCredentials>,
     activity: &LinearAgentActivityCreateInput,
-) -> Result<LinearAgentActivityCreateResult, BoxError> {
+) -> Result<LinearActivityAcknowledgement, BoxError> {
     let variables = variables_with_input(activity)?;
     let data = call_linear_graphql(
         api,
@@ -321,19 +327,30 @@ pub async fn create_linear_agent_activity(
         variables,
     )
     .await?;
-
     let payload = data.get("agentActivityCreate");
-    let id = payload
-        .and_then(|payload| payload.get("agentActivity"))
-        .and_then(|activity| activity.get("id"))
-        .and_then(JsonValue::as_str)
-        .unwrap_or_default()
-        .to_string();
-    let success = payload
-        .and_then(|payload| payload.get("success"))
-        .and_then(JsonValue::as_bool)
-        .unwrap_or(false);
-    Ok(LinearAgentActivityCreateResult { id, success })
+    Ok(LinearActivityAcknowledgement {
+        id: payload
+            .and_then(|p| p.get("agentActivity"))
+            .and_then(|a| a.get("id"))
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        success: payload
+            .and_then(|p| p.get("success"))
+            .and_then(JsonValue::as_bool),
+    })
+}
+
+/// Emits one semantic Agent Activity into a Linear Agent Session.
+pub async fn create_linear_agent_activity(
+    api: Option<&LinearApiOptions>,
+    credentials: Option<&LinearChannelCredentials>,
+    activity: &LinearAgentActivityCreateInput,
+) -> Result<LinearAgentActivityCreateResult, BoxError> {
+    let result = create_linear_agent_activity_acknowledgement(api, credentials, activity).await?;
+    Ok(LinearAgentActivityCreateResult {
+        id: result.id.unwrap_or_default(),
+        success: result.success.unwrap_or(false),
+    })
 }
 
 /// Updates mutable Agent Session fields such as external URLs and plan.

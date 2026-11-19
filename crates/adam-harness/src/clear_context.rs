@@ -143,7 +143,7 @@ pub fn remember_authorization_coordinates(
             },
         );
     }
-    Ok(write_origins(state, AUTH_EVENTS, saved))
+    crate::held_turn::authorization(write_origins(state, AUTH_EVENTS, saved), challenges, event)
 }
 pub fn prune_authorization_coordinates(state: Option<JsonObject>) -> Option<JsonObject> {
     let mut state = state?;
@@ -161,6 +161,68 @@ pub fn prune_authorization_coordinates(state: Option<JsonObject>) -> Option<Json
     });
     state = write_origins(state, AUTH_EVENTS, saved);
     Some(state)
+}
+
+/// A genuine steering message ends only sign-ins belonging to its actual native held turn.
+/// Missing ownership evidence is not authority to withdraw anything.
+pub(crate) async fn withdraw_held_authorizations(
+    session: &HarnessSession,
+    emit: Option<&HarnessEmitFn>,
+) -> HarnessResult<HarnessSession> {
+    let Some(held) = crate::held_turn::event(session) else {
+        return Ok(session.clone());
+    };
+    let Some(pending) = get_pending_authorization(session.state.as_ref()) else {
+        return Ok(session.clone());
+    };
+    let Ok(saved) = origins(session.state.as_ref(), AUTH_EVENTS) else {
+        return Ok(session.clone());
+    };
+    let selected = pending
+        .challenges
+        .iter()
+        .filter_map(|challenge| {
+            let key = authorization_attempt_key(challenge);
+            let origin = saved.get(&key)?;
+            (origin.event.sequence == held.sequence
+                && origin.event.turn_id == held.turn_id
+                && fingerprint(challenge).ok().as_ref() == Some(&origin.fingerprint))
+            .then_some((key, challenge, origin))
+        })
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Ok(session.clone());
+    }
+    if let Some(emit) = emit {
+        for (_, challenge, origin) in &selected {
+            emit(
+                StreamEventBody::AuthorizationCompleted(AuthorizationCompletedData {
+                    name: challenge.name.clone(),
+                    outcome: AuthorizationOutcome::Declined,
+                    sequence: origin.event.sequence,
+                    step_index: origin.event.step_index,
+                    turn_id: origin.event.turn_id.clone(),
+                    attempt_id: challenge.attempt_id.clone(),
+                    authorization: Some(challenge.challenge.clone()),
+                    candidate_id: challenge.candidate_id.clone(),
+                    reason: Some("The request changed.".into()),
+                }),
+                None,
+            )
+            .await?;
+        }
+    }
+    let ids = selected
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect::<Vec<_>>();
+    let next = session.with_state(clear_pending_authorization(
+        session.state.as_ref(),
+        Some(&ids),
+    ));
+    Ok(next
+        .with_state(prune_authorization_coordinates(next.state.clone()))
+        .without_state_entry(crate::held_turn::KEY))
 }
 
 /// Includes malformed private records, which must refuse rather than disappear in a tolerant reader.
@@ -311,7 +373,8 @@ pub async fn withdraw_interactions(
     next = clear_all_proxy_input_requests(&next);
     Ok(next
         .without_state_entry(PROXY_EVENTS)
-        .without_state_entry(AUTH_EVENTS))
+        .without_state_entry(AUTH_EVENTS)
+        .without_state_entry(crate::held_turn::KEY))
 }
 
 /// No cancellation/effect claim is inferred here; the Session's strict preflight owns it.
@@ -319,7 +382,9 @@ pub fn retire_execution(session: &HarnessSession) -> HarnessResult<HarnessSessio
     let mut next = crate::coordination::clear_pending_coordination_batch(
         &session
             .without_state_entry(DEFERRED_STEP_INPUT_KEY)
-            .without_state_entry(crate::prompt_origins::KEY),
+            .without_state_entry(crate::prompt_origins::KEY)
+            .without_state_entry(crate::held_turn::KEY)
+            .without_state_entry(crate::task_prompt_publication::KEY),
     );
     let blocking =
         adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(next.state.as_ref(), None)

@@ -185,30 +185,49 @@ pub fn create_default_events(
             },
         )
         .input_requested({
-            let bot_name_resolver = checkout_options.bot_name.clone();
-            move |event, channel: ChannelContext<GitHubChannelContext>, _ctx| {
-                let bot_name_resolver = bot_name_resolver.clone();
-                async move {
-                    if event.requests.is_empty() {
-                        return Ok(());
-                    }
-                    let mut sections: Vec<String> =
-                        event.requests.iter().map(render_input_request).collect();
-                    let bot_name = match &bot_name_resolver {
-                        Some(resolver) => resolver().await.unwrap_or(None),
-                        None => None,
-                    };
-                    if let Some(reply_instruction) =
-                        render_reply_instruction(&event.requests, bot_name.as_deref())
-                    {
-                        sections.push(reply_instruction);
-                    }
-                    post_comment_chunks(&channel, &sections.join("\n\n")).await
-                }
+            let options = checkout_options.clone();
+            move |_, channel: ChannelContext<GitHubChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
             }
         })
+        .input_resolved({
+            let options = checkout_options.clone();
+            move |_, channel: ChannelContext<GitHubChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .approval_candidate({
+            let options = checkout_options.clone();
+            move |_, channel: ChannelContext<GitHubChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .approval_settled({
+            let options = checkout_options.clone();
+            move |_, channel: ChannelContext<GitHubChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .session_waiting({
+            let options = checkout_options.clone();
+            move |_, channel: ChannelContext<GitHubChannelContext>, _| {
+                let options = options.clone();
+                async move { refresh_prompt(&channel, &options).await }
+            }
+        })
+        .context_cleared(
+            |_, channel: ChannelContext<GitHubChannelContext>, _| async move {
+                adam_channel::prompt_queue::clear(&channel.state);
+                Ok(())
+            },
+        )
         .session_failed(
             |event, channel: ChannelContext<GitHubChannelContext>| async move {
+                adam_channel::prompt_queue::clear(&channel.state);
                 retire_checkout_session(&channel.session.id());
                 let hint = format_error_hint(&event.message);
                 let error_id = extract_error_id(event.details.as_ref());
@@ -225,6 +244,7 @@ pub fn create_default_events(
             },
         )
         .session_completed(|_, channel, _| async move {
+            adam_channel::prompt_queue::clear(&channel.state);
             retire_checkout_session(&channel.session.id());
             Ok(())
         })
@@ -330,6 +350,66 @@ async fn checkout_repository_for_turn(
             .unwrap_or(serde_json::Value::Null),
     );
     Ok(())
+}
+
+/// The prompt path retains each actual acknowledged chunk; final replies keep their own path.
+async fn refresh_prompt(
+    channel: &ChannelContext<GitHubChannelContext>,
+    options: &GitHubDefaultEventOptions,
+) -> Result<(), BoxError> {
+    let state: crate::state::GitHubChannelState =
+        serde_json::from_value(adam_protocol::JsonValue::Object(channel.state_snapshot()))?;
+    let target_present =
+        if state.conversation_kind == crate::inbound_types::GitHubConversationKind::ReviewThread {
+            state
+                .review_thread_root_comment_id
+                .or(state.review_comment_id)
+                .is_some()
+                && state.pull_request_number.is_some()
+        } else {
+            state.issue_number.or(state.pull_request_number).is_some()
+        };
+    if !target_present {
+        // The same required target check in the thread binding would reject before dispatch.
+        return Ok(());
+    }
+    // Resolve display-only configuration before recording an outbound attempt.
+    let bot_name = match &options.bot_name {
+        Some(resolver) => resolver().await.unwrap_or(None),
+        None => None,
+    };
+    adam_channel::prompt_queue::refresh(channel, |show| async move {
+        let request = show.request();
+        let mut body = render_input_request(request);
+        if let Some(instruction) =
+            render_reply_instruction(std::slice::from_ref(request), bot_name.as_deref())
+        {
+            body.push_str("\n\n");
+            body.push_str(&instruction);
+        }
+        for (index, chunk) in split_github_comment_body(&body, GITHUB_COMMENT_BODY_MAX_LENGTH)
+            .into_iter()
+            .enumerate()
+            .skip(show.acknowledged_chunks())
+        {
+            match channel.channel.thread.post(&chunk).await {
+                Ok(comment) if comment.id > 0 => {
+                    show.acknowledge_chunk(index, comment.id.to_string())?
+                }
+                Ok(_) => return Err("GitHub prompt acknowledgement is unavailable".into()),
+                Err(error)
+                    if error
+                        .downcast_ref::<crate::api::GitHubApiError>()
+                        .is_some_and(|error| error.status == 422) =>
+                {
+                    return Ok(adam_channel::prompt_queue::PromptShowOutcome::NotShown);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(adam_channel::prompt_queue::PromptShowOutcome::Shown)
+    })
+    .await
 }
 
 async fn post_comment_chunks(

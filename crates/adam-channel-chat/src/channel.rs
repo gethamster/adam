@@ -12,6 +12,8 @@ use adam_channel::define_channel::{
     ChannelContext, ChannelDefinition, ChannelEvents, define_channel,
 };
 use adam_channel::http::{ChannelRequest, ChannelResponse};
+use adam_channel::next_prompt::PromptEventCoordinates;
+use adam_channel::prompt_queue::{self, PromptQueueState, PromptShowOutcome};
 use adam_channel::routes::{RouteDefinition, get, post};
 use adam_channel::session::Session;
 use adam_chat_adapter::adapter::WebhookOptions as AdapterWebhookOptions;
@@ -56,6 +58,10 @@ tokio::task_local! {
 pub struct ChatSdkChannelState {
     pub thread: Option<SerializedThread>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_queue: Option<PromptQueueState>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prompt_cards: BTreeMap<String, PromptCard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_supported: Option<bool>,
@@ -73,6 +79,15 @@ pub struct ChatSdkChannelState {
     /// behaviorally equivalent for a single in-flight stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_text: Option<String>,
+}
+
+/// An acknowledged card, bound to one native prompt owner rather than a reusable ID.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCard {
+    pub message_id: String,
+    pub request: InputRequest,
+    pub event: Option<PromptEventCoordinates>,
 }
 
 /// Per-session context passed to `chat_channel({ events })` handlers.
@@ -512,7 +527,12 @@ fn default_events(
     streaming: bool,
     _streaming_edit_interval_ms: i64,
 ) -> ChatSdkChannelEvents {
-    let prefix_for_input_requested = input_action_prefix.clone();
+    let prompt_prefix = Arc::new(input_action_prefix);
+    let prefix_for_input_requested = prompt_prefix.clone();
+    let prefix_for_resolved = prompt_prefix.clone();
+    let prefix_for_candidate = prompt_prefix.clone();
+    let prefix_for_settled = prompt_prefix.clone();
+    let prefix_for_waiting = prompt_prefix;
     ChannelEvents::default()
         .authorization_required(|event: AuthorizationRequiredData, channel: ChannelContext<ChatSdkChannelContext>, _ctx| async move {
             handle_authorization_required(event, &channel.channel).await
@@ -592,20 +612,45 @@ fn default_events(
                 Ok(())
             }
         })
-        .input_requested(move |event: InputRequestedData, channel: ChannelContext<ChatSdkChannelContext>, _ctx| {
+        .input_requested(move |_event: InputRequestedData, channel: ChannelContext<ChatSdkChannelContext>, _ctx| {
             let prefix = prefix_for_input_requested.clone();
+            async move { refresh_prompts(&channel, &prefix).await }
+        })
+        .input_resolved(move |event, channel: ChannelContext<ChatSdkChannelContext>, _ctx| {
+            let prefix = prefix_for_resolved.clone();
             async move {
-                let Some(thread) = channel.channel.thread.clone() else {
-                    return Ok(());
-                };
-                if event.requests.is_empty() {
-                    return Ok(());
-                }
-                thread
-                    .post(AdapterPostableMessage::from(render_input_requests(&event.requests, &prefix)))
-                    .await?;
-                Ok(())
+                retire_prompt_cards(&channel.channel, |_, card| card.event.as_ref().is_some_and(|origin| {
+                    origin.sequence == event.sequence && origin.step_index == event.step_index && origin.turn_id == event.turn_id
+                        && event.resolutions.iter().any(|r| r.request_id == card.request.request_id)
+                })).await?;
+                refresh_prompts(&channel, &prefix).await
             }
+        })
+        .approval_candidate(move |_event, channel: ChannelContext<ChatSdkChannelContext>, _ctx| {
+            let prefix = prefix_for_candidate.clone();
+            async move { refresh_prompts(&channel, &prefix).await }
+        })
+        .approval_settled(move |event, channel: ChannelContext<ChatSdkChannelContext>, _ctx| {
+            let prefix = prefix_for_settled.clone();
+            async move {
+                retire_prompt_cards(&channel.channel, |_, card| card.event.as_ref().is_some_and(|origin| {
+                    origin.sequence == event.sequence && origin.step_index == event.step_index && origin.turn_id == event.turn_id
+                        && event.request_id == card.request.request_id
+                })).await?;
+                refresh_prompts(&channel, &prefix).await
+            }
+        })
+        .session_waiting(move |_event, channel: ChannelContext<ChatSdkChannelContext>, _ctx| {
+            let prefix = prefix_for_waiting.clone();
+            async move { refresh_prompts(&channel, &prefix).await }
+        })
+        .context_cleared(|_event, channel: ChannelContext<ChatSdkChannelContext>, _ctx| async move {
+            prompt_queue::clear(&channel.state);
+            retire_prompt_cards(&channel.channel, |_, _| true).await
+        })
+        .session_completed(|_, channel: ChannelContext<ChatSdkChannelContext>, _ctx| async move {
+            prompt_queue::clear(&channel.state);
+            retire_prompt_cards(&channel.channel, |_, _| true).await
         })
         .message_completed(|event: MessageCompletedData, channel: ChannelContext<ChatSdkChannelContext>, _ctx| async move {
             if matches!(event.finish_reason, AssistantStepFinishReason::ToolCalls) {
@@ -629,6 +674,8 @@ fn default_events(
             post_failure(channel.channel.thread.as_ref(), "I hit an error while handling your request", &event.message, event.code.as_str()).await
         })
         .session_failed(|event: SessionFailedData, channel: ChannelContext<ChatSdkChannelContext>| async move {
+            prompt_queue::clear(&channel.state);
+            retire_prompt_cards(&channel.channel, |_, _| true).await?;
             post_failure(channel.channel.thread.as_ref(), "This session could not recover from an error", &event.message, event.code.as_str()).await
         })
 }
@@ -758,6 +805,97 @@ fn truncate(text: &str) -> String {
         truncated.push('\u{2026}');
         truncated
     }
+}
+
+async fn refresh_prompts(
+    channel: &ChannelContext<ChatSdkChannelContext>,
+    prefix: &str,
+) -> Result<(), crate::BoxError> {
+    let live: std::collections::BTreeSet<_> =
+        adam_channel::next_prompt::live_prompt_entries(&*channel.ctx.lock())?
+            .into_iter()
+            .map(|entry| entry.owner_key)
+            .collect();
+    retire_prompt_cards(&channel.channel, |owner, _| !live.contains(owner)).await?;
+    let context = channel.channel.clone();
+    let prefix = prefix.to_owned();
+    prompt_queue::refresh(channel, move |show| async move {
+        let Some(thread) = context.thread.as_ref() else {
+            return Ok(PromptShowOutcome::NotShown);
+        };
+        if show.acknowledged_chunks() > 0 {
+            return Ok(PromptShowOutcome::Shown);
+        }
+        let sent = match thread
+            .adapter
+            .post_message(
+                &thread.id,
+                AdapterPostableMessage::from(render_input_requests(
+                    std::slice::from_ref(show.request()),
+                    &prefix,
+                )),
+            )
+            .await
+        {
+            Ok(sent) => sent,
+            Err(error) if is_not_implemented(&error) => return Ok(PromptShowOutcome::NotShown),
+            Err(error) => return Err(error.into()),
+        };
+        if sent.id.is_empty() {
+            return Err("The Chat adapter did not acknowledge the prompt message.".into());
+        }
+        context.update_state(|state| {
+            state.prompt_cards.insert(
+                show.owner_key().into(),
+                PromptCard {
+                    message_id: sent.id.clone(),
+                    request: show.request().clone(),
+                    event: show.event().cloned(),
+                },
+            );
+        });
+        show.acknowledge_chunk(0, sent.id)?;
+        Ok(PromptShowOutcome::Shown)
+    })
+    .await
+}
+
+async fn retire_prompt_cards(
+    context: &ChatSdkChannelContext,
+    matches: impl Fn(&str, &PromptCard) -> bool,
+) -> Result<(), crate::BoxError> {
+    let snapshot = context.state_snapshot();
+    if snapshot.edit_supported == Some(false) {
+        return Ok(());
+    }
+    let Some(thread) = context.thread.as_ref() else {
+        return Ok(());
+    };
+    for (owner, card) in snapshot
+        .prompt_cards
+        .into_iter()
+        .filter(|(owner, card)| matches(owner, card))
+    {
+        match thread
+            .adapter
+            .edit_message(
+                &thread.id,
+                &card.message_id,
+                AdapterPostableMessage::markdown(card.request.prompt),
+            )
+            .await
+        {
+            Ok(_) => context.update_state(|state| {
+                state.prompt_cards.remove(&owner);
+            }),
+            Err(error) if is_not_implemented(&error) => {
+                context.update_state(|state| state.edit_supported = Some(false));
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
 }
 
 fn render_input_requests(requests: &[InputRequest], input_action_prefix: &str) -> Card {
@@ -1150,3 +1288,7 @@ mod tests {
 #[cfg(test)]
 #[path = "stream_restoration_tests.rs"]
 mod stream_restoration_tests;
+
+#[cfg(test)]
+#[path = "ordered_prompt_tests.rs"]
+mod ordered_prompt_tests;

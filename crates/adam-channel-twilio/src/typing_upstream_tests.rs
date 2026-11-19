@@ -189,6 +189,7 @@ async fn messaging_endpoint_override_wins_and_voice_recovery_cannot_type() {
             to: Some("whatsapp:+15550000001".into()),
             last_message_sid: Some("SMold".into()),
             last_call_sid: Some("CAnew".into()),
+            ..Default::default()
         },
     )));
     rebuild_twilio_context(&voice, &config)

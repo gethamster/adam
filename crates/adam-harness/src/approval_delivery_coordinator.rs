@@ -174,7 +174,7 @@ fn approval_replay_responses(
     responses
 }
 
-fn current_responder() -> Option<SessionAuthContext> {
+pub(crate) fn current_responder() -> Option<SessionAuthContext> {
     let ctx = current_context()?;
     let guard = ctx.lock();
     guard.get(&AUTH_KEY).cloned().flatten().or_else(|| {
@@ -200,7 +200,7 @@ fn to_candidate_decision(option_id: Option<&str>) -> Option<ApprovalResponseKind
 }
 
 /// The narrow public identity produced by the native `none()` authenticator.
-fn anonymous_responder() -> SessionAuthContext {
+pub(crate) fn anonymous_responder() -> SessionAuthContext {
     SessionAuthContext {
         attributes: Default::default(),
         authenticator: "none".into(),
@@ -346,6 +346,101 @@ fn native_answer_receipt(
         }
     }
     matched.map(str::to_owned)
+}
+
+// Pure native intake shared by ordinary response-policy admission and task-wait admission.
+// Receipt validation happens while the runtime-only sidecar is live; this never authorizes.
+#[allow(clippy::too_many_arguments)]
+fn create_candidate_from_native_answer(
+    now: u64,
+    session: &HarnessSession,
+    request: &InputRequest,
+    response: &InputResponse,
+    responder: Option<SessionAuthContext>,
+    source: Option<&str>,
+    input: Option<&StepInput>,
+    decision: ApprovalResponseKind,
+    response_order: Option<u64>,
+) -> HarnessResult<crate::approval_candidates::ApprovalStateTransition> {
+    let receipt_id = native_answer_receipt(
+        input,
+        &session.session_id,
+        responder.as_ref(),
+        source,
+        response,
+    );
+    let responder = responder.unwrap_or_else(anonymous_responder);
+    create_approval_candidate_with_note_at(
+        CreateApprovalCandidateInput {
+            candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
+            created_at: now,
+            expires_at: now + APPROVAL_CANDIDATE_TTL_MS,
+            request_id: request.request_id.clone(),
+            responder,
+            state: session.state.as_ref(),
+        },
+        decision,
+        response.text.clone(),
+        response_order,
+        receipt_id,
+    )
+}
+
+/// Admit only. Native task ownership is checked by the caller; no resolver, response policy,
+/// authorization callback, settlement, receipt credit or tool execution runs in this function.
+pub(crate) fn admit_task_answer(
+    now: u64,
+    session: &HarnessSession,
+    request: &InputRequest,
+    answer: &adam_protocol::AttributedInputResponse,
+    requires_authorization: bool,
+    input: &StepInput,
+    response_order: Option<u64>,
+) -> HarnessResult<(HarnessSession, Option<String>)> {
+    if !is_approval_request(request) {
+        return Ok((session.clone(), None));
+    }
+    let Some(decision) = to_candidate_decision(answer.response.option_id.as_deref()) else {
+        return Ok((session.clone(), None));
+    };
+    let responder = answer.auth.clone();
+    if requires_authorization && responder.is_none() {
+        return Ok((session.clone(), None));
+    }
+    if !requires_authorization {
+        let requester = pending_input_requester(session.state.as_ref(), &request.request_id);
+        if requester.is_some() && responder.is_none() {
+            return Ok((session.clone(), None));
+        }
+        if let (Some(requester), Some(responder)) = (&requester, &responder)
+            && !same_responder(requester, responder)
+        {
+            return Ok((session.clone(), None));
+        }
+    }
+    let actor = responder.clone().unwrap_or_else(anonymous_responder);
+    let created = create_candidate_from_native_answer(
+        now,
+        session,
+        request,
+        &answer.response,
+        responder,
+        answer.source_delivery_id.as_deref(),
+        Some(input),
+        decision,
+        response_order,
+    )?;
+    let next = session.with_state(created.state);
+    let candidate = get_approval_audit_state(next.state.as_ref())
+        .active_candidates
+        .into_iter()
+        .find(|candidate| {
+            candidate.request_id == request.request_id
+                && candidate.decision == decision
+                && same_responder(&candidate.responder, &actor)
+        })
+        .map(|candidate| candidate.candidate_id);
+    Ok((next, candidate))
 }
 
 pub(crate) async fn coordinate_approval_delivery_with_preparation(
@@ -527,16 +622,26 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                 ApprovalResponseKind::Approve => ApprovalSettlementOutcome::Allowed,
                 ApprovalResponseKind::Cancel => ApprovalSettlementOutcome::Cancelled,
             };
-            let settled = settle_direct_approval_response_with_note_at(
-                &responder,
-                outcome,
-                &response.request_id,
-                now,
-                session.state.as_ref(),
-                response.text.clone(),
-                response_order,
-                receipt_id,
-            );
+            let settled = match crate::task_prompt_publication::candidate_for(
+                &session,
+                &adam_protocol::AttributedInputResponse {
+                    auth: attributed_responder.clone(),
+                    source_delivery_id: source.clone(),
+                    response: response.clone(),
+                },
+            )? {
+                Some(id) => settle_allowed_candidate(&id, now, session.state.as_ref())?,
+                None => settle_direct_approval_response_with_note_at(
+                    &responder,
+                    outcome,
+                    &response.request_id,
+                    now,
+                    session.state.as_ref(),
+                    response.text.clone(),
+                    response_order,
+                    receipt_id,
+                ),
+            };
             session = session.with_state(settled.state);
             continue;
         }
@@ -549,26 +654,16 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
             continue;
         };
-        let receipt_id = native_answer_receipt(
-            step_input.as_ref(),
-            &session.session_id,
-            Some(&responder),
-            source.as_deref(),
+        let created = create_candidate_from_native_answer(
+            now,
+            &session,
+            request,
             &response,
-        );
-        let created = create_approval_candidate_with_note_at(
-            CreateApprovalCandidateInput {
-                candidate_id_prefix: approval_candidate_id_prefix(&request.request_id, &responder),
-                created_at: now,
-                expires_at: now + APPROVAL_CANDIDATE_TTL_MS,
-                request_id: request.request_id.clone(),
-                responder,
-                state: session.state.as_ref(),
-            },
+            Some(responder),
+            source.as_deref(),
+            step_input.as_ref(),
             decision,
-            response.text.clone(),
             response_order,
-            receipt_id,
         )?;
         session = session.with_state(created.state);
         did_commit |= created.changed;

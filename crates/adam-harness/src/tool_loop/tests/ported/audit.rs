@@ -2062,7 +2062,19 @@ async fn parks_on_both_batches_when_one_step_carries_a_workflow_task_and_an_appr
     assert!(crate::pending_input_batches::has_pending_input_batch(
         parked.session.state.as_ref()
     ));
-    assert_eq!(events_of(&collector, "input.requested").len(), 1);
+    assert_eq!(events_of(&collector, "input.requested").len(), 0);
+    assert!(
+        crate::prompt_selection::next_prompt_head(&parked.session, &Default::default())
+            .unwrap()
+            .is_none()
+    );
+    let reopened: HarnessSession =
+        serde_json::from_value(serde_json::to_value(&parked.session).unwrap()).unwrap();
+    assert!(
+        crate::prompt_selection::next_prompt_head(&reopened, &Default::default())
+            .unwrap()
+            .is_none()
+    );
     let call_one_results = history_json(&parked.session)
         .as_array()
         .unwrap()
@@ -2075,7 +2087,7 @@ async fn parks_on_both_batches_when_one_step_carries_a_workflow_task_and_an_appr
         .count();
     assert_eq!(call_one_results, 1);
 
-    let mut running = parked.session.clone();
+    let mut running = reopened;
     let mut state = running.state.clone().unwrap_or_default();
     state.insert(
         crate::handles::store::AGENT_HANDLES_STATE_KEY.into(),
@@ -2114,9 +2126,12 @@ async fn parks_on_both_batches_when_one_step_carries_a_workflow_task_and_an_appr
     }))
     .unwrap();
 
-    let reparked = adam_context::scoped(test_context(), harness.run_step(running, Some(input)))
-        .await
-        .unwrap();
+    let reparked = adam_context::scoped(
+        test_context(),
+        harness.run_step(running, Some(input.clone())),
+    )
+    .await
+    .unwrap();
 
     assert!(reparked.next.is_park(), "{:?}", reparked.next);
     assert!(
@@ -2138,6 +2153,34 @@ async fn parks_on_both_batches_when_one_step_carries_a_workflow_task_and_an_appr
         "{tool_messages:?}"
     );
     assert_eq!(events_of(&collector, "subagent.completed").len(), 1);
+    assert_eq!(events_of(&collector, "input.requested").len(), 1);
+    let visible = crate::prompt_selection::next_prompt_head(&reparked.session, &Default::default())
+        .unwrap()
+        .unwrap();
+    let published = &events_of(&collector, "input.requested")[0]["data"]["requests"][0];
+    assert_eq!(serde_json::to_value(visible.request()).unwrap(), *published);
+    assert_eq!(
+        model.calls(),
+        1,
+        "no task/approval/model replay on first publication"
+    );
+    let reopened: HarnessSession =
+        serde_json::from_value(serde_json::to_value(&reparked.session).unwrap()).unwrap();
+    let again = adam_context::scoped(
+        test_context(),
+        Box::pin(harness.run_step(reopened, Some(input))),
+    )
+    .await
+    .unwrap();
+    assert!(again.next.is_park());
+    assert_eq!(model.calls(), 1);
+    assert_eq!(
+        events_of(&collector, "input.requested").len(),
+        1,
+        "late task result cannot republish"
+    );
+    assert_eq!(events_of(&collector, "subagent.completed").len(), 1);
+
     assert_eq!(collector.types().last(), Some(&"session.waiting"));
 }
 

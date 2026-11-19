@@ -1,10 +1,7 @@
 //! `twilioChannel.ts`: the Twilio channel factory, `TwilioHandle`, config and context types, and
 //! the inbound message/voice/transcription route handlers.
 //!
-//! The original port exposed `input_requested` as an optional hook without default SMS
-//! question/approval reply matching. The current pinned Eve source adds that behavior in
-//! #4169/#4265/#4411; its earlier absence is no longer evidence of parity. These portable
-//! paths remain pending in the upstream channel receipts.
+//! Default text prompts share the native ordered pending-request head.
 
 use std::sync::Arc;
 
@@ -25,8 +22,9 @@ use crate::api::{
     update_twilio_call,
 };
 use crate::defaults::{
-    default_message_completed, default_on_text, default_on_voice, default_on_voice_transcription,
-    default_session_failed, default_turn_failed,
+    default_input_requested, default_message_completed, default_on_text, default_on_voice,
+    default_on_voice_transcription, default_prompt_refresh, default_session_failed,
+    default_turn_failed,
 };
 use crate::inbound::{
     TwilioInboundChannel, TwilioInboundContext, TwilioTextMessage, TwilioVoiceCall,
@@ -50,6 +48,8 @@ pub type TwilioChannelCredentials = TwilioCredentials;
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwilioChannelState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_queue: Option<adam_channel::prompt_queue::PromptQueueState>,
     /// Caller / sender phone number.
     pub from: Option<String>,
     /// Twilio number or sender that received the latest session-starting webhook.
@@ -507,6 +507,27 @@ pub fn try_twilio_channel(config: TwilioChannelConfig) -> Result<TwilioChannel, 
     let config = Arc::new(config);
 
     let default_events = ChannelEvents::default()
+        .input_requested(default_input_requested)
+        .input_resolved(
+            |_event, channel, _ctx| async move { default_prompt_refresh(channel).await },
+        )
+        .approval_candidate(
+            |_event, channel, _ctx| async move { default_prompt_refresh(channel).await },
+        )
+        .approval_settled(
+            |_event, channel, _ctx| async move { default_prompt_refresh(channel).await },
+        )
+        .session_waiting(
+            |_event, channel, _ctx| async move { default_prompt_refresh(channel).await },
+        )
+        .context_cleared(|_event, channel, _ctx| async move {
+            adam_channel::prompt_queue::clear(&channel.state);
+            Ok(())
+        })
+        .session_completed(|_, channel, _ctx| async move {
+            adam_channel::prompt_queue::clear(&channel.state);
+            Ok(())
+        })
         .message_completed(default_message_completed)
         .turn_failed(default_turn_failed)
         .session_failed(default_session_failed);
@@ -629,6 +650,7 @@ async fn handle_twilio_receive(
         sender_number.as_deref(),
     ))?;
     let state = TwilioChannelState {
+        prompt_queue: None,
         from: Some(phone_number),
         to: sender_number,
         last_call_sid: None,
@@ -707,6 +729,7 @@ async fn dispatch_text(
         call_sid: None,
     });
     let state = TwilioChannelState {
+        prompt_queue: None,
         from: Some(message.from.clone()),
         to: message.to.clone(),
         last_call_sid: None,
@@ -898,6 +921,7 @@ async fn dispatch_voice_transcription(
         call_sid: transcription.call_sid.clone(),
     });
     let state = TwilioChannelState {
+        prompt_queue: None,
         from: Some(transcription.from.clone()),
         to: transcription.to.clone(),
         last_call_sid: transcription.call_sid.clone(),
@@ -1800,3 +1824,7 @@ mod tests {
 #[cfg(test)]
 #[path = "typing_upstream_tests.rs"]
 mod typing_upstream_tests;
+
+#[cfg(test)]
+#[path = "ordered_prompt_tests.rs"]
+mod ordered_prompt_tests;
