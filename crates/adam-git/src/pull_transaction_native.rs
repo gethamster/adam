@@ -35,9 +35,11 @@ impl ToolCompletionLease for Completion {
                 .unwrap();
             assert!(!gone.status.success());
             let error = String::from_utf8_lossy(&gone.stderr);
+            let classification = error.to_ascii_lowercase();
             assert!(
                 error.contains(&self.worker)
-                    && (error.contains("No such object") || error.contains("No such container")),
+                    && (classification.contains("no such object")
+                        || classification.contains("no such container")),
                 "{error}"
             );
             self.acknowledgements.fetch_add(1, Ordering::SeqCst);
