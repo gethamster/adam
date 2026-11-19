@@ -12,7 +12,16 @@
   "source_base": "2bd39dd71f738416b9bc8f1ae140841a14aca8ff",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "5ff0b9c521c3296f11f7c1293e773f9dbc97ecb0",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-tool-precedence-attachment-integrity/managed-adam-publication-proof.json",
+    "proof_sha256": "181fcb39af29549773a6b026176d3c0402fc1f8f93b999f2dedea17a0e97c917",
+    "observed_feed_generation": 6078,
+    "publication_receipt_generation": 6078,
+    "artifact_sha256": "e6b07d7b4c6e6ecc5cfb2c93bed88e6c5870741938c20945b2e9cfcea6252052",
+    "verified_at": "2026-11-19T00:50:22.189382+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1285.189,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Independent canonical2bd model-call recovery changes are preserved. Three affected recovery seam checks pass; this batch does not claim the original broader ADR/recovery/input-retention backlog acceptance.",

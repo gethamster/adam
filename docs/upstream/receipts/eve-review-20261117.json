@@ -18221,8 +18221,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: dynamic-remote-child-credential-binding, dynamic-per-model-memoization shipped at bbf2463e10ed30995ea6391d930398ce6e0c086e, with focused behavior verification in docs/upstream/integration/eve-dynamic-child-binding-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, failed-model-call-retains-input, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/dynamic.rs:41",
@@ -18355,8 +18356,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: dynamic-remote-child-credential-binding, dynamic-per-model-memoization shipped at bbf2463e10ed30995ea6391d930398ce6e0c086e, with focused behavior verification in docs/upstream/integration/eve-dynamic-child-binding-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, failed-model-call-retains-input, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/dynamic.rs:41",
@@ -18456,8 +18458,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: static-tool-precedence, eve-4289-53 shipped at e819380d2a8d4e81c6843e98ef3c3111330b8364, with focused behavior verification in docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. This source still contributes open gaps: turn-input-commit-before-model, v27-delivery-line-facts, memory-tools-authored-slot-override, announcement-history-retention, history-answer-order-validation, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: v27-delivery-line-facts, memory-tools-authored-slot-override, announcement-history-retention, history-answer-order-validation, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/dynamic_tools.rs:363",
@@ -18489,8 +18492,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: dynamic-remote-child-credential-binding, dynamic-per-model-memoization shipped at bbf2463e10ed30995ea6391d930398ce6e0c086e, with focused behavior verification in docs/upstream/integration/eve-dynamic-child-binding-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, failed-model-call-retains-input, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/dynamic.rs:41",
@@ -18590,8 +18594,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: static-tool-precedence, eve-4289-53 shipped at e819380d2a8d4e81c6843e98ef3c3111330b8364, with focused behavior verification in docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json. This source still contributes open gaps: turn-input-commit-before-model, v27-delivery-line-facts, memory-tools-authored-slot-override, announcement-history-retention, history-answer-order-validation, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: v27-delivery-line-facts, memory-tools-authored-slot-override, announcement-history-retention, history-answer-order-validation, dynamic-skill-first-wins. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/dynamic_tools.rs:363",
@@ -18942,8 +18947,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: dynamic-remote-child-credential-binding, dynamic-per-model-memoization shipped at bbf2463e10ed30995ea6391d930398ce6e0c086e, with focused behavior verification in docs/upstream/integration/eve-dynamic-child-binding-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, failed-model-call-retains-input, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/dynamic.rs:41",
@@ -19282,16 +19288,17 @@
       "source_merge_commit": "7ffe829c51660422fc03d4505be0475247f5f0b1",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Current Eve classifies cyber_policy and bio_policy refusals as recoverable and extracts codes from nested provider bodies. Adam model provider rules cover content filtering but not these codes, and classify_model_call_error treats remaining HTTP 400 as terminal. A policy refusal can therefore terminate the session instead of only the turn. Confirmed remaining behavior: Recover the session after cyber_policy/bio_policy refusals, and keep refused prompt content from contaminating later history.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-input-retention-refusal-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/semantic_errors/rules/model_provider.rs:8",
           "crates/adam-harness/src/model_call_error.rs:241",
           "https://github.com/vercel/eve/commit/7ffe829c51660422fc03d4505be0475247f5f0b1.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/semantic-errors/rules/model-provider.ts#L56"
         ],
-        "adam_commit": null,
+        "adam_commit": "80656a4c301da95c423a5e84c93c33c7753b8aa9",
         "release": null
       }
     },

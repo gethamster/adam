@@ -2700,7 +2700,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/semantic-errors/rules/model-provider.ts#L56"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "80656a4c301da95c423a5e84c93c33c7753b8aa9",
+        "verification": "Concrete RED2 reproduced missing admitted input after actual six-call exhaustion and known no-effect decline. Owning Harness1044/default-stack and actual SQLite4 pass. Final bounded metadata correction has focused native provenance5 (three new cases) plus actual summary/refusal/next-provider privacy1; unchanged1044/SQLite4 proof is reused, not a claimed new full1047 run. Strict Harness library/tests and Session native Clippy,17-file formatting/diff checks pass. Authoritative final input/history and announcement state are adopted before provider work. Actual provider-entry SQLite reads the Running named-step input before output; failed checkpoint/Engine+pool reopen retains input once in the next actual prompt and completed effects once. Recognized cyber_policy/bio_policy and ContentFilter refusal removes only private native-owned turn slots, preserving prior equal input, untrusted tags and completed calls/results; conversations accept the next message. Summary opening is lazy and pending admission produces no fabricated summary. Private fingerprints/temporary UUID markers never infer authority from caller metadata; final cleanup preserves caller marker values, Some(empty) and unrelated compaction metadata. Public history shapes, current static priority/old pendingA, attachment integrity and Max FailureEnvelope/recovery budget are preserved.",
+        "evidence": "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-6257-232",
@@ -3525,7 +3534,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/prompt.ts#L77",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/history.ts#L19"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "80656a4c301da95c423a5e84c93c33c7753b8aa9",
+        "verification": "Concrete RED2 reproduced missing admitted input after actual six-call exhaustion and known no-effect decline. Owning Harness1044/default-stack and actual SQLite4 pass. Final bounded metadata correction has focused native provenance5 (three new cases) plus actual summary/refusal/next-provider privacy1; unchanged1044/SQLite4 proof is reused, not a claimed new full1047 run. Strict Harness library/tests and Session native Clippy,17-file formatting/diff checks pass. Authoritative final input/history and announcement state are adopted before provider work. Actual provider-entry SQLite reads the Running named-step input before output; failed checkpoint/Engine+pool reopen retains input once in the next actual prompt and completed effects once. Recognized cyber_policy/bio_policy and ContentFilter refusal removes only private native-owned turn slots, preserving prior equal input, untrusted tags and completed calls/results; conversations accept the next message. Summary opening is lazy and pending admission produces no fabricated summary. Private fingerprints/temporary UUID markers never infer authority from caller metadata; final cleanup preserves caller marker values, Some(empty) and unrelated compaction metadata. Public history shapes, current static priority/old pendingA, attachment integrity and Max FailureEnvelope/recovery budget are preserved.",
+        "evidence": "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "withdraw-ended-run-interactions",
@@ -4670,7 +4688,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/prompt.ts#L77",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/failure.ts#L106"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "80656a4c301da95c423a5e84c93c33c7753b8aa9",
+        "verification": "Concrete RED2 reproduced missing admitted input after actual six-call exhaustion and known no-effect decline. Owning Harness1044/default-stack and actual SQLite4 pass. Final bounded metadata correction has focused native provenance5 (three new cases) plus actual summary/refusal/next-provider privacy1; unchanged1044/SQLite4 proof is reused, not a claimed new full1047 run. Strict Harness library/tests and Session native Clippy,17-file formatting/diff checks pass. Authoritative final input/history and announcement state are adopted before provider work. Actual provider-entry SQLite reads the Running named-step input before output; failed checkpoint/Engine+pool reopen retains input once in the next actual prompt and completed effects once. Recognized cyber_policy/bio_policy and ContentFilter refusal removes only private native-owned turn slots, preserving prior equal input, untrusted tags and completed calls/results; conversations accept the next message. Summary opening is lazy and pending admission produces no fabricated summary. Private fingerprints/temporary UUID markers never infer authority from caller metadata; final cleanup preserves caller marker values, Some(empty) and unrelated compaction metadata. Public history shapes, current static priority/old pendingA, attachment integrity and Max FailureEnvelope/recovery budget are preserved.",
+        "evidence": "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "forwarded-provider-capture-ceiling",
@@ -22185,15 +22212,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "7292a36a7e8d88e1fe446406a3c5f02e75f26281",
-    "implemented_gap_entries": 72,
-    "open_gap_entries": 576,
-    "evidence": "docs/upstream/integration/eve-slack-final-reply-20261118.json",
+    "source_commit": "80656a4c301da95c423a5e84c93c33c7753b8aa9",
+    "implemented_gap_entries": 75,
+    "open_gap_entries": 573,
+    "evidence": "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22629,6 +22656,16 @@
           "slack-final-reply-fallback"
         ],
         "evidence": "docs/upstream/integration/eve-slack-final-reply-20261118.json"
+      },
+      {
+        "source_commit": "80656a4c301da95c423a5e84c93c33c7753b8aa9",
+        "gap_entries": 3,
+        "gap_keys": [
+          "turn-input-commit-before-model",
+          "failed-model-call-retains-input",
+          "eve-5772-220"
+        ],
+        "evidence": "docs/upstream/integration/eve-input-retention-refusal-20261118.json"
       }
     ],
     "partial_batches": [

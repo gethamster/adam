@@ -10,7 +10,16 @@
   "source_patch_sha256": "628e87ee8a4c324c0bbc192b4b7498f78aa80725bdd930cb4a98d5d82cc2b500",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "a48618886d8ac280d7ddbd39a358609fb93d3682",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-slack-final-reply/managed-adam-publication-proof.json",
+    "proof_sha256": "b46e734e5671359e011eba08afcb141ed53df5079ea32184b37a8b3aabe0eaa9",
+    "observed_feed_generation": 6095,
+    "publication_receipt_generation": 6095,
+    "artifact_sha256": "e6b07d7b4c6e6ecc5cfb2c93bed88e6c5870741938c20945b2e9cfcea6252052",
+    "verified_at": "2026-11-19T01:09:07.510348+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1784.51,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "Known unchanged interaction_cards.rs:275 aggregate cloned_ref_to_slice_refs test lint remains explicit; no aggregate test-target Clippy pass is claimed. All534 native tests and strict production library pass.",
