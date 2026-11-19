@@ -7825,8 +7825,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Qualified partial safety increment at 8063e1b81a4055f54e1dfe8e5b98461849ced3e9: durable static dispatch/reservation and modern receipt handling. Full accepted-version/current protocol contract remains open; zero full closure credit. See docs/upstream/integration/eve-remote-start-disposition-20261119.json",
+        "reason": "Partial accepted native safety increment at 9d271b5c6e56bf282f303917819630fc03acf786: bounded known-child/unusable-contract outcomes persist distinctly as unconfirmed, never promote or resend across exact commit uncertainty, overlap and SQLite reopen. Whole current protocol requirements remain blocked: no supported-version advertisement/enforcement, negotiation or callback/answer/stream migration. See docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json",
           "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/remote_dispatch.rs:291",
@@ -7897,8 +7898,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Qualified partial safety increment at 8063e1b81a4055f54e1dfe8e5b98461849ced3e9: durable static dispatch/reservation and modern receipt handling. Full accepted-version/current protocol contract remains open; zero full closure credit. See docs/upstream/integration/eve-remote-start-disposition-20261119.json",
+        "reason": "Partial accepted native safety increment at 9d271b5c6e56bf282f303917819630fc03acf786: bounded known-child/unusable-contract outcomes persist distinctly as unconfirmed, never promote or resend across exact commit uncertainty, overlap and SQLite reopen. Whole current protocol requirements remain blocked: no supported-version advertisement/enforcement, negotiation or callback/answer/stream migration. See docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json",
           "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/remote_dispatch.rs:296",

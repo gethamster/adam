@@ -1,0 +1,69 @@
+{
+  "source_commit": "9d271b5c6e56bf282f303917819630fc03acf786",
+  "gap_keys": [],
+  "partial_gap_keys": [
+    "eve-4463-86",
+    "eve-4581-87"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/remote-incompatible-outcome/native-9d271b5c/worker-qualified.json",
+  "worker_receipt_sha256": "464dcf033dafd668ac60c8999109b2e261437848788bab5c7cb2c26f8ea7fecf",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/remote-incompatible-outcome/native-9d271b5c/qualified.patch",
+  "source_patch_sha256": "ccf2da5f217cd627274fdc57c93505127a52c6a383f4b77e47f7332e989c9e94",
+  "source_manifest_sha256": "3712b7374ffadae33983f9f4a467bb31309ac5f3b611c2040a4a903f78aac750",
+  "artifact_manifest_sha256": "f1ac157fd49e246be8047843651c543dd865a535ecb2f81968280a6823368eee",
+  "acceptance_and_limits": {
+    "assessment": "QUALIFIED B0 bounded safety increment only; every whole protocol gap remains OPEN/zero closure credit.",
+    "current_evidence": {
+      "new_owner_outer_tests": 6,
+      "owning_subagents": 382,
+      "actual_compiled_task_activity": 4,
+      "distinct_outer_count": 386,
+      "new_cases_included_not_added": true,
+      "all_gates": "All native/check commands exit0; no Rust/source correction or guard failure this cohort."
+    },
+    "proven": [
+      "Actual static/dynamic owner dispatch records a safe named unconfirmed outcome after an acknowledged Requested when successful response supplies invalid ACK or unusable reported contract. Exact operation/reservation stays unresolved, no Confirm/Called/Started/normal credential-bearing child binding.",
+      "Explicit2/3/1/unknown/negative/integer-float3.0 and malformed reported values are classified without implying implementation. Requested NativeUnversioned and bounded safe reported classification/integer/reason only; no raw JSON/header/token canaries in private record or generic Display.",
+      "Before outcome commit leaves sticky Requested; aftercommit lostACK reconciles exact named outcome. Warm and fresh Engine/SQLite store replay with lost static owner/serialized dynamic context preserves original operation, no new HTTP/credentials/memo producers. Ordinary evaluated dynamic opening provenance remains exact.",
+      "Atomic firstRequested overlap permits only one physical create; unusable outcome never auto-promotes, including direct started-method attempt. Unsafe/control/oversized child coordinate remains Requested without storing peer values; bounds1024UTF8bytes/256UTF16units/nonempty/no controls.",
+      "Full382 preserves accepted absent-version native/modern receipts, positive static/dynamic before/aftercommit cases, lostConfirm reuse, cancellation/reset/strict-quiescence/caller/redirect/native-receipt protections. Current compiled task_activity4 validates actual Engine owner/observer and local/remote continuation positives after inherited4411 changes."
+    ],
+    "proof_layers": {
+      "owner_http": "Existing FakeRemoteHttp asserts exact sends/credential counts for contract/fault/overlap matrices; actual private Engine streams and SQLite atomic append/reopen used.",
+      "cold_scope": "New static/dynamic SQLite cold cases recreate Engine/store/context inside one test process. No new OS-process execution claimed for B0.",
+      "network_preservation": "Full382 includes existing real bounded loopback Reqwest redirect/custom-header controls; separate from mocked unusable peer matrices. No actual remote provider/GitHub/credential/message/deploy.",
+      "reuse_decision": "Current actualtask_activity4 rerun is relevant after shared4411Harness changes. Existing dynamic OS driver fixture unchanged; accepted381 prior proof retained only in original scope, not counted/newB0OS or new unconfirmed-state interoperability proof. No broad Session/OS suite rerun."
+    },
+    "open_zero_credit": [
+      "eve-4463-86",
+      "eve-4581-87",
+      "eve-4042",
+      "current-remote-agent-protocol",
+      "remote-agent-protocol-negotiation-and-legacy-caller"
+    ],
+    "limits": [
+      "No outgoing protocol version/advertisement, supported2/3 capability, negotiation, endpoint/callback/answer/stream migration or general legacy execution lane. Parsed number never implies support.",
+      "Old Started records are readable unchanged and not retroactively classified. No generic outcome migration/recovery API or new managed retry; future support cannot silently promote stored unconfirmed outcome.",
+      "Safe known child is retained only from parsed successful JSON. NonJSON, unsafe/unbounded coordinate or precommit failure can retain only Requested; still no repeat. Named coordinate is not authority or consent.",
+      "Same-process SQLite/newEngine cold proof and exact append admission are not OS restart/stale engine lease/generic malicious-writer/external exactly-once guarantees.",
+      "Aggregate Subagents --lib--tests Clippy unclaimed for whole-file canonical-equal cfg-only unused cancel_with_retry; no new suppression/config/selector/unrelated cleanup. Productionstrict/selected actualtaskactivity strict pass; all382unit tests compiled/executed.",
+      "Financial usage/probes/runtime128 and all priorRaw/MCP/4411 protections remain untouched. No product model/provider choice, Docker/VM/environment/service/deployment/external action change."
+    ],
+    "source_and_cleanup": "Original f2source branch and18immutablesource/base/patch artifacts preserved after verified exact7transfer/clean/ignored/lsof/unique delta checks; source-only tree retired. Only individually Root-approved inactive executables reclaimed with rawproof/currenthash/freshlsof/physical before-after. Preserve libraries/deps/financial/probes/xtask/runtime/sharedVMimage."
+  },
+  "scope_complete": true,
+  "full_protocol_scope_complete": false,
+  "whole_gap_credit": 0,
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Passed386 distinct native tests: full Subagents382 includes6new actual static/dynamic owner cases; actual compiled task_activity4. Named invalid/unusable successful create outcomes persist privately before failure; exact commit uncertainty/overlap/warm+newEngineSQLite replay never promote or remint/resend. Strict production and actual task target,7-path fmt/diff pass. Root verified7 sources,25 artifacts,exact full patch and386 raw PASS names. Aggregate unit Clippy baseline remains explicitly unclaimed. Whole4463/4581/4042/currentprotocol remain open."
+}
