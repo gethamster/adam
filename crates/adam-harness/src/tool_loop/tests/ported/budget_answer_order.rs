@@ -1,6 +1,7 @@
 //! A fresh budget answer is a decision, not part of the queued work it releases.
 use super::*;
 use crate::pending_input_batches::get_deferred_step_input;
+use crate::turn_tag_state::get_session_runtime_usage_limits;
 use adam_context::keys::{AUTH_KEY, SESSION_KEY};
 use adam_protocol::{SessionAuthContext, UserMessageContent};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -158,14 +159,31 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
                     .position(|kind| *kind == "step.started")
                     .unwrap()
         );
+        let granted_limits = get_session_runtime_usage_limits(&result.session);
         let settled =
             serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();
+        collector.clear();
+        // A new direct Harness invocation may call the model. It must not replay queued work
+        // or grant another continuation after the original budget request was settled.
         let idle = adam_context::scoped(ctx, harness.run_step(settled, None))
             .await
             .unwrap();
         assert!(idle.next.is_park());
-        assert_eq!(model.calls(), 2);
+        assert_eq!(model.calls(), 3);
         assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            get_session_runtime_usage_limits(&idle.session),
+            granted_limits
+        );
+        assert!(get_deferred_step_input(&idle.session).is_none());
+        assert!(collector.find("input.resolved").is_none());
+        assert_eq!(
+            user_texts(&idle.session.history)
+                .iter()
+                .filter(|text| **text == QUEUED)
+                .count(),
+            1
+        );
     }
 }
 

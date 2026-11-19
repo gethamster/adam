@@ -4,7 +4,9 @@ use adam_context::keys::{AUTH_KEY, SESSION_KEY, Session};
 use adam_context::{ContextContainer, ContextReaderExt, SharedContext, share};
 use adam_definitions::{agent::ModelRouting, tool::ToolOutcome};
 use adam_harness::pending_input_batches::{get_deferred_step_input, get_pending_input_batches};
-use adam_harness::turn_tag_state::{TurnUsageState, set_turn_usage_state};
+use adam_harness::turn_tag_state::{
+    TurnUsageState, get_session_runtime_usage_limits, get_session_token_usage, set_turn_usage_state,
+};
 use adam_harness::types::{SessionLimits, StepNext};
 use adam_harness::{
     HarnessSession, HarnessToolDefinition, HarnessToolMap, StepInput, ToolLoopHarness,
@@ -209,7 +211,14 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
             Box::pin(async move { Ok(model) })
         }),
     );
-    cfg.handle_event = Some(Arc::new(|_, _| Box::pin(async { Ok(()) })));
+    let resolutions = Arc::new(AtomicUsize::new(0));
+    let observed = resolutions.clone();
+    cfg.handle_event = Some(Arc::new(move |event, _| {
+        if event.event_type() == "input.resolved" {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }
+        Box::pin(async { Ok(()) })
+    }));
     let harness = ToolLoopHarness::new(cfg);
     let mut session = create_session(
         &CreateSessionInput {
@@ -278,13 +287,17 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
     assert_eq!(count(&result.session.history, "approve"), 0);
     assert_eq!(count(&result.session.history, "DISPLAY budget answer"), 0);
     assert!(get_pending_input_batches(result.session.state.as_ref()).is_empty());
+    assert_eq!(resolutions.load(Ordering::SeqCst), 1);
+    let granted_limits = get_session_runtime_usage_limits(&result.session);
+    let settled_usage = get_session_token_usage(&result.session);
     let settled = checkpoint_and_reopen(result.session).await;
-    let idle = adam_context::scoped(context(), harness.run_step(settled, None))
-        .await
-        .unwrap();
-    assert!(idle.next.is_park());
+    // Reading the committed durable snapshot hydrates its result without running the provider
+    // or tool. This is separate from an explicit new Harness invocation.
     assert_eq!(requests.lock().len(), 2);
     assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert_eq!(get_session_runtime_usage_limits(&settled), granted_limits);
+    assert!(get_deferred_step_input(&settled).is_none());
+    assert!(get_pending_input_batches(settled.state.as_ref()).is_empty());
     let duplicate = StepInput {
         attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
             auth: Some(actor()),
@@ -297,10 +310,24 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
         }]),
         ..Default::default()
     };
-    let repeated = adam_context::scoped(context(), harness.run_step(idle.session, Some(duplicate)))
+    let repeated = adam_context::scoped(context(), harness.run_step(settled, Some(duplicate)))
         .await
         .unwrap();
     assert!(repeated.next.is_park());
-    assert_eq!(requests.lock().len(), 2);
+    // With no pending request, this explicit Harness invocation can open an ordinary model
+    // call; the stale answer must neither settle a request nor grant another budget window.
+    assert_eq!(requests.lock().len(), 3);
+    assert_eq!(resolutions.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        get_session_token_usage(&repeated.session).input_tokens,
+        settled_usage.input_tokens + 1
+    );
     assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        get_session_runtime_usage_limits(&repeated.session),
+        granted_limits
+    );
+    assert_eq!(count(&repeated.session.history, QUEUED), 1);
+    assert!(get_deferred_step_input(&repeated.session).is_none());
+    assert!(get_pending_input_batches(repeated.session.state.as_ref()).is_empty());
 }

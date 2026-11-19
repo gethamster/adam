@@ -211,11 +211,18 @@ fn budget_preprocessing_does_not_hide_invalid_pending_ownership() {
         )
         .is_err()
     );
-    let malformed = session.with_state_entry(PENDING_INPUT_BATCHES_KEY, json!({"invalid":"batch"}));
+    // The canonical reader supports legacy fallback for non-array values. Its strict
+    // ownership invariant is duplicate request IDs across otherwise valid batches.
+    let original = try_get_pending_input_batches(session.state.as_ref()).unwrap();
+    let duplicate = session.with_state_entry(
+        PENDING_INPUT_BATCHES_KEY,
+        serde_json::to_value(vec![original[0].clone(), original[0].clone()]).unwrap(),
+    );
+    assert!(try_get_pending_input_batches(duplicate.state.as_ref()).is_err());
     assert!(
         answer_session_limit_before_deferred_input(
             InputTextPolicy::HumanResponses,
-            &malformed,
+            &duplicate,
             Some(&text("approve"))
         )
         .is_err()
