@@ -22349,10 +22349,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "a5c922c1e13d74d04f22914b8c66707f2c4ed976",
+    "source_commit": "d9dff7931209989d6f12f03cdca4fb81e5fd157e",
     "implemented_gap_entries": 90,
     "open_gap_entries": 558,
-    "evidence": "docs/upstream/integration/eve-deferred-provider-results-20261118.json",
+    "evidence": "docs/upstream/integration/eve-git-explicit-fetch-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22901,6 +22901,12 @@
           "deferred-provider-result-request-framing"
         ],
         "evidence": "docs/upstream/integration/eve-deferred-provider-results-20261118.json"
+      },
+      {
+        "source_commit": "d9dff7931209989d6f12f03cdca4fb81e5fd157e",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-git-explicit-fetch-20261118.json"
       }
     ],
     "partial_batches": [
