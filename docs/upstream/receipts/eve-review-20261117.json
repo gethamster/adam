@@ -3698,9 +3698,10 @@
       "source_merge_commit": "490ac0d6f2980a34efef594b62d4651369e60b83",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native final Slack delivery chooses inline versus snippet by local length only. It lacks rejection-code-specific blocks→Markdown→snippet fallback, content-free failure reporting, persisted undelivered error state and one-shot next-message context. Public helper/export, authored-renderer wrapping and troubleshooting documentation express this same contract; tests distinguish payload refusal from rate-limit/other errors and preserve authored content without logging it. Confirmed remaining behavior: On known invalid/oversized payload errors retry caller-provided Markdown, then snippet; other errors must not trigger blind resend. Surface a content-free error-id notice and preserve a one-shot next-turn model note when final delivery fails.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-slack-final-reply-20261118.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-slack-final-reply-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-slack/src/defaults.rs:451",
           "crates/adam-channel-slack/src/defaults.rs:746",
@@ -3708,7 +3709,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/reply-delivery.ts#L88",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/undelivered-reply.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "7292a36a7e8d88e1fe446406a3c5f02e75f26281",
         "release": null
       }
     },

@@ -6351,7 +6351,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/reply-delivery.ts#L20",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/slack/reply-delivery.ts#L88",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/undelivered-reply.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "7292a36a7e8d88e1fe446406a3c5f02e75f26281",
+        "verification": "All534 owning native Slack tests pass, including six new real HTTP/canonical-adapter tests counted once. Only five exact native payload-refusal codes permit caller-owned blocks to caller-owned Markdown to unchanged snippet fallback; long replies upload directly. Actual direct/boxed SlackApiError and source chains are recognized without parsing arbitrary error text or HTTP bodies. Unknown errors, ratelimits and HTTP500 mentioning a valid code never resend answer content. Final renderer/delivery failures keep a content-free UUID notice and one-shot next-message model context; failed notice, callback-only deliveries, nonfinal/empty errors and critical native boundary control are covered. Raw answers and causes stay out of logs. Existing signed principal, typed-answer, private delivery, credential isolation and HITL controls all pass. Strict Slack production-library Clippy and six changed Rust file formatting/diff checks pass. Parent verified16 artifact and7 source hashes.",
+        "evidence": "docs/upstream/integration/eve-slack-final-reply-20261118.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "slack-installation-principal-identity",
@@ -22176,15 +22185,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e819380d2a8d4e81c6843e98ef3c3111330b8364",
-    "implemented_gap_entries": 71,
-    "open_gap_entries": 577,
-    "evidence": "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json",
+    "source_commit": "7292a36a7e8d88e1fe446406a3c5f02e75f26281",
+    "implemented_gap_entries": 72,
+    "open_gap_entries": 576,
+    "evidence": "docs/upstream/integration/eve-slack-final-reply-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 3,
+    "in_progress_gap_entries": 4,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -22612,6 +22621,14 @@
           "eve-4289-53"
         ],
         "evidence": "docs/upstream/integration/eve-tool-precedence-attachment-integrity-20261118.json"
+      },
+      {
+        "source_commit": "7292a36a7e8d88e1fe446406a3c5f02e75f26281",
+        "gap_entries": 1,
+        "gap_keys": [
+          "slack-final-reply-fallback"
+        ],
+        "evidence": "docs/upstream/integration/eve-slack-final-reply-20261118.json"
       }
     ],
     "partial_batches": [
