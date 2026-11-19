@@ -310,3 +310,171 @@ async fn sqlite_store_write_survives_cancelled_custom_begin() {
     .await
     .expect("finite Store-only diagnostic; setup failures are never behavioral RED");
 }
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "native Store host observes the actual BEGIN boundary outside durable workflow bodies"
+)]
+async fn atomic_start_cell(root: &Path, boundary: Boundary) {
+    let directory = tempfile::Builder::new()
+        .prefix("atomic-start-cancel-")
+        .tempdir_in(root)
+        .unwrap()
+        .keep();
+    eprintln!("ATOMIC_START_CANCEL_RETAINED_CELL={}", directory.display());
+    let path = directory.join("world.sqlite");
+    let store = SqliteStore::open_with_pool_size(&path, 1).await.unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(&path)
+        .journal_mode(SqliteJournalMode::Wal)
+        .busy_timeout(Duration::from_secs(2));
+    let mut blocker = SqliteConnection::connect_with(&options).await.unwrap();
+    let mut observer =
+        SqliteConnection::connect_with(&options.clone().busy_timeout(Duration::ZERO))
+            .await
+            .unwrap();
+    let entered = Arc::new(AtomicBool::new(false));
+    install_observer(&store, entered.clone()).await;
+    let held = blocker.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let wakes = Arc::new(Wakes::default());
+    let waker = Waker::from(wakes.clone());
+    let mut context = Context::from_waker(&waker);
+    let request = || {
+        CreateEvent::new(
+            None,
+            EventData::RunCreated {
+                deployment_id: "atomic-cancel-test".into(),
+                workflow_name: "atomic-start".into(),
+                input: json!({"original":true}),
+                attributes: None,
+                allow_reserved_attributes: false,
+                execution_context: None,
+            },
+        )
+    };
+    let params = |id: &str| CreateEventParams {
+        run_id: Some(id.into()),
+        start_hook: Some(adam_workflow::StartHook {
+            token: format!("address-{id}"),
+            purpose: adam_workflow::HookPurpose::SessionInbox,
+            metadata: Some(json!({"sessionId":id})),
+        }),
+        ..Default::default()
+    };
+    let mut admission = store.create_event(None, request(), params("subject"));
+    for _ in 0..100 {
+        assert!(matches!(
+            admission.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
+        if entered.load(Ordering::SeqCst) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        entered.load(Ordering::SeqCst),
+        "SETUP_INCONCLUSIVE actual BEGIN not observed"
+    );
+    wakes.0.store(0, Ordering::SeqCst);
+    held.rollback().await.unwrap();
+    observe_subject_writer(&mut observer).await;
+    await_begin_result(&wakes).await;
+    match boundary {
+        Boundary::BeforeAcknowledgement => drop(admission),
+        Boundary::ValidationPending => {
+            assert!(
+                matches!(admission.as_mut().poll(&mut context), Poll::Pending),
+                "SETUP_INCONCLUSIVE validation boundary was not Pending"
+            );
+            drop(admission);
+        }
+        Boundary::NaturallyCompleted => {
+            let admitted = admission.await.unwrap();
+            assert_eq!(admitted.event.slot, 1);
+            assert_eq!(admitted.run.event_count, 2);
+        }
+    }
+    let depth = inspect_and_remove_observer(&store).await;
+    let completed = matches!(boundary, Boundary::NaturallyCompleted);
+    if completed {
+        assert_eq!(store.list_events("subject", 0, 10).await.unwrap().len(), 2);
+        assert_eq!(
+            store
+                .get_hook(&adam_workflow::start_hook_id("subject"))
+                .await
+                .unwrap()
+                .run_id,
+            "subject"
+        );
+    } else {
+        assert!(matches!(
+            store.get_run("subject").await,
+            Err(adam_workflow::WorldError::RunNotFound(_))
+        ));
+        assert!(
+            store
+                .get_hook(&adam_workflow::start_hook_id("subject"))
+                .await
+                .is_err()
+        );
+        assert!(store.list_hooks("subject").await.unwrap().is_empty());
+        assert!(store.list_streams("subject").await.unwrap().is_empty());
+    }
+    let healthy = store
+        .create_event(None, request(), params("healthy"))
+        .await
+        .expect("cancelled atomic start leaves writer usable");
+    assert_eq!(healthy.run.event_count, 2);
+    assert_eq!(
+        store
+            .get_hook_by_token("address-healthy")
+            .await
+            .unwrap()
+            .run_id,
+        "healthy"
+    );
+    assert_eq!(
+        store
+            .list_runs(Default::default())
+            .await
+            .unwrap()
+            .data
+            .len(),
+        if completed { 2 } else { 1 }
+    );
+    assert_eq!(inspect_and_remove_observer(&store).await, 0);
+    std::fs::write(directory.join("atomic-start-continuity.json"), serde_json::to_vec_pretty(&json!({
+        "boundary":format!("{boundary:?}"), "beginObserved":true, "depthAfterBoundary":depth,
+        "subjectPairCommitted":completed, "cancelledPairAbsent":!completed, "nextAtomicStartSucceeded":true,
+        "engineOrModelUsed":false, "historicalInterleavingProven":false,
+    })).unwrap()).unwrap();
+    store.pool().close().await;
+    observer.close().await.unwrap();
+    blocker.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires an explicitly Root-admitted retained scratch directory; no Engine or model"]
+async fn sqlite_atomic_start_survives_cancelled_custom_begin() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("ADAM_STORE_CANCELLATION_ROOT")
+            .expect("Root-owned counted scratch directory"),
+    );
+    assert!(root.is_absolute() && root.is_dir());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "native Store test host bounds this proof outside durable workflow bodies"
+    )]
+    tokio::time::timeout(Duration::from_secs(60), async {
+        for boundary in [
+            Boundary::BeforeAcknowledgement,
+            Boundary::NaturallyCompleted,
+            Boundary::ValidationPending,
+        ] {
+            atomic_start_cell(&root, boundary).await;
+        }
+    })
+    .await
+    .expect("finite atomic Store-only boundary proof; setup failure is not RED");
+}

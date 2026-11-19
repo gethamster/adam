@@ -15,7 +15,9 @@ use tokio::sync::broadcast;
 use crate::clock::{SharedClock, SystemClock};
 use crate::error::WorldError;
 use crate::ids::create_run_id;
-use crate::materialize::{EntityView, hook_is_active, materialize_append, materialize_run_created};
+use crate::materialize::{
+    EntityView, hook_is_active, materialize_append, materialize_run_created, materialize_start_hook,
+};
 use crate::model::*;
 use crate::store::*;
 
@@ -190,7 +192,8 @@ fn create_run(
     request: &CreateEvent,
     params: &CreateEventParams,
     now: DateTime<Utc>,
-) -> Result<(Event, WorkflowRun), WorldError> {
+    retention_ttl: chrono::Duration,
+) -> Result<EventResult, WorldError> {
     let run_id = params.run_id.clone().unwrap_or_else(create_run_id);
     if state.runs.contains_key(&run_id) {
         return Err(WorldError::EntityConflict(format!(
@@ -198,19 +201,60 @@ fn create_run(
         )));
     }
     let (event, run) = materialize_run_created(request, run_id.clone(), now)?;
+    let initial = match &params.start_hook {
+        Some(claim) => {
+            let id = crate::ids::start_hook_id(&run_id);
+            if state.hooks.contains_key(&id) {
+                return Err(WorldError::EntityConflict(format!(
+                    "Hook \"{id}\" already exists"
+                )));
+            }
+            if let Some(owner) = state.hooks.values().find(|hook| {
+                hook.token == claim.token
+                    && hook_is_active(hook, state.runs.get(&hook.run_id).map(|r| &r.run), now)
+            }) {
+                return Err(WorldError::StartHookConflict {
+                    conflicting_run_id: owner.run_id.clone(),
+                });
+            }
+            Some(materialize_start_hook(
+                run.clone(),
+                claim,
+                now,
+                retention_ttl,
+            )?)
+        }
+        None => None,
+    };
+    let run = initial.as_ref().map_or(run, |initial| initial.run.clone());
+    let hook = initial.as_ref().and_then(|initial| initial.hook.clone());
+    let mut events = vec![event.clone()];
+    if let Some(initial) = initial {
+        events.push(initial.event);
+    }
     state.runs.insert(
         run_id,
         RunRecord {
             run: run.clone(),
-            events: vec![event.clone()],
+            events,
             steps: IndexMap::new(),
-            hook_ids: Vec::new(),
+            hook_ids: hook.iter().map(|hook| hook.hook_id.clone()).collect(),
             waits: IndexMap::new(),
             wake_at: Some(now),
             lease: None,
         },
     );
-    Ok((event, run))
+    if let Some(hook) = &hook {
+        state.hooks.insert(hook.hook_id.clone(), hook.clone());
+    }
+    Ok(EventResult {
+        event,
+        skipped: Vec::new(),
+        run,
+        step: None,
+        hook,
+        wait: None,
+    })
 }
 
 fn purge_run_payloads(state: &mut State, run_id: &str, now: DateTime<Utc>) {
@@ -235,6 +279,10 @@ fn purge_run_payloads(state: &mut State, run_id: &str, now: DateTime<Utc>) {
 }
 
 impl WorldStore for MemoryStore {
+    fn supports_atomic_start_hook(&self) -> bool {
+        true
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
@@ -242,21 +290,16 @@ impl WorldStore for MemoryStore {
         params: CreateEventParams,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
+            if run_id.is_some() && params.start_hook.is_some() {
+                return Err(WorldError::InvalidRequest(
+                    "A start hook is only valid for run creation.".into(),
+                ));
+            }
             let now = self.clock.now();
             let result = {
                 let mut state = self.state.lock();
                 let result = match run_id {
-                    None => {
-                        let (event, run) = create_run(&mut state, &request, &params, now)?;
-                        EventResult {
-                            event,
-                            skipped: Vec::new(),
-                            run,
-                            step: None,
-                            hook: None,
-                            wait: None,
-                        }
-                    }
+                    None => create_run(&mut state, &request, &params, now, self.retention_ttl)?,
                     Some(run_id) => {
                         let (event, step, hook, wait) =
                             append_event(&mut state, run_id, request, now, self.retention_ttl)?;

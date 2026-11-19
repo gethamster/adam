@@ -4,7 +4,7 @@
 //! while an address is briefly unowned is gone: an address is either owned or the session is.
 
 use adam_protocol::JsonValue;
-use adam_workflow::{Engine, WorldError};
+use adam_workflow::{Engine, Hook, HookPurpose, WorldError};
 
 use crate::error::{SessionError, SessionResult};
 use crate::session_inbox::address::{
@@ -19,6 +19,8 @@ pub struct ResumedSessionInboxHook {
     pub session_id: String,
     /// Present only when actual registered hook metadata proves the acknowledged session.
     pub receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
+    /// Logical address used before the ordinary ID inbox was registered.
+    pub start_address: Option<String>,
 }
 
 /// Either addressing form accepted by the ingress: an opaque continuation token or an exact
@@ -66,10 +68,47 @@ pub async fn resume_session_inbox(
 ) -> SessionResult<ResumedSessionInboxHook> {
     let token = address.logical_token()?;
     let physical = session_inbox_hook_token(&token);
-    let resumed = engine
-        .resume_hook(&physical, command)
-        .await
-        .map_err(|error| map_hook_error(error, &physical))?;
+    let resolved = engine.get_hook_by_token(&physical).await;
+    let initial_owner = match &resolved {
+        Ok(hook) if hook.hook_id == adam_workflow::start_hook_id(&hook.run_id) => {
+            Some(address.session_id().unwrap_or(&hook.run_id).to_string())
+        }
+        Err(WorldError::HookNotFound(_)) => address.session_id().map(str::to_string),
+        _ => None,
+    };
+    let (resumed, start_address) = if let Some(session_id) = initial_owner {
+        let hook = resolve_session_start_hook(engine, &session_id).await?;
+        if let Ok(resolved) = &resolved
+            && (resolved.hook_id != hook.hook_id || resolved.token != hook.token)
+        {
+            return Err(SessionError::HookNotFound(physical));
+        }
+        let logical = hook
+            .token
+            .strip_prefix("eve:inbox:v1:")
+            .expect("validated physical session token")
+            .to_string();
+        let resumed = engine
+            .resume_hook_by_id_for_purpose(
+                &session_id,
+                &hook.hook_id,
+                &hook.token,
+                command,
+                HookPurpose::SessionInbox,
+            )
+            .await
+            .map_err(|error| map_hook_error(error, &physical))?;
+        (resumed, Some(logical))
+    } else {
+        resolved.map_err(|error| map_hook_error(error, &physical))?;
+        (
+            engine
+                .resume_hook(&physical, command)
+                .await
+                .map_err(|error| map_hook_error(error, &physical))?,
+            None,
+        )
+    };
     let session_id = match address.session_id() {
         Some(session_id) => session_id.to_string(),
         // eve's `AcceptedSessionIdentityError`: the command is already accepted at this point, so
@@ -95,7 +134,51 @@ pub async fn resume_session_inbox(
         owner_run_id: resumed.run_id,
         session_id,
         receipt,
+        start_address,
     })
+}
+
+/// Resolves only the exact run-bound initial session hook, including before worker boot.
+pub async fn resolve_session_start_hook(engine: &Engine, session_id: &str) -> SessionResult<Hook> {
+    let id = adam_workflow::start_hook_id(session_id);
+    let hook = engine
+        .store()
+        .get_hook(&id)
+        .await
+        .map_err(|error| map_hook_error(error, &id))?;
+    if hook.run_id != session_id
+        || hook.purpose != Some(HookPurpose::SessionInbox)
+        || !hook.is_system
+        || hook.is_webhook
+        || hook
+            .token
+            .strip_prefix("eve:inbox:v1:")
+            .is_none_or(|token| token.is_empty())
+        || require_session_id(hook.metadata.as_ref()).ok().as_deref() != Some(session_id)
+    {
+        return Err(SessionError::HookNotFound(id));
+    }
+    let run = engine
+        .store()
+        .get_run(session_id)
+        .await
+        .map_err(|error| map_hook_error(error, &id))?;
+    if run.is_terminal()
+        || run.workflow_name != adam_protocol::stable_workflow_names::workflow_entry_workflow_id()
+        || !engine.config().claims_deployment(&run.deployment_id)
+    {
+        return Err(SessionError::HookNotFound(id));
+    }
+    // The exact stored hook must still own its token. Delivery appends against its identity,
+    // so an intervening disposal/end cannot retarget this command to a successor.
+    let owner = engine
+        .get_hook_by_token(&hook.token)
+        .await
+        .map_err(|error| map_hook_error(error, &id))?;
+    if owner.hook_id != hook.hook_id || owner.run_id != session_id {
+        return Err(SessionError::HookNotFound(id));
+    }
+    Ok(hook)
 }
 
 /// Resolves the session that currently owns a logical token without delivering anything.
@@ -117,32 +200,6 @@ pub async fn resolve_session_inbox(
 /// (`COMMAND_HOOK_READY_TIMEOUT_MS` in `execution/workflow-runtime.ts`).
 pub const COMMAND_HOOK_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const HOOK_RELEASE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
-
-/// A keyed cold start acknowledges the winner of the continuation claim, even if its own
-/// candidate loses. A caller may safely retry the same key when identity is not ready yet.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "ingress readiness polling runs outside durable workflow bodies"
-)]
-pub async fn wait_for_continuation_owner(
-    engine: &Engine,
-    token: &str,
-) -> SessionResult<SessionInboxAddress> {
-    let deadline = tokio::time::Instant::now() + COMMAND_HOOK_READY_TIMEOUT;
-    loop {
-        match resolve_session_inbox(engine, token).await {
-            Ok(owner) => return Ok(owner),
-            Err(error) if error.is_inactive_command_target() => {}
-            Err(error) => return Err(error),
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(SessionError::message(
-                "Delivery accepted, but its session identity is not ready. Retry with the same idempotencyKey.",
-            ));
-        }
-        tokio::time::sleep(HOOK_RELEASE_POLL_INTERVAL).await;
-    }
-}
 
 /// Waits until `owner_run_id` no longer owns the physical inbox hook `token`: the hook is gone
 /// or another run has claimed it (`waitForHookRelease` in `execution/workflow-runtime.ts`). A
