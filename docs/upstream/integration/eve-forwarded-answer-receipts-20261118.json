@@ -10,7 +10,28 @@
   "source_patch_sha256": "d4f88fe4081147fb56cc18708a6ab43c73504f70470036ec568f9525fc183dc5",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified_through_descendant",
+    "accepted_source": "56463ef45e533b4bd7fddff4171edfffff949255",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-forwarded-answer-receipts/forward-publication-proof.json",
+    "proof_sha256": "d6ade2d7f63b16705adbc7218d559022ffbdf857c732bd6eee226531cae0b707",
+    "observed_feed_generation": 6259,
+    "publication_receipt_generation": 6259,
+    "artifact_sha256": "5922d5274c241b6dcb003ef9060250230c7bc1600641d8d44bda882bb4aa3379",
+    "artifact_bytes": 23089819,
+    "verified_at": "2026-11-19T05:56:11.215110+00:00",
+    "runtime_sdk_deployed": false,
+    "qualified_source": "8cef142e7d9b05082a9cfafe4bb4b3d2f266e510",
+    "source_identity_proof_sha256": "2d12f460b5be581a8ca5da4eac378c86f4189c44c432ea3964aed33b4c7fb888",
+    "original_build": {
+      "id": "bb675e38bd9e4ff28e915b5f3aacdcae1cede2c19f322e8f9148d4df63396be9",
+      "state_at_qualification": "running",
+      "observed_at": "2026-11-19T05:57:49.383272+00:00",
+      "own_artifact": null,
+      "own_publication": null
+    },
+    "native_evidence": "1498 original native tests and42 current scoped provider tests remain separate; all77 receipt files unchanged in signed descendant; no rerun or recount",
+    "qualification_through_descendant_at": "2026-11-19T05:56:11.215110+00:00",
+    "accepted_commit_to_forward_cli_packaging_smoke_seconds": 1128.215
   },
   "verification_limits": [
     "Synthetic/local tests, no external credentials, messages, GitHub effects, or deployments. Remote scheduling double performs a real local Engine child append; it is not a live external remote deployment. Separate actual authenticated HTTP route/SQLite client controls cover current transport.",

@@ -10,7 +10,17 @@
   "source_patch_sha256": "d266f42f2c6f913f59f04c848134e471b1bb45f0a213471b6f91161f3601c8f4",
   "runtime_sdk_deployed": false,
   "cli_component_publication": {
-    "status": "pending_automatic_build_qualification"
+    "status": "qualified",
+    "accepted_source": "8cef142e7d9b05082a9cfafe4bb4b3d2f266e510",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-provider-local-order/managed-adam-publication-proof.json",
+    "proof_sha256": "8e9c8a87cd2ed5bae42b10db61156db327ba74f26bf31c8491fcb32bbfd52151",
+    "observed_feed_generation": 6259,
+    "publication_receipt_generation": 6259,
+    "artifact_sha256": "5922d5274c241b6dcb003ef9060250230c7bc1600641d8d44bda882bb4aa3379",
+    "artifact_bytes": 23089819,
+    "verified_at": "2026-11-19T05:56:11.215110+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 339.215,
+    "runtime_sdk_deployed": false
   },
   "verification_limits": [
     "No credential acquisition, provider HTTP/model spend, external effects, deployments or product model selection changes. Anthropic class is exercised only as request-body projection with a clearly synthetic unused test key.",
