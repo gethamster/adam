@@ -1,0 +1,29 @@
+{
+  "source_commit": "2d4fd8dd83de437bca9355cb331b91660f0b076e",
+  "gap_keys": [],
+  "related_gap": "brokered-github-shell",
+  "zero_gap_closures": true,
+  "worker_commit": "2e543c2833ac3f0c2f4937be960113b40444a7ad",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-remote-refs-qualified-worker.json",
+  "worker_receipt_sha256": "0bc1d4c475e2e926b22edce5b104f13f7aa79973d8fe7f49e32239e01f72a0d2",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/git-remote-refs-qualified.patch",
+  "source_patch_sha256": "5ddc62a1055447af1b293ddeeb9b36630c1c393dffe495401bc7c4ef457afd5b",
+  "runtime_sdk_deployed": false,
+  "cli_component_publication": {
+    "status": "pending_automatic_build_qualification"
+  },
+  "verification_limits": [
+    "No real credentials or GitHub writes; mounted fixed production destination synthetic refusal and lower local TLS positive remain separate proofs.",
+    "No generalGit shell/fetch/pull/push/workspace-cwd or signed-new-branch capability. No broad gap closure.",
+    "App actualscope uses unchanged scopedmint/authorizer and current library scope controls; native journeys use synthetic User credentials.",
+    "No provider/Harness/protocol/dependency/lock change; API/PR/signed mounted controls all re-executed on current086 base. Current1123 unaffected core proof reused by parent."
+  ],
+  "observed_correction": "First mounted run: existing7 passed/new2 failed because Git with rejected Basic extraHeader and disabled helpers reports exact fixed-host Username/terminal-prompt fatal instead of Authentication failed. Original raw7/2 log retained. Classified only trusted raw Gitref family, explicit C locale, exit128 and exactfatal fixedhost line. Unknown128/otherhost/remote-prefixed echo/otherexitcodes remain ordinary errors. Final mounted9+owning47 pass. Final exitcode-only narrowing reuses native actual128 behavior; owning47/lint re-executed after narrowing.",
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "57 distinct cases pass: owningGit47 (one existing ignored), actualmounted9, realTLS Git1. Literal fixed-GitHub URL and allowed ref flags derive actual destination; mismatch/unsafe syntax refuse before token/sandbox effects. Root-owned executable and HTTPS-helper attestation, private cwd/config, mandatory actual token/scope authorization, original caller through cold approval, shared native credential controls and private completion journal remain enforced. Actual source/index/worktree/helper markers stay unchanged; cancellation and unknown-close retain admission until cleanup. Lower realTLS smartHTTP ref advertisement succeeds only under matched synthetic Basic, wrong/missing/revoked refuse without pack fetch; mounted fixed destination uses synthetic rejection. Trusted Git-family credential failure uses C locale, exit128 and exact terminal fixed-host fatal; remote-prefixed/otherhost/unknown failures do not trigger it. Strict Git/egress library+test lint,13 Rustfiles, embedded Python syntax anddiff pass. Parent verified17 raw artifacts and15 exact integrated source hashes. Broader Git remains in progress with zero gap closures."
+}

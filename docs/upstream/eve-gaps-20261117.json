@@ -175,8 +175,8 @@
         "Substantial authored capability or operational correctness."
       ],
       "requirements": [
-        "Replay-safe authenticated GitHub shell tool registered at session start.",
-        "No native Git extension exposes gh/git/signed-commit argv execution with caller/app token selection, mandatory per-command authorization and network placeholder leases.",
+        "Complete the remaining general Git/GitHub command surface and workspace-directory selection while preserving replay-safe per-command authentication and approval.",
+        "The mounted native extension now supports literal gh api, explicit gh pr list/view/create, signed publication to existing branches, and fixed-target git ls-remote with actual caller/token authorization and ephemeral shared leases. Remaining coverage includes general Git fetch/pull/push and local mutation, broader gh commands, workspace-directory selection, and mounted signed new-branch creation.",
         "Expose general gh/Git operations with command validation, exact approval/authorization, brokered credentials, repository policy and signed commits; native GitHub channel checkout and selfmod PR publisher cover narrower fixed callers."
       ],
       "consequences": [
@@ -22277,10 +22277,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "2013daecc92e6d83108b2a6a86f8a7c8da0348d9",
+    "source_commit": "2d4fd8dd83de437bca9355cb331b91660f0b076e",
     "implemented_gap_entries": 82,
     "open_gap_entries": 566,
-    "evidence": "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json",
+    "evidence": "docs/upstream/integration/eve-git-remote-refs-20261118.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -22773,6 +22773,12 @@
           "forwarded-child-delivery-identity"
         ],
         "evidence": "docs/upstream/integration/eve-connection-forwarded-identity-20261118.json"
+      },
+      {
+        "source_commit": "2d4fd8dd83de437bca9355cb331b91660f0b076e",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-git-remote-refs-20261118.json"
       }
     ],
     "partial_batches": [
