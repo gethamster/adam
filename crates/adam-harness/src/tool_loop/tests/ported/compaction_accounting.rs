@@ -478,7 +478,7 @@ async fn does_not_count_a_capability_filtered_tool_that_the_provider_never_sees(
 }
 
 #[tokio::test]
-async fn propagates_a_compaction_callback_failure_without_treating_it_as_a_model_failure() {
+async fn settles_a_compaction_callback_failure_without_reissuing_the_model() {
     let model = accounting_model("summary", vec![done(10)]);
     let calls = StdArc::new(PlMutex::new(0u32));
     let counter = StdArc::clone(&calls);
@@ -496,18 +496,25 @@ async fn propagates_a_compaction_callback_failure_without_treating_it_as_a_model
     let harness = ToolLoopHarness::new(cfg);
     let mut session = accounting_session(0, 100);
     session.history = vec![ModelMessage::user_text("history ".repeat(1_000))];
+    session.compaction.threshold = 100_000;
+    session.compaction.last_known_input_tokens = Some(150_000);
+    session.compaction.last_known_prompt_message_count = Some(session.history.len());
 
-    let Err(error) = harness
+    let failed = harness
         .run_step(session, Some(user_input("continue")))
         .await
-    else {
-        panic!("the callback failure rejects the step");
-    };
-
+        .unwrap();
+    assert!(failed.next.is_park());
     assert!(
-        matches!(&error, HarnessError::Message(message) if message == "memory recall failed"),
-        "{error:?}"
+        failed
+            .settled_turn
+            .as_ref()
+            .is_some_and(|turn| turn.is_error == Some(true))
     );
+    assert!(collector.events.lock().iter().any(|event| matches!(event,
+        StreamEventBody::StepFailed(data) if data.message == "memory recall failed"
+    )));
+    assert_eq!(events_of(&collector, "turn.failed").len(), 1);
     assert_eq!(*calls.lock(), 1);
     assert!(turn_requests(&model).is_empty());
 }

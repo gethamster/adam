@@ -17,6 +17,7 @@ mod background;
 mod compaction_accounting;
 mod compaction_context;
 mod compaction_failure_containment;
+mod context_limit;
 mod deferred_provider_results;
 mod discarded_usage;
 mod dynamic_model;
@@ -2261,12 +2262,14 @@ async fn emits_step_started_from_on_step_start_not_prepare_step() {
 
 fn compacting_session() -> HarnessSession {
     let mut session = test_session();
-    session.compaction.threshold = 1;
+    session.compaction.threshold = 100_000;
     session.compaction.recent_window_size = 1;
     session.history = vec![
         ModelMessage::user_text("old message"),
         ModelMessage::assistant_text("old reply"),
     ];
+    session.compaction.last_known_input_tokens = Some(150_000);
+    session.compaction.last_known_prompt_message_count = Some(session.history.len());
     session
 }
 

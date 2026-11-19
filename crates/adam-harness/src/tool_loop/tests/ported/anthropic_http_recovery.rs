@@ -2,7 +2,7 @@
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-async fn receive_post(socket: &mut tokio::net::TcpStream) -> (String, JsonValue) {
+pub(super) async fn receive_post(socket: &mut tokio::net::TcpStream) -> (String, JsonValue) {
     let mut bytes = Vec::new();
     let header_end = loop {
         let mut buffer = [0u8; 4096];

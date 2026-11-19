@@ -257,6 +257,60 @@ fn update_compaction_threshold_for_model_reference(
     }
 }
 
+/// A threshold provides headroom; only the live model's known window is a hard limit.
+fn compaction_threshold(
+    configured: u64,
+    window: Option<u64>,
+    fixed_tokens: f64,
+) -> HarnessResult<Option<u64>> {
+    if let Some(window) = window
+        && fixed_tokens >= window as f64
+    {
+        return Err(HarnessError::CompactionOverLimit {
+            message: format!(
+                "The agent's instructions, tools, memory and context leave no room for the conversation in this model's ~{window}-token context window. Shorten the instructions, remove tools or trim memory."
+            ),
+        });
+    }
+    if fixed_tokens < configured as f64 {
+        return Ok(Some(configured));
+    }
+    match window {
+        Some(window) => {
+            tracing::warn!(
+                configured,
+                window,
+                "fixed request exceeds compaction threshold; compacting against model window"
+            );
+            Ok(Some(window))
+        }
+        None => {
+            tracing::warn!(
+                configured,
+                "fixed request exceeds compaction threshold and model window is unknown; sending unchanged request"
+            );
+            Ok(None)
+        }
+    }
+}
+
+fn assert_compacted_history_fits_window(
+    messages: &[ModelMessage],
+    window: Option<u64>,
+    fixed_tokens: f64,
+) -> HarnessResult<()> {
+    if let Some(window) = window
+        && estimate_tokens(messages) + fixed_tokens > window as f64
+    {
+        return Err(HarnessError::CompactionOverLimit {
+            message: format!(
+                "The preserved current message and compacted history do not fit this model's ~{window}-token context window. Send a shorter message or shorten the instructions, tools or memory."
+            ),
+        });
+    }
+    Ok(())
+}
+
 fn update_session_model_reference(
     session: &HarnessSession,
     reference: &RuntimeModelReference,
@@ -855,6 +909,7 @@ struct MaybeCompactInput<'a> {
     prompt_messages: Option<Vec<ModelMessage>>,
     request_envelope_tokens: Option<f64>,
     session: &'a HarnessSession,
+    summary_usage: Option<&'a crate::attempt_usage::SummaryUsage>,
 }
 
 struct CompactionOutcome {
@@ -942,6 +997,7 @@ impl<'a> StepExecution<'a> {
                     let resolved_session = resolved.session;
                     let compacted = self
                         .maybe_compact(MaybeCompactInput {
+                            summary_usage: None,
                             emit: emit.as_ref(),
                             emission_state: &HarnessEmissionState {
                                 turn_id: active_turn_id(&emission_state),
@@ -2438,13 +2494,39 @@ impl<'a> StepExecution<'a> {
         })?;
         let previous_envelope = get_request_envelope_tokens(&session).unwrap_or(0.0);
         let envelope = input.request_envelope_tokens.unwrap_or(0.0);
-        let needs_summary = input.force
-            || should_compact(
-                &projected_prompt,
-                &session.compaction,
-                envelope,
-                previous_envelope,
-            );
+        let canonical = canonicalize_memory_records(&messages)?;
+        let ordinary = validate_harness_model_messages(match &config.history_projector {
+            Some(projector) => projector(&canonical.ordinary, session.state.as_ref()),
+            None => canonical.ordinary.clone(),
+        })?;
+        // Protected memory/client context is present in the actual prompt but cannot be
+        // summarized as ordinary conversation. The selected turn model owns this window.
+        let protected_tokens =
+            (estimate_tokens(&projected_prompt) - estimate_tokens(&ordinary)).max(0.0);
+        let fixed_tokens = envelope + protected_tokens;
+        let window = session
+            .agent
+            .model_reference
+            .as_ref()
+            .and_then(|reference| reference.model.context_window_tokens);
+        let threshold = if input.request_envelope_tokens.is_some() && !input.force {
+            compaction_threshold(session.compaction.threshold, window, fixed_tokens)?
+        } else {
+            Some(session.compaction.threshold)
+        };
+        let Some(threshold) = threshold else {
+            return Ok(CompactionOutcome {
+                compacted: false,
+                messages,
+                session,
+            });
+        };
+        let budget = CompactionConfig {
+            threshold,
+            ..session.compaction.clone()
+        };
+        let needs_summary =
+            input.force || should_compact(&projected_prompt, &budget, envelope, previous_envelope);
         let needs_memory_canonicalization = should_canonicalize_memory(&messages)?;
         if !needs_summary && !needs_memory_canonicalization {
             return Ok(CompactionOutcome {
@@ -2475,6 +2557,13 @@ impl<'a> StepExecution<'a> {
         let model_id =
             adam_model::format_gateway_id(compaction.model.provider(), compaction.model.model_id());
         let owned_input = crate::turn_input::mark_compaction(&session, &mut messages);
+        // Budget estimates used unmarked input. Actual compaction must preserve native input
+        // markers so a later provider refusal can remove only this turn's admitted messages.
+        let canonical = canonicalize_memory_records(&messages)?;
+        let ordinary = validate_harness_model_messages(match &config.history_projector {
+            Some(projector) => projector(&canonical.ordinary, session.state.as_ref()),
+            None => canonical.ordinary.clone(),
+        })?;
         let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let open: crate::compaction::CompactionStart = {
             let opened = opened.clone();
@@ -2520,17 +2609,11 @@ impl<'a> StepExecution<'a> {
                 })
             })
         };
-        let canonical = canonicalize_memory_records(&messages)?;
-        let ordinary = validate_harness_model_messages(match &config.history_projector {
-            Some(projector) => projector(&canonical.ordinary, session.state.as_ref()),
-            None => canonical.ordinary.clone(),
-        })?;
         let history_compaction = CompactionConfig {
-            threshold: (session.compaction.threshold as f64 - envelope).max(1.0) as u64,
-            last_known_input_tokens: session
-                .compaction
-                .last_known_input_tokens
-                .map(|tokens| (tokens as f64 - previous_envelope.min(envelope)).max(0.0) as u64),
+            threshold: (threshold as f64 - fixed_tokens).max(1.0) as u64,
+            last_known_input_tokens: session.compaction.last_known_input_tokens.map(|tokens| {
+                (tokens as f64 - previous_envelope.min(envelope) - protected_tokens).max(0.0) as u64
+            }),
             ..session.compaction.clone()
         };
         let compacted_ordinary = if needs_summary {
@@ -2560,10 +2643,11 @@ impl<'a> StepExecution<'a> {
                         &session.compaction,
                         envelope,
                         previous_envelope,
-                    ) - envelope)
+                    ) - fixed_tokens)
                         .max(0.0)
                 }),
                 Some(open.clone()),
+                input.summary_usage,
             )
             .await?
         } else {
@@ -2573,6 +2657,11 @@ impl<'a> StepExecution<'a> {
         next_messages.extend(compacted_ordinary);
         messages = validate_harness_model_messages(next_messages)?;
         session = crate::turn_input::finish_compaction(&session, &mut messages, owned_input);
+        if input.request_envelope_tokens.is_some() && !input.force {
+            // Private provenance markers are not part of the provider's request envelope.
+            let cleaned_ordinary = canonicalize_memory_records(&messages)?.ordinary;
+            assert_compacted_history_fits_window(&cleaned_ordinary, window, fixed_tokens)?;
+        }
         if !opened.load(std::sync::atomic::Ordering::SeqCst) {
             if messages == input.messages {
                 return Ok(CompactionOutcome {
@@ -2948,6 +3037,14 @@ impl<'a> ModelCallState<'a> {
             .turn_client_context
             .as_ref()
             .map(|context| self.messages.len().saturating_sub(context.insertion_index));
+        let summary_usage =
+            crate::attempt_usage::SummaryUsage::new(crate::attempt_usage::AttemptUsageOwner {
+                session_id: self.session.session_id.clone(),
+                turn_id: active_turn_id(&self.emission_state),
+                step_index: self.emission_state.step_index,
+                attempt_index,
+                purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
+            });
         let compaction = if opts.accepted_work_only {
             CompactionOutcome {
                 compacted: false,
@@ -2956,6 +3053,7 @@ impl<'a> ModelCallState<'a> {
             }
         } else {
             let input = MaybeCompactInput {
+                summary_usage: Some(&summary_usage),
                 emit: self.emit.as_ref(),
                 emission_state: &self.emission_state,
                 force: false,
@@ -2972,8 +3070,12 @@ impl<'a> ModelCallState<'a> {
                 attempt_index: 0,
             };
             match execution.maybe_compact(input).await {
-                Ok(outcome) => outcome,
+                Ok(mut outcome) => {
+                    outcome.session = summary_usage.apply(&outcome.session);
+                    outcome
+                }
                 Err(error) => {
+                    self.session = summary_usage.apply(&self.session);
                     self.compaction_failure = Some(error.clone());
                     return Err(error);
                 }
@@ -3011,6 +3113,25 @@ impl<'a> ModelCallState<'a> {
         self.request_envelope_tokens = (self.request_envelope_tokens
             - (estimate_tokens(&current.history()) - estimate_tokens(&self.messages)))
         .max(0.0);
+        if !opts.accepted_work_only {
+            let (request_instructions, request_messages) =
+                self.request_framing(&current, opts, current.non_system_messages());
+            let request_envelope = estimate_request_envelope(
+                &request_messages,
+                merge_system_instructions(&request_instructions).as_ref(),
+                &request_messages,
+                &tool_specs(&prepared.effective_tools),
+            );
+            assert_compacted_history_fits_window(
+                &request_messages,
+                self.session
+                    .agent
+                    .model_reference
+                    .as_ref()
+                    .and_then(|reference| reference.model.context_window_tokens),
+                request_envelope,
+            )?;
+        }
         self.generation.begin()?;
         let model_messages = hydrate_sandbox_attachments(current.non_system_messages()).await?;
         self.model_messages_len = model_messages.len();
@@ -3090,6 +3211,7 @@ impl<'a> ModelCallState<'a> {
         // Freeze the actual owner before opening the provider or invoking stream callbacks.
         let usage_observation = (!opts.accepted_work_only).then(|| {
             crate::attempt_usage::AttemptUsage::new(crate::attempt_usage::AttemptUsageOwner {
+                purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
                 session_id: self.session.session_id.clone(),
                 turn_id: active_turn_id(&self.emission_state),
                 step_index: self.emission_state.step_index,
@@ -3521,6 +3643,11 @@ impl<'a> ModelCallState<'a> {
         let session_id = self.session.session_id.clone();
         let turn_id = self.emission_state.turn_id.clone();
         let code = failure.as_ref().map(|failure| failure.code.as_str());
+        let failure_code = if final_error.is_compaction_over_limit() {
+            "COMPACTION_FAILED"
+        } else {
+            "MODEL_CALL_FAILED"
+        };
 
         if classification == ModelCallErrorClass::Terminal {
             match &catalog_summary {
@@ -3545,7 +3672,7 @@ impl<'a> ModelCallState<'a> {
             emit_failed_step(
                 &emit,
                 &self.emission_state,
-                "MODEL_CALL_FAILED",
+                failure_code,
                 Some(details),
                 &error_message,
                 &session_id,
@@ -3567,7 +3694,7 @@ impl<'a> ModelCallState<'a> {
         let emission_state = emit_recoverable_failed_turn(
             &emit,
             &self.emission_state,
-            "MODEL_CALL_FAILED",
+            failure_code,
             Some(details),
             &error_message,
             &self.session.continuation_token,

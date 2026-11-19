@@ -112,6 +112,13 @@ pub fn code_is(codes: &'static [&'static str]) -> LinkPredicate {
     })
 }
 
+pub fn status_code_is(statuses: &'static [u16]) -> LinkPredicate {
+    Arc::new(move |link| {
+        link.status_code
+            .is_some_and(|status| statuses.contains(&status))
+    })
+}
+
 pub fn type_is(types: &'static [&'static str]) -> LinkPredicate {
     Arc::new(move |link| {
         link.error_type

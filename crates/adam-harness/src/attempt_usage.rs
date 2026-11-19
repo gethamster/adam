@@ -11,11 +11,18 @@ use crate::turn_tag_state::{
 use crate::types::HarnessSession;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AttemptUsagePurpose {
+    Model,
+    CompactionSummary { ordinal: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AttemptUsageOwner {
     pub session_id: String,
     pub turn_id: String,
     pub step_index: u64,
     pub attempt_index: u32,
+    pub purpose: AttemptUsagePurpose,
 }
 
 /// Opaque native observation installed by the owning harness, never populated from wire data.
@@ -133,6 +140,58 @@ impl UsageContribution {
     }
 }
 
+/// Completed raw summaries use the same once-only adoption as ordinary attempts. The owner is
+/// frozen before compaction; the ordinal is the actual generate call within that preparation.
+#[derive(Clone)]
+pub(crate) struct SummaryUsage {
+    owner: AttemptUsageOwner,
+    applied: Option<crate::applied_session::AppliedSession>,
+    observations: Arc<Mutex<Vec<AttemptUsage>>>,
+    next_ordinal: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl SummaryUsage {
+    pub(crate) fn new(owner: AttemptUsageOwner) -> Self {
+        Self {
+            owner,
+            applied: crate::applied_session::current(),
+            observations: Arc::default(),
+            next_ordinal: Arc::default(),
+        }
+    }
+
+    pub(crate) fn begin(&self) -> AttemptUsage {
+        let ordinal = self
+            .next_ordinal
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        AttemptUsage::new(AttemptUsageOwner {
+            purpose: AttemptUsagePurpose::CompactionSummary { ordinal },
+            ..self.owner.clone()
+        })
+    }
+
+    pub(crate) fn complete(&self, observation: AttemptUsage, result: &adam_model::GenerateResult) {
+        observation.observe(&result.usage, result.provider_metadata.as_ref());
+        if let Some(applied) = &self.applied {
+            applied.observe_usage(observation.clone());
+            applied.credit_usage();
+        }
+        self.observations.lock().push(observation);
+    }
+
+    pub(crate) fn apply(&self, session: &HarnessSession) -> HarnessSession {
+        self.observations
+            .lock()
+            .iter()
+            .fold(session.clone(), |session, observation| {
+                observation
+                    .take_for_call()
+                    .map(|usage| usage.apply(&session))
+                    .unwrap_or(session)
+            })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +203,7 @@ mod tests {
             turn_id: "owned-turn".into(),
             step_index: 3,
             attempt_index: 7,
+            purpose: AttemptUsagePurpose::Model,
         }
     }
 
@@ -279,6 +339,77 @@ mod tests {
             assert_eq!(
                 crate::applied_session::merge_uncheckpointed_usage(&ctx, &other),
                 other
+            );
+        })
+        .await;
+    }
+    #[tokio::test]
+    async fn completed_summaries_have_distinct_native_owners_and_once_only_cancel_adoption() {
+        let ctx = adam_context::share(adam_context::ContextContainer::default());
+        adam_context::scoped(ctx.clone(), async {
+            crate::applied_session::enter();
+            let baseline = HarnessSession {
+                session_id: owner().session_id,
+                ..Default::default()
+            };
+            crate::applied_session::record(baseline.clone(), None);
+            let summaries = SummaryUsage::new(owner());
+            let missing = summaries.begin();
+            drop(missing); // Failed/unfinished generate has no observable receipt.
+            for n in [2, 3] {
+                let observation = summaries.begin();
+                assert_ne!(*observation.owner, owner());
+                summaries.complete(
+                    observation,
+                    &adam_model::GenerateResult {
+                        usage: ModelUsage {
+                            input_tokens: n,
+                            output_tokens: 1,
+                            ..Default::default()
+                        },
+                        provider_metadata: Some(
+                            serde_json::from_value(json!({"gateway":{"cost":0.125}})).unwrap(),
+                        ),
+                        ..Default::default()
+                    },
+                );
+            }
+            let observations = summaries.observations.lock();
+            assert_ne!(observations[0].owner, observations[1].owner);
+            drop(observations);
+            let ordinary = AttemptUsage::new(owner());
+            crate::applied_session::current()
+                .unwrap()
+                .observe_usage(ordinary.clone());
+            ordinary.observe(
+                &ModelUsage {
+                    input_tokens: 7,
+                    ..Default::default()
+                },
+                None,
+            );
+            let summary_session = summaries.apply(&baseline);
+            assert_eq!(summaries.apply(&summary_session), summary_session);
+            let combined = ordinary.take_for_call().unwrap().apply(&summary_session);
+            let cancelled = crate::applied_session::read(&ctx).unwrap().0;
+            assert_eq!(
+                get_turn_usage_state(combined.state.as_ref()),
+                get_turn_usage_state(cancelled.state.as_ref())
+            );
+            let usage = get_turn_usage_state(cancelled.state.as_ref()).unwrap();
+            assert_eq!(usage.session.input_tokens, 12);
+            assert_eq!(usage.session.output_tokens, 2);
+            assert_eq!(usage.session.cost_usd, 0.25);
+            assert_eq!(crate::applied_session::read(&ctx).unwrap().0, cancelled);
+            let merged = crate::applied_session::merge_uncheckpointed_usage(&ctx, &baseline);
+            assert_eq!(
+                get_turn_usage_state(merged.state.as_ref()),
+                get_turn_usage_state(cancelled.state.as_ref())
+            );
+            crate::applied_session::checkpoint_usage(&ctx, &merged);
+            assert_eq!(
+                crate::applied_session::merge_uncheckpointed_usage(&ctx, &merged),
+                merged
             );
         })
         .await;

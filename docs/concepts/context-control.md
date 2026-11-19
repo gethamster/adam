@@ -62,6 +62,16 @@ Before a model call, adam checks the projected history together with the effecti
 
 Compaction reserves space for those instructions and tools while reducing conversation history. It cannot shrink the instructions or tool catalog themselves, so keep them within the selected model's context window.
 
+The configured threshold provides headroom. If fixed instructions, tools, and
+protected context already reach it, adam uses the selected model's known context
+window as the limit. When that window is unknown, it sends the request unchanged
+rather than summarizing away protected context. If the fixed context or the
+preserved current input still cannot fit a known window after compaction, the
+turn stops with its input intact. A smaller later message can continue.
+
+A verified provider context-overflow error also stops the current turn without
+reissuing it. The session retains the input so a later message can adjust it.
+
 User-role instructions follow the normal history lifecycle. Compaction can summarize them, and clear removes them without rerunning their static definitions or dynamic resolvers. System-role instructions remain outside history and continue to apply after either operation.
 
 Recalled memory also uses user-role messages, but adam keeps their attribution

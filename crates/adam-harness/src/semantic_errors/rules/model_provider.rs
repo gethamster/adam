@@ -1,12 +1,33 @@
 //! `harness/semantic-errors/rules/model-provider.ts`.
 
 use crate::semantic_errors::rule::{
-    RuleText, SemanticErrorRule, SemanticErrorTag, any_of, code_is, message_matches, name_is,
-    pass_through_message,
+    RuleText, SemanticErrorRule, SemanticErrorTag, all_of, any_of, code_is, message_matches,
+    name_is, pass_through_message, status_code_is,
 };
 
 pub fn model_provider_rules() -> Vec<SemanticErrorRule> {
     vec![
+        SemanticErrorRule {
+            id: "model-context-overflow",
+            name: "Model context window exceeded",
+            tags: vec![
+                SemanticErrorTag::ModelProvider,
+                SemanticErrorTag::Recoverable,
+            ],
+            when: any_of(vec![
+                code_is(&["context_length_exceeded"]),
+                all_of(vec![
+                    status_code_is(&[400, 413]),
+                    message_matches(
+                        "(?i)prompt is too long|exceed context limit|input is too long|maximum context length|exceeds the context window|input token count.*exceeds the maximum",
+                    ),
+                ]),
+            ]),
+            message: RuleText::Fixed("The request exceeds the model's context window."),
+            hint: Some(RuleText::Fixed(
+                "Send a shorter message. If this repeats, shorten the agent's instructions, tools or memory, or lower the compaction threshold so history compacts sooner.",
+            )),
+        },
         SemanticErrorRule {
             id: "model-provider-api-key-missing",
             name: "Model provider API key missing",

@@ -53,6 +53,10 @@ pub enum HarnessError {
     Model(Arc<ModelError>),
     /// The native provider-output watchdog expired (`ModelStreamStalledError`).
     ModelStreamStalled,
+    /// The actual fixed request or preserved conversation cannot fit its compaction budget.
+    CompactionOverLimit {
+        message: String,
+    },
     /// A model call that produced no content (`EmptyModelResponseError`).
     EmptyModelResponse {
         cause: Option<Box<HarnessError>>,
@@ -94,6 +98,11 @@ pub enum HarnessError {
 }
 
 impl HarnessError {
+    pub(crate) fn is_compaction_over_limit(&self) -> bool {
+        self.chain()
+            .any(|error| matches!(error, Self::CompactionOverLimit { .. }))
+    }
+
     pub fn message(message: impl Into<String>) -> Self {
         HarnessError::Message(message.into())
     }
@@ -227,6 +236,11 @@ impl HarnessError {
                 ..Default::default()
             },
             HarnessError::Model(error) => model_error_link(error),
+            HarnessError::CompactionOverLimit { message } => ErrorLink {
+                name: Some("CompactionOverLimitError".into()),
+                message: message.clone(),
+                ..Default::default()
+            },
             HarnessError::ModelStreamStalled => ErrorLink {
                 name: Some("ModelStreamStalledError".into()),
                 message: "The model stopped responding. Please try again.".into(),

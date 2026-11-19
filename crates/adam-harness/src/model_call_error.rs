@@ -242,6 +242,9 @@ pub fn classify_model_call_error(error: &HarnessError) -> ModelCallErrorClass {
     if is_turn_cancellation(error) {
         return ModelCallErrorClass::Terminal;
     }
+    if error.is_compaction_over_limit() {
+        return ModelCallErrorClass::Recoverable;
+    }
     if model_admission_refusal(error).is_some() {
         return ModelCallErrorClass::Recoverable;
     }
@@ -256,6 +259,9 @@ pub fn classify_model_call_error(error: &HarnessError) -> ModelCallErrorClass {
             (FailureEffect::None, false) => ModelCallErrorClass::Terminal,
             (FailureEffect::Unknown | FailureEffect::Done, _) => ModelCallErrorClass::Recoverable,
         };
+    }
+    if summarize_known_error(error).is_some_and(|summary| summary.id == "model-context-overflow") {
+        return ModelCallErrorClass::Recoverable;
     }
     if error.is_model_stream_stalled() || has_retryable_flag(error) {
         return ModelCallErrorClass::Retry;
@@ -445,6 +451,17 @@ pub fn describe_model_call_failure(error: &HarnessError) -> ModelCallFailure {
             )
         }
         ModelCallErrorClass::Recoverable => {
+            if error.is_compaction_over_limit()
+                || summarize_known_error(error)
+                    .is_some_and(|summary| summary.id == "model-context-overflow")
+            {
+                return ModelCallFailure::new(
+                    Code::ModelRequestRefused,
+                    Effect::None,
+                    false,
+                    Recovery::Stop,
+                );
+            }
             let signals = read_model_call_error_signals(error);
             let person = signals.status_code == Some(402)
                 || summarize_known_error(error)
@@ -771,6 +788,95 @@ fn truncate_snippet(value: &str, max_length: usize) -> String {
 // normalized" case for a coercion helper to handle or for identity-preservation to be tested.
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn verified_context_overflow_stops_only_its_turn_and_preserves_structural_error_policy() {
+        use crate::error::ErrorShape;
+        let api = |status, message: &str, code: Option<&str>| {
+            HarnessError::from(ModelError::ApiCall {
+                provider: "openai".into(),
+                status,
+                message: message.into(),
+                body: String::new(),
+                data: code.map(|code| serde_json::json!({"error":{"code":code,"message":message}})),
+                retryable: Some(true), // A broad adapter retry flag must not reissue known overflow.
+            })
+        };
+        for status in [400, 413] {
+            for message in [
+                "prompt is too long",
+                "exceed context limit",
+                "Input is too long",
+                "maximum context length",
+                "exceeds the context window",
+                "input token count 100 exceeds the maximum",
+            ] {
+                let error = api(status, message, None);
+                assert_eq!(
+                    classify_model_call_error(&error),
+                    ModelCallErrorClass::Recoverable
+                );
+                let failure = describe_model_call_failure(&error);
+                assert_eq!(failure.recovery, ModelCallRecovery::Stop);
+                assert!(!failure.retryable);
+                assert_eq!(failure.effect, FailureEffect::None);
+            }
+        }
+        let stream = api(400, "Stream rejected", Some("context_length_exceeded"));
+        assert_eq!(
+            describe_model_call_failure(&stream).recovery,
+            ModelCallRecovery::Stop
+        );
+        let split = HarnessError::Shape(ErrorShape {
+            status_code: Some(400),
+            message: "Invalid structure".into(),
+            cause: Some(Box::new(HarnessError::message("maximum context length"))),
+            ..Default::default()
+        });
+        assert!(summarize_known_error(&split).is_none());
+        for (status, message) in [
+            (400, "Invalid schema"),
+            (413, "File too large"),
+            (401, "maximum context length"),
+            (403, "prompt is too long"),
+        ] {
+            let error = HarnessError::from(ModelError::ApiCall {
+                provider: "fixture".into(),
+                status,
+                message: message.into(),
+                body: String::new(),
+                data: None,
+                retryable: None,
+            });
+            assert_eq!(
+                classify_model_call_error(&error),
+                ModelCallErrorClass::Terminal
+            );
+            assert_eq!(
+                describe_model_call_failure(&error).recovery,
+                ModelCallRecovery::Stop
+            );
+        }
+        let prose500 = api(500, "maximum context length", None);
+        assert!(summarize_known_error(&prose500).is_none());
+        assert_eq!(
+            classify_model_call_error(&prose500),
+            ModelCallErrorClass::Retry
+        );
+        let local = HarnessError::CompactionOverLimit {
+            message: "fixed part exceeds window".into(),
+        };
+        assert_eq!(
+            describe_model_call_failure(&local).recovery,
+            ModelCallRecovery::Stop
+        );
+        let shaped = HarnessError::Shape(ErrorShape {
+            name: Some("CompactionOverLimitError".into()),
+            message: "untrusted shape".into(),
+            ..Default::default()
+        });
+        assert!(!shaped.is_compaction_over_limit());
+    }
+
     use super::*;
     use crate::error::ErrorShape;
     use serde_json::json;

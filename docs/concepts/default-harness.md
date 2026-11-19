@@ -93,6 +93,12 @@ cannot free enough space, adam summarizes the older history.
 
 Compaction also preserves the framework's own tool state automatically. It resets read-before-write tracking (so a write afterward re-reads the file whose read evidence was summarized away) and re-injects the active todo list, so the model keeps its task list across the summary. There is no per-tool hook to configure.
 
+Reported usage from a completed in-turn summary counts toward session usage even
+if the summary is blank, later validation fails, or cancellation follows. Failed
+or unfinished summary calls without a reported result add no estimated spend.
+A summary failure preserves the input and ends the turn through the existing
+session failure policy; conversation sessions can continue with a new message.
+
 First-class [memory](../memory) participates in a separate lifecycle. adam asks
 providers to capture before compaction, excludes attributed recalled records
 from the summarizer, keeps their canonical latest values, and recalls again

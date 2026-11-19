@@ -170,6 +170,7 @@ pub async fn compact_messages(
         force_summary,
         history_input_token_count,
         None,
+        None,
     )
     .await
 }
@@ -188,6 +189,7 @@ pub(crate) async fn compact_messages_with_start(
     force_summary: bool,
     history_input_token_count: Option<f64>,
     start: Option<CompactionStart>,
+    summary_usage: Option<&crate::attempt_usage::SummaryUsage>,
 ) -> HarnessResult<Vec<ModelMessage>> {
     let (conversation, previous_checkpoint) = extract_previous_checkpoint(messages);
     let recent_config = if force_summary {
@@ -241,7 +243,12 @@ pub(crate) async fn compact_messages_with_start(
         if let Some(start) = &start {
             start().await?;
         }
+        let observation = summary_usage.map(crate::attempt_usage::SummaryUsage::begin);
         let result = model.generate(request).await?;
+        // Credit only a completed native receipt, before blank/fit validation can fail.
+        if let (Some(usage), Some(observation)) = (summary_usage, observation) {
+            usage.complete(observation, &result);
+        }
         let text = result.text();
         if text.trim().is_empty() {
             return Err(HarnessError::message(format!(

@@ -5,6 +5,9 @@
 #[path = "failed_model_input_retention/discarded_usage.rs"]
 mod discarded_usage;
 
+#[path = "failed_model_input_retention/summary_usage.rs"]
+mod summary_usage;
+
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicUsize, Ordering},

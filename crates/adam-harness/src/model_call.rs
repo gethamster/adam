@@ -2763,6 +2763,7 @@ mod tests {
             .insert("work".into(), inline_tool("work", json!("committed")));
         let usage =
             crate::attempt_usage::AttemptUsage::new(crate::attempt_usage::AttemptUsageOwner {
+                purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
                 session_id: "accepted-work-session".into(),
                 turn_id: "accepted-turn".into(),
                 step_index: 2,
