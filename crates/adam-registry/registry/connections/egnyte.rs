@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp-server.egnyte.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Egnyte: search, access, and analyze governed content.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("egnyte"),

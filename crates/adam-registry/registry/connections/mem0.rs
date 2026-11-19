@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.mem0.ai/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Mem0: store and retrieve persistent agent memory.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("mem0"),

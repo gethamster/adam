@@ -61,6 +61,7 @@ fn define_mcp_client_connection(url: &str, description: &str) -> ConnectionDefin
     ConnectionDefinition::Mcp(McpClientConnectionDefinition {
         url: url.to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: description.to_string(),
         auth: None,
         instance_key: None,

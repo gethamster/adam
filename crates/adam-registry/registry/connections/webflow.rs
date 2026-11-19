@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.webflow.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Webflow: CMS items, pages, assets, and sites.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("webflow"),

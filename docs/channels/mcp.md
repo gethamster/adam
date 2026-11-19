@@ -4,7 +4,8 @@ description: "Publish an adam agent as an MCP server with auth support."
 ---
 
 The MCP channel lets clients such as Claude Code delegate durable work to an adam agent through
-four tools: `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`.
+four tools by default: `agent_start`, `agent_get`, `agent_update`, and `agent_cancel`.
+It can also publish eligible compiled authored tools as individual MCP capabilities.
 
 Use an [MCP connection](../connections/mcp) instead when your adam agent needs to call someone
 else's MCP server.
@@ -25,6 +26,9 @@ adam::export!(
         route: None,
         agent_name: "my-agent".to_string(),
         agent_description: None,
+        agent: None,
+        tools: None,
+        trusted_forwarders: None,
         server_version: env!("CARGO_PKG_VERSION").to_string(),
     })
     .expect("mcp_channel requires auth")
@@ -41,6 +45,8 @@ in production. Before deploying, replace it with one of the production authentic
 
 `mcp_channel` fails closed: it returns an error when `auth` is empty ("mcpChannel requires auth.
 Use none() for explicit public access."), so the channel is built with `.expect(..)` or `?`.
+The optional `agent`, `tools`, and `trusted_forwarders` fields are part of `McpChannelInput`;
+existing Rust struct literals should add `None` for each to retain their previous behavior.
 
 Unlike eve, `McpChannelInput` also carries `agent_name`, `agent_description`, and `server_version`
 directly — adam's channel definition has no access to the compiled manifest at construction time,
@@ -287,6 +293,83 @@ oversized fields fail input validation before any work starts.
   batch is a conflict.
 - `agent_cancel` is cooperative and can race with completion. Poll `agent_get` until the status is
   terminal (`cancelled`, `completed`, or `failed`), not specifically `cancelled`.
+
+## Publish authored tools
+
+Set `tools: Some(true)` to list and call eligible static authored tools alongside the durable
+invocation tools. Set `agent: Some(false)` when only the authored tools should be available:
+
+```rust title="agent/channels/mcp.rs"
+let mut input = base_input(vec![local_dev()]);
+input.agent = Some(false);
+input.tools = Some(true);
+adam::export!(mcp_channel(input)?.into_export());
+```
+
+(Compiled version: `docs/snippets/src/channels/mcp_channel.rs`, function
+`mcp_channel_authored_tools_only`.)
+
+`agent` defaults to true and `tools` defaults to false; disabling both is an error. Authored tools
+are listed by name with their compiled input and output schemas. Framework, dynamic, delegation,
+workflow, provider-handled, and non-executable tools are excluded by the native compiled-tool
+eligibility check. While durable invocation tools are enabled, an authored tool cannot shadow
+`agent_start`, `agent_get`, `agent_update`, or `agent_cancel`. Host-added service callbacks also
+retain their names and route-authenticated ownership.
+
+Every direct call validates its input, runs the original tool and approval policy as its verified
+caller, and returns without creating a model conversation or parking for human input. Authored
+state starts fresh for each call. A sandbox opened by the call is released when the call ends.
+Approval, sign-in, or policy requirements return `approval_required`, `authorization_required`, or
+`denied`; they do not grant consent or create a conversational prompt. Call tools that need human
+input from a conversation. Successful results preserve custom model output; object outputs and
+outputs with an output schema also carry `structuredContent`, including scalar schema outputs.
+Caller-keyed persistent tool sessions are outside this one-off invocation contract.
+
+The host binds publication and invocation to the same resolved channel source and live compiled
+route. Custom Rust runtimes can implement `Runtime::describe_authored_tools` and
+`Runtime::invoke_authored_tool`; their defaults refuse unsupported direct calls. The native owner
+and callbacks are not serialized into MCP arguments. Each call gets a fresh context and sandbox
+identity. Cancelling or dropping the request stops its call, while the retained native operation
+still owns connection disposal and sandbox cleanup; uncertain cleanup is reported as failure.
+Direct calls do not receive a durable workflow completion lease.
+
+### Forward verified users
+
+A trusted router can name the user of a published authored-tool call in the
+`eve-forwarded-principal` header: unpadded base64url UTF-8 JSON `{ current, initiator? }`, at most
+16,384 encoded bytes. Set `trusted_forwarders` to accept only a precisely authenticated router
+and the identity types or principals it may assert. The predicate receives the verified route
+caller and **both** assertions; when an initiator is omitted, it defaults to the current user.
+
+```rust
+input.tools = Some(true);
+input.trusted_forwarders = Some(adam_channel::forwarded_principal::trusted_forwarders(
+    |forwarder, assertion| async move {
+        Ok(forwarder.authenticator == "oidc"
+            && forwarder.issuer.as_deref() == Some("https://idp.example.com")
+            && forwarder.principal_id == "router-deployment"
+            && assertion.principal.as_ref().is_some_and(|principal| {
+                principal.current.principal_type == "user"
+                    && principal.initiator.principal_type == "user"
+            }))
+    },
+));
+```
+
+(Compiled version: `docs/snippets/src/channels/mcp_channel.rs`, function
+`mcp_channel_forwarded_tools`.)
+
+Accepted authored calls run with the forwarded current and initiator identities. Both carry
+`eve:forwarded-by` stamped from the actual router, overwriting sender-supplied stamps. The durable
+`agent_*` tools and host-added service callbacks still run as the route-authenticated caller.
+An absent header uses that route caller for both identities. A header without configured trust,
+an anonymous router, or a rejected assertion receives `403`; malformed, padded, duplicate, or
+oversized headers receive `400` after the trust-presence and router checks. A throwing trust
+predicate returns a sanitized `500`. A rejected assertion never falls back to router authority.
+
+An outbound [MCP connection](../connections/mcp) must explicitly enable principal forwarding.
+Transport authentication still identifies the router; forwarding does not send its credentials
+or native approval capabilities as part of the user assertion.
 
 ## Invocation ownership
 

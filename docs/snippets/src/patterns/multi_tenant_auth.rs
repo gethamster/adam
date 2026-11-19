@@ -364,6 +364,7 @@ pub fn support_connection_with_bearer_auth() -> McpClientConnectionDefinition {
     McpClientConnectionDefinition {
         url: "https://support.example.com/mcp".into(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Support tickets and customers for the current tenant.".into(),
         auth: Some(tenant_bearer_auth("support")),
         instance_key: None,
@@ -384,6 +385,7 @@ pub fn support_connection_with_api_key() -> McpClientConnectionDefinition {
     McpClientConnectionDefinition {
         url: "https://support.example.com/mcp".into(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Support tickets and customers for the current tenant.".into(),
         auth: None,
         instance_key: None,

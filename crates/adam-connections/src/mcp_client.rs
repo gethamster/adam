@@ -171,12 +171,15 @@ impl McpConnectionClient {
                             // session down here: nothing was stored yet.
                             return Err(self.classify_without_teardown(error).await);
                         }
-                        let transport =
-                            SseClientTransport::connect(self.client.clone(), &url, headers.clone())
-                                .await
-                                .map_err(|error| ConnectionToolError::Other(Box::new(error)))?
-                                .with_telemetry_context(self.telemetry_context.clone())
-                                .with_connection(self.connection.clone());
+                        let transport = SseClientTransport::connect_with_connection(
+                            self.client.clone(),
+                            &url,
+                            headers.clone(),
+                            self.connection.clone(),
+                        )
+                        .await
+                        .map_err(|error| ConnectionToolError::Other(Box::new(error)))?
+                        .with_telemetry_context(self.telemetry_context.clone());
                         match ()
                             .serve_with_lifecycle(
                                 CallContextTransport::new(
@@ -720,6 +723,56 @@ pub fn passes_tool_filter(tool_name: &str, filter: Option<&ToolFilter>) -> bool 
     }
 }
 
+/// Reads only the current native requester scope. A present null/anonymous key must not
+/// revive an older session projection; only an absent key may use that projection.
+fn read_turn_principals() -> Option<adam_channel::forwarded_principal::ForwardedPrincipal> {
+    use adam_context::ContextReaderExt;
+    use adam_context::keys::{AUTH_KEY, INITIATOR_AUTH_KEY, SESSION_KEY};
+    let context = adam_context::current_context()?;
+    let context = context.lock();
+    let session = context.get(&SESSION_KEY).map(|session| &session.auth);
+    let identified = |auth: Option<adam_protocol::SessionAuthContext>| {
+        auth.filter(|auth| auth.principal_type != "anonymous")
+    };
+    let current = identified(if context.has(&AUTH_KEY) {
+        context.get(&AUTH_KEY).cloned().flatten()
+    } else {
+        session.and_then(|session| session.current.clone())
+    })?;
+    let initiator = identified(if context.has(&INITIATOR_AUTH_KEY) {
+        context.get(&INITIATOR_AUTH_KEY).cloned().flatten()
+    } else {
+        session.and_then(|session| session.initiator.clone())
+    });
+    Some(adam_channel::forwarded_principal::ForwardedPrincipal {
+        initiator: initiator.filter(|initiator| initiator != &current),
+        current,
+    })
+}
+
+/// A generated assertion overwrites an authored copy only when forwarding is enabled and an
+/// identified native caller exists. With no caller the established authored-header fallback stays.
+pub(crate) fn apply_forwarded_principal_header(
+    connection: &ResolvedConnection,
+    headers: &mut BTreeMap<String, String>,
+) -> Result<(), ConnectionAuthError> {
+    if !connection.forward_principal() {
+        return Ok(());
+    }
+    let Some(principal) = read_turn_principals() else {
+        return Ok(());
+    };
+    let value = adam_channel::mcp_forwarded_principal::encode_forwarded_principal_header(
+        &principal,
+        &connection.connection_name,
+    )
+    .map_err(|error| ConnectionAuthError::Other(error.to_string()))?;
+    let name = adam_channel::mcp_forwarded_principal::FORWARDED_PRINCIPAL_HEADER;
+    headers.retain(|key, _| !key.eq_ignore_ascii_case(name));
+    headers.insert(name.into(), value);
+    Ok(())
+}
+
 /// Merges the resolved bearer and the authored `headers` into one flat map for the transport.
 pub async fn resolve_headers(
     connection: &ResolvedConnection,
@@ -890,6 +943,7 @@ mod tests {
             Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
                 url: "https://mcp.linear.app/mcp".into(),
                 protocol_version_discovery: None,
+                forward_principal: None,
                 description: "Linear".into(),
                 auth,
                 instance_key: None,

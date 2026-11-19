@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.zapier.com/api/v1/connect".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Zapier: run and manage automations across apps.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("zapier"),

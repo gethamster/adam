@@ -36,6 +36,25 @@ use crate::errors::{
 };
 use crate::principal::{principal_key, resolve_connection_principal_from_auth};
 
+// Native call mode only: persisted context/HTTP data cannot create this marker.
+adam_context::context_key!(transient static STANDALONE_AUTHORIZATION: bool = "eve.internal.standaloneAuthorization");
+
+/// Installs the model-free call boundary. Existing token lookup and eviction still apply;
+/// interactive sign-in must instead return a typed authorization refusal.
+#[doc(hidden)]
+pub fn install_standalone_authorization(ctx: &mut adam_context::ContextContainer) {
+    ctx.set_virtual_context(&STANDALONE_AUTHORIZATION, true);
+}
+
+fn is_standalone_authorization() -> bool {
+    current_context().is_some_and(|ctx| {
+        ctx.lock()
+            .get(&STANDALONE_AUTHORIZATION)
+            .copied()
+            .unwrap_or(false)
+    })
+}
+
 /// Loopback hosts a connector-marked provider requires to be spelled `localhost`.
 const LOCAL_HTTP_CONNECTOR_HOSTNAMES: [&str; 2] = ["127.0.0.1", "[::1]"];
 
@@ -296,6 +315,12 @@ async fn start_scoped_authorization_for(
     input: &ScopedAuthorization,
     purpose: SignInPurpose,
 ) -> Result<Option<AuthorizationSignal>, ConnectionAuthError> {
+    if is_standalone_authorization() {
+        return Err(connection_authorization_required(
+            &input.scope,
+            Default::default(),
+        ));
+    }
     let Some(interactive) = input.authorization.interactive() else {
         return Ok(None);
     };

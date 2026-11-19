@@ -11,6 +11,7 @@ fn mcp(url: &str, description: &str) -> ConnectionDefinition {
         url: url.into(),
         description: description.into(),
         protocol_version_discovery: None,
+        forward_principal: None,
         auth: None,
         instance_key: None,
         approval: None,

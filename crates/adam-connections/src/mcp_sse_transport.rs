@@ -185,6 +185,7 @@ pub struct SseClientTransport {
     stream_task: StreamTask,
     telemetry_context: Arc<parking_lot::Mutex<opentelemetry::Context>>,
     connection: Option<crate::resolved::ResolvedConnection>,
+    context: Option<adam_context::SharedContext>,
 }
 
 impl SseClientTransport {
@@ -195,6 +196,25 @@ impl SseClientTransport {
         headers: BTreeMap<String, String>,
     ) -> Result<Self, SseTransportError> {
         Self::connect_with_frame_limit(client, url, headers, MAX_SSE_FRAME_BYTES).await
+    }
+
+    /// Native connection setup keeps the ungenerated authored headers for later sends, so
+    /// a generated handshake principal can never survive an explicit null/anonymous caller.
+    pub(crate) async fn connect_with_connection(
+        client: reqwest::Client,
+        url: &str,
+        headers: BTreeMap<String, String>,
+        connection: crate::resolved::ResolvedConnection,
+    ) -> Result<Self, SseTransportError> {
+        Self::connect_with_reader_started_and_connection(
+            client,
+            url,
+            headers,
+            MAX_SSE_FRAME_BYTES,
+            || {},
+            Some(connection),
+        )
+        .await
     }
 
     async fn connect_with_frame_limit(
@@ -213,8 +233,32 @@ impl SseClientTransport {
         max_frame_bytes: usize,
         reader_started: impl FnOnce() + Send,
     ) -> Result<Self, SseTransportError> {
+        Self::connect_with_reader_started_and_connection(
+            client,
+            url,
+            headers,
+            max_frame_bytes,
+            reader_started,
+            None,
+        )
+        .await
+    }
+
+    async fn connect_with_reader_started_and_connection(
+        client: reqwest::Client,
+        url: &str,
+        headers: BTreeMap<String, String>,
+        max_frame_bytes: usize,
+        reader_started: impl FnOnce() + Send,
+        connection: Option<crate::resolved::ResolvedConnection>,
+    ) -> Result<Self, SseTransportError> {
+        let context = adam_context::current_context();
+        let mut request_headers = headers.clone();
+        if let Some(connection) = &connection {
+            crate::mcp_client::apply_forwarded_principal_header(connection, &mut request_headers)?;
+        }
         let mut request = client.get(url).header("accept", "text/event-stream");
-        for (name, value) in &headers {
+        for (name, value) in &request_headers {
             request = request.header(name, value);
         }
         let response = request.send().await?;
@@ -327,7 +371,8 @@ impl SseClientTransport {
             headers,
             incoming,
             stream_task,
-            connection: None,
+            connection,
+            context,
             telemetry_context: Arc::new(parking_lot::Mutex::new(parent_trace)),
         })
     }
@@ -341,14 +386,6 @@ impl SseClientTransport {
     }
 
     /// The resolved POST endpoint announced by the server.
-    pub(crate) fn with_connection(
-        mut self,
-        connection: crate::resolved::ResolvedConnection,
-    ) -> Self {
-        self.connection = Some(connection);
-        self
-    }
-
     pub fn endpoint(&self) -> &str {
         &self.endpoint
     }
@@ -363,6 +400,7 @@ impl Transport<RoleClient> for SseClientTransport {
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
         let client = self.client.clone();
         let connection = self.connection.clone();
+        let context = self.context.clone();
         let endpoint = self.endpoint.to_string();
         let headers = self.headers.clone();
         let call_context = crate::mcp_call_context::context(&item).cloned();
@@ -378,11 +416,19 @@ impl Transport<RoleClient> for SseClientTransport {
                             "Approved MCP call has no retained connection.".into(),
                         )
                     })?;
-                    let resolve = crate::mcp_client::resolve_request_headers_with_context(
-                        connection,
-                        false,
-                        call.callback.clone(),
-                    );
+                    let resolve = async {
+                        let mut headers = crate::mcp_client::resolve_request_headers_with_context(
+                            connection,
+                            false,
+                            call.callback.clone(),
+                        )
+                        .await?;
+                        crate::mcp_client::apply_forwarded_principal_header(
+                            connection,
+                            &mut headers,
+                        )?;
+                        Ok::<_, adam_definitions::connection::ConnectionAuthError>(headers)
+                    };
                     let headers = match &call.requester {
                         Some(context) => adam_context::scoped(context.clone(), resolve).await?,
                         None => resolve.await?,
@@ -390,7 +436,20 @@ impl Transport<RoleClient> for SseClientTransport {
                     call.ensure_active()?;
                     headers
                 } else {
-                    headers
+                    let forward = async {
+                        let mut headers = headers;
+                        if let Some(connection) = &connection {
+                            crate::mcp_client::apply_forwarded_principal_header(
+                                connection,
+                                &mut headers,
+                            )?;
+                        }
+                        Ok::<_, adam_definitions::connection::ConnectionAuthError>(headers)
+                    };
+                    match &context {
+                        Some(context) => adam_context::scoped(context.clone(), forward).await?,
+                        None => forward.await?,
+                    }
                 };
                 let mut request = client
                     .post(endpoint)

@@ -193,6 +193,7 @@ async fn bundle(url: &str) -> Arc<CompiledRuntimeAgentBundle> {
                 McpClientConnectionDefinition {
                     url: connection_url.clone(),
                     protocol_version_discovery: None,
+                    forward_principal: None,
                     description: "Stateful lifecycle fixture".into(),
                     auth: None,
                     instance_key: None,

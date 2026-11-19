@@ -73,6 +73,7 @@ impl StatefulServer {
             &self.url,
             Overrides {
                 protocol_version_discovery: discovery,
+                forward_principal: None,
                 ..Default::default()
             },
         ))

@@ -317,3 +317,6 @@ mod keyed_route_tests {
 /// This metadata is never deserialized from an HTTP body or persisted as execution auth.
 #[derive(Clone, Debug)]
 pub struct AcceptedWorkflowResponder(pub Option<adam_protocol::ResponderIdentity>);
+
+/// Native standalone tool services, bound by the actual host route.
+pub use crate::invoke_tool::RouteAuthoredTools;

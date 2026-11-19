@@ -5,6 +5,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: helper_mcp_url(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "A tiny in-test MCP server exposing one greeting tool.".to_string(),
         auth: None,
         instance_key: None,

@@ -174,6 +174,33 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for SandboxProvider {
     }
 }
 
+/// A direct call always has a fresh independent sandbox id, even when its template comes
+/// from an inherited static definition. It owns that instance rather than a parent session.
+pub(crate) fn standalone_sandbox_access(
+    bundle: &Arc<CompiledRuntimeAgentBundle>,
+    context: &SharedContext,
+    session: &HarnessSession,
+    info: SessionInfo,
+) -> Result<Option<Arc<dyn SandboxAccess>>, BoxError> {
+    let Some(mut input) = build_ensure_input(
+        bundle,
+        &session.session_id,
+        info,
+        Some("mcp".into()),
+        session,
+    )?
+    else {
+        return Ok(None);
+    };
+    input.owns_sandbox = true;
+    let context = context.clone();
+    input.run_on_session_step = Some(Arc::new(move |future| {
+        let context = context.clone();
+        Box::pin(async move { scoped(context, future).await })
+    }));
+    Ok(Some(ensure_sandbox_access(input)))
+}
+
 /// Resolves every piece `ensure_sandbox_access` needs from the compiled bundle's sandbox
 /// registry, the durable session id and the harness session's persisted `sandbox_state`. `Ok(None)`
 /// means this node has no compiled sandbox at all (never the case for a real compiled agent —

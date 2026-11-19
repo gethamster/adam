@@ -12,6 +12,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.honeycomb.io/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Honeycomb: explore traces, run queries, and inspect datasets.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("honeycomb"),

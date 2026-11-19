@@ -126,6 +126,7 @@ async fn compile_real_framework() -> ResolvedAgent {
                     McpClientConnectionDefinition {
                         url: "http://127.0.0.1:9/mcp".into(),
                         protocol_version_discovery: None,
+                        forward_principal: None,
                         description: "Configured notes service".into(),
                         auth: None,
                         instance_key: None,

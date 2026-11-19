@@ -472,6 +472,7 @@ fn merge_channel_events(
             .reasoning_completed
             .or(default_events.reasoning_completed),
         input_requested: custom.input_requested.or(default_events.input_requested),
+        input_resolved: custom.input_resolved.or(default_events.input_resolved),
         turn_failed: custom.turn_failed.or(default_events.turn_failed),
         turn_completed: custom.turn_completed.or(default_events.turn_completed),
         turn_cancelled: custom.turn_cancelled.or(default_events.turn_cancelled),

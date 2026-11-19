@@ -176,8 +176,40 @@ mod retention_tests {
     }
 }
 
+/// Native standalone call scope. It observes only admitted execution, after validation/policy.
+pub struct BindStandaloneToolInput<'a> {
+    pub ctx: &'a SharedContext,
+    pub agent_name: &'a str,
+    pub session_id: &'a str,
+    pub call_id: &'a str,
+    pub tool_name: &'a str,
+}
+
+pub trait StandaloneToolInstrumentation: Send + Sync {
+    fn execute(
+        &self,
+        input: JsonValue,
+        future: BoxFuture<
+            'static,
+            Result<adam_definitions::tool::ToolOutcome, adam_definitions::tool::ToolError>,
+        >,
+    ) -> BoxFuture<
+        'static,
+        Result<adam_definitions::tool::ToolOutcome, adam_definitions::tool::ToolError>,
+    >;
+    fn finish(&self) -> BoxFuture<'_, ()>;
+}
+
 /// Binds the process instrumentation runtime to one durable turn step.
 pub trait SessionInstrumentationInstaller: Send + Sync {
+    /// A direct call is not a model attempt or conversational turn. Older installers bind none.
+    fn bind_standalone_tool(
+        &self,
+        _input: BindStandaloneToolInput<'_>,
+    ) -> Option<Arc<dyn StandaloneToolInstrumentation>> {
+        None
+    }
+
     /// Allocates a new session's trace seed as its run context is built, before the context is
     /// serialized into the session workflow (`initializeSessionInstrumentation`). The default
     /// records that the session is not traced. Returns the trusted initialized capture decision

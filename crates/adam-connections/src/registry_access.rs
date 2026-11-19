@@ -279,6 +279,7 @@ mod tests {
             Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
                 url: "https://mcp.linear.app/mcp".into(),
                 protocol_version_discovery: None,
+                forward_principal: None,
                 description: "Linear".into(),
                 auth: None,
                 instance_key: None,

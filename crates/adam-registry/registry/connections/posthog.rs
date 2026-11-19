@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.posthog.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "PostHog: insights, events, and feature flags.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("posthog"),

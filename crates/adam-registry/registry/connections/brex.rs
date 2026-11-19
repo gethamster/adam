@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://api.brex.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Brex: expenses, cards, budgets, and cash.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("brex"),

@@ -12,11 +12,15 @@
 //! [`adam_channel::invocation::WorkflowAgentInvocationExecution`] (eve's
 //! `internal/invocation/*`), built per request from the route's session creator, `from`, and the
 //! host-installed [`adam_channel::route_context::RouteInvocationRuns`].
-//! [`mcp_channel_with_tools`] can add owner-service capabilities under the same verified auth.
+//! The `tools` option publishes eligible static authored tools through the host's native
+//! standalone invocation capability. Opt-in forwarded identities apply only to those tools.
+//! [`mcp_channel_with_tools`] can add owner-service capabilities under the same verified route auth.
 
 pub mod channel;
+mod forwarded_principal;
 pub mod http_security;
 pub mod protected_resource;
+mod published_tools;
 pub mod streamable_http_server;
 pub mod tools;
 pub mod ui_resource;

@@ -1009,6 +1009,7 @@ fn merge_events(base: TelegramChannelEvents, over: TelegramChannelEvents) -> Tel
         reasoning_appended: over.reasoning_appended.or(base.reasoning_appended),
         reasoning_completed: over.reasoning_completed.or(base.reasoning_completed),
         input_requested: over.input_requested.or(base.input_requested),
+        input_resolved: over.input_resolved.or(base.input_resolved),
         turn_failed: over.turn_failed.or(base.turn_failed),
         turn_completed: over.turn_completed.or(base.turn_completed),
         turn_cancelled: over.turn_cancelled.or(base.turn_cancelled),

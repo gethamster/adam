@@ -43,6 +43,8 @@ croner = "2"
 rust-embed = { workspace = true, features = ["mime-guess"] }
 
 [dev-dependencies]
+adam-channel-mcp.workspace = true
+adam-context.workspace = true
 adam-session.workspace = true
 tempfile.workspace = true
 adam-discover.workspace = true

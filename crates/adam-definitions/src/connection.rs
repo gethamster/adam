@@ -465,6 +465,8 @@ pub struct McpClientConnectionDefinition {
     pub url: String,
     /// Whether to discover the server's protocol before initialization (default enabled).
     pub protocol_version_discovery: Option<bool>,
+    /// Opt in to forwarding the actual caller/initiator to a trusting MCP receiver.
+    pub forward_principal: Option<bool>,
     pub description: String,
     pub auth: Option<ConnectionAuthDefinition>,
     /// Stable, non-secret identity for the resolved connection instance.
@@ -503,6 +505,9 @@ impl ConnectionDefinition {
             ConnectionDefinition::Mcp(_) => ConnectionProtocol::Mcp,
             ConnectionDefinition::OpenApi(_) => ConnectionProtocol::OpenApi,
         }
+    }
+    pub fn forward_principal(&self) -> bool {
+        matches!(self,Self::Mcp(connection) if connection.forward_principal==Some(true))
     }
     pub fn description(&self) -> &str {
         match self {

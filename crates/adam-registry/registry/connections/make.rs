@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.make.com".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Make: run scenarios and manage automations.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("make"),

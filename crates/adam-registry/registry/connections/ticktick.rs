@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.ticktick.com".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "TickTick: tasks, habits, and lists.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("ticktick"),

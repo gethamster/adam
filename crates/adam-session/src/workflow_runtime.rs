@@ -662,6 +662,33 @@ fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
 
 #[async_trait::async_trait]
 impl Runtime for SessionRuntime {
+    async fn describe_authored_tools(
+        &self,
+        owner: adam_channel::invoke_tool::AuthoredToolRouteOwner,
+    ) -> Result<Vec<adam_channel::invoke_tool::AuthoredToolDescription>, BoxError> {
+        let bundle = adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+            &self.config.compiled_artifacts_source,
+            None,
+        )
+        .await?;
+        let node = adam_runtime::authored_tools::route_node(&bundle, &owner)?;
+        Ok(adam_runtime::authored_tools::describe(&node))
+    }
+    async fn invoke_authored_tool(
+        &self,
+        owner: adam_channel::invoke_tool::AuthoredToolRouteOwner,
+        name: String,
+        input: adam_protocol::JsonValue,
+        options: adam_channel::invoke_tool::InvokeToolOptions,
+    ) -> Result<adam_channel::invoke_tool::InvokeToolResult, BoxError> {
+        let bundle = adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+            &self.config.compiled_artifacts_source,
+            None,
+        )
+        .await?;
+        crate::invoke_tool::invoke(bundle, owner, name, input, options).await
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         let mut diagnostic_capabilities = run_input_capabilities(&input);
         let keyed_continuation = input

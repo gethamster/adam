@@ -11,6 +11,7 @@ async fn resolve_private_catalog(
         adam_connections::define_mcp_client_connection(adam::McpClientConnectionDefinition {
             url,
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "Private catalog that requires sign-in before discovering its tools."
                 .to_string(),
             auth: Some(adam::ConnectionAuthDefinition::Provider(

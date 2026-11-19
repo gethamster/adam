@@ -158,6 +158,14 @@ pub fn install_runtime_session_instrumentation() {
 pub struct RuntimeSessionInstrumentationInstaller;
 
 impl SessionInstrumentationInstaller for RuntimeSessionInstrumentationInstaller {
+    fn bind_standalone_tool(
+        &self,
+        input: adam_session::session::instrumentation::BindStandaloneToolInput<'_>,
+    ) -> Option<Arc<dyn adam_session::session::instrumentation::StandaloneToolInstrumentation>>
+    {
+        crate::standalone_tool::bind(input)
+    }
+
     fn initialize_session(
         &self,
         agent_name: &str,

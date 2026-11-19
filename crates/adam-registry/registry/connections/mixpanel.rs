@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.mixpanel.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Mixpanel: analyze, query, and manage analytics data.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("mixpanel"),

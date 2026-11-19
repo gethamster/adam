@@ -54,6 +54,7 @@ fn connection_catalog_changes_do_not_change_cached_system_prompt() {
     let definition = ConnectionDefinition::Mcp(McpClientConnectionDefinition {
         url: "https://example.test/mcp".into(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Private catalog".into(),
         auth: None,
         instance_key: None,

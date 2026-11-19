@@ -12,6 +12,7 @@ repository.workspace = true
 testing = []
 
 [dependencies]
+base64.workspace = true
 adam-protocol.workspace = true
 adam-definitions.workspace = true
 adam-compiler.workspace = true

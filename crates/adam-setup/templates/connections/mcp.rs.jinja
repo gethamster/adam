@@ -11,6 +11,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "{{ mcp_url }}".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "{{ description }}".to_string(),
         auth: {{ auth_expression }},
         instance_key: None,

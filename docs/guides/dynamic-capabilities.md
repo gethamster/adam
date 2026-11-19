@@ -237,6 +237,7 @@ adam::dynamic!(connections |ctx: DynamicResolveContext| async move {
             description: "Production (acct_123)".to_string(),
             instance_key: Some("acct_123".to_string()), // stable, non-secret — see below
             protocol_version_discovery: None, auth: None, approval: None,
+            forward_principal: None,
             headers: None, tool_call: None, tools: None,
         }));
         Ok(DynamicConnectionResult::Map(out))

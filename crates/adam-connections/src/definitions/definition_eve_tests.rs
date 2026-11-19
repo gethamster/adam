@@ -23,6 +23,7 @@ fn mcp(description: &str, url: &str) -> McpClientConnectionDefinition {
     McpClientConnectionDefinition {
         url: url.into(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: description.into(),
         auth: None,
         instance_key: None,

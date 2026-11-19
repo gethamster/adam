@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.tinybird.co".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Tinybird: query pipes and data sources, and run SQL. A token grants one Workspace, so add a connection per Workspace.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::app_broker_authorization("tinybird"),

@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://coda.io/apis/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Coda: create, search, and update docs and tables.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("coda"),

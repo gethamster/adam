@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.natural.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Natural: agentic payments — send and request payments, check balances, and move funds.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("natural"),

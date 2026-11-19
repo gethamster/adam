@@ -149,6 +149,7 @@ mod adam_source_parity {
         McpClientConnectionDefinition {
             url: "https://mcp.example.com/sse".into(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "A test connection.".into(),
             auth: Some(app_auth()),
             instance_key: None,

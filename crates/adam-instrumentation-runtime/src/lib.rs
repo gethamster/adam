@@ -49,6 +49,7 @@ pub mod runtime_global;
 pub mod session_context;
 pub mod session_init;
 pub mod session_sink;
+mod standalone_tool;
 
 pub use agent_invocation_coordinator::*;
 pub use agent_invocation_terminal::*;

@@ -171,6 +171,24 @@ pub struct ResolvedContinuation {
 /// Runtime interface consumed by routes and the subagent tool wrapper.
 #[async_trait]
 pub trait Runtime: Send + Sync {
+    /// Describes eligible static authored tools bound to the actual compiled route.
+    async fn describe_authored_tools(
+        &self,
+        _owner: crate::invoke_tool::AuthoredToolRouteOwner,
+    ) -> Result<Vec<crate::invoke_tool::AuthoredToolDescription>, BoxError> {
+        Err("This runtime does not support standalone authored tools.".into())
+    }
+    /// Executes one eligible tool without a conversational model, workflow dispatch or park.
+    async fn invoke_authored_tool(
+        &self,
+        _owner: crate::invoke_tool::AuthoredToolRouteOwner,
+        _name: String,
+        _input: adam_protocol::JsonValue,
+        _options: crate::invoke_tool::InvokeToolOptions,
+    ) -> Result<crate::invoke_tool::InvokeToolResult, BoxError> {
+        Err("This runtime does not support standalone authored tools.".into())
+    }
+
     /// Starts a new run from a flat platform-shape input.
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError>;
 

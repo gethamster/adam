@@ -3164,7 +3164,7 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native task-input capability route and callback task aliases already support the legacy answer vocabulary. Native parse_create_body does not parse/negotiate protocolVersion or preserve a legacy caller/task identity to choose callback translation; no protocol-mismatch rejection/response version exists at ingress. Current source serves explicit/omitted v1, rejects malformed/unsupported versions, strips legacy activity observer fields, forwards task callbacks only for captured tasks and keeps principal on answer. Thus generic native old schemas do not establish compatible remote HTTP negotiation. Confirmed remaining behavior: Native task-input capability route and callback task aliases already support the legacy answer vocabulary. Native parse_create_body does not parse/negotiate protocolVersion or preserve a legacy caller/task identity to choose callback translation; no protocol-mismatch rejection/response version exists at ingress. Current source serves explicit/omitted v1, rejects malformed/unsupported versions, strips legacy activity observer fields, forwards task callbacks only for captured tasks and keeps principal on answer. Thus generic native old schemas do not establish compatible remote HTTP negotiation.",
+        "reason": "Native task-input capability route and callback task aliases already support the legacy answer vocabulary. Native parse_create_body does not parse/negotiate protocolVersion or preserve a legacy caller/task identity to choose callback translation; no protocol-mismatch rejection/response version exists at ingress. Current source serves explicit/omitted v1, rejects malformed/unsupported versions, strips legacy activity observer fields, forwards task callbacks only for captured tasks and keeps principal on answer. Thus generic native old schemas do not establish compatible remote HTTP negotiation. Confirmed remaining behavior: Native task-input capability route and callback task aliases already support the legacy answer vocabulary. Native parse_create_body does not parse/negotiate protocolVersion or preserve a legacy caller/task identity to choose callback translation; no protocol-mismatch rejection/response version exists at ingress. Current source serves explicit/omitted v1, rejects malformed/unsupported versions, strips legacy activity observer fields, forwards task callbacks only for captured tasks and keeps principal on answer. Thus generic native old schemas do not establish compatible remote HTTP negotiation. Current contract correction: Current delegated protocol floor is2, not historical missing/explicit1 acceptance. Ordinary nondelegated creates are separate. Negotiation/producer/consumer migration remains open.",
         "evidence": [
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/runtime.rs:1",
@@ -3174,7 +3174,8 @@
           "crates/adam-channel-eve/src/framework_routes.rs:26",
           "crates/adam-subagents/src/task_input_route.rs:59",
           "crates/adam-subagents/src/callback_route.rs:76",
-          "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/remote-agent-protocol.ts#L1"
+          "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/remote-agent-protocol.ts#L1",
+          "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json"
         ],
         "adam_commit": null,
         "release": null
@@ -5664,9 +5665,10 @@
       "source_merge_commit": "55d4604d140514186da32a2d9f6e08f943fb24f8",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native channel routes have durable conversation/session operations but no outside-conversation invoke_tool runtime. Upstream adds authenticated static authored-tool eligibility, shared checked-input/model-output logic, fresh per-call state, noninteractive approval/authorization outcomes, abort propagation, sandbox cleanup including late open, and tracing ownership scoped to concurrent direct calls. Native conversation validation and ordinary sandbox cleanup do not supply a callable route API. Route loader/compiler/type/export/helper refactors all enable that new path; trace processor changes are direct-call lifecycle, not a general tracing deficiency. Current code extends rather than removes the capability. Tests/docs fixtures express the same restrictions.  Confirmed remaining behavior: Provide authenticated route invokeTool for eligible static authored execute tools, checked JSON input, explicit denied/approval-required/authorization-required/failed results, fresh state, abort handling and deterministic sandbox cleanup/tracing.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mcp-compiled-tools-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/routes.rs:25",
           "crates/adam-channel-mcp/src/channel.rs:1",
@@ -5676,7 +5678,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/invoke-tool.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tracing/eve/invoke-tool-span.ts#L48"
         ],
-        "adam_commit": null,
+        "adam_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
         "release": null
       }
     },
@@ -5907,8 +5909,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native MCP can add explicitly supplied owner-service tools but lacks automatic compiled authored-tool publication or tools-only configuration. Source maps compiled description schemas through invokeTool, omits reserved name collisions, returns structured/nonobject output and stable operation-error codes, and validates per-request _meta traceparent/tracestate without trusting baggage. Four durable agent operations stay independently selectable; both false is rejected. These publication and trace-context paths are absent natively; JS SDK generic changes and documentation preserve their public outcome contract. Confirmed remaining behavior: Expose tools:true and independent agent selection; list eligible static authored schemas and dispatch as verified caller through standalone invocation, mapping all outcomes and reserving built-in names. Adopt valid nonzero W3C _meta traceparent and bounded tracestate per request, preserving sampling only and never letting baggage choose audience/content capture.",
+        "reason": "Partial implementation update: standalone-authored-tool-invocation, mcp-authored-tool-publication, mcp-forwarded-user-tools shipped at a944ac6276fb35030522b49b58645f44da9751d5, with focused behavior verification in docs/upstream/integration/eve-mcp-compiled-tools-20261119.json. This source still contributes open gaps: mcp-request-trace-context. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/routes.rs:25",
           "crates/adam-channel-mcp/src/channel.rs:1",
@@ -5961,9 +5964,10 @@
       "source_merge_commit": "c4907e25285bb2c37c3294908b8a7e8e46cf472f",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "This change primarily qualifies direct invocation/MCP publication with real transport evals and comprehensive trace tests; native lacks their invokeTool/describe/publication foundation. The remaining production hunk records execute-only duration in the direct-call completion instrumentation; this is missing with the direct-call path, not a failure of normal native tool timing. Tests cover checked arguments, rejection privacy, policy-controlled capture, concurrent trace ownership, no telemetry declaration, sandbox cleanup and MCP errors; fixture/package/readme changes support that end-to-end contract. Scalar output and trace context contracts remain current. Confirmed remaining behavior: Implement direct-call duration/capture/instrumentation parity, call-scoped trace ownership and sandbox lifecycle alongside route invocation. Expose described authored tools and direct-call result mapping with real MCP transport behavior.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mcp-compiled-tools-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/routes.rs:25",
           "crates/adam-channel-mcp/src/channel.rs:1",
@@ -5972,7 +5976,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tracing/eve/invoke-tool-span.ts#L48",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/mcp-tools-tracing.integration.test.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
         "release": null
       }
     },
@@ -6435,9 +6439,10 @@
       "source_merge_commit": "866cb415a5b3c5acb23e83517d7ef397fad9ca54",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native HTTP Eve channel already verifies forwarded assertions, but native MCP options/dispatcher do not receive trustedForwarders or separate forwarded published-tool principals from route-owned agent_* principals. Outbound MCP connections also lack the opt-in forwarded-principal encoding/redirect refusal. Source accepts bounded unpadded base64url JSON (16KiB), rejects anonymous/untrusted/invalid headers, stamps verified forwarder onto current/initiator and invokes only published tools as that user. Tool sessions later add verified router isolation. Public connection schema/normalizer, turn-principal extraction, exports/docs and evals are this same identity contract. Confirmed remaining behavior: Add opt-in outbound principal forwarding with redirect:error and bounded header; trust-gate both asserted identities on receiver, stamp actual router and run published tools as forwarded user while agent_* remain route-owned.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mcp-compiled-tools-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/routes.rs:25",
           "crates/adam-channel-mcp/src/channel.rs:1",
@@ -6447,7 +6452,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/mcp.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/connections/mcp-client.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
         "release": null
       }
     },

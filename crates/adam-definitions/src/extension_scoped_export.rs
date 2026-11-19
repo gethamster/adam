@@ -534,4 +534,22 @@ mod native_reconstruction_tests {
         });
         assert!(ExtensionConfigScope::current().is_none());
     }
+    #[test]
+    fn scoped_mcp_export_preserves_explicit_principal_forwarding_and_definition_key() {
+        let definition = ConnectionDefinition::Mcp(McpClientConnectionDefinition {
+            url: "https://mcp.example.test".into(),
+            protocol_version_discovery: None,
+            forward_principal: Some(true),
+            description: "probe".into(),
+            auth: None,
+            instance_key: None,
+            approval: None,
+            headers: None,
+            tool_call: None,
+            tools: None,
+        });
+        let wrapped = connection(&definition, &scope("mounted"));
+        assert!(wrapped.forward_principal());
+        assert_eq!(wrapped.definition_key(), definition.definition_key());
+    }
 }

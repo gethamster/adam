@@ -411,6 +411,7 @@ mod tests {
         ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: url.to_string(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: description.to_string(),
             auth: None,
             instance_key: instance_key.map(str::to_string),

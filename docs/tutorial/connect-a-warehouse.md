@@ -53,6 +53,7 @@ adam::export!(
         description: "The team's data warehouse: run read-only SQL and list tables and columns.".to_string(),
         auth: Some(ConnectionAuthDefinition::Provider(Arc::new(WarehouseAuth::new()))),
         protocol_version_discovery: None,
+        forward_principal: None,
         instance_key: None,
         approval: None,
         headers: None,

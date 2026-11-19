@@ -120,6 +120,7 @@ async fn setup() -> State {
         Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: format!("{}/mcp", server.uri()),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "Private catalog".into(),
             auth: Some(ConnectionAuthDefinition::Provider(authorization)),
             instance_key: None,
@@ -504,6 +505,7 @@ fn salesforce_connection(
         Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: "https://salesforce.example/mcp".into(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "Salesforce".into(),
             auth: Some(ConnectionAuthDefinition::Provider(authorization)),
             instance_key: None,

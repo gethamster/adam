@@ -220,6 +220,7 @@ pub fn support_connection() -> Arc<ConnectionDefinition> {
     Arc::new(ConnectionDefinition::Mcp(McpClientConnectionDefinition {
         url: "https://support.example.com/mcp".into(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Support tickets for the authenticated tenant.".into(),
         auth: None,
         instance_key: None,

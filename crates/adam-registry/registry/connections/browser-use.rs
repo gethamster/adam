@@ -7,6 +7,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://api.browser-use.com/v3/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Browser Use: run browser automation tasks, inspect sessions, and manage browser profiles.".to_string(),
         auth: None,
         instance_key: None,

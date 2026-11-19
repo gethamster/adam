@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.stripe.com".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Stripe: payments, customers, billing, and financial infrastructure.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("stripe"),

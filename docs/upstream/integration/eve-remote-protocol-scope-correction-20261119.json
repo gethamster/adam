@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "kind": "current_contract_scope_correction_no_closure",
+  "gap_key": "remote-agent-protocol-negotiation-and-legacy-caller",
+  "native_base": "f9feba33447d2329eecdb3309b78314be7f9dd24",
+  "frozen_eve": "6fcd4658b00d009177bb6bda352ccecf8cc7b685",
+  "correction": "Current delegated protocol floor is2, not historical missing/explicit1 acceptance. Ordinary nondelegated creates are separate. Negotiation/producer/consumer migration remains open.",
+  "source_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/remote-protocol-next-plan/plan.md",
+  "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
+  "artifact_manifest_sha256": "1bd4da81893b350e631792610504028dfbdcc6704ded9ef1563dcf0a2ad20921",
+  "verification": "Root read complete plan and verified93 artifacts plus34 pinned native sources; source audit only, no new runtime qualification.",
+  "closure_credit": 0,
+  "original_frozen_review_unchanged": true,
+  "current_sources": [
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts",
+    "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/remote-agent-protocol.ts"
+  ]
+}

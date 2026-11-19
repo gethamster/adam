@@ -13,6 +13,9 @@ fn base_input(auth: adam::channels::auth::AuthList) -> McpChannelInput {
         route: None,
         agent_name: "my-agent".to_string(),
         agent_description: None,
+        agent: None,
+        tools: None,
+        trusted_forwarders: None,
         server_version: env!("CARGO_PKG_VERSION").to_string(),
     }
 }
@@ -77,4 +80,37 @@ mod tests {
         assert!(mcp_channel_public().is_ok());
         assert!(mcp_channel_with_interactive_oauth().is_ok());
     }
+}
+
+/// Publish compiled authored tools without the durable `agent_*` tools.
+pub fn mcp_channel_authored_tools_only() -> Result<Channel, BoxError> {
+    let mut input = base_input(vec![local_dev()]);
+    input.agent = Some(false);
+    input.tools = Some(true);
+    mcp_channel(input)
+}
+
+/// Accept a precisely authenticated router's user assertion for published authored tools.
+pub fn mcp_channel_forwarded_tools() -> Result<Channel, BoxError> {
+    let mut input = base_input(vec![oidc(VerifyOidcConfig {
+        audiences: vec!["https://agent.example.com/eve/v1/mcp".into()],
+        issuer: "https://idp.example.com".into(),
+        discovery_url: None,
+        clock_skew_seconds: None,
+        subjects: None,
+        claims: None,
+    })]);
+    input.tools = Some(true);
+    input.trusted_forwarders = Some(adam_channel::forwarded_principal::trusted_forwarders(
+        |forwarder, assertion| async move {
+            Ok(forwarder.authenticator == "oidc"
+                && forwarder.issuer.as_deref() == Some("https://idp.example.com")
+                && forwarder.principal_id == "router-deployment"
+                && assertion.principal.as_ref().is_some_and(|principal| {
+                    principal.current.principal_type == "user"
+                        && principal.initiator.principal_type == "user"
+                }))
+        },
+    ));
+    mcp_channel(input)
 }

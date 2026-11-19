@@ -33,6 +33,7 @@ mod tests {
         let mcp = ConnectionDefinition::Mcp(McpClientConnectionDefinition {
             url: "https://mcp.example.com".into(),
             protocol_version_discovery: None,
+            forward_principal: None,
             description: "MCP".into(),
             auth: None,
             instance_key: None,

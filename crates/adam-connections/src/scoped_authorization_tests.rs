@@ -749,3 +749,71 @@ async fn a_late_401_cannot_invalidate_a_newer_cached_token() {
     .await;
     assert_eq!(evictions.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn standalone_required_evicts_without_starting_flow_and_does_not_change_normal_signin() {
+    let starts = Arc::new(AtomicUsize::new(0));
+    let evictions = Arc::new(AtomicUsize::new(0));
+    let completions = Arc::new(AtomicUsize::new(0));
+    let provider = define_interactive_authorization(InteractiveAuthorizationDefinition {
+        display_name: Some("Standalone boundary".into()),
+        connector: None,
+        get_token: token("unused-existing-token"),
+        evict: Some({
+            let evictions = evictions.clone();
+            Arc::new(move |_| {
+                evictions.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {})
+            })
+        }),
+        start_authorization: {
+            let starts = starts.clone();
+            Arc::new(move |_, _| {
+                starts.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Ok(StartedAuthorization {
+                        challenge: Default::default(),
+                        resume: None,
+                    })
+                })
+            })
+        },
+        complete_authorization: {
+            let completions = completions.clone();
+            Arc::new(move |_| {
+                completions.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { panic!("standalone cannot complete interactive consent") })
+            })
+        },
+    });
+    let mut container = turn_context();
+    install_standalone_authorization(&mut container);
+    let mut input = scoped(provider.clone());
+    input.scope = "standalone-boundary".into();
+    input.instance_id = Some("connection:standalone-boundary".into());
+    let outcome = adam_context::scoped(share(container), async move {
+        let execution = AuthorizationExecution::default();
+        let error = execution.require_auth(input);
+        execution
+            .run(Box::pin(
+                async move { Err(ToolError::Authorization(error)) },
+            ))
+            .await
+    })
+    .await;
+    assert!(
+        matches!(outcome, Err(ToolError::Authorization(ConnectionAuthError::Required(ref required))) if required.connection_name == "standalone-boundary")
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    assert_eq!(completions.load(Ordering::SeqCst), 0);
+    assert_eq!(evictions.load(Ordering::SeqCst), 1);
+    let mut input = scoped(provider);
+    input.scope = "standalone-boundary".into();
+    input.instance_id = Some("connection:standalone-boundary".into());
+    let normal = adam_context::scoped(share(turn_context()), start_scoped_authorization(&input))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(normal.challenges[0].name, "standalone-boundary");
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+}

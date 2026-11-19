@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://netlify-mcp.netlify.app/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Netlify: create, deploy, manage, and secure sites.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("netlify"),

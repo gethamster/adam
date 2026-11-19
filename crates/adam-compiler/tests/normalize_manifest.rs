@@ -466,6 +466,7 @@ fn classifies_compile_and_runtime_usage_from_normalized_authored_semantics() {
             McpClientConnectionDefinition {
                 url: url.into(),
                 protocol_version_discovery: None,
+                forward_principal: None,
                 description: description.into(),
                 auth: None,
                 instance_key: None,

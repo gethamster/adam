@@ -8,6 +8,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.candid.org/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Candid: research nonprofits, funders, and grants.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("candid"),

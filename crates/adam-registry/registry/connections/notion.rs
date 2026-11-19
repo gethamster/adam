@@ -9,6 +9,7 @@ adam::connection! {
     adam::ConnectionDefinition::Mcp(adam::McpClientConnectionDefinition {
         url: "https://mcp.notion.com/mcp".to_string(),
         protocol_version_discovery: None,
+        forward_principal: None,
         description: "Notion workspace: search and edit pages and databases.".to_string(),
         auth: Some(adam::ConnectionAuthDefinition::Provider(
             adam::connections::broker_authorization("notion"),

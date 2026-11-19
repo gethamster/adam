@@ -1852,13 +1852,13 @@
         "Independently deployed remote callers require compatible negotiation and callbacks."
       ],
       "requirements": [
-        "Native task-input capability route and callback task aliases already support the legacy answer vocabulary. Native parse_create_body does not parse/negotiate protocolVersion or preserve a legacy caller/task identity to choose callback translation; no protocol-mismatch rejection/response version exists at ingress. Current source serves explicit/omitted v1, rejects malformed/unsupported versions, strips legacy activity observer fields, forwards task callbacks only for captured tasks and keeps principal on answer. Thus generic native old schemas do not establish compatible remote HTTP negotiation."
+        "Delegated remote creates must negotiate and persist supported protocols 2–3. Missing/1/unsupported numeric versions receive a clean pre-admission 409 mismatch; malformed supplied types receive 400. Callback and authenticated child-answer transport use the agreed protocol and original parent-owned child/source coordinates. Supported protocol-2 interactions translate without granting the parent authority over child approvals or sign-ins. Existing native client paths remain until their owning consumers migrate coherently."
       ],
       "consequences": [
         "Legacy/current caller differences are not validated and routed explicitly, risking rejection or wrong callback shape."
       ],
       "acceptance": [
-        "Absent/explicit v1 and supported current callers negotiate correct version; malformed/unsupported versions reject; task callbacks/answers retain legacy task identity and authenticated turn principal."
+        "Prove pre-admission version refusal without create/onMessage effects; allow one same-operation retry only after an exact clean supported older-version refusal. Accepted or uncertain outcomes never authorize downgrade/recreate. Persist agreed callback/answer identity through warm and cold replay; preserve supported native clients and child-owned decisions."
       ],
       "depends_on": [],
       "source_records": [
@@ -1872,7 +1872,8 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/remote-agent-protocol.ts#L1"
-      ]
+      ],
+      "scope_correction": "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json"
     },
     {
       "key": "remote-delivery-receipt-compatibility",
@@ -5804,7 +5805,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/mcp/forwarded-principal-header.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/mcp.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/connections/mcp-client.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
+        "verification": "Passed 170 distinct native functional tests, actual compiled Session and Host HTTP routing, durable Engine MCP lifecycle and foreign-owner refusal; strict17 production libraries, four owning package lib/tests, four selected native targets, docs-snippets and owned formatting/diff checks. Root verified141 source hashes,99 artifacts and exact full patch.",
+        "evidence": "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "mount-scoped-durable-state",
@@ -7514,7 +7524,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/invoke-tool.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tracing/eve/invoke-tool-span.ts#L48",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/mcp-tools-tracing.integration.test.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
+        "verification": "Passed 170 distinct native functional tests, actual compiled Session and Host HTTP routing, durable Engine MCP lifecycle and foreign-owner refusal; strict17 production libraries, four owning package lib/tests, four selected native targets, docs-snippets and owned formatting/diff checks. Root verified141 source hashes,99 artifacts and exact full patch.",
+        "evidence": "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "mcp-live-principal-auth-sessions",
@@ -7713,7 +7732,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/invoke-tool.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tracing/eve/invoke-tool-span.ts#L48",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/mcp-tools-tracing.integration.test.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
+        "verification": "Passed 170 distinct native functional tests, actual compiled Session and Host HTTP routing, durable Engine MCP lifecycle and foreign-owner refusal; strict17 production libraries, four owning package lib/tests, four selected native targets, docs-snippets and owned formatting/diff checks. Root verified141 source hashes,99 artifacts and exact full patch.",
+        "evidence": "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "tool-custom-approval-prompts",
@@ -22479,10 +22507,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "9297c085c593cf12554837a13a40a8946cbc1ee9",
-    "implemented_gap_entries": 102,
-    "open_gap_entries": 546,
-    "evidence": "docs/upstream/integration/eve-raw-channel-answer-20261118.json",
+    "source_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
+    "implemented_gap_entries": 105,
+    "open_gap_entries": 543,
+    "evidence": "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23161,6 +23189,16 @@
         ],
         "initially_counted_gap_entries": 1,
         "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json"
+      },
+      {
+        "source_commit": "a944ac6276fb35030522b49b58645f44da9751d5",
+        "gap_entries": 3,
+        "gap_keys": [
+          "standalone-authored-tool-invocation",
+          "mcp-authored-tool-publication",
+          "mcp-forwarded-user-tools"
+        ],
+        "evidence": "docs/upstream/integration/eve-mcp-compiled-tools-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23302,42 +23340,38 @@
       "gap_closures": 0
     },
     "active_source_batches": {
-      "standalone-authored-tool-invocation": {
-        "status": "source280190c3_verified_production_graph8_passed_native_qualification_in_progress",
-        "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
-        "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
-        "closure_credit": 0,
-        "source_candidate": "280190c3b827d5edc9010182b35fb94483e20f33",
-        "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
-      },
-      "mcp-authored-tool-publication": {
-        "status": "source280190c3_verified_production_graph8_passed_native_qualification_in_progress",
-        "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
-        "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
-        "closure_credit": 0,
-        "source_candidate": "280190c3b827d5edc9010182b35fb94483e20f33",
-        "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
-      },
-      "mcp-forwarded-user-tools": {
-        "status": "source280190c3_verified_production_graph8_passed_native_qualification_in_progress",
-        "base": "b3cbb45fe4adf8bae584f09e793e6bd50ac012a6",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mcp-forwarded-user-tools-plan-043ba080/plan.md",
-        "plan_sha256": "7ce817cbb307c8d3859a84bffd01b4add71da57f9ea5866f7b76995d1a179365",
-        "closure_credit": 0,
-        "source_candidate": "280190c3b827d5edc9010182b35fb94483e20f33",
-        "source_receipt_sha256": "66d4def6a9d8486a5d50b4cd8abb43cee00c52e584dc72be620c7e4f5b6729c3"
-      },
       "custom-channel-raw-typed-answer": {
-        "status": "reopened_global_proxy_head_repair_plan_pending",
+        "status": "proxy_global_head_source_repair_in_progress",
         "published_partial_source": "9297c085c593cf12554837a13a40a8946cbc1ee9",
         "scope_correction": "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
-        "closure_credit": 0
+        "closure_credit": 0,
+        "plan_sha256": "34151ad51717250846a108760ead0d9a83380851823cf1af8373995ec860bd35"
+      },
+      "eve-4463-86": {
+        "status": "batch_A_source_in_progress",
+        "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
+        "branch": "codex/p1-remote-start-disposition",
+        "closure_credit": 0,
+        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
+      },
+      "eve-4581-87": {
+        "status": "batch_A_source_in_progress",
+        "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
+        "branch": "codex/p1-remote-start-disposition",
+        "closure_credit": 0,
+        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
+      },
+      "remote-delivery-receipt-compatibility": {
+        "status": "batch_A_source_in_progress",
+        "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
+        "branch": "codex/p1-remote-start-disposition",
+        "closure_credit": 0,
+        "limits": "Durable static dispatch and receipt consumers only; no current-protocol advertisement or negotiation migration."
       }
     },
     "scope_corrections": [
-      "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json"
+      "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
+      "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json"
     ]
   }
 }
