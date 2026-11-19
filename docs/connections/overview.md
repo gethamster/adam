@@ -289,6 +289,12 @@ verbatim on the `authorization.required` event. Its fields (`AuthorizationChalle
 `adam_protocol`): a URL for redirect/device flows, a device code, instructions for a no-URL case,
 and a display name channels show on the sign-in affordance.
 
+After the callback arrives, the runtime waits for `complete_authorization` to succeed before
+publishing an authorized outcome. It resumes the interrupted call with its original arguments
+and requester before asking the model for more work. The current tool definition, input schema,
+approval policy and cancellation state are checked again. An unavailable call must be requested
+again; an unconfirmed completion keeps execution blocked.
+
 ### Signaling authorization state
 
 Two error variants drive the consent flow, both on `ConnectionAuthError`
@@ -297,17 +303,18 @@ Two error variants drive the consent flow, both on `ConnectionAuthError`
 - `ConnectionAuthError::Required(..)`: the user must authorize. Return it from `get_token` to emit
   `authorization.required` and kick off the flow.
 - `ConnectionAuthError::Failed(..)`: authorization failed, carrying a stable machine-readable
-  `reason` (e.g. `"access_denied"`) that shows up on the `authorization.completed` event and the
-  failed tool result, and a `retryable` flag (defaults `true`; set `false` for terminal cases like
-  user denial so the runtime stops re-prompting).
+  `reason` (e.g. `"access_denied"`) that shows up on the `authorization.completed` event, and a
+  `retryable` flag (defaults `true`; set `false` for terminal cases like user denial so the runtime
+  stops re-prompting). Callback-completion failures retain this typed disposition while the tool
+  receives a safe error message.
 
 A terminal interactive authorization failure (`retryable: false`) is remembered privately for
 the current native turn. Another request for the same grant and principal returns its machine
 reason without another sign-in prompt. Retryable failures, different principals or issuers,
 different grants, and a later turn remain eligible. This records no bearer or provider error
 message and does not change the requester. Approval-response candidate sign-in keeps its
-existing settlement rules and uses neither this normal failure memo nor a new candidate cache;
-explicit approver credential lookup remains noninteractive.
+existing settlement rules separately from this normal failure memo; explicit approver
+credential lookup remains noninteractive.
 
 ### Handling a revoked token mid-call
 
@@ -322,9 +329,10 @@ server rejects the bearer.
 
 A tool can require both sign-in (`auth`) and a human approval. The model's approval gate runs
 before the tool's `execute`, so the order the user sees is **approve, then sign in**. adam records
-the approval on session state the moment it's granted, and that record survives the sign-in park,
-so when the turn resumes after authorization the tool is not put through approval again. You get
-one approval and one sign-in, never a double prompt.
+the approval on session state the moment it's granted, and that record survives the sign-in park.
+A still-valid approval is retained on resume. Current policy is rechecked before execution; if
+it requires fresh human approval, the interrupted call stays blocked and a new call must request
+that approval.
 
 ## What to read next
 

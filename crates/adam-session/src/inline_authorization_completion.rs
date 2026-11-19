@@ -96,6 +96,24 @@ pub(crate) async fn validate_session(
     Ok(())
 }
 
+/// Cancellation cannot replace an authorization publication whose full handler ACK is unknown.
+pub(crate) async fn check_cancellation(log: &CompletionLog, session_id: &str) -> HarnessResult<()> {
+    validate_session(log, Some(session_id)).await?;
+    if log
+        .records()
+        .await?
+        .into_values()
+        .any(|(binding, acknowledged)| {
+            matches!(binding, CompletionBinding::Authorization(_)) && !acknowledged
+        })
+    {
+        return Err(HarnessError::boundary_hook(HarnessError::message(
+            "The sign-in publication acknowledgement is unavailable.",
+        )));
+    }
+    Ok(())
+}
+
 /// The factory is constructed only inside the owning Session's actual Workflow scope.
 #[derive(Clone)]
 pub(crate) struct AuthorizationPublisher {
@@ -408,6 +426,12 @@ mod tests {
         let reopened = Arc::new(SqliteStore::open(&path).await.unwrap());
         let cold = completion_log(reopened.clone());
         assert!(cold.check_admission().await.unwrap_err().is_boundary_hook());
+        assert!(
+            check_cancellation(&cold, "cold-session")
+                .await
+                .unwrap_err()
+                .is_boundary_hook()
+        );
         super::super::tests::harness_admission(cold, true, false).await;
         let events = RunWritable::new(reopened.clone(), "auth-run".into(), None)
             .read_chunks(0, 8)
@@ -437,6 +461,8 @@ mod tests {
             .await
             .unwrap();
         log.check_admission().await.unwrap();
+        check_cancellation(&log, "cold-session").await.unwrap();
+        assert!(check_cancellation(&log, "foreign-session").await.is_err());
         assert!(
             publisher.before_completion(&matched).await.is_err(),
             "no replay without original result checkpoint"

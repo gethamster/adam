@@ -2,7 +2,7 @@
 use super::*;
 
 /// Keeps the actual stream store alive until the detached native executor has finished.
-async fn cancelled_step_with_store(step: Step) -> (DurableStepResult, Engine, String) {
+async fn cancelled_step_with_store(step: Step) -> (DurableStepResult, Arc<Engine>, String) {
     let run_id = "signin-resume-cancellation".to_string();
     let slot: Arc<Mutex<Option<DurableStepResult>>> = Arc::new(Mutex::new(None));
     let step = Arc::new(step);
@@ -104,8 +104,8 @@ async fn reached_signin_barrier(barrier: &tokio::sync::Notify) {
     reason = "bounds joining the native cancelled host outside the durable workflow body"
 )]
 async fn joined_cancelled_step(
-    handle: tokio::task::JoinHandle<(DurableStepResult, Engine, String)>,
-) -> (DurableStepResult, Engine, String) {
+    handle: tokio::task::JoinHandle<(DurableStepResult, Arc<Engine>, String)>,
+) -> (DurableStepResult, Arc<Engine>, String) {
     tokio::time::timeout(std::time::Duration::from_secs(20), handle)
         .await
         .expect("cancellation returns without releasing the strategy")
@@ -144,7 +144,7 @@ async fn signin_cancellation_seals_late_completion_and_cold_callback_cannot_resu
     assert_eq!(audit.completions.load(Ordering::SeqCst), 1);
     assert_eq!(
         audit.token_errors.lock().last().map(String::as_str),
-        Some("Authorization completion could not be reported.")
+        Some("Connection authorization could not be completed.")
     );
     let mut stored_events = Vec::new();
     for name in engine.store().list_streams(&run_id).await.unwrap() {
@@ -177,7 +177,17 @@ async fn signin_cancellation_seals_late_completion_and_cold_callback_cannot_resu
     let (result, events) = run(late).await;
     assert!(audit.executions.lock().is_empty());
     assert_eq!(audit.completions.load(Ordering::SeqCst), 1);
-    assert_eq!(audit.model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        audit.model_calls.load(Ordering::SeqCst),
+        2,
+        "an explicit new Session step can call the provider without reviving cancelled work"
+    );
     assert!(sign_in_events(&events, &attempt).is_empty());
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "actions.requested")
+    );
+    assert!(get_pending_authorization(result.fields.session_state.session_state()).is_none());
     assert_private(&events, &result);
 }

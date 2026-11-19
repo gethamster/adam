@@ -969,7 +969,7 @@ async fn native_signin_scope_keeps_other_principals_issuers_instances_and_provid
         assert_eq!(calls.starts.load(Ordering::SeqCst), 2, "{different}");
         let first_callback = callback_for_signal(&first_signal);
         let second_callback = callback_for_signal(&second_signal);
-        let matched = vec![
+        let matched = [
             first_callback.result.clone(),
             second_callback.result.clone(),
         ];
@@ -1056,7 +1056,7 @@ async fn native_signin_report_failure_keeps_original_boundary_and_caches_only_a_
             .unwrap_err();
         assert_eq!(
             error,
-            ConnectionAuthError::Other("Authorization completion could not be reported.".into())
+            ConnectionAuthError::Other("Connection authorization could not be completed.".into())
         );
         assert!(!error.to_string().contains("private sink failure"));
         assert!(!error.to_string().contains("native-fresh-token"));

@@ -175,6 +175,12 @@ async fn settle_cancelled_turn_with_log(
     )?;
     let ctx = share(container);
 
+    if let Some(log) = completion_log {
+        crate::inline_completion::authorization::check_cancellation(log, &session.session_id)
+            .await?;
+        session = crate::inline_completion::authorization::fold(log, &session).await?;
+    }
+
     let mut emission_state = session_state.emission_state.clone();
     // A descendant HITL wait already streamed this turn's waiting boundary (the proxy epilogue
     // clears the turn id); re-emitting would fabricate a turn id and duplicate the boundary.
@@ -186,9 +192,6 @@ async fn settle_cancelled_turn_with_log(
     } else { get_pending_coordination_batch(session.state.as_ref())
         .map(|batch| batch.event.turn_id)
         .unwrap_or_else(|| session_state.emission_state.turn_id.clone()) };
-    if let Some(log) = completion_log {
-        session = crate::inline_completion::authorization::fold(log, &session).await?;
-    }
     let has_signins =
         adam_harness::clear_context::has_cancelled_signins(&session, &owning_turn_id)?;
     if has_signins && completion_log.is_none() {

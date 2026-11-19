@@ -1,17 +1,14 @@
 //! Normal sign-in resumes the private requester after SQLite and a different speaker.
 use super::*;
-use adam_context::keys::{SESSION_KEY, Session};
+use adam_context::keys::SESSION_KEY;
 use adam_definitions::connection::{
     Authorization, ConnectionAuthError, ConnectionPrincipal, InteractiveAuthorizationDefinition,
     StartedAuthorization, TokenResult, define_interactive_authorization,
 };
 use adam_definitions::tool::ToolOutcome;
-use adam_harness::authorization::{
-    CALLBACK_BASE_URL_KEY, get_pending_authorization, set_pending_authorization,
-};
+use adam_harness::authorization::{CALLBACK_BASE_URL_KEY, get_pending_authorization};
 use adam_harness::execute_tool::{HarnessToolDefinition, ToolExecuteOptions};
 use adam_harness::model_call::NormalizedToolOutcome;
-use adam_protocol::{SessionAuth, SessionTurn};
 use adam_workflow::{
     Engine, EngineConfig, RunStatus, SqliteStore, StartOptions, WorkflowRegistry, WorldStore,
 };
@@ -113,10 +110,47 @@ fn provider(log: Arc<Mutex<Vec<(&'static str, ConnectionPrincipal)>>>) -> Arc<dy
     })
 }
 
-async fn protected_call(
+struct AppAuthorization(Arc<dyn Authorization>);
+impl Authorization for AppAuthorization {
+    fn credential_owner(&self) -> adam_definitions::connection::CredentialOwner {
+        adam_definitions::connection::CredentialOwner::App
+    }
+    fn get_token(
+        &self,
+        request: adam_definitions::connection::TokenRequest,
+    ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+        self.0.get_token(request)
+    }
+    fn interactive(&self) -> Option<&dyn adam_definitions::connection::InteractiveAuthorization> {
+        Some(self)
+    }
+}
+impl adam_definitions::connection::InteractiveAuthorization for AppAuthorization {
+    fn start_authorization(
+        &self,
+        request: adam_definitions::connection::TokenRequest,
+        callback_url: String,
+    ) -> BoxFuture<'_, Result<StartedAuthorization, ConnectionAuthError>> {
+        self.0
+            .interactive()
+            .unwrap()
+            .start_authorization(request, callback_url)
+    }
+    fn complete_authorization(
+        &self,
+        request: adam_definitions::connection::CompleteAuthorizationRequest,
+    ) -> BoxFuture<'_, Result<TokenResult, ConnectionAuthError>> {
+        self.0
+            .interactive()
+            .unwrap()
+            .complete_authorization(request)
+    }
+}
+
+fn protected_tool(
     provider: Arc<dyn Authorization>,
     expected: Option<SessionAuthContext>,
-) -> NormalizedToolOutcome {
+) -> HarnessToolDefinition {
     let mut tool = HarnessToolDefinition::new("protected", "", Default::default());
     tool.execute = Some(adam_harness::tool_auth::create_tool_execute_with_auth(
         "protected",
@@ -133,6 +167,14 @@ async fn protected_call(
             })
         }),
     ));
+    tool
+}
+
+async fn protected_call(
+    provider: Arc<dyn Authorization>,
+    expected: Option<SessionAuthContext>,
+) -> NormalizedToolOutcome {
+    let tool = protected_tool(provider, expected);
     let wrapped = adam_harness::tools::wrap_tool_execute(
         &tool,
         &adam_harness::background_tools::create_background_tool_call_batch(),
@@ -151,50 +193,70 @@ async fn protected_call(
     .unwrap()
 }
 
-#[tokio::test]
-async fn normal_signin_cold_callback_restores_full_requester_and_real_provider_then_accepts_bob() {
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let provider = provider(log.clone());
+async fn native_park(
+    provider: Arc<dyn Authorization>,
+    caller: Option<SessionAuthContext>,
+) -> HarnessSession {
     let mut context =
         adam_context::deserialize_context(serialized_context(RunMode::Conversation).await)
             .await
             .unwrap();
-    context.set(&AUTH_KEY, Some(requester("alice")));
+    context.set(&AUTH_KEY, caller.clone());
     context.set(&CALLBACK_BASE_URL_KEY, "https://app.example".into());
-    context.set_virtual_context(
-        &SESSION_KEY,
-        Session {
-            auth: SessionAuth {
-                current: Some(requester("alice")),
-                initiator: None,
-            },
-            parent: None,
-            session_id: "sess-test".into(),
-            turn: SessionTurn {
-                id: "alice-turn".into(),
-                sequence: 1,
-            },
-        },
-    );
     adam_connections::install_tool_authorization_factory(&mut context);
-    let (pending_state, attempt, scope) =
-        adam_context::scoped(adam_context::share(context), async {
-            let pending = protected_call(provider.clone(), Some(requester("alice"))).await;
-            assert!(matches!(pending, NormalizedToolOutcome::Value(_)));
-            let signal = adam_harness::tool_interrupts::read_ambient_tool_interrupt("signin-call")
-                .expect("real provider sign-in interrupt");
-            let attempt = signal.challenges[0].attempt_id.clone().unwrap();
-            (
-                set_pending_authorization(None, &signal.challenges),
-                attempt,
-                signal.challenges[0].name.clone(),
-            )
-        })
-        .await;
-    let session = set_harness_emission_state(
-        &stub_session().with_state(Some(pending_state)),
-        &emission(1, true, 0, ""),
+    let mut session =
+        set_harness_emission_state(&stub_session(), &emission(1, true, 0, "alice-turn"));
+    session.session_id = context.get(&SESSION_ID_KEY).cloned().unwrap();
+    session.agent.model_reference = Some(adam_context::keys::RuntimeModelReference {
+        model: support::bundle::model_reference("authorization/mock"),
+        reasoning: None,
+    });
+    session.compaction.threshold = 100_000;
+    let tool = protected_tool(provider, caller);
+    session.agent.tools = vec![adam_harness::types::SessionToolDefinition {
+        name: tool.name.clone(),
+        input_schema: Some(tool.input_schema.clone()),
+        ..Default::default()
+    }];
+    let context = adam_context::share(context);
+    let projection =
+        adam_context::session_provider::derive_session(&context, session.state.as_ref()).unwrap();
+    context.lock().set_virtual_context(&SESSION_KEY, projection);
+    let model: adam_model::SharedModel = Arc::new(adam_model::mock::MockModel::respond(|_| {
+        adam_model::mock::MockModelResponse {
+            tool_calls: vec![adam_model::mock::MockModelToolCall {
+                id: Some("signin-call".into()),
+                ..adam_model::mock::MockModelToolCall::new("protected", json!({}))
+            }],
+            ..Default::default()
+        }
+    }));
+    let mut config = adam_harness::ToolLoopHarnessConfig::new(
+        RunMode::Conversation,
+        adam_harness::HarnessToolMap::from_iter([("protected".into(), tool)]),
+        adam_harness::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
+            let model = model.clone();
+            async move { Ok(model) }
+        }),
     );
+    config.handle_event = Some(Arc::new(|_, _| Box::pin(async { Ok(()) })));
+    adam_context::scoped(
+        context,
+        Box::pin(adam_harness::ToolLoopHarness::new(config).run_step(session, None)),
+    )
+    .await
+    .expect("the actual selected call parks for sign-in")
+    .session
+}
+
+#[tokio::test]
+async fn normal_signin_cold_callback_restores_full_requester_and_real_provider_then_accepts_bob() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let provider = provider(log.clone());
+    let session = native_park(provider.clone(), Some(requester("alice"))).await;
+    let pending = get_pending_authorization(session.state.as_ref()).unwrap();
+    let attempt = pending.challenges[0].attempt_id.clone().unwrap();
+    let scope = pending.challenges[0].name.clone();
     let cold = cold_checkpoint(serde_json::to_value(durable_state(&session)).unwrap()).await;
     let mut bob_context = serialized_context(RunMode::Conversation).await;
     bob_context.insert(
@@ -360,56 +422,85 @@ async fn normal_signin_cold_callback_restores_full_requester_and_real_provider_t
 }
 
 #[tokio::test]
-async fn callback_restores_explicit_anonymous_but_never_invents_legacy_or_candidate_requester() {
-    for (captured, candidate, with_message, expected) in [
-        (true, false, false, None),
-        (false, false, false, Some(requester("bob"))),
-        (true, true, false, Some(requester("bob"))),
-        (true, false, true, Some(requester("bob"))),
-    ] {
-        let mut parked = session_parked_for_tool_authorization("");
-        let mut state = parked.state.take().unwrap();
-        let pending = state
-            .get_mut(adam_harness::authorization::PENDING_AUTHORIZATION_KEY)
-            .unwrap();
-        if captured {
-            pending["requesters"] = json!({"authorization-preamble-attempt":null});
-        }
-        if candidate {
-            pending["challenges"][0]["candidateId"] = json!("candidate-bob");
-        }
-        parked.state = Some(state);
+async fn callback_restores_native_anonymous_without_replacing_current_message_owner() {
+    // Candidate/stale/legacy snapshot exclusions remain in the owning matcher unit control;
+    // missing executable legacy state has its separate actual Session refusal case.
+    for with_message in [false, true] {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let provider: Arc<dyn Authorization> = Arc::new(AppAuthorization(provider(log.clone())));
+        let parked = native_park(provider.clone(), None).await;
+        let pending = get_pending_authorization(parked.state.as_ref()).unwrap();
+        let challenge = pending.challenges[0].clone();
+        let attempt = challenge.attempt_id.clone().unwrap();
+        assert_eq!(pending.requesters.get(&attempt), Some(&None));
         let mut context = serialized_context(RunMode::Conversation).await;
         context.insert(
             "eve.auth".into(),
             serde_json::to_value(requester("bob")).unwrap(),
         );
-        let calls = Arc::new(AtomicUsize::new(0));
-        let observed = calls.clone();
+        let callback_provider = provider.clone();
         let mut step = Step::new(
             context,
             durable_state(&parked),
-            script(move |session, _| {
-                observed.fetch_add(1, Ordering::SeqCst);
-                assert_eq!(live(|ctx| ctx.get(&AUTH_KEY).cloned().flatten()), expected);
-                Ok(StepResult::new(
-                    StepNext::Done(StepDone::output("callback accepted")),
-                    session,
-                ))
+            script_call(move |call| {
+                let provider = callback_provider.clone();
+                async move {
+                    let model: adam_model::SharedModel =
+                        Arc::new(adam_model::mock::MockModel::text("signed in"));
+                    let mut config = adam_harness::ToolLoopHarnessConfig::new(
+                        RunMode::Conversation,
+                        adam_harness::HarnessToolMap::from_iter([(
+                            "protected".into(),
+                            protected_tool(provider, None),
+                        )]),
+                        adam_harness::ToolLoopHarnessConfig::resolve_model_fn(move |_, _| {
+                            let model = model.clone();
+                            async move { Ok(model) }
+                        }),
+                    );
+                    config.handle_event = Some(call.handle_event);
+                    config.history_view = Some(call.history_view);
+                    Box::pin(
+                        adam_harness::ToolLoopHarness::new(config)
+                            .run_step(call.session, call.input),
+                    )
+                    .await
+                    .map_err(|error| Box::new(error) as BoxError)
+                }
             }),
         );
         let mut payloads = vec![
-            json!({"authorizationCallback":{"attemptId":"authorization-preamble-attempt","connectionName":"statuspage","callback":{"method":"GET","params":{}}}}),
+            json!({"authorizationCallback":{"attemptId":attempt,"connectionName":challenge.name,"callback":{"method":"GET","params":{"code":"private-code"}}}}),
         ];
         if with_message {
             payloads.push(json!({"message":"current conversational input"}));
         }
         step.input = Some(deliver(json!({"payloads":payloads})));
-        bounded_step(step).await.unwrap();
+        let audit = AuthorizationResumeAudit::default();
+        let (resumed, events) =
+            bounded_authorization_resume(step, &audit, &Mutex::new(Vec::new())).await;
+        let resumed = resumed.unwrap();
+        let expected = with_message.then(|| requester("bob"));
         assert_eq!(
-            calls.load(Ordering::SeqCst),
+            resumed.fields.serialized_context["eve.auth"],
+            serde_json::to_value(expected).unwrap()
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["type"] == "action.result"
+                    && event["data"]["result"]["callId"] == "signin-call")
+                .count(),
             1,
-            "control executes its matched continuation"
+            "the genuinely anonymous captured call settles exactly once"
+        );
+        assert_eq!(
+            log.lock()
+                .iter()
+                .filter(|(kind, principal)| *kind == "complete"
+                    && *principal == ConnectionPrincipal::App)
+                .count(),
+            1
         );
     }
 }
