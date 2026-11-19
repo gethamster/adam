@@ -55,9 +55,43 @@
   "full_protocol_scope_complete": false,
   "whole_gap_credit": 0,
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4",
+    "product_source": "9d271b5c6e56bf282f303917819630fc03acf786",
+    "build_id": "83333eb06ff1d41652a2f6c5f30b885ba49e13b9cac9a1b6df0440fcf9f45c57",
+    "publication_generation": 6490,
+    "artifact": {
+      "bytes": 23086338,
+      "sha256": "23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "205177f9a8d36aa80e9c725399df2c670106f4ffede6f9570d6a0cf033823883",
+      "signature_verified": true,
+      "preview_generation": 6490,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4",
+        "version": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "fb707bb5afc0b9ed5f42046bb62bc7e2c24d1314a42298420661fb2fe0da17c4",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4/23522164ed418fbc4e67ad1da43f4679a965002c230282692371621bcf386044.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-named-unconfirmed-remote-outcomes/managed-adam-publication-proof.json",
+    "proof_sha256": "202bb25038efacdfa235b19e6af2ba3354ae92fe3a6d49e91baaf2058f0d9913",
+    "fresh_packaging_smoke_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-named-unconfirmed-remote-outcomes/managed-adam-packaging-smoke.json",
+    "fresh_packaging_smoke_proof_sha256": "7dba60b5cf33108592a42bc5a84a736e195acf4ea6596f6f3e8c2f33e8743967",
+    "packaging_smoke_completed_at": "2026-11-19T17:13:15.274563+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 336.275,
+    "queue_wait_seconds": 18,
+    "build_execution_seconds": 183,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "This smoke qualifies CLI packaging only; SDK runtime authorization fixes require their focused source tests and are not qualified by CLI --version/--help. User excluded Hamster deployment; no System, consumer, tenant, enrollment, or release-promotion changes were made."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",

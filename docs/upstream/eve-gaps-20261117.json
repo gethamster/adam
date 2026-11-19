@@ -2558,7 +2558,8 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/input-queue.ts#L172"
-      ]
+      ],
+      "status": "in_progress"
     },
     {
       "key": "eve-4790-114",
@@ -2587,7 +2588,8 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/input-queue.ts#L172"
-      ]
+      ],
+      "status": "in_progress"
     },
     {
       "key": "eve-4917-126",
@@ -2647,7 +2649,15 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/sandbox/ensure.ts#L369"
       ],
-      "status": "in_progress"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
+        "verification": "Passed117 distinct Sandbox tests, including6new actual InstalledSandboxAccess/registry cases (focused lifecycle5 and registry5 are included). Successful delete and stop-then-delete remove only exact registered Arc; failures, borrowers, live peers/newer handles/namespaces preserve responsibility; gated same-access delete/get serializes correctly. Strict production/owning lib-tests and4-path fmt/diff pass. Root verified4sources,23artifacts,exact wholepatch and117rawPASS names; two expected worker stderr interleavings handled in parser without rerun. Broader automatic session-end cleanup4511 remains open.",
+        "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5352-189",
@@ -22556,15 +22566,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "9d271b5c6e56bf282f303917819630fc03acf786",
-    "implemented_gap_entries": 108,
-    "open_gap_entries": 540,
-    "evidence": "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json",
+    "source_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
+    "implemented_gap_entries": 109,
+    "open_gap_entries": 539,
+    "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 7,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23278,6 +23288,14 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json"
+      },
+      {
+        "source_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5283-161"
+        ],
+        "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23420,44 +23438,62 @@
     },
     "active_source_batches": {
       "eve-4463-86": {
-        "status": "partial_accepted_native_verified_publication_pending",
+        "status": "partial_accepted_native_verified_published",
         "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
         "branch": "codex/p1-incompatible-remote-native",
         "closure_credit": 0,
         "limits": "Named-unconfirmed owner safety is qualified; current supported-version advertisement/enforcement/negotiation/callback/answer/stream migration remains open.",
         "source_commit": "9d271b5c6e56bf282f303917819630fc03acf786",
-        "evidence": "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json"
+        "evidence": "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json",
+        "publication_generation": 6490
       },
       "eve-4581-87": {
-        "status": "partial_accepted_native_verified_publication_pending",
+        "status": "partial_accepted_native_verified_published",
         "plan_sha256": "93f40d442662d55a4ebba584c3b22a87c9b158f808f33be59b04f2daa0a3ba94",
         "branch": "codex/p1-incompatible-remote-native",
         "closure_credit": 0,
         "limits": "Named-unconfirmed owner safety is qualified; current supported-version advertisement/enforcement/negotiation/callback/answer/stream migration remains open.",
         "source_commit": "9d271b5c6e56bf282f303917819630fc03acf786",
-        "evidence": "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json"
+        "evidence": "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json",
+        "publication_generation": 6490
       },
       "ordered-typed-prompt-queue": {
-        "status": "accepted_native_verified_publication_pending",
+        "status": "accepted_native_verified_forward_published",
         "branch": "codex/p1-ordered-prompts-native",
         "plan_sha256": "94b5bed97a0dbdc952be8c6823ec4fbd45adc156bd432ec3b5686dcb082f00ce",
         "source_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ordered-typed-prompt-queue-plan-432f7cc6/plan.md",
         "closure_credit": 1,
         "source_commit": "a7876a1d592caca5e613f6acb980ddce5d192fb7",
-        "evidence": "docs/upstream/integration/eve-ordered-typed-prompts-20261119.json"
+        "evidence": "docs/upstream/integration/eve-ordered-typed-prompts-20261119.json",
+        "publication_generation": 6490,
+        "publication_source": "6ffdeba41b8eb1aebe5a97607ee0ed7abdb509b4"
       },
       "eve-5283-161": {
-        "status": "source_implementation_in_progress",
-        "branch": "codex/p1-ended-sandbox-untracking",
-        "closure_credit": 0,
+        "status": "accepted_native_verified_publication_pending",
+        "branch": "codex/p1-sandbox-untracking-native",
+        "closure_credit": 1,
         "scope": "Identity-safe untracking after actual successful owned native sandbox deletion, including stop then delete; broader durable terminal cleanup4511 remains separate.",
-        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ended-sandbox-handle-plan-e90c8a2d/scope-supplement/scope.md"
+        "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ended-sandbox-handle-plan-e90c8a2d/scope-supplement/scope.md",
+        "source_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
+        "evidence": "docs/upstream/integration/eve-ended-sandbox-untracking-20261119.json"
       },
       "eve-5549-199": {
         "status": "source_implementation_in_progress",
         "branch": "codex/p1-channel-seed-restore",
         "closure_credit": 0,
         "scope": "Restore absent top-level channel seed fields only at supported native restoration boundary; explicit stored values/null win, live snapshots unchanged."
+      },
+      "eve-4749-108": {
+        "status": "source_implementation_in_progress",
+        "branch": "codex/p1-held-request-admission",
+        "closure_credit": 0,
+        "scope": "Owner-bound native inbox acceptance/first-visibility admission fence; preserve post-display replies while emitting step is blocked. Actual Session/SQLite timing proof required;4790 source behavior not yet classified complete."
+      },
+      "eve-4790-114": {
+        "status": "source_implementation_in_progress",
+        "branch": "codex/p1-held-request-admission",
+        "closure_credit": 0,
+        "scope": "Owner-bound native inbox acceptance/first-visibility admission fence; preserve post-display replies while emitting step is blocked. Actual Session/SQLite timing proof required;4790 source behavior not yet classified complete."
       }
     },
     "scope_corrections": [

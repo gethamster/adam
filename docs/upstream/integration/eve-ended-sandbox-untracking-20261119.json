@@ -1,0 +1,52 @@
+{
+  "source_commit": "63dce32432e4b35213ec6333ad0b865ed89e9823",
+  "gap_keys": [
+    "eve-5283-161"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ended-sandbox-handle-plan-e90c8a2d/native-63dce324/worker-qualified.json",
+  "worker_receipt_sha256": "10deacc6c786cba652590dc3845d476c14b824a9ffb540d86c45c2b462fcb1a7",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/ended-sandbox-handle-plan-e90c8a2d/native-63dce324/qualified.patch",
+  "source_patch_sha256": "447d5da4d37b24e588b976cc0ae75819297007b18a2212b7486bf2c50652483e",
+  "source_manifest_sha256": "8479e022257f3f0b3a28a1fbd338bb2490b77cfa510b68ae79d0029db2babd1b",
+  "artifact_manifest_sha256": "3f82395de4e5c74d04571354d775ea278acc69260390a6ea0d6dee30023d9f5a",
+  "acceptance_and_limits": {
+    "eve-5283": {
+      "assessment": "QUALIFIED adapted native tracking semantics for every current supported owned end/delete path, including stop→delete; Root owns exact closure/ledger/publication.",
+      "proven": [
+        "Actual installed owned access deletes then unregisters its exact Arc only on backend success. Stop retains slot/tracking; stop→delete prevents second shutdown stop. A live peer remains tracked/shutdownonce.",
+        "Failed delete preserves snapshot/currenthandle/registry responsibility; borrower refuses without deleting or untracking owner.",
+        "Exact expected Arc removal protects newer same-key registration; backend/session namespaces stay separate.",
+        "Existing slot mutex serializes get/create/reset with in-flight delete. Gated real access get waits for delete then opens/tracks newhandle, not deleted oldhandle.",
+        "All existing tracked native delete/end routes converge on ensure; unchanged caller byte comparisons in unchanged-caller-scope.json support source composition. Actual registry/access tests, not an empty utility-only claim."
+      ],
+      "proof": "lifecycle5 +registry5 subsets of full117; six new cases counted once. Real installed access/registry with existing fake backend and global test guard; no Docker/backend/credential authority change.",
+      "native_architecture": "Native stop already retains slot.handle; remembering a second tracked field is unnecessary. Native supported standalone end uses owned delete. Only successful delete removes registration; stopped-but-live access remains shutdowncovered."
+    },
+    "eve-4511": {
+      "status": "OPEN; zero closure credit; not5283prerequisite",
+      "missing": "Automatic durable completed/expired/failed session/provider cleanup includingrestart. Current Session finalizer has no sandboxend call; this tracking repair adds none."
+    },
+    "limits": [
+      "No new automatic durable terminal cleanup/backend end API/provider hook/general shutdown fence or credential/shared lifecycle change.",
+      "Unchanged standalone helper composition is source-based through its installed access, no new fullSession/end-to-end standalone test or pass count.",
+      "A downstream consumer manually registering/deleting raw handles owns that lifecycle; no such production bypass exists here, and this patch does not intercept arbitrary raw downstream deletion.",
+      "Native fake-backend registry/access proof is distinct from real Docker/remote lifecycle behavior; no Docker/processenvironment/provider/deployment/credential action.",
+      "All gates pass with no sourcefix, warningexception/suppression or boundraise. Existing shared24GiB target and protected128runtime/financial/probe/library/deps/xtask/VM preserved."
+    ]
+  },
+  "scope_complete": true,
+  "broader_4511_complete": false,
+  "scope_correction": "Exact #5283 original tracking delta is independent of missing #4511 automatic durable terminal cleanup. Native stop retains the slot; all current supported tracked native end/delete paths converge on successful owned delete. Separate immutable supplement corrects initial expanded plan.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Passed117 distinct Sandbox tests, including6new actual InstalledSandboxAccess/registry cases (focused lifecycle5 and registry5 are included). Successful delete and stop-then-delete remove only exact registered Arc; failures, borrowers, live peers/newer handles/namespaces preserve responsibility; gated same-access delete/get serializes correctly. Strict production/owning lib-tests and4-path fmt/diff pass. Root verified4sources,23artifacts,exact wholepatch and117rawPASS names; two expected worker stderr interleavings handled in parser without rerun. Broader automatic session-end cleanup4511 remains open."
+}
