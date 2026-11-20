@@ -1,0 +1,74 @@
+{
+  "source_commit": "3a82216053bccb1ac9c05c365fc85470b0fccdfe",
+  "gap_keys": [
+    "eve-3893-13"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-model-failed-projection-native/native-3a822160/worker-receipt.json",
+  "worker_receipt_sha256": "fda6254b924617cd7605d3f2363f1cec85293136b36d754d3246430351f1a886",
+  "source_manifest_sha256": "679dc76804e7ca4b077cc0f6a4b1d35842d2c55f76e9ba441dbbd4643fe89eac",
+  "artifact_manifest_sha256": "70d2e8004ce6c4a27a32a156308aac23c1580c83452b4a716b6698ae3a62e761",
+  "external_artifact_manifest_sha256": "5e4b353c87dbfb4260346810c6ed2e7344ae518ce32968a4f945dcac1a95f41a",
+  "qualified_patch_sha256": "6b5a05e20ddd5a1aa6f55e9299c1e24fa69d054a37db8a094fb59a095ffb8ee6",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-model-failed-projection-native/root-native-verification-3a822160.json",
+  "root_verification_sha256": "0ad466fe227b31732f96e0b119860f85f9bf8f18c0adbaaa426d433f2ad1eb2c",
+  "distinct_passing_outer_cases": 224,
+  "executed_after_correction": 79,
+  "source_identical_reused_instrumentation_tests": 145,
+  "internal_scenarios_not_added": "Seven provider failure scenarios and eight earlier writer-cut/paid/private/unknown journeys share one actual Session/SQLite outer test.",
+  "compiled_source_bridge": {
+    "compiled_head": "b834e84f58265b417b59aae6d1bff2e6ac220cef",
+    "compiled_sources": {
+      "head": "b834e84f58265b417b59aae6d1bff2e6ac220cef",
+      "sources": {
+        "crates/adam-harness/src/attempt_usage.rs": "8b74572c61e6e8ccacd622bb090fd20b1428c3a5922631307ab836d08b91a7ae",
+        "crates/adam-harness/src/tool_loop.rs": "e4643c40fd287afa3bb04c42a1e2decca42757b99a5d4044733366e9e90abd51",
+        "crates/adam-harness/src/usage_handoff.rs": "e01023f0b72268c5c3fc626a31baa8a8112ad4143c236cda413141ea5f8f2f1a",
+        "crates/adam-harness/src/usage_handoff/model_attempt_tests.rs": "ce14670a2a50031f111e5b2d6d8fbff2cf597bd0f8efca471e9f872952db045e",
+        "crates/adam-instrumentation-runtime/src/harness_instrumentation.rs": "a78f5588e974103f9b72f18940c5ee42dc8961dc86d3fb203d6b993a47944fb9",
+        "crates/adam-instrumentation-runtime/src/native_events.rs": "ccf0b78fc1e5fbe0a84066b774120b6b81a4ed38f771027e2e28ecadbf87c2df",
+        "crates/adam-instrumentation-runtime/src/runtime.rs": "7c20e35c85a3668eb85be6a7814ca3f6e80fb861a188e67a5575d7c33dd25081",
+        "crates/adam-instrumentation-runtime/tests/model_abandoned_retry.rs": "e0f85346cfdafbc1db81c05f6633a9933f7560c960a9b4d5cfcb89328c51a026",
+        "crates/adam-instrumentation-runtime/tests/model_abandoned_retry/bundle.rs": "e7ab85219cc89c7b288ef11b664dd6f49d198c456f6550dbcbd51f38b4e7406c",
+        "crates/adam-instrumentation-runtime/tests/model_abandoned_retry/provider_failure.rs": "d91bd9d5bc776efad12d8c6d01ef196244bf5f38b477093553198376ddfc0c4d"
+      },
+      "full_patch_sha256": "36da2bbccf4332b45d948373317057328059ba6aacdfbf443ef5ffd302ccb298"
+    },
+    "final_head": "3a82216053bccb1ac9c05c365fc85470b0fccdfe",
+    "only_postcompile_source_delta": "Comment-only wording: body-effect signal immediately before return, next request retained result independently proves adoption.",
+    "comment_patch": "raw/b834-compiled-to-qualified-style.patch",
+    "metadata_bridge": "raw/corrected-metadata-bridge.json",
+    "native_executable": "preserved-outputs/model_abandoned_retry-4a439fc73fc97f97-2d63e2b5",
+    "native_sha256": "2d63e2b5879d1b0d66ee0f10777974b9239ac9736ead7d25c31b3de90143ee59",
+    "compiled_harness_head": "b834e84f58265b417b59aae6d1bff2e6ac220cef",
+    "compiled_harness_sha256": "016078e57def46b6f035072881ee21850aa33ab3ccf123e562cf49d3271c3fc2",
+    "not_relabelled_as_final_compilation": true
+  },
+  "acceptance_and_limits": {
+    "corrected_interrupted_branch": "Actual provider interruption with retained inline work records Failed before publicStepCompleted can project ModelCompleted; no later overwriteCompleted. PublicStepCompleted/tool-result/StepAttempt/recovery/effect-once semantics remain unchanged.",
+    "actual_emitting_Session_proof": "One counted body effect signals immediately before return; real stream error follows that signal; actual next model request sees exact retained raw tool result, effect stays1; Failed(first)/Completed(next), two publicStepCompleted, Failed before enclosing StepAttemptFailed, SQLite reopen no model/effect/projection replay.",
+    "noemit_proof": "Source-verified equivalent interrupted classification branch plus existing native start/admission guards and prior noemit/root controls. No new actual interrupted noemit Session/Harness producer executed or claimed.",
+    "accepted_work_only": "No provider admission remains insufficient native authority; no fabricated Failed from preparation/paidFinish/key.",
+    "ordinary_and_cut_preservation": "Same one actual outer preserves six ordinary provider scenarios and eight writer-cut/paid/unknown/private/v1 internal journeys; existing paid30/6/.375 and cold pool/engine checks retained.",
+    "source_reuse": "Instrumentation145 entire owning package tracked source unchanged; explicit raw source bridge. Other79 executed after correction, none relabelled as final metadata compilation.",
+    "scope_limits": [
+      "no4855 tool-call-ID migration",
+      "no public wire/schema/native-key/model/retry/authorization change",
+      "no generic provider ACK/idempotency or zero-paid inference",
+      "no OS restart/physical provider/billing/deployment claim"
+    ],
+    "publication": "Prior ecb6813 packaging Rootqualified in canonical37a; no new observer before Root accepted-source grant.",
+    "supersedes": "Earlier native-aa77 bundle is preserved as scoped prior evidence; it did not exercise the now-corrected interrupted-kept-work classification. This corrected bundle is authoritative for acceptance."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_publication",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "224 distinct composed cases pass: 79 executed after the interrupted-work correction (Runtime65, Harness usage10/attempt3, actual Session/SQLite outer1) and 145 source-identical Instrumentation cases reused explicitly. Seven provider-failure and eight existing cut/paid internal journeys count once. Scoped strict production/actual-fixture gates and rustfmt10 pass. Root verified118 artifacts,11 external references,10 exact Git/file/tar paths/full patch and compiled-to-final comment-only/metadata bridges. Native per-physical-attempt identities stay independent of missing/reused provider metadata IDs; ordinary method/stream503, missing Finish, genuine six-attempt unknown exhaustion and filtered/unregistered guards settle truthfully before step retirement. Actual streamed inline effect then provider error projects Failed before enclosing StepAttemptFailed, preserves public StepCompleted/raw action result, next real model request retains result with effect1, next attempt completes and SQLite reopen causes no model/effect/projection replay. Noemit classification is source-verified with prior controls, not a newly executed interrupted noemit Session claim. Public wire/native key/model/retry/approval/credential policy unchanged; tool-ID4855 stays separate Open. Existing cut/paid30/6/.375 boundaries retained. Resource stops/refusal have no functional result. Original automatic CLI publication pending; native SDK verification is separate from CLI packaging. No providercompute/OSrestart/SDKconsumer/Hamster deployment."
+}

@@ -2455,7 +2455,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/tracing/src/adapters/ai-sdk-telemetry.ts#L88"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "3a82216053bccb1ac9c05c365fc85470b0fccdfe",
+        "verification": "224 distinct composed cases pass: 79 executed after the interrupted-work correction (Runtime65, Harness usage10/attempt3, actual Session/SQLite outer1) and 145 source-identical Instrumentation cases reused explicitly. Seven provider-failure and eight existing cut/paid internal journeys count once. Scoped strict production/actual-fixture gates and rustfmt10 pass. Root verified118 artifacts,11 external references,10 exact Git/file/tar paths/full patch and compiled-to-final comment-only/metadata bridges. Native per-physical-attempt identities stay independent of missing/reused provider metadata IDs; ordinary method/stream503, missing Finish, genuine six-attempt unknown exhaustion and filtered/unregistered guards settle truthfully before step retirement. Actual streamed inline effect then provider error projects Failed before enclosing StepAttemptFailed, preserves public StepCompleted/raw action result, next real model request retains result with effect1, next attempt completes and SQLite reopen causes no model/effect/projection replay. Noemit classification is source-verified with prior controls, not a newly executed interrupted noemit Session claim. Public wire/native key/model/retry/approval/credential policy unchanged; tool-ID4855 stays separate Open. Existing cut/paid30/6/.375 boundaries retained. Resource stops/refusal have no functional result. Original automatic CLI publication pending; native SDK verification is separate from CLI packaging. No providercompute/OSrestart/SDKconsumer/Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-native-model-attempt-failures-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-3965-39",
@@ -22754,10 +22763,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "da02852dc30be106897bcb5b307857ce7712e036",
-    "implemented_gap_entries": 127,
-    "open_gap_entries": 521,
-    "evidence": "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
+    "source_commit": "3a82216053bccb1ac9c05c365fc85470b0fccdfe",
+    "implemented_gap_entries": 128,
+    "open_gap_entries": 520,
+    "evidence": "docs/upstream/integration/eve-native-model-attempt-failures-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23610,6 +23619,14 @@
           "eve-4917-126"
         ],
         "evidence": "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json"
+      },
+      {
+        "source_commit": "3a82216053bccb1ac9c05c365fc85470b0fccdfe",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-3893-13"
+        ],
+        "evidence": "docs/upstream/integration/eve-native-model-attempt-failures-20261120.json"
       }
     ],
     "partial_batches": [

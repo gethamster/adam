@@ -1849,9 +1849,10 @@
       "source_merge_commit": "e590bd71dd04889b789102cfc957f113de93b472",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full delta gives every provider retry an independent model-call identity and failure terminal event. Native model keys have only attempt+step; model events are projected from StepStarted/StepFailed, while retry attempts suppress StepStarted. This does not provide the source per-provider-call retry contract. Confirmed remaining behavior: Record and settle each actual provider attempt with a distinct model-call identity.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-native-model-attempt-failures-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-native-model-attempt-failures-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-instrumentation/src/lifecycle.rs:180",
           "crates/adam-instrumentation-runtime/src/native_events.rs:679",
@@ -1859,7 +1860,7 @@
           "https://github.com/vercel/eve/commit/e590bd71dd04889b789102cfc957f113de93b472",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/tracing/src/adapters/ai-sdk-telemetry.ts#L88"
         ],
-        "adam_commit": null,
+        "adam_commit": "3a82216053bccb1ac9c05c365fc85470b0fccdfe",
         "release": null
       }
     },
