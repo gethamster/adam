@@ -10,7 +10,20 @@ use adam_discover::testing::{MemoryAgentProjectInput, build_memory_agent_project
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
 
 pub(super) async fn install(observations: Observations, remote_origin: Option<&str>) {
-    let framework = adam_tools::framework::framework_registry(".ts", &|_| None).unwrap();
+    let framework = adam_tools::framework::framework_registry(".ts", &|slot| {
+        slot.strip_prefix("channels/").map(|name| {
+            Export::Channel(adam_channel::define_channel::define_channel(
+                adam_channel::define_channel::ChannelDefinition::<()>::new(vec![
+                    adam_channel::routes::get(&format!("/fixture/{name}"), |_, _| async {
+                        Ok(adam_channel::http::ChannelResponse::new(
+                            http::StatusCode::NOT_FOUND,
+                        ))
+                    }),
+                ]),
+            ))
+        })
+    })
+    .unwrap();
     let mut files = vec![
         ("agent.ts", ""),
         ("tools/delegate.ts", ""),

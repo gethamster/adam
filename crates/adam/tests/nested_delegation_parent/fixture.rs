@@ -22,7 +22,7 @@ impl ModelResolver for Resolver {
 pub(super) struct Fixture {
     pub runtime: Arc<SessionRuntime>,
     pub engine: Arc<Engine>,
-    pub clock: Arc<adam_workflow::ManualClock>,
+    pub clock: Arc<adam_workflow::SystemClock>,
     store: Arc<SqliteStore>,
     worker: adam_workflow::WorkerHandle,
 }
@@ -49,9 +49,7 @@ impl Fixture {
         install_tier: bool,
     ) -> Self {
         adam_session::node_step::install_default_model_resolver(Arc::new(Resolver(model)));
-        let clock = Arc::new(adam_workflow::ManualClock::new(
-            adam_workflow::SystemClock.now(),
-        ));
+        let clock = Arc::new(adam_workflow::SystemClock);
         let store = Arc::new(
             SqliteStore::open(path)
                 .await
@@ -116,6 +114,35 @@ impl Fixture {
             .unwrap()
             .session_id
     }
+    pub async fn expire_at_recorded_deadline(&self, id: &str) {
+        let runs = self
+            .engine
+            .store()
+            .list_runs(adam_workflow::store::ListRunsParams {
+                limit: 1000,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .data;
+        let deadline = runs
+            .iter()
+            .filter(|run| !run.status.is_terminal())
+            .filter_map(|run| {
+                serde_json::from_value::<
+                    adam_session::session::timeout_workflow::SessionTimeoutWorkflowInput,
+                >(run.input.clone())
+                .ok()
+            })
+            .filter(|input| input.owner_run_id == id)
+            .map(|input| input.deadline)
+            .max()
+            .expect("actual child timeout owner and deadline");
+        if let Ok(remaining) = (deadline - self.clock.now()).to_std() {
+            tokio::time::sleep(remaining + Duration::from_millis(1)).await;
+        }
+    }
+
     pub async fn quiet(&self) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

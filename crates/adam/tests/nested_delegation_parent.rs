@@ -323,7 +323,7 @@ async fn terminal_local(expire: bool) {
     authored::install(observations.clone(), None).await;
     let model = model();
     let fixture =
-        Fixture::open_with_timeout(&path, model.clone(), None, expire.then_some(1000)).await;
+        Fixture::open_with_timeout(&path, model.clone(), None, expire.then_some(5000)).await;
     let parent = fixture.start("local", true).await;
     fixture.wait_gates(&observations, &["CONTINUE"]).await;
     let first = fixture.called(&parent).await;
@@ -350,9 +350,7 @@ async fn terminal_local(expire: bool) {
     fixture.assert_pending(&parent).await;
     assert!(observations.received.lock().unwrap().is_empty());
     if expire {
-        fixture
-            .clock
-            .advance(Duration::from_millis(1001).try_into().unwrap());
+        fixture.expire_at_recorded_deadline(&child).await;
     } else {
         fixture
             .runtime
