@@ -59,6 +59,7 @@ async fn connection_bundle(state: Arc<ResolverState>) -> CompiledBundle {
     );
     let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
         approval: root.approval.clone(),
+        session_usage_limit: root.session_usage_limit.clone(),
         agent,
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),

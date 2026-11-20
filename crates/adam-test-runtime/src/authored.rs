@@ -107,6 +107,7 @@ pub fn with_dynamic_subagent_resolver(
     );
     let node = Arc::new(ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: root.session_usage_limit.clone(),
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),

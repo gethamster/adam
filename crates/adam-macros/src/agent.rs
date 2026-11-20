@@ -195,24 +195,31 @@ fn is_positive_literal(value: &ConfigValue) -> bool {
 }
 
 fn limits_expr(object: &ConfigObject) -> syn::Result<TokenStream> {
-    object.reject_unknown(
-        &[
-            "session_timeout_ms",
-            "max_input_tokens_per_session",
-            "max_output_tokens_per_session",
-            "max_token_cost_usd_per_session",
-        ],
-        "limits",
-    )?;
+    object.reject_unknown(&["session_timeout_ms", "session_usage"], "limits")?;
     let session_timeout_ms = limit_expr(object.get("session_timeout_ms"))?;
-    let max_input = limit_expr(object.get("max_input_tokens_per_session"))?;
-    let max_output = limit_expr(object.get("max_output_tokens_per_session"))?;
-    let max_cost = limit_expr(object.get("max_token_cost_usd_per_session"))?;
+    let session_usage = match object.get("session_usage") {
+        None => quote!(::core::option::Option::None),
+        Some(value) => {
+            let expr = value.expr()?;
+            match expr {
+                syn::Expr::Lit(literal) => match &literal.lit {
+                    syn::Lit::Bool(value) if !value.value => {
+                        quote!(::core::option::Option::Some(::adam::SessionUsageLimit::Off))
+                    }
+                    _ => {
+                        return Err(syn::Error::new_spanned(
+                            expr,
+                            "session_usage is a policy expression or `false`",
+                        ));
+                    }
+                },
+                _ => quote!(::core::option::Option::Some(#expr)),
+            }
+        }
+    };
     Ok(quote!(::adam::Limits {
         session_timeout_ms: #session_timeout_ms,
-        max_input_tokens_per_session: #max_input,
-        max_output_tokens_per_session: #max_output,
-        max_token_cost_usd_per_session: #max_cost,
+        session_usage: #session_usage,
     }))
 }
 

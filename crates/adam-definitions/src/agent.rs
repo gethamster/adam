@@ -278,20 +278,56 @@ pub struct Compaction {
     pub threshold_percent: Option<f64>,
 }
 
+/// Lifetime and approved-window usage supplied to an authored session policy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionUsage {
+    /// Raw lifetime usage, including settled delegated work.
+    pub total: adam_protocol::TokenUsage,
+    /// Raw usage since the last approved continuation, or lifetime usage before the first.
+    pub window: adam_protocol::TokenUsage,
+}
+
+/// An authored usage guard. A predicate returning `true` pauses further model calls.
+#[derive(Clone)]
+pub enum SessionUsageLimit {
+    /// Disable the usage guard, including the default input-token policy.
+    Off,
+    /// Evaluate raw usage before a model call. Errors stop admission.
+    Predicate(Arc<dyn Fn(SessionUsage) -> Result<bool, crate::BoxError> + Send + Sync>),
+}
+
+impl SessionUsageLimit {
+    /// Creates a live policy; `true` means its usage limit has been reached.
+    pub fn new(
+        predicate: impl Fn(SessionUsage) -> Result<bool, crate::BoxError> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Predicate(Arc::new(predicate))
+    }
+
+    /// Disables the usage guard.
+    pub fn off() -> Self {
+        Self::Off
+    }
+}
+
+impl std::fmt::Debug for SessionUsageLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str("Off"),
+            Self::Predicate(_) => f.write_str("Predicate(<callback>)"),
+        }
+    }
+}
+
 /// Framework-owned runtime limits for this agent's runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+///
+/// Live usage callbacks are reconstructed from the compiled config source, never serialized.
+#[derive(Clone, Debug, Default)]
 pub struct Limits {
     /// Idle window in milliseconds; `false` disables. Default 30 days.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_timeout_ms: Option<Limit<u64>>,
-    /// Default 40,000,000 for root sessions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_input_tokens_per_session: Option<Limit<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens_per_session: Option<Limit<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_token_cost_usd_per_session: Option<Limit<f64>>,
+    /// Absent uses a 40M uncached-input approved window; `Off` disables the guard.
+    pub session_usage: Option<SessionUsageLimit>,
 }
 
 pub const DEFAULT_SESSION_TIMEOUT_MS: u64 = 2_592_000_000;
@@ -469,32 +505,14 @@ impl AgentDefinition {
         {
             return Err(AgentDefinitionError::EmptyWorkflowWorld);
         }
-        if let Some(limits) = &self.limits {
-            let positive_integers = [
-                ("sessionTimeoutMs", limits.session_timeout_ms),
-                (
-                    "maxInputTokensPerSession",
-                    limits.max_input_tokens_per_session,
-                ),
-                (
-                    "maxOutputTokensPerSession",
-                    limits.max_output_tokens_per_session,
-                ),
-            ];
-            for (key, limit) in positive_integers {
-                if limit.and_then(|l| l.value()) == Some(0) {
-                    return Err(AgentDefinitionError::InvalidLimit(key));
-                }
-            }
-            if let Some(cost) = limits
-                .max_token_cost_usd_per_session
-                .and_then(|l| l.value())
-                && !(cost.is_finite() && cost > 0.0)
-            {
-                return Err(AgentDefinitionError::InvalidLimit(
-                    "maxTokenCostUsdPerSession",
-                ));
-            }
+        if self
+            .limits
+            .as_ref()
+            .and_then(|limits| limits.session_timeout_ms)
+            .and_then(|limit| limit.value())
+            == Some(0)
+        {
+            return Err(AgentDefinitionError::InvalidLimit("sessionTimeoutMs"));
         }
         Ok(())
     }
@@ -510,7 +528,7 @@ pub enum AgentDefinitionError {
     InvalidModelCallsPerStep,
     #[error("\"experimental.workflow.world\" must be a non-empty package name.")]
     EmptyWorkflowWorld,
-    /// Session limits are positive (finite, for the USD cost) numbers or `false`.
+    /// Session timeout is a positive integer or `false`.
     #[error("\"limits.{0}\" must be a positive number or false.")]
     InvalidLimit(&'static str),
 }
@@ -656,120 +674,58 @@ mod tests {
         assert!(serde_json::from_value::<Compaction>(dynamic).is_err());
     }
 
-    /// eve: "accepts positive agent limits".
     #[test]
-    fn accepts_positive_agent_limits() {
+    fn accepts_a_live_session_usage_policy_and_timeout() {
         let mut definition = AgentDefinition::new("openai/gpt-5.5");
         definition.limits = Some(Limits {
-            max_input_tokens_per_session: Some(Limit::Value(200_000)),
-            max_output_tokens_per_session: Some(Limit::Value(20_000)),
-            max_token_cost_usd_per_session: Some(Limit::Value(1.5)),
             session_timeout_ms: Some(Limit::Value(86_400_000)),
+            session_usage: Some(SessionUsageLimit::new(|usage| {
+                Ok(usage.window.cost_usd.unwrap_or_default() >= 1.5)
+            })),
         });
         assert_eq!(definition.validate(), Ok(()));
-        assert_eq!(
-            serde_json::to_value(definition.limits).unwrap(),
-            serde_json::json!({
-                "maxInputTokensPerSession": 200_000,
-                "maxOutputTokensPerSession": 20_000,
-                "maxTokenCostUsdPerSession": 1.5,
-                "sessionTimeoutMs": 86_400_000,
+        let Some(SessionUsageLimit::Predicate(policy)) = definition.limits.unwrap().session_usage
+        else {
+            panic!("the authored policy must remain live");
+        };
+        let usage = adam_protocol::TokenUsage {
+            cost_usd: Some(1.5),
+            ..Default::default()
+        };
+        assert!(
+            policy(SessionUsage {
+                total: usage.clone(),
+                window: usage
             })
+            .unwrap()
         );
     }
 
-    /// eve: "accepts false to uncap session token limits".
     #[test]
-    fn accepts_false_to_uncap_session_token_limits() {
-        let off = Some(Limit::Off(adam_protocol::False));
+    fn accepts_an_explicitly_uncapped_policy() {
         let mut definition = AgentDefinition::new("openai/gpt-5.5");
         definition.limits = Some(Limits {
-            max_input_tokens_per_session: off,
-            max_output_tokens_per_session: off,
-            max_token_cost_usd_per_session: Some(Limit::Off(adam_protocol::False)),
-            session_timeout_ms: off,
+            session_timeout_ms: Some(Limit::Off(adam_protocol::False)),
+            session_usage: Some(SessionUsageLimit::Off),
         });
         assert_eq!(definition.validate(), Ok(()));
-        assert_eq!(
-            serde_json::to_value(definition.limits).unwrap(),
-            serde_json::json!({
-                "maxInputTokensPerSession": false,
-                "maxOutputTokensPerSession": false,
-                "maxTokenCostUsdPerSession": false,
-                "sessionTimeoutMs": false,
-            })
-        );
+        assert!(matches!(
+            definition.limits.unwrap().session_usage,
+            Some(SessionUsageLimit::Off)
+        ));
     }
 
-    /// eve: "rejects invalid session runtime limit %s=%j". The representable invalid values are
-    /// zero for every limit and a non-positive or non-finite USD cost; fractional, negative and
-    /// string token counts are type errors for `u64`.
     #[test]
-    fn rejects_invalid_session_runtime_limit() {
-        let cases: [(&str, Limits); 6] = [
-            (
-                "maxInputTokensPerSession",
-                Limits {
-                    max_input_tokens_per_session: Some(Limit::Value(0)),
-                    ..Limits::default()
-                },
-            ),
-            (
-                "maxOutputTokensPerSession",
-                Limits {
-                    max_output_tokens_per_session: Some(Limit::Value(0)),
-                    ..Limits::default()
-                },
-            ),
-            (
-                "sessionTimeoutMs",
-                Limits {
-                    session_timeout_ms: Some(Limit::Value(0)),
-                    ..Limits::default()
-                },
-            ),
-            (
-                "maxTokenCostUsdPerSession",
-                Limits {
-                    max_token_cost_usd_per_session: Some(Limit::Value(0.0)),
-                    ..Limits::default()
-                },
-            ),
-            (
-                "maxTokenCostUsdPerSession",
-                Limits {
-                    max_token_cost_usd_per_session: Some(Limit::Value(-0.01)),
-                    ..Limits::default()
-                },
-            ),
-            (
-                "maxTokenCostUsdPerSession",
-                Limits {
-                    max_token_cost_usd_per_session: Some(Limit::Value(f64::INFINITY)),
-                    ..Limits::default()
-                },
-            ),
-        ];
-        for (key, limits) in cases {
-            let mut definition = AgentDefinition::new("openai/gpt-5.5");
-            definition.limits = Some(limits);
-            assert_eq!(
-                definition.validate(),
-                Err(AgentDefinitionError::InvalidLimit(key)),
-                "{key}"
-            );
-        }
-        for invalid in [
-            serde_json::json!({ "maxInputTokensPerSession": 1.5 }),
-            serde_json::json!({ "maxOutputTokensPerSession": -1 }),
-            serde_json::json!({ "sessionTimeoutMs": "30d" }),
-            serde_json::json!({ "maxTokenCostUsdPerSession": "1.50" }),
-        ] {
-            assert!(
-                serde_json::from_value::<Limits>(invalid.clone()).is_err(),
-                "{invalid}"
-            );
-        }
+    fn rejects_a_zero_session_timeout() {
+        let mut definition = AgentDefinition::new("openai/gpt-5.5");
+        definition.limits = Some(Limits {
+            session_timeout_ms: Some(Limit::Value(0)),
+            ..Default::default()
+        });
+        assert_eq!(
+            definition.validate(),
+            Err(AgentDefinitionError::InvalidLimit("sessionTimeoutMs"))
+        );
     }
 
     /// eve: "accepts a workflow world package name" / "accepts a positive model-call batch size".

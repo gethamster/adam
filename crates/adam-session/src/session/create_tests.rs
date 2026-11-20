@@ -19,10 +19,9 @@ use serde_json::json;
 
 use crate::durable_session_store::{DurableSession, DurableSessionAgent};
 use crate::session::{
-    AuthoredSessionLimits, CompactionConfigInput, CreateSessionInput,
-    DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION, create_compaction_config, create_session,
-    hydrate_durable_session, mint_subagent_continuation_token, project_to_durable_session,
-    refresh_session_from_turn_agent,
+    AuthoredSessionLimits, CompactionConfigInput, CreateSessionInput, create_compaction_config,
+    create_session, hydrate_durable_session, mint_subagent_continuation_token,
+    project_to_durable_session, refresh_session_from_turn_agent,
 };
 
 fn model(id: &str, context_window_tokens: Option<u64>) -> CompiledRuntimeModelReference {
@@ -348,58 +347,30 @@ fn copies_the_compaction_model_into_the_refreshed_session() {
 }
 
 #[test]
-fn defaults_root_sessions_to_the_root_input_token_budget() {
-    let session = create_session(&root_input(), &test_turn_agent()).unwrap();
-    assert_eq!(
-        session
-            .limits
-            .and_then(|limits| limits.max_input_tokens_per_session),
-        Some(DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION)
-    );
-}
-
-#[test]
-fn keeps_the_default_cap_when_remote_lineage_has_no_inherited_budget() {
-    let session = create_session(&child_input(), &test_turn_agent()).unwrap();
-    assert_eq!(
-        session
-            .limits
-            .and_then(|limits| limits.max_input_tokens_per_session),
-        Some(DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION)
-    );
-}
-
-fn input_uncapped() -> AuthoredSessionLimits {
-    AuthoredSessionLimits {
-        max_input_tokens_per_session: Some(None),
-        ..Default::default()
+fn new_root_and_child_sessions_do_not_persist_numeric_policy() {
+    for input in [root_input(), child_input()] {
+        let session = create_session(&input, &test_turn_agent()).unwrap();
+        assert!(session.limits.is_none());
+        assert!(project_to_durable_session(&session).limits.is_none());
     }
 }
 
 #[test]
-fn uncaps_a_root_session_when_the_authored_limit_is_false() {
-    let session = create_session(
-        &CreateSessionInput {
-            limits: input_uncapped(),
-            ..root_input()
-        },
-        &test_turn_agent(),
-    )
-    .unwrap();
-    assert_eq!(session.limits, Some(uncapped()));
-}
-
-#[test]
-fn uncaps_a_delegated_subagent_session_when_the_authored_limit_is_false() {
-    let session = create_session(
-        &CreateSessionInput {
-            limits: input_uncapped(),
-            ..child_input()
-        },
-        &test_turn_agent(),
-    )
-    .unwrap();
-    assert_eq!(session.limits, Some(uncapped()));
+fn direct_retired_cap_declarations_require_an_authored_policy_rebuild() {
+    for axis in [Some(None), Some(Some(0)), Some(Some(200_000))] {
+        let error = create_session(
+            &CreateSessionInput {
+                limits: AuthoredSessionLimits {
+                    max_input_tokens_per_session: axis,
+                    ..Default::default()
+                },
+                ..root_input()
+            },
+            &test_turn_agent(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("limits.session_usage"));
+    }
 }
 
 fn durable(
@@ -419,7 +390,7 @@ fn durable(
 }
 
 #[test]
-fn treats_a_durable_session_without_stored_limits_as_uncapped_on_hydration() {
+fn hydration_does_not_store_the_deployments_live_policy() {
     let hydrated = hydrate_durable_session(
         &durable("sess-root", "root-token", None),
         &test_turn_agent(),
@@ -430,7 +401,7 @@ fn treats_a_durable_session_without_stored_limits_as_uncapped_on_hydration() {
 }
 
 #[test]
-fn rehydrates_persisted_limits_verbatim_without_re_applying_defaults() {
+fn retired_persisted_limits_do_not_become_policy_authority() {
     let hydrated = hydrate_durable_session(
         &DurableSession {
             limits: Some(uncapped()),
@@ -440,9 +411,7 @@ fn rehydrates_persisted_limits_verbatim_without_re_applying_defaults() {
         None,
     )
     .unwrap();
-    // An uncapped session (resolved limits `{}`) must stay uncapped across rehydration instead
-    // of picking up the root default again.
-    assert_eq!(hydrated.limits, Some(uncapped()));
+    assert!(hydrated.limits.is_none());
 }
 
 #[test]
@@ -486,33 +455,6 @@ fn persists_delegated_root_lineage_through_durable_session_projection_and_hydrat
 
     assert_eq!(durable.root_session_id.as_deref(), Some("sess-root"));
     assert_eq!(hydrated.root_session_id.as_deref(), Some("sess-root"));
-}
-
-#[test]
-fn persists_session_token_limits_through_durable_session_projection_and_hydration() {
-    let session = create_session(
-        &CreateSessionInput {
-            limits: AuthoredSessionLimits {
-                max_input_tokens_per_session: Some(Some(200_000)),
-                max_output_tokens_per_session: Some(Some(20_000)),
-                max_token_cost_usd_per_session: Some(Some(1.5)),
-            },
-            ..root_input()
-        },
-        &test_turn_agent(),
-    )
-    .unwrap();
-
-    let durable = project_to_durable_session(&session);
-    let hydrated = hydrate_durable_session(&durable, &test_turn_agent(), None).unwrap();
-
-    let expected = SessionLimits {
-        max_input_tokens_per_session: Some(200_000),
-        max_output_tokens_per_session: Some(20_000),
-        max_token_cost_usd_per_session: Some(1.5),
-    };
-    assert_eq!(durable.limits, Some(expected));
-    assert_eq!(hydrated.limits, Some(expected));
 }
 
 #[test]

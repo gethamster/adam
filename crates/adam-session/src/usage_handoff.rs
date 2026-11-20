@@ -178,6 +178,15 @@ impl UsageHandoff {
         Ok(handoff)
     }
 
+    /// Called only with the original journal checkpoint after open verified its native input.
+    pub(crate) fn with_usage_window(
+        mut self,
+        window: adam_harness::turn_tag_state::SessionUsageWindow,
+    ) -> Self {
+        self.capture = self.capture.with_usage_window(window);
+        self
+    }
+
     pub(crate) fn capture(&self) -> &UsageHandoffCapture {
         &self.capture
     }

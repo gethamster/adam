@@ -85,7 +85,7 @@ adam::agent! {
     model: "anthropic/claude-sonnet-5",
     reasoning: "medium",
     model_context_window_tokens: 200_000,
-    limits: { session_timeout_ms: 3_600_000, max_input_tokens_per_session: false },
+    limits: { session_timeout_ms: 3_600_000, session_usage: false },
     experimental: { workflow: { model_calls_per_step: 1, retention: "default" } },
 }
 ```

@@ -402,6 +402,15 @@ fn agent(
         .approval
         .as_ref()
         .map(|callback| async_callback!(scope, callback, ApprovalPolicy, context));
+    if let Some(limits) = &mut result.limits
+        && let Some(crate::agent::SessionUsageLimit::Predicate(callback)) = &limits.session_usage
+    {
+        let scope = scope.clone();
+        let callback = callback.clone();
+        limits.session_usage = Some(crate::agent::SessionUsageLimit::new(move |usage| {
+            scope.run(|| callback(usage))
+        }));
+    }
     if let crate::agent::AgentModel::Dynamic(definition) = &value.model {
         result.model =
             crate::agent::AgentModel::Dynamic(dynamic(definition, scope, |value, _| value));
@@ -551,5 +560,29 @@ mod native_reconstruction_tests {
         let wrapped = connection(&definition, &scope("mounted"));
         assert!(wrapped.forward_principal());
         assert_eq!(wrapped.definition_key(), definition.definition_key());
+    }
+    #[test]
+    fn session_usage_callbacks_keep_their_actual_mount_scope() {
+        use crate::agent::{AgentDefinition, Limits, SessionUsage, SessionUsageLimit};
+        let mut definition = AgentDefinition::new("openai/gpt-5.4");
+        definition.limits = Some(Limits {
+            session_usage: Some(SessionUsageLimit::new(|_| Ok(current() == "source"))),
+            ..Default::default()
+        });
+        let wrapped = agent(&definition, &scope("source"));
+        let Some(SessionUsageLimit::Predicate(callback)) = wrapped.limits.unwrap().session_usage
+        else {
+            panic!("the scoped usage callback must be preserved")
+        };
+        scope("receiver").run(|| {
+            assert!(
+                callback(SessionUsage {
+                    total: Default::default(),
+                    window: Default::default()
+                })
+                .unwrap()
+            );
+            assert_eq!(current(), "receiver");
+        });
     }
 }

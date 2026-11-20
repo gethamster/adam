@@ -5,9 +5,9 @@
 
 use adam_context::ContextContainer;
 use adam_protocol::{
-    AllowanceTopUpRequestHookPayload, CancelCommand, DecodedSessionInbox,
-    RuntimeActionResultHookPayload, SubagentAuthorizationEventHookPayload,
-    SubagentInputRequestHookPayload, decode_session_inbox_payload,
+    CancelCommand, DecodedSessionInbox, RuntimeActionResultHookPayload,
+    SubagentAuthorizationEventHookPayload, SubagentInputRequestHookPayload,
+    decode_session_inbox_payload,
 };
 
 use crate::child_session_runtime::ChildSessionRuntime;
@@ -74,6 +74,10 @@ pub async fn admit_session_inbox_payload(
     value: &SessionInboxPayload,
     input: &mut AdmissionInput<'_>,
 ) -> SessionResult<SessionAdmission> {
+    // Check before any child/workflow dispatch, not after an old top-up could grant funding.
+    crate::durable_session_store::validate_legacy_usage_obligations(
+        &crate::durable_session_store::read_durable_session(input.cursor.session_state())?,
+    )?;
     input
         .queue
         .discard_cleared_task_notifications(input.cursor.session_state().session_state())?;
@@ -201,13 +205,8 @@ pub async fn admit_session_inbox_payload(
             return Ok(SessionAdmission::Consumed);
         }
         "allowance-top-up-request" => {
-            let payload: AllowanceTopUpRequestHookPayload = serde_json::from_value(value.clone())?;
-            let transition = input
-                .children
-                .answer_allowance_top_up(input.cursor.session_state(), &payload)
-                .await?;
-            input.cursor.apply(&transition).await?;
-            return Ok(SessionAdmission::Consumed);
+            // A legacy funding request has no valid grant authority under callback policies.
+            return Err(crate::error::SessionError::UnsupportedCheckpoint);
         }
         _ if is_workflow_message(value) => {
             let message: WorkflowToolRunMessage = serde_json::from_value(value.clone())?;

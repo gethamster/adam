@@ -1,7 +1,7 @@
 //! A fresh budget answer is a decision, not part of the queued work it releases.
 use super::*;
 use crate::pending_input_batches::get_deferred_step_input;
-use crate::turn_tag_state::get_session_runtime_usage_limits;
+use crate::turn_tag_state::get_turn_usage_state;
 use adam_context::keys::{AUTH_KEY, SESSION_KEY};
 use adam_protocol::{SessionAuthContext, UserMessageContent};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -72,7 +72,7 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
             Ok(reply("Finished queued work", FinishReason::Stop))
         });
         let collector = EventCollector::new();
-        let harness = ToolLoopHarness::new(scripted_config(
+        let harness = ToolLoopHarness::new(input_limit_config(
             RunMode::Conversation,
             tool_map(vec![tool]),
             &model,
@@ -159,7 +159,12 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
                     .position(|kind| *kind == "step.started")
                     .unwrap()
         );
-        let granted_limits = get_session_runtime_usage_limits(&result.session);
+        let granted_window = get_turn_usage_state(result.session.state.as_ref())
+            .unwrap()
+            .usage_window
+            .unwrap();
+        assert_eq!(granted_window.index, 1);
+        assert_eq!(granted_window.start.input_tokens, 12);
         let settled =
             serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();
         collector.clear();
@@ -172,8 +177,10 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
         assert_eq!(model.calls(), 3);
         assert_eq!(effects.load(Ordering::SeqCst), 1);
         assert_eq!(
-            get_session_runtime_usage_limits(&idle.session),
-            granted_limits
+            get_turn_usage_state(idle.session.state.as_ref())
+                .unwrap()
+                .usage_window,
+            Some(granted_window)
         );
         assert!(get_deferred_step_input(&idle.session).is_none());
         assert!(collector.find("input.resolved").is_none());
@@ -191,7 +198,7 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
 async fn a_fresh_budget_stop_with_queued_work_keeps_the_limit_and_never_calls_a_model() {
     let model = ScriptedModel::new(|_, _| panic!("budget stop must not enter provider"));
     let collector = EventCollector::new();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let harness = ToolLoopHarness::new(input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
@@ -220,7 +227,14 @@ async fn a_fresh_budget_stop_with_queued_work_keeps_the_limit_and_never_calls_a_
     assert!(crate::turn_cancellation::is_session_limit_decline(&error));
     assert_eq!(model.calls(), 0);
     let applied = crate::applied_session::read(&ctx).unwrap().0;
-    assert!(crate::turn_tag_state::get_session_usage_limit_violation(&applied).is_some());
+    assert!(
+        crate::session_usage_limits::evaluate_session_usage_limit(
+            harness.config().session_usage_limit.as_ref(),
+            &applied
+        )
+        .unwrap()
+        .is_some()
+    );
     assert_eq!(
         collector
             .types()
@@ -236,7 +250,7 @@ async fn a_fresh_budget_stop_with_queued_work_keeps_the_limit_and_never_calls_a_
 async fn an_old_budget_answer_cannot_release_current_queued_work() {
     let model = ScriptedModel::new(|_, _| panic!("stale budget decision must not enter provider"));
     let collector = EventCollector::new();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let harness = ToolLoopHarness::new(input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
@@ -283,5 +297,12 @@ async fn an_old_budget_answer_cannot_release_current_queued_work() {
         get_deferred_step_input(&refused.session).unwrap().message,
         Some(QUEUED.into())
     );
-    assert!(crate::turn_tag_state::get_session_usage_limit_violation(&refused.session).is_some());
+    assert!(
+        crate::session_usage_limits::evaluate_session_usage_limit(
+            harness.config().session_usage_limit.as_ref(),
+            &refused.session
+        )
+        .unwrap()
+        .is_some()
+    );
 }

@@ -125,10 +125,13 @@ async fn clears_static_and_dynamic_user_instructions_without_rerunning_lifecycle
         user("Dynamic user instructions."),
         assistant("old reply"),
     ]);
-    session.limits = Some(crate::types::SessionLimits {
-        max_input_tokens_per_session: Some(1_000),
-        ..Default::default()
-    });
+    config.session_usage_limit = Some(adam_definitions::agent::SessionUsageLimit::new(|usage| {
+        Ok(usage
+            .window
+            .input_tokens
+            .saturating_sub(usage.window.cache_read_tokens)
+            >= 1_000)
+    }));
     session.output_schema = Some(object(json!({ "type": "string" })));
     session.state = Some(object(json!({ "retained": "yes" })));
 

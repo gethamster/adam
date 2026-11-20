@@ -159,6 +159,7 @@ async fn skill_bundle(calls: Arc<AtomicUsize>, description: Arc<Mutex<String>>) 
     }];
     let node = ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: None,
         agent,
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),

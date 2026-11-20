@@ -229,6 +229,7 @@ pub(crate) async fn bundle_with(
     }
     let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: None,
         agent,
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),
@@ -264,6 +265,7 @@ pub(crate) async fn inheriting_graph(
     sandbox_registry.sandbox.definition.inherits_parent = true;
     let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: root.session_usage_limit.clone(),
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),

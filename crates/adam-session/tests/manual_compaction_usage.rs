@@ -441,6 +441,169 @@ async fn automatic(model: &Model, scenario: Scenario) {
     directory.close().unwrap();
 }
 
+// The ordinary failed-attempt handoff is v2; v3 above is only a paid manual-summary record.
+async fn approved_window_retry(model: &Model) {
+    use adam_harness::pending_input_batches::get_pending_input_batches;
+    use adam_session::session::turn_step_types::TurnStepJournalInput;
+    let directory = directory(Scenario::ApprovedRetry);
+    let path = directory.path().join("session.sqlite");
+    let host = Host::open(&path).await;
+    let id = host.start(Scenario::ApprovedRetry).await;
+    assert_eq!(model.observation(&id).ordinary, 1);
+    host.send(&id, "Queued work must wait for the actual budget owner")
+        .await;
+    let parked = host.checkpoint(&id, false).await;
+    let before = usage(&parked);
+    assert_eq!(before.session.input_tokens, 10);
+    assert!(before.usage_window.is_none());
+    let pending = get_pending_input_batches(parked.session_state());
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].requester.as_ref().unwrap().principal_id, "alice");
+    let request = pending[0].requests[0].request_id.clone();
+    assert_eq!(
+        model.observation(&id).ordinary,
+        1,
+        "the exhausted window parks before another model"
+    );
+    host.close().await;
+
+    // A fresh pool reconstructs the actual compiled callback and retains the same owned prompt.
+    let host = Host::open(&path).await;
+    host.drive(&id).await;
+    assert_eq!(model.observation(&id).ordinary, 1);
+    let cold = host.checkpoint(&id, false).await;
+    assert_eq!(
+        get_pending_input_batches(cold.session_state())[0].requests[0].request_id,
+        request
+    );
+    host.answer(&id, &request, "alice").await;
+    host.fault_ordinary_completed();
+    host.drive(&id).await;
+    assert!(
+        host.store
+            .log()
+            .iter()
+            .any(|entry| entry.faulted && entry.token.as_deref() == Some("default")),
+        "the paid ordinary completion physically reached the injected refusal"
+    );
+    assert_eq!(
+        model.observation(&id).ordinary,
+        2,
+        "retry must not forgive failed paid usage and admit model call three"
+    );
+    let after = host.checkpoint(&id, false).await;
+    let total = usage(&after);
+    assert_eq!(total.session.input_tokens, 20);
+    let approved = total
+        .usage_window
+        .as_ref()
+        .expect("one actual approved window");
+    assert_eq!(approved.start.input_tokens, 10);
+    assert_eq!(approved.index, 1);
+    assert_eq!(total.session.input_tokens - approved.start.input_tokens, 10);
+    let next = get_pending_input_batches(after.session_state());
+    assert_eq!(next.len(), 1);
+    assert_ne!(next[0].requests[0].request_id, request);
+    assert_eq!(next[0].requester.as_ref().unwrap().principal_id, "alice");
+    assert!(
+        !serde_json::to_string(&after.session().history)
+            .unwrap()
+            .contains("ACTUAL-REPLY-2"),
+        "failed paid history is not adopted with its usage"
+    );
+
+    let records = host.receipts(&id).await;
+    let paid: Vec<_> = records
+        .iter()
+        .filter(|record| {
+            record["observations"]
+                .as_array()
+                .is_some_and(|values| values.iter().any(|value| value["input_tokens"] == 10))
+        })
+        .collect();
+    assert_eq!(paid.len(), 1);
+    let record = paid[0];
+    assert_eq!(record["version"], 2);
+    assert_eq!(record["run_id"], id);
+    assert_eq!(record["session_id"], id);
+    assert_eq!(record["attempt"], 1);
+    assert_eq!(record["input_sha256"].as_str().unwrap().len(), 64);
+    let step_id = record["step_id"].as_str().unwrap();
+    let step = host.database.get_step(&id, step_id).await.unwrap();
+    assert_eq!(step.step_name, "turnStep");
+    assert_eq!(step.status, StepStatus::Completed);
+    assert_eq!(step.attempt, 2);
+    // The receipt belongs to these exact native original input bytes, not a caller supplied
+    // amount or a successful result synthesized for the retry.
+    fn canonical(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let sorted: std::collections::BTreeMap<_, _> = map
+                    .iter()
+                    .map(|(key, value)| (key.clone(), canonical(value)))
+                    .collect();
+                Value::Object(sorted.into_iter().collect())
+            }
+            Value::Array(values) => Value::Array(values.iter().map(canonical).collect()),
+            other => other.clone(),
+        }
+    }
+    use sha2::Digest;
+    let digest = format!(
+        "{:x}",
+        sha2::Sha256::digest(serde_json::to_vec(&canonical(&step.input)).unwrap())
+    );
+    assert_eq!(record["input_sha256"], digest);
+    let journal: TurnStepJournalInput = serde_json::from_value(step.input.clone()).unwrap();
+    let original = usage(&journal.session_state);
+    assert_eq!(original.session.input_tokens, 10);
+    assert!(
+        original.usage_window.is_none(),
+        "native retry input retains its original pre-approval baseline/index"
+    );
+    let delivery = journal.input.unwrap().delivery.unwrap();
+    assert_eq!(delivery.auth.flatten().unwrap().principal_id, "alice");
+    assert!(
+        delivery
+            .payloads
+            .iter()
+            .any(
+                |payload| payload.input_responses.as_ref().is_some_and(|responses| {
+                    responses.iter().any(|response| {
+                        response.request_id == request
+                            && response.option_id.as_deref() == Some("continue")
+                    })
+                })
+            )
+    );
+    let observation = &record["observations"].as_array().unwrap()[0];
+    assert_eq!(observation["input_tokens"], 10);
+    assert_eq!(observation["output_tokens"], 0);
+    assert_eq!(observation["cost_usd"], 0.125);
+    assert!(
+        observation["turn_id"]
+            .as_str()
+            .is_some_and(|value| !value.is_empty())
+    );
+    assert!(observation.get("session_only").is_none());
+    let checkpoint = step.output.clone();
+    let events = host.events(&id).await;
+    host.close().await;
+
+    let host = Host::open(&path).await;
+    host.drive(&id).await;
+    assert_eq!(model.observation(&id).ordinary, 2);
+    assert_eq!(usage(&host.checkpoint(&id, false).await), total);
+    assert_eq!(
+        host.database.get_step(&id, step_id).await.unwrap().output,
+        checkpoint
+    );
+    assert_eq!(host.receipts(&id).await, records);
+    assert_eq!(host.events(&id).await, events);
+    host.close().await;
+    directory.close().unwrap();
+}
+
 #[tokio::test]
 async fn actual_manual_and_automatic_compaction_keep_paid_usage_through_waiting_retry_and_reopen() {
     Box::pin(run_matrix()).await;
@@ -463,4 +626,5 @@ async fn run_matrix() {
     paid_fault(&model, true).await;
     automatic(&model, Scenario::AutoSingle).await;
     automatic(&model, Scenario::AutoBatch).await;
+    approved_window_retry(&model).await;
 }

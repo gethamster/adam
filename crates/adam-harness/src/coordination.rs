@@ -795,6 +795,7 @@ mod tests {
                 turn: own,
                 session: own,
                 turn_id: "turn_0".into(),
+                usage_window: None,
             },
         );
         set_pending_coordination_batch(

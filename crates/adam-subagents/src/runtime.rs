@@ -26,7 +26,6 @@ use adam_protocol::{
     TaskAgentRequestDelivery, TokenUsage, TurnCaller, TurnReplyTo, WorkflowToolAgentRequest,
     WorkflowToolRequest, WorkflowToolRunRequestMessage,
 };
-use adam_session::allowance_top_up::TopUpAnswer;
 use adam_session::child_session_runtime::{
     CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput, RoutedDelivery,
     SessionEventPublication, SessionStateTransition, set_child_session_runtime,
@@ -54,7 +53,6 @@ use crate::start_local::{
 };
 use crate::start_remote::{StartRemoteSubagent, start_remote_subagent};
 use crate::terminate_child_sessions::{RemoteTerminationContext, terminate_child_handles};
-use crate::token_budget::FundedInvocation;
 use crate::tool::BuildSubagentRunInput;
 use crate::tools::emit_event_step::emit_subagent_event;
 use crate::tools::invoke_preparation::{plan_agent_dispatch, resolve_agent_invocation_action};
@@ -1125,51 +1123,13 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         )
     }
 
-    /// Answers in this serialized owner step: reserves and sends the unreserved share, or zero.
-    /// The owner is the claimed handle's. A call the owner funded and then released gets zero;
-    /// a call it never funded at the requesting session is unfunded.
+    /// Numeric top-ups cannot be resumed under the authored usage-policy contract.
     fn answer_allowance_top_up<'a>(
         &'a self,
-        session_state: &'a DurableSessionState,
-        request: &'a AllowanceTopUpRequestHookPayload,
+        _session_state: &'a DurableSessionState,
+        _request: &'a AllowanceTopUpRequestHookPayload,
     ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
-        Box::pin(async move {
-            let session = session_from_durable(session_state)?;
-            let (call_id, child) = (request.call_id.as_str(), request.child_session_id.as_str());
-            let (owner_id, operation_id) =
-                match crate::token_budget::funded_invocation(&session, call_id, child) {
-                    None => {
-                        self.send_top_up_answer(child, call_id, &TopUpAnswer::Unfunded)
-                            .await;
-                        return Ok(SessionStateTransition::default());
-                    }
-                    Some(FundedInvocation::Released { operation_id }) => {
-                        let session =
-                            crate::token_budget::forget_funded_call(&session, &operation_id);
-                        self.send_top_up_answer(child, call_id, &TopUpAnswer::Zero)
-                            .await;
-                        return Ok(SessionStateTransition {
-                            serialized_context: None,
-                            session_state: Some(persist_session_state(session_state, &session)?),
-                        });
-                    }
-                    Some(FundedInvocation::Claimed {
-                        owner_id,
-                        operation_id,
-                    }) => (owner_id, operation_id),
-                };
-            let fanout = self
-                .local_allowance_fanout(&session, &owner_id, call_id)
-                .await;
-            let (session, grant) =
-                crate::token_budget::grant_allowance_top_up(&session, &operation_id, fanout);
-            let answer = grant.map_or(TopUpAnswer::Zero, TopUpAnswer::Granted);
-            self.send_top_up_answer(child, call_id, &answer).await;
-            Ok(SessionStateTransition {
-                serialized_context: None,
-                session_state: Some(persist_session_state(session_state, &session)?),
-            })
-        })
+        Box::pin(async { Err(SessionError::UnsupportedCheckpoint) })
     }
 
     fn accepts_proxy_payload(
@@ -1375,6 +1335,8 @@ impl SubagentChildRuntime {
         requester: Option<Option<adam_protocol::SessionAuthContext>>,
     ) -> SessionResult<SessionStateTransition> {
         let session = session_from_durable(session_state)?;
+        // A grant from the retired quota contract cannot authorize another owner operation.
+        crate::token_budget::require_policy_checkpoint(&session)?;
         // `dispatchTaskAgentInvocationStep`: a task-owned invocation plans under the context
         // the task captured at creation; the receiving turn's context only carries emission.
         let (planning_context, activity_work_identity) =
@@ -1476,20 +1438,6 @@ impl SubagentChildRuntime {
         };
         let node_id = crate::tool::read_dispatch_action(&action).1.to_string();
         let entry = plan_agent_dispatch(&action, &bundle, &container, None, &session);
-        // A local child runs on its share of the unreserved quota, computed in this serialized
-        // owner step after every earlier sibling's reservation. A remote child runs under its own
-        // deployment's limits.
-        let allowance = if entry.is_local() {
-            let fanout = self
-                .local_allowance_fanout(&session, owner_id, invocation_id)
-                .await;
-            Some(crate::token_budget::resolve_remaining_session_token_limits(
-                &session, fanout,
-            ))
-        } else {
-            None
-        };
-
         let session_id = context_session_id(serialized_context);
         let auth = { container.get(&AUTH_KEY).cloned().flatten() };
         let initiator_auth = { container.get(&INITIATOR_AUTH_KEY).cloned().flatten() };
@@ -1567,7 +1515,7 @@ impl SubagentChildRuntime {
             local_runtime,
             http: self.http(),
             child_bindings: Some(&bindings),
-            allowance,
+            allowance: None,
             start: Box::new(move |target, current_session, start_mint| {
                 Box::pin(async move {
                     match target {
@@ -1613,7 +1561,6 @@ impl SubagentChildRuntime {
                                     capabilities,
                                     channel_metadata,
                                     inherited_conversation,
-                                    owner_allowance: allowance,
                                     initiator_auth,
                                     graph: Some(&bundle_for_start.graph),
                                     sandbox_session_id: None,
@@ -1702,80 +1649,6 @@ impl SubagentChildRuntime {
                     session_state: Some(updated_state),
                 })
             }
-        }
-    }
-
-    /// The admission divisor for `owner_id`, counting the calls its run already sent that this
-    /// owner has not admitted yet: the run's journal against the handles in this session's state.
-    /// An unreadable journal counts none, which keeps the parent's held-back share. A parent with
-    /// no capped axis has nothing to split, so its run's journal is not read.
-    async fn local_allowance_fanout(
-        &self,
-        session: &HarnessSession,
-        owner_id: &str,
-        invocation_id: &str,
-    ) -> u32 {
-        if !crate::token_budget::has_capped_axis(session) {
-            return crate::token_budget::local_allowance_fanout(session, owner_id, 0);
-        }
-        // A background owner is its task; its run is the task's recorded run.
-        let run_id = adam_tasks::workflow_tool_runs::find_background_workflow_tool_run(
-            session.state.as_ref(),
-            owner_id,
-        )
-        .ok()
-        .flatten()
-        .map_or_else(|| owner_id.to_string(), |run| run.address.run_id);
-        let admitted: Vec<String> = read_agent_handles(session.state.as_ref())
-            .into_iter()
-            .filter_map(|handle| match handle {
-                AgentHandle::Reserved {
-                    owner_id: owner,
-                    call_id,
-                    ..
-                }
-                | AgentHandle::Claimed {
-                    owner_id: owner,
-                    call_id,
-                    ..
-                } if owner == owner_id => call_id,
-                _ => None,
-            })
-            .collect();
-        let in_flight = adam_session::allowance_top_up::unadmitted_run_invocations(
-            self.engine(),
-            &run_id,
-            invocation_id,
-            &admitted,
-        )
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%run_id, %error, "a run's unadmitted agent calls could not be read");
-            0
-        });
-        crate::token_budget::local_allowance_fanout(session, owner_id, in_flight)
-    }
-
-    async fn send_top_up_answer(
-        &self,
-        child_session_id: &str,
-        call_id: &str,
-        answer: &TopUpAnswer,
-    ) {
-        let answer = adam_session::allowance_top_up::top_up_answer(call_id, answer);
-        // A child that is already gone needs no answer.
-        if let Err(error) = adam_session::session_inbox::resume::resume_session_inbox(
-            self.engine(),
-            &adam_session::session_inbox::resume::SessionAddress::session(child_session_id),
-            answer,
-        )
-        .await
-        {
-            tracing::warn!(
-                child_session_id = %child_session_id,
-                %error,
-                "a local child's allowance top-up answer could not be delivered"
-            );
         }
     }
 

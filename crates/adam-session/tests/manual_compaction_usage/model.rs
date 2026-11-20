@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use adam_context::ContextReaderExt;
 use adam_context::keys::{RuntimeModelReference, SESSION_ID_KEY};
 use adam_definitions::BoxFuture;
-use adam_definitions::agent::ModelInstance;
+use adam_definitions::agent::{ModelInstance, SessionUsage};
 use adam_model::resolve::ModelResolver;
 use adam_model::{
     FinishReason, LanguageModel, ModelRequest, ModelStream, ModelStreamPart, ModelUsage,
@@ -23,6 +23,7 @@ pub enum Scenario {
     UnknownFault,
     AutoSingle,
     AutoBatch,
+    ApprovedRetry,
 }
 impl Scenario {
     pub fn name(self) -> &'static str {
@@ -36,6 +37,7 @@ impl Scenario {
             Self::UnknownFault => "unknown-fault",
             Self::AutoSingle => "auto-single",
             Self::AutoBatch => "auto-batch",
+            Self::ApprovedRetry => "approved-retry",
         }
     }
     pub fn automatic(self) -> bool {
@@ -60,6 +62,27 @@ pub struct Model {
 impl Model {
     pub fn observation(&self, id: &str) -> Observation {
         self.observations.lock().unwrap()[id].clone()
+    }
+    pub fn budget_reached(&self, usage: SessionUsage) -> Result<bool, adam_definitions::BoxError> {
+        let context =
+            adam_context::current_context().ok_or("budget fixture has no Session context")?;
+        let id = context
+            .lock()
+            .get(&SESSION_ID_KEY)
+            .cloned()
+            .ok_or("budget fixture has no Session ID")?;
+        let observations = self.observations.lock().unwrap();
+        let observed = observations
+            .get(&id)
+            .ok_or("nonempty budget window has no paid model observation")?;
+        Ok(match observed.scenario {
+            Scenario::Limit | Scenario::AutoSingle => {
+                usage.window.cost_usd.unwrap_or_default() >= 0.3
+            }
+            Scenario::AutoBatch => usage.window.cost_usd.unwrap_or_default() >= 0.4,
+            Scenario::ApprovedRetry => usage.window.input_tokens >= 10,
+            _ => false,
+        })
     }
     pub fn effect(&self, id: &str) {
         self.observations
@@ -93,6 +116,7 @@ impl Model {
                 Scenario::UnknownFault,
                 Scenario::AutoSingle,
                 Scenario::AutoBatch,
+                Scenario::ApprovedRetry,
             ]
             .into_iter()
             .find(|scenario| input.contains(&format!("CASE:{}", scenario.name())))
@@ -192,8 +216,18 @@ impl LanguageModel for Model {
                 && observed.ordinary == 1)
                 || (observed.scenario == Scenario::AutoBatch && observed.ordinary == 2);
             ModelUsage {
-                input_tokens: if fills_window { 120_000 } else { 7 },
-                output_tokens: 2,
+                input_tokens: if observed.scenario == Scenario::ApprovedRetry {
+                    10
+                } else if fills_window {
+                    120_000
+                } else {
+                    7
+                },
+                output_tokens: if observed.scenario == Scenario::ApprovedRetry {
+                    0
+                } else {
+                    2
+                },
                 ..Default::default()
             }
         };

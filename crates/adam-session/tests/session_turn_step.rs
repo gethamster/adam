@@ -2093,6 +2093,7 @@ async fn bundle_with_instructions(instructions: &[&str]) -> CompiledBundle {
     turn_agent.instructions = instructions.iter().map(|line| line.to_string()).collect();
     let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: root.session_usage_limit.clone(),
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),
@@ -2154,6 +2155,7 @@ async fn bundle_with_hook_registry(registry: RuntimeHookRegistry) -> CompiledBun
     let root = &base.node;
     let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: root.session_usage_limit.clone(),
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: registry,
@@ -3071,6 +3073,7 @@ async fn authorization_resume_bundle(
     }
     let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: None,
         agent,
         channels: root.channels.clone(),
         hook_registry: root.hook_registry.clone(),

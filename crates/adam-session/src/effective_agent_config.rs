@@ -10,7 +10,7 @@
 
 use adam_context::keys::{DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY, DynamicSubagentAgentConfig};
 use adam_context::{ContextReader, ContextReaderExt};
-use adam_protocol::RunSessionLimits;
+use adam_definitions::agent::SessionUsageLimit;
 use adam_runtime::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
 use adam_runtime::runtime_context_keys::CompiledBundle;
 use adam_runtime::types::ResolvedAgentDefinition;
@@ -20,9 +20,8 @@ use crate::error::{SessionError, SessionResult};
 /// The effective runtime configuration of one step.
 #[derive(Clone, Debug)]
 pub struct EffectiveAgentRuntime {
-    /// The authored session usage caps (`resolvedAgent.config.limits`, or the dynamic
-    /// selection's `limits`); resolved against inherited caps when the session is created.
-    pub limits: Option<RunSessionLimits>,
+    /// Live policy reconstructed from the current node, or the root for a dynamic selection.
+    pub session_usage_limit: Option<SessionUsageLimit>,
     pub threshold_percent: Option<f64>,
     pub turn_agent: RuntimeTurnAgent,
 }
@@ -33,12 +32,18 @@ pub fn resolve_effective_agent_runtime(
     bundle: &CompiledBundle,
     ctx: &(impl ContextReader + ?Sized),
 ) -> SessionResult<EffectiveAgentRuntime> {
-    resolve_effective_agent_runtime_with_overrides(
+    let mut effective = resolve_effective_agent_runtime_with_overrides(
         bundle.resolved_agent().config.as_ref(),
         bundle.turn_agent(),
         ctx.get(&DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY),
         ctx.get(&adam_context::keys::AGENT_SESSION_RUNTIME_OVERRIDES_KEY),
-    )
+    )?;
+    effective.session_usage_limit = if ctx.get(&DYNAMIC_SUBAGENT_AGENT_CONFIG_KEY).is_some() {
+        bundle.graph.root.session_usage_limit.clone()
+    } else {
+        bundle.node.session_usage_limit.clone()
+    };
+    Ok(effective)
 }
 
 /// [`resolve_effective_agent_runtime`] against an explicit selection (eve's
@@ -56,13 +61,7 @@ pub fn resolve_effective_agent_runtime_from_config(
             ));
         }
         return Ok(EffectiveAgentRuntime {
-            limits: resolved_agent_config
-                .and_then(|config| config.limits.as_ref())
-                .map(|limits| RunSessionLimits {
-                    max_input_tokens_per_session: limits.max_input_tokens_per_session,
-                    max_output_tokens_per_session: limits.max_output_tokens_per_session,
-                    max_token_cost_usd_per_session: limits.max_token_cost_usd_per_session,
-                }),
+            session_usage_limit: None,
             threshold_percent: resolved_agent_config
                 .and_then(|config| config.compaction.as_ref())
                 .and_then(|compaction| compaction.threshold_percent),
@@ -70,11 +69,7 @@ pub fn resolve_effective_agent_runtime_from_config(
         });
     };
     Ok(EffectiveAgentRuntime {
-        limits: config.limits.as_ref().map(|limits| RunSessionLimits {
-            max_input_tokens_per_session: limits.max_input_tokens_per_session,
-            max_output_tokens_per_session: limits.max_output_tokens_per_session,
-            max_token_cost_usd_per_session: limits.max_token_cost_usd_per_session,
-        }),
+        session_usage_limit: None,
         threshold_percent: config
             .compaction
             .as_ref()
@@ -134,8 +129,7 @@ mod tests {
     use super::*;
     use adam_compiler::manifest::CompiledRuntimeModelReference;
     use adam_context::keys::{DynamicSubagentCompactionConfig, RuntimeModelReference};
-    use adam_definitions::agent::{Limits, Reasoning};
-    use adam_protocol::Limit;
+    use adam_definitions::agent::Reasoning;
     use adam_runtime::skills::AvailableSkillDescription;
     use adam_runtime::turn::PreparedRuntimeTool;
     use adam_runtime::workspace::WorkspaceRuntimeSpec;
@@ -200,9 +194,7 @@ mod tests {
             source: None,
             tool: None,
             limits: Some(adam_compiler::manifest::CompiledAgentLimitsDefinition {
-                max_input_tokens_per_session: Some(Limit::Value(60_000)),
-                max_output_tokens_per_session: None,
-                max_token_cost_usd_per_session: None,
+                session_usage: Some(false),
                 session_timeout_ms: None,
             }),
             model: adam_runtime::types::ResolvedAgentModel::Static(model("researcher-default")),
@@ -216,11 +208,8 @@ mod tests {
                 threshold_percent: Some(0.75),
             }),
             description: "Perform deep research.".into(),
-            limits: Some(Limits {
+            limits: Some(adam_context::keys::DynamicSubagentLimits {
                 session_timeout_ms: None,
-                max_input_tokens_per_session: Some(Limit::Value(120_000)),
-                max_output_tokens_per_session: None,
-                max_token_cost_usd_per_session: None,
             }),
             model: RuntimeModelReference {
                 model: model("anthropic/claude-opus-4.6"),
@@ -238,14 +227,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            effective.limits,
-            Some(RunSessionLimits {
-                max_input_tokens_per_session: Some(Limit::Value(120_000)),
-                max_output_tokens_per_session: None,
-                max_token_cost_usd_per_session: None,
-            })
-        );
+        assert!(effective.session_usage_limit.is_none());
         assert_eq!(effective.threshold_percent, Some(0.75));
         assert_eq!(
             effective
@@ -267,7 +249,7 @@ mod tests {
         assert_eq!(effective.turn_agent.tools, tools);
 
         // Eve #5087: override the model of static and dynamically selected local agents while
-        // retaining the selected target's execution surface and inherited caps.
+        // retaining the selected target's execution surface.
         let overrides = adam_context::keys::AgentSessionRuntimeOverrides {
             model: RuntimeModelReference {
                 model: model("custom/session-model"),
@@ -309,7 +291,8 @@ mod tests {
                 changed.turn_agent.workspace_spec,
                 base.turn_agent.workspace_spec
             );
-            assert_eq!(changed.limits, base.limits);
+            assert!(changed.session_usage_limit.is_none());
+            assert!(base.session_usage_limit.is_none());
             assert_eq!(changed.threshold_percent, base.threshold_percent);
         }
     }

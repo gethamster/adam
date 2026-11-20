@@ -593,6 +593,8 @@ pub enum ApprovalWaitMessagePolicy {
 /// Dependencies injected into the tool-loop harness at construction time.
 #[derive(Clone)]
 pub struct ToolLoopHarnessConfig {
+    /// Live authored session usage policy; absence uses the default uncached-input window.
+    pub session_usage_limit: Option<adam_definitions::agent::SessionUsageLimit>,
     /// Live request policy inherited from the root and current agent configuration.
     pub agent_approval: Option<adam_definitions::approval::ApprovalPolicy>,
     /// Runtime-owned policy applied before text can resolve pending human input.
@@ -649,6 +651,7 @@ impl ToolLoopHarnessConfig {
     /// A config with the required fields set and every optional hook absent.
     pub fn new(mode: RunMode, tools: HarnessToolMap, resolve_model: ResolveModelFn) -> Self {
         ToolLoopHarnessConfig {
+            session_usage_limit: None,
             agent_approval: None,
             input_text_policy: InputTextPolicy::HumanResponses,
             approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,

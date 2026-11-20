@@ -94,6 +94,7 @@ mod tests {
         let root = &base.node;
         let node = ResolvedRuntimeAgentNode {
             approval: None,
+            session_usage_limit: root.session_usage_limit.clone(),
             agent: root.agent.clone(),
             channels: root.channels.clone(),
             hook_registry: registry,

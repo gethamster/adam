@@ -39,9 +39,7 @@ pub mod turn_step_types;
 
 use adam_context::keys::RuntimeModelReference;
 use adam_harness::messages::validate_harness_model_messages;
-use adam_harness::types::{
-    CompactionConfig, HarnessSession, SessionAgent, SessionLimits, SessionToolDefinition,
-};
+use adam_harness::types::{CompactionConfig, HarnessSession, SessionAgent, SessionToolDefinition};
 use adam_protocol::JsonObject;
 use adam_runtime::bootstrap::{RuntimeTurnAgent, RuntimeTurnAgentModel};
 
@@ -54,8 +52,8 @@ const FALLBACK_COMPACTION_THRESHOLD: u64 = 100_000;
 /// Default input-token budget for a root session.
 pub const DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION: u64 = 40_000_000;
 
-/// Authored session token limits before resolution. `Some(None)` means the author explicitly
-/// uncapped the axis (skipping the root default).
+/// Retired runtime cap input retained for decoding older native hosts.
+/// Any declared axis requires migration to authored `limits.session_usage`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AuthoredSessionLimits {
     pub max_input_tokens_per_session: Option<Option<u64>>,
@@ -64,6 +62,18 @@ pub struct AuthoredSessionLimits {
 }
 
 impl AuthoredSessionLimits {
+    pub fn validate(&self) -> SessionResult<()> {
+        if self.max_input_tokens_per_session.is_some()
+            || self.max_output_tokens_per_session.is_some()
+            || self.max_token_cost_usd_per_session.is_some()
+        {
+            return Err(SessionError::message(
+                "Numeric session usage caps are retired; migrate to authored limits.session_usage and rebuild the agent.",
+            ));
+        }
+        Ok(())
+    }
+
     /// Reads the runtime-supplied limits carried on a `RunInput` (`number | false`).
     pub fn from_run_limits(limits: Option<&adam_protocol::RunSessionLimits>) -> Self {
         fn axis<T: Copy>(limit: Option<adam_protocol::Limit<T>>) -> Option<Option<T>> {
@@ -130,6 +140,7 @@ pub fn create_session(
     input: &CreateSessionInput,
     turn_agent: &RuntimeTurnAgent,
 ) -> SessionResult<HarnessSession> {
+    input.limits.validate()?;
     let tools = create_session_tool_definitions(turn_agent);
     Ok(HarnessSession {
         agent: create_session_agent(turn_agent, create_session_system_prompt(turn_agent), tools)?,
@@ -140,7 +151,7 @@ pub fn create_session(
         }),
         continuation_token: input.continuation_token.clone(),
         history: turn_agent.initial_messages.clone(),
-        limits: Some(resolve_session_limits(&input.limits)),
+        limits: None,
         output_schema: input.output_schema.clone(),
         root_session_id: input.root_session_id.clone(),
         session_id: input.session_id.clone(),
@@ -190,7 +201,8 @@ pub fn project_to_durable_session(session: &HarnessSession) -> DurableSession {
         root_session_id: session.root_session_id.clone(),
         continuation_token: session.continuation_token.clone(),
         history: session.history.clone(),
-        limits: session.limits,
+        // Policy is reconstructed from the deployment, never persisted as a ceiling.
+        limits: None,
         output_schema: session.output_schema.clone(),
         state: session.state.clone(),
         sandbox_state: session.sandbox_state.clone(),
@@ -225,9 +237,8 @@ pub fn hydrate_durable_session(
         }),
         continuation_token: durable.continuation_token.clone(),
         history: validate_harness_model_messages(durable.history.clone())?,
-        // Persisted limits are already resolved; rehydrating verbatim keeps an uncapped session
-        // uncapped instead of re-applying the root default.
-        limits: durable.limits,
+        // Retired numeric checkpoint limits never become policy authority.
+        limits: None,
         output_schema: durable.output_schema.clone(),
         root_session_id: durable.root_session_id.clone(),
         session_id: durable.session_id.clone(),
@@ -309,26 +320,6 @@ fn create_session_tool_definitions(turn_agent: &RuntimeTurnAgent) -> Vec<Session
         .collect()
 }
 
-fn resolve_session_limits(limits: &AuthoredSessionLimits) -> SessionLimits {
-    SessionLimits {
-        max_input_tokens_per_session: resolve_axis(
-            limits.max_input_tokens_per_session,
-            Some(DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION),
-        ),
-        max_output_tokens_per_session: resolve_axis(limits.max_output_tokens_per_session, None),
-        max_token_cost_usd_per_session: resolve_axis(limits.max_token_cost_usd_per_session, None),
-    }
-}
-
-fn resolve_axis<T: Copy>(authored: Option<Option<T>>, fallback: Option<T>) -> Option<T> {
-    match authored {
-        // Explicitly uncapped.
-        Some(None) => None,
-        Some(Some(value)) => Some(value),
-        None => fallback,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,9 +371,9 @@ mod tests {
         .unwrap();
         assert_eq!(session.agent.system, "You are a test agent.");
         assert_eq!(session.compaction.threshold, 180_000);
-        assert_eq!(
-            session.limits.unwrap().max_input_tokens_per_session,
-            Some(DEFAULT_ROOT_MAX_INPUT_TOKENS_PER_SESSION)
+        assert!(
+            session.limits.is_none(),
+            "live usage policies are not serialized numeric caps"
         );
         assert!(session.agent.model_reference.is_some());
     }
@@ -403,8 +394,8 @@ mod tests {
     }
 
     #[test]
-    fn an_explicitly_uncapped_axis_skips_the_root_default() {
-        let session = create_session(
+    fn a_retired_explicit_uncapped_axis_requires_migration() {
+        let error = create_session(
             &CreateSessionInput {
                 session_id: "sess_1".into(),
                 limits: AuthoredSessionLimits {
@@ -415,8 +406,17 @@ mod tests {
             },
             &turn_agent(),
         )
-        .unwrap();
-        assert_eq!(session.limits.unwrap().max_input_tokens_per_session, None);
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Numeric session usage caps are retired")
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("limits.session_usage and rebuild")
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@
 use adam_context::SharedContext;
 use adam_context::keys::{
     DynamicRemoteAgentConfig, DynamicSubagentAgentConfig, DynamicSubagentCompactionConfig,
+    DynamicSubagentLimits,
 };
 use adam_definitions::agent::{AgentDefinition, AgentModel, ModelSelection};
 use adam_definitions::subagent::RemoteAgentDefinition;
@@ -41,6 +42,13 @@ pub async fn normalize_dynamic_subagent_agent_config(
     };
     if definition.approval.is_some() {
         return Err(format!("{message} The \"approval\" field cannot be selected at runtime; the root agent's approval applies.").into());
+    }
+    if definition
+        .limits
+        .as_ref()
+        .is_some_and(|limits| limits.session_usage.is_some())
+    {
+        return Err(format!("{message} The \"limits.sessionUsage\" field cannot be selected at runtime; the root agent's session usage policy applies.").into());
     }
     if definition.build.is_some() {
         return Err(format!("{message} The \"build\" field cannot be selected at runtime.").into());
@@ -100,7 +108,12 @@ pub async fn normalize_dynamic_subagent_agent_config(
     Ok(DynamicSubagentAgentConfig {
         compaction,
         description: description.clone(),
-        limits: definition.limits,
+        limits: definition
+            .limits
+            .as_ref()
+            .map(|limits| DynamicSubagentLimits {
+                session_timeout_ms: limits.session_timeout_ms,
+            }),
         model,
         output_schema: definition.output_schema.clone(),
         reasoning: definition.reasoning,
@@ -191,5 +204,64 @@ mod remote_protocol_tests {
             serde_json::to_value(&config).unwrap()["remoteProtocol"],
             "current"
         );
+    }
+}
+
+#[cfg(test)]
+mod usage_policy_tests {
+    use super::*;
+    use adam_definitions::BoxFuture;
+    use adam_definitions::agent::{Limits, SessionUsageLimit};
+    use adam_model::catalog::RuntimeModelMetadata;
+    use adam_model::error::ModelResult;
+
+    struct NoCatalogLookup;
+
+    impl RuntimeModelCatalog for NoCatalogLookup {
+        fn get_by_gateway_id(
+            &self,
+            _model_id: &str,
+        ) -> BoxFuture<'_, ModelResult<Option<RuntimeModelMetadata>>> {
+            panic!("dynamic usage rejection must precede gateway catalog lookup");
+        }
+
+        fn get_by_provider_model_id(
+            &self,
+            _provider: &str,
+            _provider_model_id: &str,
+        ) -> BoxFuture<'_, ModelResult<Option<RuntimeModelMetadata>>> {
+            panic!("dynamic usage rejection must precede provider catalog lookup");
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_dynamic_usage_callbacks_and_off_before_model_resolution() {
+        for policy in [
+            SessionUsageLimit::Off,
+            SessionUsageLimit::new(|_| panic!("a rejected policy must not be evaluated")),
+        ] {
+            let mut definition = AgentDefinition::new("fixture/must-not-resolve");
+            definition.description = Some("Dynamic worker".into());
+            definition.limits = Some(Limits {
+                session_usage: Some(policy),
+                session_timeout_ms: Some(adam_protocol::Limit::Value(1_000)),
+            });
+            let state = adam_context::share(adam_context::ContextContainer::default());
+            let error = normalize_dynamic_subagent_agent_config(
+                &NoCatalogLookup,
+                "worker",
+                &state,
+                &definition,
+            )
+            .await
+            .expect_err("a dynamic selection cannot replace the root usage policy");
+            assert!(error.to_string().contains("limits.sessionUsage"), "{error}");
+            assert!(
+                error
+                    .to_string()
+                    .contains("root agent's session usage policy applies"),
+                "{error}"
+            );
+        }
     }
 }

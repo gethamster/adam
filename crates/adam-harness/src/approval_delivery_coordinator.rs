@@ -670,6 +670,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
     }
 
     let remaining_step_input = project_nonapproval_responses(
+        &session,
         remove_consumed_responses(step_input.as_ref(), &consumed),
         &requests,
     );
@@ -1120,35 +1121,71 @@ fn remove_consumed_responses(
     Some(result)
 }
 
+/// Compares only the recorded pending requester; this check grants no native ownership.
+pub(crate) fn session_limit_answer_matches_requester(
+    session: &HarnessSession,
+    request_id: &str,
+    responder: Option<&SessionAuthContext>,
+) -> bool {
+    pending_input_requester(session.state.as_ref(), request_id).is_none_or(|requester| {
+        responder.is_some_and(|responder| same_responder(&requester, responder))
+    })
+}
+
 // Pending question/session-limit resolution reads plain answers before trying freeform text.
 // Project only known non-approval answers after approval authority has been interpreted;
 // pre-ingestion filtering must retain every verified wrapper, including explicit None.
 fn project_nonapproval_responses(
+    session: &HarnessSession,
     step_input: Option<StepInput>,
     requests: &[InputRequest],
 ) -> Option<StepInput> {
     let mut input = step_input?;
-    let Some(attributed) = input.attributed_input_responses.take() else {
-        return Some(input);
-    };
-    let nonapproval_ids: HashSet<&str> = requests
+    let attributed = input.attributed_input_responses.take();
+    let budget_ids: HashSet<&str> = requests
         .iter()
-        .filter(|request| !is_approval_request(request))
+        .filter(|request| request.kind == adam_protocol::InputRequestKind::SessionLimit)
         .map(|request| request.request_id.as_str())
         .collect();
-    let mut retained = Vec::new();
-    let plain = input.input_responses.get_or_insert_with(Vec::new);
-    for entry in attributed {
-        if nonapproval_ids.contains(entry.response.request_id.as_str()) {
-            if !plain.contains(&entry.response) {
+    if let Some(plain) = input.input_responses.as_mut() {
+        let current = current_responder();
+        plain.retain(|response| {
+            !budget_ids.contains(response.request_id.as_str())
+                || (!attributed
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.response.request_id == response.request_id)
+                    && session_limit_answer_matches_requester(
+                        session,
+                        &response.request_id,
+                        current.as_ref(),
+                    ))
+        });
+    }
+    if let Some(attributed) = attributed {
+        let nonapproval_ids: HashSet<&str> = requests
+            .iter()
+            .filter(|request| !is_approval_request(request))
+            .map(|request| request.request_id.as_str())
+            .collect();
+        let plain = input.input_responses.get_or_insert_with(Vec::new);
+        for entry in &attributed {
+            // A recorded wrapper is authoritative, including explicit anonymous attribution.
+            // Never replace a refused budget actor with the ambient session principal.
+            if nonapproval_ids.contains(entry.response.request_id.as_str())
+                && (!budget_ids.contains(entry.response.request_id.as_str())
+                    || session_limit_answer_matches_requester(
+                        session,
+                        &entry.response.request_id,
+                        entry.auth.as_ref(),
+                    ))
+                && !plain.contains(&entry.response)
+            {
                 plain.push(entry.response.clone());
             }
-            retained.push(entry);
-        } else {
-            retained.push(entry);
         }
+        input.attributed_input_responses = Some(attributed);
     }
-    input.attributed_input_responses = Some(retained);
     Some(input)
 }
 
@@ -1839,6 +1876,198 @@ mod replay_preparation_tests {
                 policies.lock().len(),
                 2,
                 "key restoration cannot rerun an allowed policy"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod session_limit_authority_tests {
+    use super::*;
+    use adam_protocol::AttributedInputResponse;
+    use serde_json::json;
+
+    fn actor(id: &str) -> SessionAuthContext {
+        serde_json::from_value(json!({
+            "authenticator": "fixture", "principalId": id,
+            "principalType": "user", "attributes": {}
+        }))
+        .unwrap()
+    }
+
+    fn context(actor: Option<SessionAuthContext>) -> SharedContext {
+        let context = adam_context::share(adam_context::ContextContainer::new());
+        context.lock().set(&AUTH_KEY, actor);
+        context
+    }
+
+    fn request(kind: &str) -> InputRequest {
+        serde_json::from_value(json!({
+            "action": {"callId": "budget", "input": {}, "kind": "tool-call", "toolName": "gate"},
+            "kind": kind, "prompt": "Continue?", "requestId": "budget"
+        }))
+        .unwrap()
+    }
+
+    fn pending(request: InputRequest) -> HarnessSession {
+        crate::pending_input_batches::append_pending_input_batch(
+            &HarnessSession {
+                session_id: "session".into(),
+                ..Default::default()
+            },
+            None,
+            None,
+            vec![request],
+            None,
+            Vec::new(),
+        )
+    }
+
+    fn response(id: &str) -> InputResponse {
+        InputResponse {
+            request_id: id.into(),
+            option_id: Some("continue".into()),
+            text: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn budget_wrappers_keep_their_actor_without_ambient_fallback() {
+        let request = request("session-limit");
+        let session = adam_context::scoped(context(Some(actor("alice"))), async {
+            pending(request.clone())
+        })
+        .await;
+        for ambient in [Some(actor("alice")), Some(actor("bob")), None] {
+            for supplied in [Some(actor("alice")), Some(actor("bob")), None] {
+                let entry = AttributedInputResponse {
+                    auth: supplied.clone(),
+                    source_delivery_id: Some("delivery".into()),
+                    response: response("budget"),
+                };
+                let input = StepInput {
+                    // An unbound duplicate must not bypass an explicit foreign/None wrapper.
+                    input_responses: Some(vec![entry.response.clone()]),
+                    attributed_input_responses: Some(vec![entry.clone()]),
+                    ..Default::default()
+                };
+                let projected = adam_context::scoped(context(ambient.clone()), async {
+                    project_nonapproval_responses(
+                        &session,
+                        Some(input),
+                        std::slice::from_ref(&request),
+                    )
+                    .unwrap()
+                })
+                .await;
+                assert_eq!(
+                    projected.input_responses.unwrap().len(),
+                    usize::from(supplied == Some(actor("alice")))
+                );
+                assert_eq!(projected.attributed_input_responses, Some(vec![entry]));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_budget_answers_use_the_current_owner_without_inventing_legacy_identity() {
+        let request = request("session-limit");
+        let session = adam_context::scoped(context(Some(actor("alice"))), async {
+            pending(request.clone())
+        })
+        .await;
+        for ambient in [Some(actor("alice")), Some(actor("bob")), None] {
+            let projected = adam_context::scoped(context(ambient.clone()), async {
+                project_nonapproval_responses(
+                    &session,
+                    Some(StepInput {
+                        input_responses: Some(vec![response("budget")]),
+                        ..Default::default()
+                    }),
+                    std::slice::from_ref(&request),
+                )
+                .unwrap()
+            })
+            .await;
+            assert_eq!(
+                projected.input_responses.unwrap().len(),
+                usize::from(ambient == Some(actor("alice")))
+            );
+        }
+        let legacy = adam_context::scoped(context(None), async { pending(request.clone()) }).await;
+        assert!(pending_input_requester(legacy.state.as_ref(), "budget").is_none());
+        let projected = project_nonapproval_responses(
+            &legacy,
+            Some(StepInput {
+                input_responses: Some(vec![response("budget")]),
+                ..Default::default()
+            }),
+            &[request],
+        )
+        .unwrap();
+        assert_eq!(projected.input_responses, Some(vec![response("budget")]));
+    }
+
+    #[test]
+    fn budget_filter_keeps_unknown_wrappers_and_other_request_roles_unchanged() {
+        for (kind, id, count) in [
+            ("session-limit", "unknown", 0),
+            ("question", "budget", 1),
+            ("tool-approval", "budget", 0),
+        ] {
+            let request = request(kind);
+            let entry = AttributedInputResponse {
+                auth: Some(actor("bob")),
+                source_delivery_id: Some("original".into()),
+                response: response(id),
+            };
+            let projected = project_nonapproval_responses(
+                &pending(request.clone()),
+                Some(StepInput {
+                    attributed_input_responses: Some(vec![entry.clone()]),
+                    ..Default::default()
+                }),
+                &[request],
+            )
+            .unwrap();
+            assert_eq!(projected.input_responses.unwrap().len(), count);
+            assert_eq!(projected.attributed_input_responses, Some(vec![entry]));
+        }
+    }
+    #[tokio::test]
+    async fn rejected_budget_wrappers_do_not_hide_the_live_request_from_its_owner() {
+        let request = request("session-limit");
+        let session = adam_context::scoped(context(Some(actor("alice"))), async {
+            pending(request.clone())
+        })
+        .await;
+        for supplied in [Some(actor("alice")), Some(actor("bob")), None] {
+            let entry = AttributedInputResponse {
+                auth: supplied.clone(),
+                source_delivery_id: Some("original".into()),
+                response: response("budget"),
+            };
+            let queued = crate::pending_input_batches::queue_deferred_step_input(
+                &session,
+                &StepInput {
+                    input_responses: Some(vec![entry.response.clone()]),
+                    attributed_input_responses: Some(vec![entry.clone()]),
+                    ..Default::default()
+                },
+            );
+            let selected = adam_context::scoped(context(Some(actor("alice"))), async {
+                crate::prompt_selection::next_request(&queued).unwrap()
+            })
+            .await;
+            assert_eq!(selected.is_none(), supplied == Some(actor("alice")));
+            if let Some(selected) = selected {
+                assert_eq!(selected, request);
+            }
+            assert_eq!(
+                crate::pending_input_batches::get_deferred_step_input(&queued)
+                    .unwrap()
+                    .attributed_input_responses,
+                Some(vec![entry])
             );
         }
     }

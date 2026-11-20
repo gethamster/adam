@@ -264,6 +264,7 @@ impl SessionLifecycles {
     /// Fills in the resolver-driven hooks on a harness config.
     pub fn install(&self, config: &mut ToolLoopHarnessConfig) {
         config.agent_approval = self.bundle.node.approval.clone();
+        config.session_usage_limit = self.bundle.node.session_usage_limit.clone();
         config.on_compaction = Some(create_on_compaction_fn());
         let connections = self.connections.clone();
         let dynamic_tool_resolvers = self.dynamic_tool_resolvers.clone();

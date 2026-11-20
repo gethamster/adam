@@ -19,14 +19,9 @@ use adam_tasks::workflow_tool_runs::is_inbox_tool_result_from_recorded_workflow_
 use adam_workflow::WorkflowCtx;
 use parking_lot::Mutex;
 
-use adam_harness::session_limit_enforcement::{
-    ALLOWANCE_TOP_UP_STATE_KEY, AllowanceTopUp, AllowanceTopUpPhase, write_allowance_top_up,
-};
-
-use crate::allowance_top_up::TopUpAnswer;
 use crate::child_session_runtime::{ChildSessionRuntime, RoutedDelivery, SessionStateTransition};
 use crate::coordination_dispatch_step::dispatch_coordination;
-use crate::durable_session_store::{read_durable_session, replace_durable_session_snapshot};
+use crate::durable_session_store::read_durable_session;
 use crate::error::{SessionError, SessionResult};
 use crate::session::admission::{
     AdmissionInput, SessionAdmission, admit_received_session_inbox_payload,
@@ -42,7 +37,6 @@ use crate::session::turn_step_types::{
 };
 use crate::session_inbox::SessionInbox;
 use crate::session_inbox::inbox::{InboxSubscription, SessionInboxPayload, payload_kind};
-use crate::session_inbox::resume::{SessionAddress, resume_session_inbox};
 use crate::session_workflow_tool_run::handle_workflow_tool_run_message;
 use crate::tools::workflow::messages::WorkflowToolRunMessage;
 
@@ -130,7 +124,12 @@ impl SessionExecution {
             .and_then(|payload| payload.delivery.as_ref())
             .and_then(|delivery| delivery.caller.as_ref())
             .map(|caller| caller.call_id.clone());
-        begin_allowance_invocation(cursor, caller_call_id.as_deref()).await?;
+        crate::durable_session_store::validate_legacy_usage_obligations(&read_durable_session(
+            cursor.session_state(),
+        )?)?;
+        if crate::allowance_top_up::top_up_parent(cursor.serialized_context()).is_some() {
+            return Err(SessionError::UnsupportedCheckpoint);
+        }
         let contextual_owner = cursor
             .serialized_context()
             .get(adam_context::keys::AUTH_KEY.name())
@@ -336,13 +335,6 @@ impl SessionExecution {
                     });
                 }
                 DurableStepAction::Continue | DurableStepAction::Steered => {
-                    if let Some((parent, top_up)) = requested_allowance_top_up(cursor)?
-                        && !self
-                            .top_up_allowance(turn, cursor, queue, &parent, &top_up)
-                            .await?
-                    {
-                        return self.finish_cancelled_turn(cursor).await;
-                    }
                     let steering = self.take_steering(turn, cursor, queue).await?;
                     next_step_input = steering;
                 }
@@ -525,6 +517,24 @@ impl SessionExecution {
                             )
                         }
                     })?;
+                    let original_session =
+                        read_durable_session(&journal.session_state).map_err(|_| {
+                            adam_workflow::StepError::fatal(
+                                "The original Session usage checkpoint is invalid.",
+                            )
+                        })?;
+                    let approved_window =
+                        adam_harness::turn_tag_state::approved_session_usage_window(
+                            original_session.state.as_ref(),
+                        )
+                        .map_err(|_| {
+                            adam_workflow::StepError::fatal(
+                                "The original Session usage window is invalid.",
+                            )
+                        })?;
+                    // open verified the immutable native payload; bind its baseline BEFORE failed
+                    // attempts are adopted. This hint grants nothing until owned Continue resolves.
+                    let handoff = handoff.with_usage_window(approved_window);
                     journal.session_state = handoff.adopt(&journal.session_state)
                         .map_err(|_| adam_workflow::StepError::fatal(
                             "The prior Session usage handoff does not belong to this checkpoint."
@@ -607,118 +617,6 @@ impl SessionExecution {
             }))
             .await?;
         Ok(serde_json::from_value(value)?)
-    }
-
-    /// Asks the parent that funded this child for its one top-up and applies the answer: a grant
-    /// raises the ceiling (or, for a resumed invocation, becomes its headroom), zero leaves no
-    /// more, and either way the top-up is spent, so the next ceiling fails the child. An
-    /// undeliverable request is a zero answer. A resumed invocation the parent does not fund keeps
-    /// the ordinary session-limit behavior; at the ceiling of a funded one, an unfunded answer is
-    /// zero. `false` when the turn was cancelled while waiting.
-    async fn top_up_allowance(
-        &self,
-        turn: &ActiveTurn,
-        cursor: &mut SessionStateCursor,
-        queue: &mut SessionInputQueue,
-        parent_session_id: &str,
-        top_up: &AllowanceTopUp,
-    ) -> SessionResult<bool> {
-        let call_id = top_up.call_id.as_str();
-        let input = serde_json::json!({
-            "parentSessionId": parent_session_id,
-            "request": crate::allowance_top_up::top_up_request(call_id, &self.session_id),
-        });
-        let sent = self
-            .ctx
-            .step("requestAllowanceTopUp", input, |step, input| async move {
-                let sent = resume_session_inbox(
-                    step.engine(),
-                    &SessionAddress::session(input["parentSessionId"].as_str().unwrap_or_default()),
-                    input["request"].clone(),
-                )
-                .await;
-                if let Err(error) = &sent {
-                    tracing::warn!(%error, "a local child's allowance top-up request was not delivered");
-                }
-                Ok(JsonValue::Bool(sent.is_ok()))
-            })
-            .await?;
-        let answer = if sent == JsonValue::Bool(true) {
-            loop {
-                match self.next_runtime_event(turn, cursor, queue).await? {
-                    RuntimeEvent::Cancelled => return Ok(false),
-                    RuntimeEvent::RuntimeActionResult(results) => {
-                        if let Some(answer) =
-                            crate::allowance_top_up::read_top_up_answer(&results, call_id)
-                        {
-                            break answer;
-                        }
-                    }
-                    RuntimeEvent::Workflow(message) => {
-                        if let crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
-                            delivery,
-                        ) = self.handle_active_workflow_message(cursor, &message, turn).await?
-                        {
-                            queue.enqueue_delivery(delivery);
-                        }
-                    }
-                }
-            }
-        } else {
-            TopUpAnswer::Zero
-        };
-        let mut durable = read_durable_session(cursor.session_state())?;
-        let mut session = adam_harness::types::HarnessSession {
-            session_id: durable.session_id.clone(),
-            state: durable.state.take(),
-            limits: durable.limits,
-            ..Default::default()
-        };
-        let phase = match (top_up.phase, answer) {
-            // Only a new invocation can be unfunded. At the ceiling of a funded one (its run
-            // released the handle), there is nothing more: the child fails like a zero answer.
-            (AllowanceTopUpPhase::Funding, TopUpAnswer::Unfunded) => AllowanceTopUpPhase::Unfunded,
-            (_, TopUpAnswer::Unfunded) => AllowanceTopUpPhase::Spent,
-            (AllowanceTopUpPhase::Funding, answer) => {
-                let grant = match answer {
-                    TopUpAnswer::Granted(grant) => Some(grant),
-                    _ => None,
-                };
-                session = adam_harness::turn_tag_state::fund_session_runtime_usage_limits(
-                    &session,
-                    &grant.unwrap_or_default(),
-                );
-                // A funded resume keeps its one ceiling top-up.
-                if grant.is_some() {
-                    AllowanceTopUpPhase::Available
-                } else {
-                    AllowanceTopUpPhase::Spent
-                }
-            }
-            (_, TopUpAnswer::Granted(grant)) => {
-                session = adam_harness::turn_tag_state::raise_session_runtime_usage_limits(
-                    &session, &grant,
-                );
-                AllowanceTopUpPhase::Spent
-            }
-            (_, TopUpAnswer::Zero) => AllowanceTopUpPhase::Spent,
-        };
-        session = write_allowance_top_up(
-            &session,
-            &AllowanceTopUp {
-                call_id: call_id.to_string(),
-                phase,
-            },
-        );
-        durable.state = session.state;
-        let next = replace_durable_session_snapshot(cursor.session_state(), &durable);
-        cursor
-            .apply(&SessionStateTransition {
-                serialized_context: None,
-                session_state: Some(next),
-            })
-            .await?;
-        Ok(true)
     }
 
     /// Releases task events only after the parent session index committed
@@ -1075,53 +973,6 @@ impl SessionExecution {
         }
         Ok(())
     }
-}
-
-/// Starts an owner-funded invocation's marker: its one top-up is available.
-async fn begin_allowance_invocation(
-    cursor: &mut SessionStateCursor,
-    caller_call_id: Option<&str>,
-) -> SessionResult<()> {
-    if crate::allowance_top_up::top_up_parent(cursor.serialized_context()).is_none() {
-        return Ok(());
-    }
-    let mut durable = read_durable_session(cursor.session_state())?;
-    let Some(top_up) = crate::allowance_top_up::begin_invocation(
-        cursor.serialized_context(),
-        durable.state.as_ref(),
-        caller_call_id,
-    ) else {
-        return Ok(());
-    };
-    durable.state.get_or_insert_default().insert(
-        ALLOWANCE_TOP_UP_STATE_KEY.into(),
-        serde_json::to_value(top_up)?,
-    );
-    let next = replace_durable_session_snapshot(cursor.session_state(), &durable);
-    cursor
-        .apply(&SessionStateTransition {
-            serialized_context: None,
-            session_state: Some(next),
-        })
-        .await
-}
-
-/// The parent session and marker of a top-up the last step requested.
-fn requested_allowance_top_up(
-    cursor: &SessionStateCursor,
-) -> SessionResult<Option<(String, AllowanceTopUp)>> {
-    let Some(parent) = crate::allowance_top_up::top_up_parent(cursor.serialized_context()) else {
-        return Ok(None);
-    };
-    let durable = read_durable_session(cursor.session_state())?;
-    let top_up: Option<AllowanceTopUp> = durable
-        .state
-        .as_ref()
-        .and_then(|state| state.get(ALLOWANCE_TOP_UP_STATE_KEY))
-        .and_then(|value| serde_json::from_value(value.clone()).ok());
-    Ok(top_up
-        .filter(|top_up| top_up.phase.is_requested())
-        .map(|top_up| (parent.to_string(), top_up)))
 }
 
 /// Returns every pending result once all of them have reported

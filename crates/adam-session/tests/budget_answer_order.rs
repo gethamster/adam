@@ -2,12 +2,15 @@
 use adam_compiler::manifest::CompiledRuntimeModelReference;
 use adam_context::keys::{AUTH_KEY, SESSION_KEY, Session};
 use adam_context::{ContextContainer, ContextReaderExt, SharedContext, share};
-use adam_definitions::{agent::ModelRouting, tool::ToolOutcome};
+use adam_definitions::{
+    agent::{ModelRouting, SessionUsageLimit},
+    tool::ToolOutcome,
+};
 use adam_harness::pending_input_batches::{get_deferred_step_input, get_pending_input_batches};
 use adam_harness::turn_tag_state::{
-    TurnUsageState, get_session_runtime_usage_limits, get_session_token_usage, set_turn_usage_state,
+    TurnUsageState, get_session_token_usage, get_turn_usage_state, set_turn_usage_state,
 };
-use adam_harness::types::{SessionLimits, StepNext};
+use adam_harness::types::{InputTextPolicy, StepNext};
 use adam_harness::{
     HarnessSession, HarnessToolDefinition, HarnessToolMap, StepInput, ToolLoopHarness,
     ToolLoopHarnessConfig,
@@ -219,6 +222,12 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
         }
         Box::pin(async { Ok(()) })
     }));
+    cfg.session_usage_limit = Some(SessionUsageLimit::new(|usage| {
+        Ok(usage.window.input_tokens >= 12)
+    }));
+    let mut delegated_cfg = cfg.clone();
+    delegated_cfg.input_text_policy = InputTextPolicy::DelegatedMessages;
+    let delegated_harness = ToolLoopHarness::new(delegated_cfg);
     let harness = ToolLoopHarness::new(cfg);
     let mut session = create_session(
         &CreateSessionInput {
@@ -229,10 +238,6 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
         &turn_agent(),
     )
     .unwrap();
-    session.limits = Some(SessionLimits {
-        max_input_tokens_per_session: Some(12),
-        ..Default::default()
-    });
     let usage:TurnUsageState=serde_json::from_value(json!({"turnId":"prior-turn","inputTokens":12,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0,"sawCost":false,"session":{"inputTokens":12,"outputTokens":0,"cacheReadTokens":0,"cacheWriteTokens":0,"costUsd":0,"sawCost":false}})).unwrap();
     session = set_turn_usage_state(&session, &usage);
     let ctx = context();
@@ -261,6 +266,129 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
         get_deferred_step_input(&cold).unwrap().message,
         Some(QUEUED.into())
     );
+    // An actual owned pending batch is required. Neither foreign attribution, an unknown
+    // request ID, nor framework/delegated text may release the SQLite-restored queued work.
+    let bob: SessionAuthContext = serde_json::from_value(json!({"authenticator":"fixture","principalId":"bob","principalType":"user","attributes":{}})).unwrap();
+    let mut after_refused = cold.clone();
+    for mirrored in [false, true] {
+        for (auth, id) in [
+            (Some(bob.clone()), request_id.clone()),
+            (None, request_id.clone()),
+            (Some(actor()), "unowned-old-limit-id".into()),
+        ] {
+            let known = id == request_id;
+            let refused_case = if !known {
+                "unknown-request"
+            } else if auth.is_none() {
+                "anonymous"
+            } else {
+                "foreign-principal"
+            };
+            let entry = adam_protocol::AttributedInputResponse {
+                auth,
+                source_delivery_id: Some("refused-budget-delivery".into()),
+                response: adam_protocol::InputResponse {
+                    request_id: id,
+                    option_id: Some("continue".into()),
+                    text: None,
+                },
+            };
+            let refused = StepInput {
+                input_responses: mirrored.then(|| vec![entry.response.clone()]),
+                attributed_input_responses: Some(vec![entry.clone()]),
+                ..Default::default()
+            };
+            let blocked =
+                adam_context::scoped(context(), harness.run_step(cold.clone(), Some(refused)))
+                    .await
+                    .unwrap();
+            assert!(blocked.next.is_park() || blocked.next.is_continue());
+            assert!(
+                !get_pending_input_batches(blocked.session.state.as_ref()).is_empty(),
+                "{refused_case}/mirror={mirrored}: next={:?} usage={:?} resolutions={} models={} effects={}",
+                blocked.next,
+                get_turn_usage_state(blocked.session.state.as_ref()),
+                resolutions.load(Ordering::SeqCst),
+                requests.lock().len(),
+                effects.load(Ordering::SeqCst)
+            );
+            assert_eq!(
+                get_pending_input_batches(blocked.session.state.as_ref())[0].requests[0].request_id,
+                request_id
+            );
+            assert!(
+                get_turn_usage_state(blocked.session.state.as_ref())
+                    .unwrap()
+                    .usage_window
+                    .is_none()
+            );
+            assert_eq!(get_session_token_usage(&blocked.session).input_tokens, 12);
+            if known {
+                assert!(
+                    get_deferred_step_input(&blocked.session)
+                        .unwrap()
+                        .attributed_input_responses
+                        .unwrap()
+                        .contains(&entry),
+                    "the original rejected wrapper must survive deferral"
+                );
+            }
+            let retried = checkpoint_and_reopen(blocked.session).await;
+            let retried = adam_context::scoped(context(), harness.run_step(retried, None))
+                .await
+                .unwrap();
+            assert!(retried.next.is_park() || retried.next.is_continue());
+            assert_eq!(
+                get_pending_input_batches(retried.session.state.as_ref())[0].requests[0].request_id,
+                request_id
+            );
+            assert!(
+                get_turn_usage_state(retried.session.state.as_ref())
+                    .unwrap()
+                    .usage_window
+                    .is_none()
+            );
+            assert_eq!(get_session_token_usage(&retried.session).input_tokens, 12);
+            if known {
+                assert!(
+                    get_deferred_step_input(&retried.session)
+                        .unwrap()
+                        .attributed_input_responses
+                        .unwrap()
+                        .contains(&entry)
+                );
+            }
+            assert_eq!(requests.lock().len(), 0);
+            assert_eq!(effects.load(Ordering::SeqCst), 0);
+            if known && mirrored {
+                after_refused = retried.session;
+            }
+        }
+    }
+    let framework = StepInput {
+        framework_message_kind: Some(adam_protocol::UserMessageKind::ExecutionBackgroundTask),
+        ..text("continue")
+    };
+    let blocked = adam_context::scoped(context(), harness.run_step(cold.clone(), Some(framework)))
+        .await
+        .unwrap();
+    assert!(blocked.next.is_park() || blocked.next.is_continue());
+    let delegated = adam_context::scoped(
+        context(),
+        delegated_harness.run_step(cold.clone(), Some(text("continue"))),
+    )
+    .await
+    .unwrap();
+    assert!(delegated.next.is_park() || delegated.next.is_continue());
+    assert!(
+        get_turn_usage_state(delegated.session.state.as_ref())
+            .unwrap()
+            .usage_window
+            .is_none()
+    );
+    assert_eq!(requests.lock().len(), 0);
+    assert_eq!(effects.load(Ordering::SeqCst), 0);
+    let refused_resolutions = resolutions.load(Ordering::SeqCst);
     let answer = StepInput {
         message: Some("DISPLAY budget answer".into()),
         input_text: Some("approve".into()),
@@ -269,9 +397,10 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
         ..Default::default()
     };
     let ctx = context();
-    let mut result = adam_context::scoped(ctx.clone(), harness.run_step(cold, Some(answer)))
-        .await
-        .unwrap();
+    let mut result =
+        adam_context::scoped(ctx.clone(), harness.run_step(after_refused, Some(answer)))
+            .await
+            .unwrap();
     for _ in 0..4 {
         if !result.next.is_continue() {
             break;
@@ -287,15 +416,27 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
     assert_eq!(count(&result.session.history, "approve"), 0);
     assert_eq!(count(&result.session.history, "DISPLAY budget answer"), 0);
     assert!(get_pending_input_batches(result.session.state.as_ref()).is_empty());
-    assert_eq!(resolutions.load(Ordering::SeqCst), 1);
-    let granted_limits = get_session_runtime_usage_limits(&result.session);
+    assert_eq!(resolutions.load(Ordering::SeqCst), refused_resolutions + 1);
+    let granted_window = get_turn_usage_state(result.session.state.as_ref())
+        .unwrap()
+        .usage_window
+        .unwrap();
+    assert_eq!(granted_window.index, 1);
+    assert_eq!(granted_window.start.input_tokens, 12);
+    assert_eq!(get_session_token_usage(&result.session).input_tokens, 14);
     let settled_usage = get_session_token_usage(&result.session);
     let settled = checkpoint_and_reopen(result.session).await;
     // Reading the committed durable snapshot hydrates its result without running the provider
     // or tool. This is separate from an explicit new Harness invocation.
     assert_eq!(requests.lock().len(), 2);
     assert_eq!(effects.load(Ordering::SeqCst), 1);
-    assert_eq!(get_session_runtime_usage_limits(&settled), granted_limits);
+    assert_eq!(
+        get_turn_usage_state(settled.state.as_ref())
+            .unwrap()
+            .usage_window
+            .as_ref(),
+        Some(&granted_window)
+    );
     assert!(get_deferred_step_input(&settled).is_none());
     assert!(get_pending_input_batches(settled.state.as_ref()).is_empty());
     let duplicate = StepInput {
@@ -317,15 +458,18 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
     // With no pending request, this explicit Harness invocation can open an ordinary model
     // call; the stale answer must neither settle a request nor grant another budget window.
     assert_eq!(requests.lock().len(), 3);
-    assert_eq!(resolutions.load(Ordering::SeqCst), 1);
+    assert_eq!(resolutions.load(Ordering::SeqCst), refused_resolutions + 1);
     assert_eq!(
         get_session_token_usage(&repeated.session).input_tokens,
         settled_usage.input_tokens + 1
     );
     assert_eq!(effects.load(Ordering::SeqCst), 1);
     assert_eq!(
-        get_session_runtime_usage_limits(&repeated.session),
-        granted_limits
+        get_turn_usage_state(repeated.session.state.as_ref())
+            .unwrap()
+            .usage_window
+            .as_ref(),
+        Some(&granted_window)
     );
     assert_eq!(count(&repeated.session.history, QUEUED), 1);
     assert!(get_deferred_step_input(&repeated.session).is_none());

@@ -90,10 +90,12 @@ async fn output_budget_grants_run_once_then_repark_with_and_without_an_older_app
             f.answer("Initial text");
             f.drive(Some(user_input("Hello"))).await;
         }
-        f.session.limits = Some(crate::types::SessionLimits {
-            max_output_tokens_per_session: Some(1),
-            ..Default::default()
-        });
+        let mut config = f.harness.config().clone();
+        config.session_usage_limit =
+            Some(adam_definitions::agent::SessionUsageLimit::new(|usage| {
+                Ok(usage.window.output_tokens >= 1)
+            }));
+        f.harness = ToolLoopHarness::new(config);
         f.drive(Some(user_input("Read the status"))).await;
         let limit = f.response("session_limit_continuation", "continue");
         if pending {
@@ -104,7 +106,7 @@ async fn output_budget_grants_run_once_then_repark_with_and_without_an_older_app
         let old_id = limit.input_responses.as_ref().unwrap()[0]
             .request_id
             .clone();
-        assert!(old_id.ends_with(":output:1"));
+        assert!(old_id.ends_with(":usage:0"));
         let queued = queue_deferred_step_input(&f.session, &limit);
         assert!(has_runnable_deferred_step_input(&queued).unwrap());
         f.calls(&["read"]);
@@ -114,7 +116,7 @@ async fn output_budget_grants_run_once_then_repark_with_and_without_an_older_app
         assert_eq!(f.model.calls(), 2);
         let requests = f.pending();
         assert_eq!(requests.len(), if pending { 2 } else { 1 });
-        assert!(requests.iter().any(|r| r.request_id.ends_with(":output:2")));
+        assert!(requests.iter().any(|r| r.request_id.ends_with(":usage:1")));
     }
 }
 
@@ -141,10 +143,11 @@ async fn only_answered_question_batches_make_question_only_deferred_responses_ru
 async fn declining_the_session_limit_never_runs_old_approval_or_another_model_call() {
     let mut f = Fixture::new("budget-decline-with-old-approval", false);
     f.gate(&["gateA"]).await;
-    f.session.limits = Some(crate::types::SessionLimits {
-        max_output_tokens_per_session: Some(1),
-        ..Default::default()
-    });
+    let mut config = f.harness.config().clone();
+    config.session_usage_limit = Some(adam_definitions::agent::SessionUsageLimit::new(|usage| {
+        Ok(usage.window.output_tokens >= 1)
+    }));
+    f.harness = ToolLoopHarness::new(config);
     f.drive(Some(user_input("Read the status"))).await;
     // The native harness reports this deliberate stop through its typed cancellation error.
     let error = f

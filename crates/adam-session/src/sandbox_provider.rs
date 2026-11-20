@@ -999,6 +999,7 @@ mod tests {
     fn minimal_bundle(registry: RuntimeSandboxRegistry) -> Arc<CompiledRuntimeAgentBundle> {
         let node = Arc::new(adam_runtime::graph::ResolvedRuntimeAgentNode {
             approval: None,
+            session_usage_limit: None,
             agent: adam_runtime::types::ResolvedAgent {
                 channels: Vec::new(),
                 config: None,

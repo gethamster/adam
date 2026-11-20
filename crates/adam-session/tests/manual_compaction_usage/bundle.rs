@@ -7,7 +7,8 @@ use adam_compiler::model_catalog::BuiltInModelCatalog;
 use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_definitions::Export;
 use adam_definitions::agent::{
-    AgentDefinition, Compaction, Experimental, WorkflowConfig, WorkflowRetention,
+    AgentDefinition, Compaction, Experimental, Limits, SessionUsageLimit, WorkflowConfig,
+    WorkflowRetention,
 };
 use adam_definitions::hook::{HookCancelError, HookDefinition, HookEventKey, HookHandler};
 use adam_definitions::tool::{ToolDefinition, ToolOutcome};
@@ -33,7 +34,14 @@ pub async fn install(model: Arc<Model>) {
     .unwrap();
     let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
     input.name = Some("manual-compaction-usage".into());
+    let budget = model.clone();
     input.agent = Some(AgentDefinition {
+        limits: Some(Limits {
+            session_timeout_ms: None,
+            session_usage: Some(SessionUsageLimit::new(move |usage| {
+                budget.budget_reached(usage)
+            })),
+        }),
         default_tools: Some(false),
         model_context_window_tokens: Some(200_000),
         compaction: Some(Compaction {

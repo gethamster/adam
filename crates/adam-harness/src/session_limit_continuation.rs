@@ -18,6 +18,9 @@ pub const SESSION_LIMIT_CONTINUE_OPTION_ID: &str = "continue";
 /// Option id that declines continuation and ends the session.
 pub const SESSION_LIMIT_STOP_OPTION_ID: &str = "stop";
 
+static USAGE_LIMIT_ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r":limit:usage:\d+$").unwrap());
+
 static TOKEN_LIMIT_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r":limit:(?:input|output):\d+$").unwrap());
 static COST_LIMIT_ID: LazyLock<Regex> =
@@ -31,6 +34,7 @@ pub fn create_session_limit_continuation_request(
     violation: &SessionUsageLimitViolation,
 ) -> InputRequest {
     let used = match violation {
+        SessionUsageLimitViolation::Usage { window_index, .. } => window_index.to_string(),
         SessionUsageLimitViolation::TokenCost { used_cost_usd, .. } => js_number(*used_cost_usd),
         SessionUsageLimitViolation::Input { used_tokens, .. }
         | SessionUsageLimitViolation::Output { used_tokens, .. } => used_tokens.to_string(),
@@ -40,6 +44,9 @@ pub fn create_session_limit_continuation_request(
         violation.kind()
     );
     let action_input: JsonObject = match violation {
+        SessionUsageLimitViolation::Usage { total, window, .. } => {
+            json!({ "kind": "usage", "total": total, "window": window })
+        }
         SessionUsageLimitViolation::TokenCost {
             limit_usd,
             used_cost_usd,
@@ -136,6 +143,7 @@ fn trim_trailing_zero(value: f64) -> String {
 
 fn format_session_limit_prompt(violation: &SessionUsageLimitViolation) -> String {
     let reached_limit = match violation {
+        SessionUsageLimitViolation::Usage { .. } => "configured session usage limit".into(),
         SessionUsageLimitViolation::TokenCost { limit_usd, .. } => {
             format!(
                 "{} model token-cost limit per session",
@@ -177,7 +185,9 @@ pub fn is_session_limit_continuation_request(request: &InputRequest) -> bool {
 
 /// Matches request ids minted by [`create_session_limit_continuation_request`].
 pub fn is_session_limit_continuation_request_id(request_id: &str) -> bool {
-    TOKEN_LIMIT_ID.is_match(request_id) || COST_LIMIT_ID.is_match(request_id)
+    USAGE_LIMIT_ID.is_match(request_id)
+        || TOKEN_LIMIT_ID.is_match(request_id)
+        || COST_LIMIT_ID.is_match(request_id)
 }
 
 /// Resolves the user's answer: `Some(true)` for "continue", `Some(false)` for "stop", `None`
@@ -202,6 +212,41 @@ pub fn resolve_session_limit_continuation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_window_ids_are_deterministic_and_legacy_ids_remain_selectors() {
+        let usage = adam_protocol::TokenUsage {
+            input_tokens: 12,
+            ..Default::default()
+        };
+        let violation = SessionUsageLimitViolation::Usage {
+            total: usage.clone(),
+            window: usage,
+            window_index: 3,
+        };
+        let request = create_session_limit_continuation_request("session", 2, &violation);
+        assert_eq!(request.request_id, "session:2:limit:usage:3");
+        assert_eq!(
+            create_session_limit_continuation_request("session", 2, &violation),
+            request
+        );
+        assert!(is_session_limit_continuation_request_id(
+            &request.request_id
+        ));
+        assert!(is_session_limit_continuation_request_id(
+            "session:1:limit:input:12"
+        ));
+        assert!(is_session_limit_continuation_request_id(
+            "session:1:limit:token-cost:1.5"
+        ));
+        assert_eq!(
+            resolve_session_limit_continuation(
+                &[request],
+                &[response("session:1:limit:input:12", Some("continue"), None)]
+            ),
+            None
+        );
+    }
 
     const VIOLATION: SessionUsageLimitViolation = SessionUsageLimitViolation::Input {
         limit: 40_000_000,

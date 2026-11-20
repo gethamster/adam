@@ -27,7 +27,7 @@ use adam_definitions::tool::{ToolOutcome, WorkflowToolExecuteFn};
 use adam_harness::coordination::get_pending_coordination_batch;
 use adam_harness::pending_input_batches::get_pending_input_batches;
 use adam_harness::turn_tag_state::{TokenUsageTotals, TurnUsageState, set_turn_usage_state};
-use adam_harness::types::{SessionLimits, StepResult};
+use adam_harness::types::StepResult;
 use adam_harness::{
     HarnessSession, HarnessToolDefinition, HarnessToolMap, ResolveModelFn, StepInput,
     ToolLoopHarness, ToolLoopHarnessConfig,
@@ -297,12 +297,8 @@ async fn queued_message_waits_for_real_completion_and_does_not_erase_runtime_res
 async fn approved_workflow_starts_at_budget_boundary_but_the_next_model_call_stays_gated() {
     let mut f = Fixture::new("budget", &[("deploy", Some(Approval::always()))], false).await;
     f.begin().await;
-    f.session.limits = Some(SessionLimits {
-        max_input_tokens_per_session: Some(12),
-        ..Default::default()
-    });
     let totals = TokenUsageTotals {
-        input_tokens: 12,
+        input_tokens: 40_000_000,
         ..Default::default()
     };
     f.session = set_turn_usage_state(
@@ -311,6 +307,7 @@ async fn approved_workflow_starts_at_budget_boundary_but_the_next_model_call_sta
             turn: totals,
             session: totals,
             turn_id: "turn_0".into(),
+            ..Default::default()
         },
     );
     let calls_before = f.model.prompts.lock().unwrap().len();

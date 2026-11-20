@@ -200,6 +200,9 @@ async fn run_session_step_with_completion_journal(
         .cloned()
         .ok_or_else(|| SessionError::message("The session context is missing its bundle."))?;
     let effective_agent = resolve_effective_agent_runtime(&bundle, &container)?;
+    // Only a successfully reconstructed current callback may supersede legacy quota state.
+    let durable_session =
+        crate::durable_session_store::normalize_session_usage_checkpoint(&durable_session)?;
     let mode = container
         .get(&MODE_KEY)
         .copied()
@@ -890,6 +893,7 @@ async fn run_session_step_with_completion_journal(
     let control = input.input.as_ref().and_then(|input| input.control);
     let history_projector = history.projector();
     let harness = create_execution_node_step(CreateExecutionNodeStepInput {
+        session_usage_limit: effective_agent.session_usage_limit.clone(),
         approval_wait_message_policy: deps.approval_wait_message_policy,
         input_text_policy: input_text_policy_from_context(&*ctx.lock()),
         steering: input.steering.clone(),

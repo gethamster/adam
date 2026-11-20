@@ -675,79 +675,50 @@ async fn keeps_a_no_input_resume_provider_valid_when_a_parked_handle_is_announce
 /// eve: "fails fast after the $tokenKind limit when the session cannot request input" (the
 /// input, output and model token-cost cases).
 #[tokio::test]
-async fn fails_fast_after_the_token_limit_when_the_session_cannot_request_input() {
-    let cases = [
-        (
-            crate::types::SessionLimits {
-                max_input_tokens_per_session: Some(12),
-                ..Default::default()
-            },
-            json!({ "cacheReadTokens": 2, "cacheWriteTokens": 1, "costUsd": 0, "inputTokens": 12, "outputTokens": 3, "sawCost": false }),
-            "SESSION_TOKEN_LIMIT_REACHED",
-            json!({ "inputTokens": 12, "kind": "input", "limit": 12, "outputTokens": 3, "usedTokens": 12 }),
-            "The session reached its configured input token limit.",
-        ),
-        (
-            crate::types::SessionLimits {
-                max_output_tokens_per_session: Some(3),
-                ..Default::default()
-            },
-            json!({ "cacheReadTokens": 2, "cacheWriteTokens": 1, "costUsd": 0, "inputTokens": 7, "outputTokens": 3, "sawCost": false }),
-            "SESSION_TOKEN_LIMIT_REACHED",
-            json!({ "inputTokens": 7, "kind": "output", "limit": 3, "outputTokens": 3, "usedTokens": 3 }),
-            "The session reached its configured output token limit.",
-        ),
-        (
-            crate::types::SessionLimits {
-                max_token_cost_usd_per_session: Some(1.5),
-                ..Default::default()
-            },
-            json!({ "cacheReadTokens": 2, "cacheWriteTokens": 1, "costUsd": 1.51, "inputTokens": 7, "outputTokens": 3, "sawCost": true }),
-            "SESSION_TOKEN_COST_LIMIT_REACHED",
-            json!({ "costUsd": 1.51, "kind": "token-cost", "limitUsd": 1.5, "usedCostUsd": 1.51 }),
-            "The session reached its configured model token-cost limit.",
-        ),
+async fn fails_fast_after_the_usage_policy_when_the_session_cannot_request_input() {
+    let totals = json!({ "cacheReadTokens": 2, "cacheWriteTokens": 1, "costUsd": 1.51, "inputTokens": 14, "outputTokens": 3, "sawCost": true });
+    let predicates: [fn(
+        adam_definitions::agent::SessionUsage,
+    ) -> Result<bool, adam_definitions::BoxError>; 3] = [
+        |usage| {
+            Ok(usage
+                .window
+                .input_tokens
+                .saturating_sub(usage.window.cache_read_tokens)
+                >= 12)
+        },
+        |usage| Ok(usage.window.output_tokens >= 3),
+        |usage| Ok(usage.window.cost_usd.unwrap_or(0.0) >= 1.5),
     ];
-    for (limits, totals, code, details, message) in cases {
+    for predicate in predicates {
         let collector = EventCollector::new();
         let model = hello_model();
-        let harness = ToolLoopHarness::new(scripted_config(
-            RunMode::Task,
-            HarnessToolMap::new(),
-            &model,
-            &collector,
-        ));
-
-        let result = harness
+        let mut config = scripted_config(RunMode::Task, HarnessToolMap::new(), &model, &collector);
+        config.session_usage_limit =
+            Some(adam_definitions::agent::SessionUsageLimit::new(predicate));
+        let result = ToolLoopHarness::new(config)
             .run_step(
-                reached_session(limits, totals),
+                reached_session(totals.clone()),
                 Some(user_input("Hi again")),
             )
             .await
             .unwrap();
-
-        assert_eq!(model.calls(), 0, "{code}");
+        assert_eq!(model.calls(), 0);
         let StepNext::Done(done) = &result.next else {
             panic!("expected done, got {:?}", result.next);
         };
-        assert_eq!(done.output, json!(message));
-        assert_eq!(done.is_error, Some(true));
         assert_eq!(
-            collector.types(),
-            vec![
-                "session.started",
-                "turn.started",
-                "message.received",
-                "step.started",
-                "step.failed",
-                "turn.failed",
-                "session.failed",
-            ]
+            done.output,
+            json!("The session reached its configured usage limit.")
         );
+        assert_eq!(done.is_error, Some(true));
         let failed = event_json(&collector, "step.failed");
-        assert_eq!(failed["data"]["code"], json!(code));
-        assert_eq!(failed["data"]["details"], details);
-        assert_eq!(failed["data"]["message"], json!(message));
+        assert_eq!(failed["data"]["code"], json!("SESSION_USAGE_LIMIT_REACHED"));
+        assert_eq!(failed["data"]["details"]["total"]["inputTokens"], json!(14));
+        assert_eq!(
+            failed["data"]["details"]["window"]["cacheReadTokens"],
+            json!(2)
+        );
     }
 }
 
@@ -1895,7 +1866,7 @@ async fn passes_deferred_input_and_history_to_turn_resolvers_while_a_session_lim
     let model = hello_model();
     let snapshots: StdArc<PlMutex<Vec<Vec<JsonValue>>>> = StdArc::default();
     let log = StdArc::clone(&snapshots);
-    let mut config = scripted_config(
+    let mut config = input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,

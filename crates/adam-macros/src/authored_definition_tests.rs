@@ -114,39 +114,47 @@ fn rejects_fallback_shaped_dynamic_models() {
     );
 }
 
-/// eve: "accepts positive agent limits".
 #[test]
-fn accepts_positive_agent_limits() {
+fn accepts_an_authored_usage_policy_and_timeout() {
     let tokens = agent_tokens(quote!(
         model: "openai/gpt-5.5",
         limits: {
-            max_input_tokens_per_session: 200_000,
-            max_output_tokens_per_session: 20_000,
-            max_token_cost_usd_per_session: 1.5,
+            session_usage: ::adam::SessionUsageLimit::new(|usage| Ok(usage.window.input_tokens >= 200_000)),
             session_timeout_ms: 86_400_000,
         }
     ));
-    for value in ["200_000", "20_000", "1.5", "86_400_000"] {
-        assert!(
-            tokens.contains(&format!("Limit :: Value ({value})")),
-            "{value}: {tokens}"
-        );
-    }
+    assert!(tokens.contains("SessionUsageLimit :: new"), "{tokens}");
+    assert!(tokens.contains("Limit :: Value (86_400_000)"), "{tokens}");
 }
 
-/// eve: "accepts false to uncap session token limits".
 #[test]
-fn accepts_false_to_uncap_session_token_limits() {
+fn accepts_false_to_disable_the_usage_guard() {
     let tokens = agent_tokens(quote!(
         model: "openai/gpt-5.5",
-        limits: {
-            max_input_tokens_per_session: false,
-            max_output_tokens_per_session: false,
-            max_token_cost_usd_per_session: false,
-            session_timeout_ms: false,
-        }
+        limits: { session_usage: false, session_timeout_ms: false }
     ));
-    assert_eq!(tokens.matches("Limit :: Off").count(), 4, "{tokens}");
+    assert!(tokens.contains("SessionUsageLimit :: Off"), "{tokens}");
+    assert_eq!(
+        tokens.matches(":: adam :: Limit :: Off").count(),
+        1,
+        "{tokens}"
+    );
+}
+
+#[test]
+fn rejects_retired_numeric_usage_axes_and_malformed_policies() {
+    for key in [
+        quote!(max_input_tokens_per_session),
+        quote!(max_output_tokens_per_session),
+        quote!(max_token_cost_usd_per_session),
+    ] {
+        let error = agent_error(quote!(model: "openai/gpt-5.5", limits: { #key: 10 }));
+        assert!(error.contains("unknown limits option"), "{error}");
+    }
+    for value in [quote!(true), quote!(10), quote!("uncapped")] {
+        let error = agent_error(quote!(model: "openai/gpt-5.5", limits: { session_usage: #value }));
+        assert!(error.contains("a policy expression or `false`"), "{error}");
+    }
 }
 
 /// eve: "rejects the removed subagent max depth limit".
@@ -169,24 +177,14 @@ fn rejects_the_removed_agent_level_workflow_max_subagents_limit() {
     );
 }
 
-/// eve: "rejects invalid session runtime limit %s=%j". Zero and negative literals are rejected
-/// here; `1.5` for an integer limit, `Infinity` and string values are type errors in Rust.
 #[test]
-fn rejects_invalid_session_runtime_limit() {
-    for (key, value) in [
-        (quote!(max_input_tokens_per_session), quote!(0)),
-        (quote!(max_input_tokens_per_session), quote!(-1)),
-        (quote!(max_output_tokens_per_session), quote!(0)),
-        (quote!(max_output_tokens_per_session), quote!(-1)),
-        (quote!(max_token_cost_usd_per_session), quote!(0)),
-        (quote!(max_token_cost_usd_per_session), quote!(-0.01)),
-        (quote!(session_timeout_ms), quote!(0)),
-        (quote!(session_timeout_ms), quote!(-1)),
-    ] {
-        let error = agent_error(quote!(model: "openai/gpt-5.5", limits: { #key: #value }));
+fn rejects_invalid_session_timeouts() {
+    for value in [quote!(0), quote!(-1)] {
+        let error =
+            agent_error(quote!(model: "openai/gpt-5.5", limits: { session_timeout_ms: #value }));
         assert!(
             error.contains("a limit is a positive number or `false`"),
-            "{key}={value}: {error}"
+            "{error}"
         );
     }
 }

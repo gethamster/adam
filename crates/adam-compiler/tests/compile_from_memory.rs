@@ -25,7 +25,7 @@ use adam_compiler::validate_artifact::{
     validate_compiled_agent_manifest, validate_compiled_module_map,
 };
 use adam_definitions::agent::{
-    AgentDefinition, Experimental, Limits, WorkflowConfig, WorkflowRetention,
+    AgentDefinition, Experimental, Limits, SessionUsageLimit, WorkflowConfig, WorkflowRetention,
 };
 use adam_protocol::Limit;
 use common::*;
@@ -169,7 +169,9 @@ fn round_trips_a_real_compiled_graph_through_the_serialized_schema() {
         }),
     });
     agent.limits = Some(Limits {
-        max_token_cost_usd_per_session: Some(Limit::Value(1.5)),
+        session_usage: Some(SessionUsageLimit::new(|usage| {
+            Ok(usage.window.cost_usd.unwrap_or_default() >= 1.5)
+        })),
         ..Default::default()
     });
     let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
@@ -191,10 +193,7 @@ fn round_trips_a_real_compiled_graph_through_the_serialized_schema() {
         .unwrap();
     assert_eq!(workflow.model_calls_per_step, Some(4));
     assert_eq!(workflow.retention, Some(WorkflowRetention::Zero));
-    assert_eq!(
-        parsed.config.limits.unwrap().max_token_cost_usd_per_session,
-        Some(Limit::Value(1.5))
-    );
+    assert_eq!(parsed.config.limits.unwrap().session_usage, Some(true));
     validate_compiled_agent_manifest(&parsed).unwrap();
 }
 
@@ -663,4 +662,106 @@ fn keeps_agent_approval_as_a_live_runtime_entry_without_serializing_the_policy()
     assert_eq!(serialized["config"]["hasApproval"], true);
     assert!(serialized["config"].get("approval").is_none());
     validate_compiled_module_map(&compiled.manifest, &compiled.module_map).unwrap();
+}
+
+#[test]
+fn usage_callbacks_require_their_actual_config_runtime_entry() {
+    let test = TestEnvironment::eve();
+    let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
+    input.limits = Some(Limits {
+        session_usage: Some(SessionUsageLimit::new(|usage| {
+            Ok(usage.total.output_tokens >= 100)
+        })),
+        ..Default::default()
+    });
+    let result = from_memory(&test, input);
+    let source = &result.manifest.config.source.source_id;
+    assert_eq!(
+        result
+            .manifest
+            .config
+            .limits
+            .as_ref()
+            .unwrap()
+            .session_usage,
+        Some(true)
+    );
+    assert!(result.manifest.bindings[source].usage.runtime_entry);
+    assert!(
+        result.module_map.nodes[ROOT_COMPILED_AGENT_NODE_ID]
+            .modules
+            .contains_key(source)
+    );
+    validate_compiled_module_map(&result.manifest, &result.module_map).unwrap();
+    let mut missing = result.module_map.clone();
+    missing
+        .nodes
+        .get_mut(ROOT_COMPILED_AGENT_NODE_ID)
+        .unwrap()
+        .modules
+        .shift_remove(source);
+    assert!(validate_compiled_module_map(&result.manifest, &missing).is_err());
+}
+
+#[test]
+fn explicit_false_survives_compilation_and_old_readers_refuse_new_markers() {
+    let test = TestEnvironment::eve();
+    let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
+    input.limits = Some(Limits {
+        session_usage: Some(SessionUsageLimit::Off),
+        ..Default::default()
+    });
+    let result = from_memory(&test, input);
+    let limits = serde_json::to_value(result.manifest.config.limits).unwrap();
+    assert_eq!(limits, json!({"sessionUsage": false}));
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct OldLimits {
+        #[serde(default)]
+        _session_timeout_ms: Option<Limit<u64>>,
+    }
+    for value in [false, true] {
+        assert!(serde_json::from_value::<OldLimits>(json!({"sessionUsage": value})).is_err());
+    }
+    assert!(
+        !result.manifest.bindings[&result.manifest.config.source.source_id]
+            .usage
+            .runtime_entry
+    );
+}
+
+#[test]
+fn compiled_usage_markers_refuse_malformed_policies_and_retired_caps() {
+    use adam_compiler::manifest::CompiledAgentLimitsDefinition;
+    for value in [
+        json!({"sessionUsage": null}),
+        json!({"sessionUsage": 4}),
+        json!({"sessionUsage": "false"}),
+        json!({"sessionUsage": {}}),
+        json!({"maxInputTokensPerSession": 10}),
+        json!({"maxOutputTokensPerSession": false}),
+        json!({"maxTokenCostUsdPerSession": 1.5}),
+    ] {
+        let error = serde_json::from_value::<CompiledAgentLimitsDefinition>(value.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Rebuild the compiled agent"),
+            "{value}: {error}"
+        );
+        if let Some(field) = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .find(|field| field.starts_with("max"))
+        {
+            assert!(error.contains(field), "{error}");
+            assert!(error.contains("unknown field"), "{error}");
+        }
+    }
+    let duplicate = r#"{"sessionUsage":true,"sessionUsage":false}"#;
+    let error = serde_json::from_str::<CompiledAgentLimitsDefinition>(duplicate)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("duplicate field"), "{error}");
 }

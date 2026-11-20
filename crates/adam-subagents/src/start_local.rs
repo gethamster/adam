@@ -185,7 +185,6 @@ mod tests {
             capabilities: None,
             channel_metadata: None,
             inherited_conversation: None,
-            owner_allowance: None,
             initiator_auth: None,
             graph: None,
             sandbox_session_id: Some("parent-session".into()),

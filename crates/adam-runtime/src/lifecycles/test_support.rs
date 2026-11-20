@@ -245,6 +245,7 @@ pub fn minimal_compiled_bundle() -> crate::compiled_agent_cache::CompiledRuntime
     };
     let node = Arc::new(ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: None,
         agent,
         channels: vec![],
         hook_registry: Default::default(),

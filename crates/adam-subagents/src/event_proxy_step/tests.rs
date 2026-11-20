@@ -737,6 +737,7 @@ async fn bundle_with_hook_registry(registry: RuntimeHookRegistry) -> CompiledBun
     let root = &base.node;
     let node = adam_runtime::graph::ResolvedRuntimeAgentNode {
         approval: None,
+        session_usage_limit: root.session_usage_limit.clone(),
         agent: root.agent.clone(),
         channels: root.channels.clone(),
         hook_registry: registry,

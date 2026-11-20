@@ -310,6 +310,7 @@ mod tests {
         let old = &bundle.node;
         let node = Arc::new(crate::graph::ResolvedRuntimeAgentNode {
             approval: old.approval.clone(),
+            session_usage_limit: old.session_usage_limit.clone(),
             agent: old.agent.clone(),
             channels: old.channels.clone(),
             hook_registry: old.hook_registry.clone(),

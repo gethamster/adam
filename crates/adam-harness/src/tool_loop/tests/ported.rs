@@ -616,11 +616,27 @@ async fn accumulates_provider_reported_token_usage_and_cost_across_the_session()
     );
 }
 
-const LIMIT_REQUEST_ID: &str = "sess-test:0:limit:input:12";
+const LIMIT_REQUEST_ID: &str = "sess-test:0:limit:usage:0";
 
-fn reached_session(limits: crate::types::SessionLimits, totals: JsonValue) -> HarnessSession {
-    let mut session = test_session();
-    session.limits = Some(limits);
+fn input_limit_config(
+    mode: RunMode,
+    tools: HarnessToolMap,
+    model: &StdArc<ScriptedModel>,
+    collector: &StdArc<EventCollector>,
+) -> ToolLoopHarnessConfig {
+    let mut config = scripted_config(mode, tools, model, collector);
+    config.session_usage_limit = Some(adam_definitions::agent::SessionUsageLimit::new(|usage| {
+        Ok(usage
+            .window
+            .input_tokens
+            .saturating_sub(usage.window.cache_read_tokens)
+            >= 12)
+    }));
+    config
+}
+
+fn reached_session(totals: JsonValue) -> HarnessSession {
+    let session = test_session();
     let mut state = totals.clone();
     state["turnId"] = json!("turn_previous");
     state["session"] = totals;
@@ -628,20 +644,14 @@ fn reached_session(limits: crate::types::SessionLimits, totals: JsonValue) -> Ha
 }
 
 fn create_limit_reached_session() -> HarnessSession {
-    reached_session(
-        crate::types::SessionLimits {
-            max_input_tokens_per_session: Some(12),
-            ..Default::default()
-        },
-        json!({
-            "cacheReadTokens": 0,
-            "cacheWriteTokens": 0,
-            "costUsd": 0,
-            "inputTokens": 12,
-            "outputTokens": 3,
-            "sawCost": false,
-        }),
-    )
+    reached_session(json!({
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "costUsd": 0,
+        "inputTokens": 12,
+        "outputTokens": 3,
+        "sawCost": false,
+    }))
 }
 
 fn respond(option_id: &str, request_id: &str) -> StepInput {
@@ -668,7 +678,7 @@ async fn parks_on_a_deterministic_continuation_prompt_when_the_session_reaches_i
     let collector = EventCollector::new();
     let model = hello_model();
     let view = adam_context::share(adam_context::ContextContainer::new());
-    let mut config = scripted_config(
+    let mut config = input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
@@ -741,7 +751,7 @@ async fn parks_on_a_deterministic_continuation_prompt_when_the_session_reaches_i
     );
     assert_eq!(
         request["action"]["input"],
-        json!({ "kind": "input", "limit": 12, "usedTokens": 12 })
+        json!({ "kind": "usage", "total": {"cacheReadTokens":0,"cacheWriteTokens":0,"inputTokens":12,"outputTokens":3}, "window": {"cacheReadTokens":0,"cacheWriteTokens":0,"inputTokens":12,"outputTokens":3} })
     );
 }
 
@@ -749,26 +759,24 @@ async fn parks_on_a_deterministic_continuation_prompt_when_the_session_reaches_i
 async fn parks_and_grants_a_fresh_model_token_cost_budget() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let mut config = input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
         &collector,
-    ));
-    let reached = reached_session(
-        crate::types::SessionLimits {
-            max_token_cost_usd_per_session: Some(1.5),
-            ..Default::default()
-        },
-        json!({
-            "cacheReadTokens": 0,
-            "cacheWriteTokens": 0,
-            "costUsd": 1.51,
-            "inputTokens": 12,
-            "outputTokens": 3,
-            "sawCost": true,
-        }),
     );
+    config.session_usage_limit = Some(adam_definitions::agent::SessionUsageLimit::new(|usage| {
+        Ok(usage.window.cost_usd.unwrap_or(0.0) >= 1.5)
+    }));
+    let harness = ToolLoopHarness::new(config);
+    let reached = reached_session(json!({
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "costUsd": 1.51,
+        "inputTokens": 12,
+        "outputTokens": 3,
+        "sawCost": true,
+    }));
 
     let parked = harness
         .run_step(reached, Some(user_input("Hi again")))
@@ -778,32 +786,30 @@ async fn parks_and_grants_a_fresh_model_token_cost_budget() {
     let request = &requested["data"]["requests"][0];
     assert_eq!(
         request["action"]["input"],
-        json!({ "kind": "token-cost", "limitUsd": 1.5, "usedCostUsd": 1.51 })
+        json!({ "kind": "usage", "total": {"cacheReadTokens":0,"cacheWriteTokens":0,"inputTokens":12,"outputTokens":3,"costUsd":1.51}, "window": {"cacheReadTokens":0,"cacheWriteTokens":0,"inputTokens":12,"outputTokens":3,"costUsd":1.51} })
     );
     assert!(
         request["prompt"]
             .as_str()
             .unwrap()
-            .contains("$1.5 model token-cost limit"),
+            .contains("configured session usage limit"),
         "{}",
         request["prompt"]
     );
-    assert_eq!(
-        request["requestId"],
-        json!("sess-test:0:limit:token-cost:1.51")
-    );
+    assert_eq!(request["requestId"], json!(LIMIT_REQUEST_ID));
 
     let resumed = harness
-        .run_step(
-            parked.session,
-            Some(respond("continue", "sess-test:0:limit:token-cost:1.51")),
-        )
+        .run_step(parked.session, Some(respond("continue", LIMIT_REQUEST_ID)))
         .await
         .unwrap();
 
     assert_eq!(model.calls(), 1);
     assert_eq!(
-        crate::turn_tag_state::get_session_usage_limit_violation(&resumed.session),
+        crate::session_usage_limits::evaluate_session_usage_limit(
+            harness.config().session_usage_limit.as_ref(),
+            &resumed.session
+        )
+        .unwrap(),
         None
     );
 }
@@ -812,7 +818,7 @@ async fn parks_and_grants_a_fresh_model_token_cost_budget() {
 async fn grants_a_fresh_token_budget_when_the_user_continues_past_the_limit_prompt() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let harness = ToolLoopHarness::new(input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
@@ -833,7 +839,11 @@ async fn grants_a_fresh_token_budget_when_the_user_continues_past_the_limit_prom
     assert_eq!(model.calls(), 1);
     assert!(resumed.next.is_park(), "{:?}", resumed.next);
     assert_eq!(
-        crate::turn_tag_state::get_session_usage_limit_violation(&resumed.session),
+        crate::session_usage_limits::evaluate_session_usage_limit(
+            harness.config().session_usage_limit.as_ref(),
+            &resumed.session
+        )
+        .unwrap(),
         None
     );
     assert!(
@@ -868,7 +878,7 @@ async fn grants_a_fresh_token_budget_when_the_user_continues_past_the_limit_prom
 async fn grants_the_budget_when_the_user_types_the_continue_option_as_plain_text() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let harness = ToolLoopHarness::new(input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
@@ -887,7 +897,11 @@ async fn grants_the_budget_when_the_user_types_the_continue_option_as_plain_text
     assert_eq!(model.calls(), 1);
     assert!(resumed.next.is_park(), "{:?}", resumed.next);
     assert_eq!(
-        crate::turn_tag_state::get_session_usage_limit_violation(&resumed.session),
+        crate::session_usage_limits::evaluate_session_usage_limit(
+            harness.config().session_usage_limit.as_ref(),
+            &resumed.session
+        )
+        .unwrap(),
         None
     );
 }
@@ -896,7 +910,7 @@ async fn grants_the_budget_when_the_user_types_the_continue_option_as_plain_text
 async fn cancels_the_turn_when_the_user_declines_the_limit_continuation_prompt() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let harness = ToolLoopHarness::new(input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
@@ -926,7 +940,7 @@ async fn cancels_the_turn_when_the_user_declines_the_limit_continuation_prompt()
 async fn declines_with_the_same_cancellation_when_the_prompt_was_proxied_to_a_task_session() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let mut cfg = scripted_config(RunMode::Task, HarnessToolMap::new(), &model, &collector);
+    let mut cfg = input_limit_config(RunMode::Task, HarnessToolMap::new(), &model, &collector);
     cfg.capabilities = Some(adam_protocol::SessionCapabilities {
         request_input: Some(true),
     });
@@ -956,25 +970,18 @@ async fn declines_with_the_same_cancellation_when_the_prompt_was_proxied_to_a_ta
 }
 
 #[tokio::test]
-async fn fails_a_zero_budget_session_instead_of_raising_a_continuation_that_cannot_grant_tokens() {
+async fn a_policy_reached_without_input_capability_fails_before_another_model_call() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let mut cfg = scripted_config(RunMode::Task, HarnessToolMap::new(), &model, &collector);
-    cfg.capabilities = Some(adam_protocol::SessionCapabilities {
-        request_input: Some(true),
+    let mut config = input_limit_config(RunMode::Task, HarnessToolMap::new(), &model, &collector);
+    config.capabilities = Some(adam_protocol::SessionCapabilities {
+        request_input: Some(false),
     });
-    let harness = ToolLoopHarness::new(cfg);
-    let mut session = test_session();
-    session.limits = Some(crate::types::SessionLimits {
-        max_input_tokens_per_session: Some(0),
-        ..Default::default()
-    });
-
+    let harness = ToolLoopHarness::new(config);
     let result = harness
-        .run_step(session, Some(user_input("Hi again")))
+        .run_step(create_limit_reached_session(), Some(user_input("Hi again")))
         .await
         .unwrap();
-
     assert_eq!(model.calls(), 0);
     let StepNext::Done(done) = &result.next else {
         panic!("expected done, got {:?}", result.next);
@@ -982,7 +989,7 @@ async fn fails_a_zero_budget_session_instead_of_raising_a_continuation_that_cann
     assert_eq!(done.is_error, Some(true));
     assert_eq!(
         done.output,
-        json!("The session reached its configured input token limit.")
+        json!("The session reached its configured usage limit.")
     );
     assert!(!collector.types().contains(&"input.requested"));
 }
@@ -991,7 +998,7 @@ async fn fails_a_zero_budget_session_instead_of_raising_a_continuation_that_cann
 async fn keeps_one_limit_prompt_pending_when_the_user_replies_without_answering_it() {
     let collector = EventCollector::new();
     let model = hello_model();
-    let harness = ToolLoopHarness::new(scripted_config(
+    let harness = ToolLoopHarness::new(input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
@@ -1035,6 +1042,74 @@ async fn keeps_one_limit_prompt_pending_when_the_user_replies_without_answering_
         "{:?}",
         resumed.session.history
     );
+}
+
+#[tokio::test]
+async fn each_owned_continue_advances_only_its_window_and_an_old_answer_cannot_regrant() {
+    let collector = EventCollector::new();
+    let model = hello_model();
+    let harness = ToolLoopHarness::new(input_limit_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+    let parked = harness
+        .run_step(
+            create_limit_reached_session(),
+            Some(user_input("Continue work")),
+        )
+        .await
+        .unwrap();
+    let first = harness
+        .run_step(parked.session, Some(respond("continue", LIMIT_REQUEST_ID)))
+        .await
+        .unwrap();
+    let used =
+        crate::turn_tag_state::try_get_turn_usage_state(first.session.state.as_ref()).unwrap();
+    assert_eq!(used.session.input_tokens, 19);
+    assert_eq!(used.usage_window.as_ref().unwrap().start.input_tokens, 12);
+    assert_eq!(used.usage_window.as_ref().unwrap().index, 1);
+    let second = harness
+        .run_step(first.session, Some(user_input("One more reply")))
+        .await
+        .unwrap();
+    assert_eq!(model.calls(), 2);
+    let exhausted = harness
+        .run_step(second.session, Some(user_input("Keep working")))
+        .await
+        .unwrap();
+    let request =
+        crate::pending_input_batches::get_pending_input_batches(exhausted.session.state.as_ref())
+            .into_iter()
+            .flat_map(|batch| batch.requests)
+            .find(|request| request.kind == adam_protocol::InputRequestKind::SessionLimit)
+            .unwrap();
+    assert!(request.request_id.ends_with(":limit:usage:1"));
+    let stale = harness
+        .run_step(
+            exhausted.session,
+            Some(respond("continue", LIMIT_REQUEST_ID)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(model.calls(), 2);
+    let stale_usage =
+        crate::turn_tag_state::try_get_turn_usage_state(stale.session.state.as_ref()).unwrap();
+    assert_eq!(stale_usage.usage_window.as_ref().unwrap().index, 1);
+    let granted = harness
+        .run_step(
+            stale.session,
+            Some(respond("continue", &request.request_id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(model.calls(), 3);
+    let usage =
+        crate::turn_tag_state::try_get_turn_usage_state(granted.session.state.as_ref()).unwrap();
+    assert_eq!(usage.session.input_tokens, 33);
+    assert_eq!(usage.usage_window.as_ref().unwrap().start.input_tokens, 26);
+    assert_eq!(usage.usage_window.as_ref().unwrap().index, 2);
 }
 
 // --- content filtering (`tool-loop-content-filter.integration.test.ts`) -----------------------

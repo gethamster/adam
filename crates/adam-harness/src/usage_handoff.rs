@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 use crate::attempt_usage::AttemptUsage;
-use crate::turn_tag_state::TokenUsageDelta;
+use crate::turn_tag_state::{SessionUsageWindow, TokenUsageDelta};
 use crate::{HarnessError, HarnessResult};
 
 /// Bound reserved before a Model/Generate call, including calls with no observed receipt.
@@ -90,12 +90,34 @@ struct Capture {
 pub struct UsageHandoffCapture {
     session_id: String,
     native: Option<NativeOwner>,
+    usage_window: Option<SessionUsageWindow>,
     prior_models: Arc<Vec<ModelAttemptFact>>,
     state: Arc<Mutex<Capture>>,
 }
 
 tokio::task_local! {
     static CURRENT: UsageHandoffCapture;
+}
+
+/// Original pre-adoption baseline bound to this native Session attempt, never wire metadata.
+/// A standalone Harness has no native hint. A native scope must have an exact matching hint.
+#[doc(hidden)]
+pub fn original_usage_window(session_id: &str) -> HarnessResult<Option<SessionUsageWindow>> {
+    CURRENT
+        .try_with(|capture| {
+            if capture.session_id != session_id {
+                return Err(unavailable());
+            }
+            if capture.native.is_none() {
+                return Ok(None);
+            }
+            capture
+                .usage_window
+                .clone()
+                .map(Some)
+                .ok_or_else(unavailable)
+        })
+        .unwrap_or(Ok(None))
 }
 
 fn unavailable() -> HarnessError {
@@ -110,6 +132,7 @@ impl UsageHandoffCapture {
         Ok(Self {
             session_id: session_id.into(),
             native: None,
+            usage_window: None,
             prior_models: Arc::default(),
             state: Arc::default(),
         })
@@ -154,6 +177,13 @@ impl UsageHandoffCapture {
             owner.manual_compaction = true;
         }
         Ok(capture)
+    }
+
+    /// The native Session owner supplies the verified original checkpoint's next window.
+    #[doc(hidden)]
+    pub fn with_usage_window(mut self, window: SessionUsageWindow) -> Self {
+        self.usage_window = Some(window);
+        self
     }
 
     /// The actual Session step owns this scope; detached observations retain only its old Arc.
@@ -425,6 +455,64 @@ mod tests {
     use super::*;
     use crate::attempt_usage::{AttemptUsageOwner, AttemptUsagePurpose};
     use adam_model::ModelUsage;
+
+    #[tokio::test]
+    async fn original_usage_window_is_native_owner_bound_and_preserves_failed_spend() {
+        use crate::turn_tag_state::{
+            TokenUsageTotals, TurnUsageState, approved_session_usage_window,
+            set_session_usage_window, set_turn_usage_state,
+        };
+        use crate::types::HarnessSession;
+        let original = set_turn_usage_state(
+            &HarnessSession::default(),
+            &TurnUsageState {
+                session: TokenUsageTotals {
+                    input_tokens: 10,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let window = approved_session_usage_window(original.state.as_ref()).unwrap();
+        let capture = UsageHandoffCapture::for_step("session", "step", 2, vec![], vec![])
+            .unwrap()
+            .with_usage_window(window.clone());
+        capture
+            .scope(async {
+                assert_eq!(
+                    original_usage_window("session").unwrap(),
+                    Some(window.clone())
+                );
+                assert!(original_usage_window("foreign").is_err());
+                let adopted = set_turn_usage_state(
+                    &original,
+                    &TurnUsageState {
+                        session: TokenUsageTotals {
+                            input_tokens: 20,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+                let granted = set_session_usage_window(
+                    &adopted,
+                    original_usage_window("session").unwrap().unwrap(),
+                )
+                .unwrap();
+                let state = crate::turn_tag_state::try_get_turn_usage_state(granted.state.as_ref())
+                    .unwrap();
+                assert_eq!(state.session.input_tokens, 20);
+                assert_eq!(state.usage_window.unwrap().start.input_tokens, 10);
+            })
+            .await;
+        let missing = UsageHandoffCapture::for_step("session", "step", 1, vec![], vec![]).unwrap();
+        missing
+            .scope(async {
+                assert!(original_usage_window("session").is_err());
+            })
+            .await;
+        assert_eq!(original_usage_window("session").unwrap(), None);
+    }
 
     fn owner() -> AttemptUsageOwner {
         AttemptUsageOwner {

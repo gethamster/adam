@@ -2640,9 +2640,10 @@
       "source_merge_commit": "a9da46c6a1dac28b6b8f9696cac87e9598581833",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native directly folds each claimed child outcome delta once into the canonical parent session, nested reported spend included, and releases local allowance reservations atomically. This adapts the historical run-tally accounting without requiring a second cumulative tally in workflow messages. Historical numeric quota division is superseded: current Eve rejects those numeric fields and uses inherited sessionUsage({total,window}) policy. That current policy/approved-window API is absent in native definitions, while raw usage accounting remains implemented. Confirmed remaining behavior: Expose the current total/window usage predicate before each model call, inherit the root policy for children without their own, honor false as uncapped, and reset only the approved window on continuation while preserving raw lifetime/delegated totals.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-session-usage-policy-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-session-usage-policy-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/tools/invoke_step.rs:677",
           "crates/adam-subagents/src/tools/invoke_step.rs:752",
@@ -2654,7 +2655,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-usage.ts#L32",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tasks/steps.ts#L293"
         ],
-        "adam_commit": null,
+        "adam_commit": "a01056f92efffbeaee06d55c7bf5adaa7a5bdf48",
         "release": null
       }
     },
@@ -11512,9 +11513,10 @@
       "source_merge_commit": "91b3183f3f63693aa180a3c8f42fdc2226900b8a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The old numeric quota, reservation and delegated split contract is superseded: frozen current authored-definition tests reject maxInputTokensPerSession/maxOutputTokensPerSession/maxTokenCostUsdPerSession. The surviving policy is the inherited sessionUsage predicate over raw total/window TokenUsage, with the default subtracting cacheReadTokens from window.inputTokens. Native still applies raw input to its retained older numeric budget and has no current predicate/approved-window contract. The actual current gap is that predicate/default semantics, not implementing removed quota splitting. Confirmed remaining behavior: Provide the current inherited sessionUsage total/window predicate and uncached-input default while retaining raw usage telemetry; do not reintroduce removed numeric delegated quotas.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-session-usage-policy-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-session-usage-policy-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/turn_tag_state.rs:119",
           "crates/adam-harness/src/turn_tag_state.rs:140",
@@ -11526,7 +11528,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/token-usage-math.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/authored-definition/core.test.ts#L185"
         ],
-        "adam_commit": null,
+        "adam_commit": "a01056f92efffbeaee06d55c7bf5adaa7a5bdf48",
         "release": null
       }
     },
@@ -11535,9 +11537,10 @@
       "source_merge_commit": "c543585422cae0faf200965027bd53ac5cadc82a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native AgentLimits only supports numeric input/output/cost caps and splits inherited quotas. Current source replaces that public contract with sessionUsage({total,window}) callback, Continue resets approved window, default40M counts input minus cache reads, each child uses own or root function independently, dynamic subagents cannot author it, and failure code is SESSION_USAGE_LIMIT_REACHED. Compiler flags/runtime callback resolution, imported checkpoint budget cleanup, totals projection and tests/docs are all implications of that absent callback/window foundation. Confirmed remaining behavior: Native AgentLimits only supports numeric input/output/cost caps and splits inherited quotas. Current source replaces that public contract with sessionUsage({total,window}) callback, Continue resets approved window, default40M counts input minus cache reads, each child uses own or root function independently, dynamic subagents cannot author it, and failure code is SESSION_USAGE_LIMIT_REACHED. Compiler flags/runtime callback resolution, imported checkpoint budget cleanup, totals projection and tests/docs are all implications of that absent callback/window foundation.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-session-usage-policy-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-session-usage-policy-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/agent.rs:290",
           "crates/adam-harness/src/session_usage_limits.rs:1",
@@ -11546,7 +11549,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/budget.ts#L14",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/budget.ts#L28"
         ],
-        "adam_commit": null,
+        "adam_commit": "a01056f92efffbeaee06d55c7bf5adaa7a5bdf48",
         "release": null
       }
     },
@@ -13895,8 +13898,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: hook-turn-cancel shipped at ced187d27ed569b2579d90b69d57a9d1c943db2e, with focused behavior verification in docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, session-usage-policy-and-approved-window, session-unique-provider-call-identities, budget-continuation-held-turn, extension-distribution-version-contract, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: session-usage-policy-and-approved-window shipped at a01056f92efffbeaee06d55c7bf5adaa7a5bdf48, with focused behavior verification in docs/upstream/integration/eve-session-usage-policy-20261120.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, session-unique-provider-call-identities, budget-continuation-held-turn, extension-distribution-version-contract, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-session-usage-policy-20261120.json",
           "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/integration/eve-typed-channel-delivery-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",

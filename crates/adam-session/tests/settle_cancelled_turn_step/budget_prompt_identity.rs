@@ -3,12 +3,11 @@ use super::*;
 use adam_context::keys::{AUTH_KEY, INITIATOR_AUTH_KEY, SESSION_ID_KEY, SESSION_KEY};
 use adam_context::{SharedContext, deserialize_context, serialize_context, share};
 use adam_harness::pending_input_batches::{PendingInputBatch, get_pending_input_batches};
-use adam_harness::session_limit_continuation::create_session_limit_continuation_request;
 use adam_harness::turn_tag_state::{
-    TokenUsageTotals, TurnUsageState, get_session_runtime_usage_limits, get_session_token_usage,
+    TokenUsageTotals, TurnUsageState, get_session_token_usage, get_turn_usage_state,
     set_turn_usage_state,
 };
-use adam_harness::types::{HarnessEmitFn, HarnessToolMap, SessionLimits, StepInput, StepResult};
+use adam_harness::types::{HarnessEmitFn, HarnessToolMap, StepInput, StepResult};
 use adam_harness::{ToolLoopHarness, ToolLoopHarnessConfig};
 use adam_model::mock::{MockModel, MockModelResponse, MockModelUsage};
 use adam_protocol::{
@@ -106,6 +105,13 @@ async fn step(
         Box::pin(async { Ok(()) })
     });
     config.handle_event = Some(emit);
+    config.session_usage_limit = Some(adam_definitions::agent::SessionUsageLimit::new(|usage| {
+        Ok(usage
+            .window
+            .input_tokens
+            .saturating_sub(usage.window.cache_read_tokens)
+            >= 12)
+    }));
     adam_context::scoped(
         ctx.clone(),
         ToolLoopHarness::new(config).run_step(session, input),
@@ -179,10 +185,6 @@ async fn repeated_budget_prompt_identity_survives_cold_stop_new_turn_and_stale_a
     let mut initial = HarnessSession {
         session_id: PARENT_SESSION_ID.into(),
         continuation_token: CONTINUATION_TOKEN.into(),
-        limits: Some(SessionLimits {
-            max_input_tokens_per_session: Some(12),
-            ..Default::default()
-        }),
         ..Default::default()
     };
     let totals = TokenUsageTotals {
@@ -196,6 +198,7 @@ async fn repeated_budget_prompt_identity_survives_cold_stop_new_turn_and_stale_a
             session: totals,
             turn: totals,
             turn_id: "previous-turn".into(),
+            ..Default::default()
         },
     );
     // Use the current compiled fixture's real turn-agent projection even before any model work.
@@ -229,15 +232,7 @@ async fn repeated_budget_prompt_identity_survives_cold_stop_new_turn_and_stale_a
     let event_a = batch_a.event.as_ref().unwrap();
     assert_eq!(
         request_a.request_id,
-        create_session_limit_continuation_request(
-            PARENT_SESSION_ID,
-            event_a.sequence,
-            &adam_harness::session_usage_limits::SessionUsageLimitViolation::Input {
-                limit: 12,
-                used_tokens: 12
-            }
-        )
-        .request_id
+        format!("{PARENT_SESSION_ID}:{}:limit:usage:0", event_a.sequence)
     );
     let original_usage = get_session_token_usage(&first.session);
     let context_data = serialize_context(&ctx.lock()).unwrap();
@@ -335,8 +330,12 @@ async fn repeated_budget_prompt_identity_survives_cold_stop_new_turn_and_stale_a
     assert!(accepted.next.is_park());
     assert_eq!(model.calls().len(), 1);
     assert!(get_pending_input_batches(accepted.session.state.as_ref()).is_empty());
-    let granted = get_session_runtime_usage_limits(&accepted.session);
-    assert_eq!(granted.input_tokens, Some(24));
+    let granted = get_turn_usage_state(accepted.session.state.as_ref())
+        .unwrap()
+        .usage_window
+        .unwrap();
+    assert_eq!(granted.start.input_tokens, 12);
+    assert_eq!(granted.index, 1);
     let before_duplicate_usage = get_session_token_usage(&accepted.session);
     let before_duplicate_events = events.lock().len();
     let duplicate = step(
@@ -353,7 +352,10 @@ async fn repeated_budget_prompt_identity_survives_cold_stop_new_turn_and_stale_a
     // The stale answer must grant nothing, regardless of that ordinary model invocation.
     assert_eq!(model.calls().len(), 2);
     assert_eq!(
-        get_session_runtime_usage_limits(&duplicate.session),
+        get_turn_usage_state(duplicate.session.state.as_ref())
+            .unwrap()
+            .usage_window
+            .unwrap(),
         granted
     );
     assert!(get_pending_input_batches(duplicate.session.state.as_ref()).is_empty());

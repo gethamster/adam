@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use adam_compiler::manifest::CompiledRuntimeModelReference;
-use adam_definitions::agent::{Limits, ModelInstance, Reasoning};
+use adam_definitions::agent::{ModelInstance, Reasoning};
 use adam_definitions::memory::{MemoryScope, MemoryTurnContext, MemoryVisibility};
 use adam_protocol::inbox::{SESSION_INBOX_CONTEXT_KEY, SessionInboxAddress};
 use adam_protocol::{
@@ -367,6 +367,14 @@ pub struct DynamicSubagentCompactionConfig {
     pub threshold_percent: Option<f64>,
 }
 
+/// Serializable limits of a dynamic selection; live usage policies come from the root agent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DynamicSubagentLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_timeout_ms: Option<adam_protocol::Limit<u64>>,
+}
+
 /// Normalized `defineAgent` result returned by a dynamic subagent resolver.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -375,7 +383,7 @@ pub struct DynamicSubagentAgentConfig {
     pub compaction: Option<DynamicSubagentCompactionConfig>,
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limits: Option<Limits>,
+    pub limits: Option<DynamicSubagentLimits>,
     pub model: RuntimeModelReference,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,
@@ -498,3 +506,32 @@ context_key!(
     /// Durable conversation identity; legacy sessions without it read as the unknown conversation.
     pub static CONVERSATION_CONTEXT_KEY: ConversationContext = "eve.conversation", &CONVERSATION_CONTEXT_CODEC
 );
+
+#[cfg(test)]
+mod dynamic_usage_limits_tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_limits_never_decode_serialized_callbacks_or_retired_caps() {
+        for value in [
+            serde_json::json!({"sessionUsage": false}),
+            serde_json::json!({"sessionUsage": true}),
+            serde_json::json!({"maxInputTokensPerSession": 10}),
+            serde_json::json!({"maxOutputTokensPerSession": false}),
+            serde_json::json!({"maxTokenCostUsdPerSession": 1.5}),
+        ] {
+            assert!(
+                serde_json::from_value::<DynamicSubagentLimits>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+        assert_eq!(
+            serde_json::from_value::<DynamicSubagentLimits>(
+                serde_json::json!({"sessionTimeoutMs": false})
+            )
+            .unwrap()
+            .session_timeout_ms,
+            Some(adam_protocol::Limit::Off(adam_protocol::False))
+        );
+    }
+}

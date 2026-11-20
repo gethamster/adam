@@ -101,6 +101,81 @@ pub fn read_durable_session(state: &DurableSessionState) -> SessionResult<Durabl
     Ok(state.snapshot.session.clone())
 }
 
+/// Refuses legacy funding whose settlement cannot be proved from this checkpoint.
+/// This does not prune handles or pretend a child replied: even a stale nonempty map is unknown.
+pub fn validate_legacy_usage_obligations(session: &DurableSession) -> SessionResult<()> {
+    let Some(state) = session.state.as_ref() else {
+        return Ok(());
+    };
+    for key in [
+        adam_harness::turn_tag_state::CHILD_RESERVATIONS_STATE_KEY,
+        "eve.harness.fundedCalls",
+    ] {
+        if let Some(value) = state.get(key)
+            && !value.as_object().is_some_and(|entries| entries.is_empty())
+        {
+            tracing::warn!(session_id = %session.session_id, state_key = key,
+                "legacy numeric child funding cannot be proved settled; refusing checkpoint");
+            return Err(SessionError::UnsupportedCheckpoint);
+        }
+    }
+    if let Some(value) =
+        state.get(adam_harness::session_limit_enforcement::ALLOWANCE_TOP_UP_STATE_KEY)
+    {
+        use adam_harness::session_limit_enforcement::{AllowanceTopUp, AllowanceTopUpPhase};
+        let top_up: AllowanceTopUp = serde_json::from_value(value.clone())
+            .map_err(|_| SessionError::UnsupportedCheckpoint)?;
+        if !matches!(
+            top_up.phase,
+            AllowanceTopUpPhase::Spent | AllowanceTopUpPhase::Unfunded
+        ) {
+            tracing::warn!(session_id = %session.session_id,
+                "legacy owner-funded top-up is unresolved; refusing checkpoint before dispatch");
+            return Err(SessionError::UnsupportedCheckpoint);
+        }
+    }
+    Ok(())
+}
+
+/// Normalizes only known inactive numeric slots after the caller reconstructed current policy.
+/// Raw/reporting usage, pending inputs and native task ownership are preserved byte-for-byte.
+pub(crate) fn normalize_session_usage_checkpoint(
+    session: &DurableSession,
+) -> SessionResult<DurableSession> {
+    validate_legacy_usage_obligations(session)?;
+    let mut state = session.state.clone();
+    if let Some(state) = state.as_mut() {
+        if let Some(value) =
+            state.get(adam_harness::turn_tag_state::SESSION_RUNTIME_USAGE_LIMIT_KEY)
+        {
+            let limits: adam_harness::session_usage_limits::SessionRuntimeUsageLimits =
+                serde_json::from_value(value.clone())
+                    .map_err(|_| SessionError::UnsupportedCheckpoint)?;
+            if limits
+                .cost_usd
+                .is_some_and(|cost| !cost.is_finite() || cost < 0.0)
+            {
+                return Err(SessionError::UnsupportedCheckpoint);
+            }
+        }
+        // Checked state is authority; a present malformed usage slot must never become zero.
+        adam_harness::turn_tag_state::try_get_turn_usage_state(Some(state))?;
+        for key in [
+            adam_harness::turn_tag_state::SESSION_RUNTIME_USAGE_LIMIT_KEY,
+            adam_harness::turn_tag_state::CHILD_RESERVATIONS_STATE_KEY,
+            adam_harness::session_limit_enforcement::ALLOWANCE_TOP_UP_STATE_KEY,
+            "eve.harness.fundedCalls",
+        ] {
+            state.remove(key);
+        }
+    }
+    Ok(DurableSession {
+        limits: None,
+        state,
+        ..session.clone()
+    })
+}
+
 /// Creates the projected [`DurableSessionState`] for one harness session.
 pub fn create_durable_session_state(session: &HarnessSession) -> DurableSessionState {
     project_durable_session_state(&crate::session::project_to_durable_session(session))
@@ -259,5 +334,109 @@ mod tests {
         let replaced = replace_durable_session_snapshot(&state, &next);
         assert_eq!(replaced.continuation_token, "http:2");
         assert_eq!(replaced.session().continuation_token, "http:2");
+    }
+    #[test]
+    fn normalization_preserves_raw_usage_reporting_and_pending_owner_state() {
+        use adam_harness::turn_tag_state::{
+            HARNESS_TURN_USAGE_STATE_KEY, REPORTED_SESSION_USAGE_STATE_KEY,
+            SESSION_RUNTIME_USAGE_LIMIT_KEY, TokenUsageTotals, TurnUsageState,
+        };
+        let totals = TokenUsageTotals {
+            input_tokens: 40,
+            cache_read_tokens: 10,
+            ..Default::default()
+        };
+        let usage = serde_json::to_value(TurnUsageState {
+            session: totals,
+            turn: totals,
+            turn_id: "owner-turn".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let reported = serde_json::to_value(totals).unwrap();
+        let mut state = SessionStateMap::new();
+        state.insert(HARNESS_TURN_USAGE_STATE_KEY.into(), usage.clone());
+        state.insert(REPORTED_SESSION_USAGE_STATE_KEY.into(), reported.clone());
+        state.insert(
+            SESSION_RUNTIME_USAGE_LIMIT_KEY.into(),
+            serde_json::json!({"inputTokens": 100}),
+        );
+        state.insert(
+            "eve.harness.childReservations".into(),
+            serde_json::json!({}),
+        );
+        state.insert("eve.harness.fundedCalls".into(), serde_json::json!({}));
+        state.insert(
+            "owner-state".into(),
+            serde_json::json!({"callId":"actual-call","pending":true}),
+        );
+        let original = DurableSession {
+            state: Some(state),
+            limits: Some(SessionLimits::default()),
+            ..Default::default()
+        };
+        let normalized = normalize_session_usage_checkpoint(&original).unwrap();
+        assert!(normalized.limits.is_none());
+        let state = normalized.state.unwrap();
+        assert_eq!(state.get(HARNESS_TURN_USAGE_STATE_KEY), Some(&usage));
+        assert_eq!(state.get(REPORTED_SESSION_USAGE_STATE_KEY), Some(&reported));
+        assert_eq!(
+            state.get("owner-state"),
+            original.state.as_ref().unwrap().get("owner-state")
+        );
+        assert!(!state.contains_key(SESSION_RUNTIME_USAGE_LIMIT_KEY));
+        assert!(
+            original
+                .state
+                .as_ref()
+                .unwrap()
+                .contains_key(SESSION_RUNTIME_USAGE_LIMIT_KEY)
+        );
+    }
+
+    #[test]
+    fn active_or_malformed_legacy_funding_refuses_without_erasing_obligations() {
+        for (key, value) in [
+            (
+                "eve.harness.childReservations",
+                serde_json::json!({"operation":{"inputTokens":10}}),
+            ),
+            (
+                "eve.harness.fundedCalls",
+                serde_json::json!({"operation":{"callId":"call","childSessionId":"child"}}),
+            ),
+            ("eve.harness.fundedCalls", serde_json::json!(null)),
+            (
+                "eve.harness.allowanceTopUp",
+                serde_json::json!({"callId":"call","phase":"funding"}),
+            ),
+        ] {
+            let original = DurableSession {
+                state: Some([(key.into(), value)].into_iter().collect()),
+                ..Default::default()
+            };
+            let before = original.clone();
+            assert!(matches!(
+                normalize_session_usage_checkpoint(&original),
+                Err(SessionError::UnsupportedCheckpoint)
+            ));
+            assert_eq!(original, before);
+        }
+    }
+
+    #[test]
+    fn present_malformed_usage_is_not_an_empty_initial_window() {
+        let original = DurableSession {
+            state: Some(
+                [(
+                    "eve.harness.turnUsage".into(),
+                    serde_json::json!({"session": false}),
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..Default::default()
+        };
+        assert!(normalize_session_usage_checkpoint(&original).is_err());
     }
 }

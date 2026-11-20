@@ -342,11 +342,14 @@ async fn discarded_usage_limit_is_seen_at_the_existing_next_call_checkpoint() {
     config.capabilities = Some(adam_protocol::SessionCapabilities {
         request_input: Some(true),
     });
-    let mut session = test_session();
-    session.limits = Some(crate::types::SessionLimits {
-        max_input_tokens_per_session: Some(10),
-        ..Default::default()
-    });
+    let session = test_session();
+    config.session_usage_limit = Some(adam_definitions::agent::SessionUsageLimit::new(|usage| {
+        Ok(usage
+            .window
+            .input_tokens
+            .saturating_sub(usage.window.cache_read_tokens)
+            >= 10)
+    }));
     let harness = ToolLoopHarness::new(config);
     let first = harness
         .run_step(session, Some(user_input("Use the existing allowance.")))

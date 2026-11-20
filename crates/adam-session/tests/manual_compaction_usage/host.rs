@@ -80,17 +80,11 @@ impl Host {
             },
             RunMode::Conversation,
         );
-        if matches!(
-            scenario,
-            Scenario::Limit | Scenario::AutoSingle | Scenario::AutoBatch
-        ) {
-            let ceiling = if scenario == Scenario::AutoBatch {
-                0.4
-            } else {
-                0.3
-            };
-            input.limits =
-                Some(serde_json::from_value(json!({"maxTokenCostUsdPerSession":ceiling})).unwrap());
+        if scenario == Scenario::ApprovedRetry {
+            // This journey retains and answers a real human budget prompt across reopen.
+            input.capabilities = Some(adam_protocol::SessionCapabilities {
+                request_input: Some(true),
+            });
         }
         let handle = self.runtime.create_session(input).await.unwrap();
         let id = handle.session_id;
@@ -118,6 +112,47 @@ impl Host {
             .await
             .unwrap();
         self.drive(id).await;
+    }
+    /// Sends an exact structured answer through the real Session command ingress. The caller
+    /// arms faults only after this native delivery has been accepted, before driving its step.
+    pub async fn answer(&self, id: &str, request_id: &str, principal: &str) {
+        self.runtime
+            .dispatch_session(
+                id,
+                SessionCommand::Send(SendCommand {
+                    auth: Some(Some(
+                        serde_json::from_value(json!({"attributes":{},"authenticator":"fixture",
+                "principalId":principal,"principalType":"user"}))
+                        .unwrap(),
+                    )),
+                    payload: DeliverPayload {
+                        input_responses: Some(vec![adam_protocol::InputResponse {
+                            request_id: request_id.into(),
+                            option_id: Some("continue".into()),
+                            text: None,
+                        }]),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap();
+    }
+    pub fn fault_ordinary_completed(&self) {
+        let first = Arc::new(AtomicBool::new(true));
+        self.store.observe_stream_writes_with_fault(
+            "actual paid approved-window publication cut",
+            move |entry| {
+                entry.token.as_deref() == Some("default")
+                    && entry.payload.as_ref().is_some_and(|payload| {
+                        payload.as_array().is_some_and(|chunks| {
+                            chunks.iter().any(|chunk| chunk["type"] == "step.completed")
+                        })
+                    })
+                    && first.swap(false, Ordering::SeqCst)
+            },
+        );
     }
     pub async fn compact(&self, id: &str) {
         let result = self

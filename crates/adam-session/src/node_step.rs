@@ -42,6 +42,8 @@ pub const ADAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Inputs for building the harness step of one node.
 pub struct CreateExecutionNodeStepInput {
+    /// Effective source-bound policy; dynamic selections use the root policy.
+    pub session_usage_limit: Option<adam_definitions::agent::SessionUsageLimit>,
     /// Runtime-owned distinction between a human message and delegated task text.
     pub input_text_policy: InputTextPolicy,
     /// Runtime-owned choice between steering and joining an existing approval wait.
@@ -116,6 +118,7 @@ pub fn create_execution_node_step(input: CreateExecutionNodeStepInput) -> ToolLo
     if let Some(lifecycles) = &input.lifecycles {
         lifecycles.install(&mut config);
     }
+    config.session_usage_limit = input.session_usage_limit;
     ToolLoopHarness::new(config)
 }
 
@@ -699,6 +702,7 @@ mod tests {
         let mut agent = base.agent.clone();
         agent.dynamic_tool_resolvers = dynamic_tool_resolvers;
         Arc::new(ResolvedRuntimeAgentNode {
+            session_usage_limit: base.session_usage_limit.clone(),
             approval: None,
             agent,
             channels: base.channels.clone(),
@@ -1119,6 +1123,7 @@ mod tests {
             }
         });
         let step = create_execution_node_step(CreateExecutionNodeStepInput {
+            session_usage_limit: None,
             approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,
             input_text_policy: InputTextPolicy::HumanResponses,
             steering: None,
@@ -1223,6 +1228,7 @@ mod tests {
             let policy = input_text_policy_from_context(&ctx);
             assert_eq!(policy, InputTextPolicy::DelegatedMessages, "{kind}");
             let step = create_execution_node_step(CreateExecutionNodeStepInput {
+                session_usage_limit: None,
                 approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,
                 input_text_policy: policy,
                 steering: None,
@@ -1444,6 +1450,7 @@ mod tests {
             },
         ));
         let step = create_execution_node_step(CreateExecutionNodeStepInput {
+            session_usage_limit: None,
             approval_wait_message_policy: ApprovalWaitMessagePolicy::Withdraw,
             input_text_policy: InputTextPolicy::DelegatedMessages,
             steering: None,

@@ -158,17 +158,43 @@ pub struct CompiledAgentExperimentalDefinition {
     pub workflow: Option<CompiledAgentWorkflowDefinition>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompiledAgentLimitsDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_input_tokens_per_session: Option<Limit<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens_per_session: Option<Limit<u64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_token_cost_usd_per_session: Option<Limit<f64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_timeout_ms: Option<Limit<u64>>,
+    /// `true` requires the live authored callback; `false` explicitly disables the guard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for CompiledAgentLimitsDefinition {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct WireLimits {
+            #[serde(default)]
+            session_timeout_ms: Option<Limit<u64>>,
+            #[serde(default, deserialize_with = "deserialize_session_usage_marker")]
+            session_usage: Option<bool>,
+        }
+        let limits = WireLimits::deserialize(deserializer).map_err(|error| {
+            serde::de::Error::custom(format!(
+                "{error}. Rebuild the compiled agent with the current session_usage policy configuration"
+            ))
+        })?;
+        Ok(Self {
+            session_timeout_ms: limits.session_timeout_ms,
+            session_usage: limits.session_usage,
+        })
+    }
+}
+
+fn deserialize_session_usage_marker<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    // An absent field is the default policy; a present null is not an absent callback marker.
+    bool::deserialize(deserializer).map(Some)
 }
 
 /// Compiled agent configuration: static or dynamic model.

@@ -467,8 +467,15 @@ async fn inline_authorization_interrupt_captures_interrupt_history_including_com
 #[tokio::test]
 async fn native_usage_limit_completion_supplies_its_held_history_without_a_model_call() {
     let model = ScriptedModel::new(|_, _| panic!("limit prompt must precede model invocation"));
-    let (config, observed, collector) =
+    let (mut config, observed, collector) =
         config(RunMode::Conversation, HarnessToolMap::new(), &model);
+    config.session_usage_limit = input_limit_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    )
+    .session_usage_limit;
     let result = ToolLoopHarness::new(config)
         .run_step(
             create_limit_reached_session(),

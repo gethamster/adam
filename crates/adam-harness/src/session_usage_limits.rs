@@ -1,6 +1,61 @@
 //! `harness/session-usage-limits.ts`.
 
+use adam_definitions::agent::{SessionUsage, SessionUsageLimit};
+use adam_protocol::TokenUsage;
 use serde::{Deserialize, Serialize};
+
+use crate::error::{HarnessError, HarnessResult};
+use crate::turn_tag_state::{to_usage, try_get_turn_usage_state};
+use crate::types::HarnessSession;
+
+pub const DEFAULT_SESSION_USAGE_INPUT_TOKENS: u64 = 40_000_000;
+
+/// Evaluates raw settled usage, excluding numeric child reservations and retired ceilings.
+pub fn evaluate_session_usage_limit(
+    policy: Option<&SessionUsageLimit>,
+    session: &HarnessSession,
+) -> HarnessResult<Option<SessionUsageLimitViolation>> {
+    let state = try_get_turn_usage_state(session.state.as_ref())?;
+    let total = to_usage(&state.session);
+    let window = match &state.usage_window {
+        None => total.clone(),
+        Some(approved) => {
+            let start = to_usage(&approved.start);
+            TokenUsage {
+                cache_read_tokens: total.cache_read_tokens - start.cache_read_tokens,
+                cache_write_tokens: total.cache_write_tokens - start.cache_write_tokens,
+                cost_usd: total
+                    .cost_usd
+                    .map(|cost| cost - start.cost_usd.unwrap_or(0.0)),
+                input_tokens: total.input_tokens - start.input_tokens,
+                output_tokens: total.output_tokens - start.output_tokens,
+            }
+        }
+    };
+    if window.input_tokens == 0
+        && window.output_tokens == 0
+        && window.cost_usd.unwrap_or(0.0) == 0.0
+    {
+        return Ok(None);
+    }
+    let reached = match policy {
+        Some(SessionUsageLimit::Off) => false,
+        Some(SessionUsageLimit::Predicate(predicate)) => predicate(SessionUsage {
+            total: total.clone(),
+            window: window.clone(),
+        })
+        .map_err(HarnessError::from_box)?,
+        None => {
+            window.input_tokens.saturating_sub(window.cache_read_tokens)
+                >= DEFAULT_SESSION_USAGE_INPUT_TOKENS
+        }
+    };
+    Ok(reached.then_some(SessionUsageLimitViolation::Usage {
+        total,
+        window,
+        window_index: state.usage_window.as_ref().map_or(0, |window| window.index),
+    }))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SessionUsageAmounts {
@@ -20,16 +75,31 @@ pub struct SessionRuntimeUsageLimits {
     pub output_tokens: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SessionUsageLimitViolation {
-    Input { limit: u64, used_tokens: u64 },
-    Output { limit: u64, used_tokens: u64 },
-    TokenCost { limit_usd: f64, used_cost_usd: f64 },
+    Usage {
+        total: TokenUsage,
+        window: TokenUsage,
+        window_index: u64,
+    },
+    Input {
+        limit: u64,
+        used_tokens: u64,
+    },
+    Output {
+        limit: u64,
+        used_tokens: u64,
+    },
+    TokenCost {
+        limit_usd: f64,
+        used_cost_usd: f64,
+    },
 }
 
 impl SessionUsageLimitViolation {
     pub fn kind(&self) -> &'static str {
         match self {
+            SessionUsageLimitViolation::Usage { .. } => "usage",
             SessionUsageLimitViolation::Input { .. } => "input",
             SessionUsageLimitViolation::Output { .. } => "output",
             SessionUsageLimitViolation::TokenCost { .. } => "token-cost",
@@ -38,6 +108,7 @@ impl SessionUsageLimitViolation {
     /// The configured window that was exhausted.
     pub fn window(&self) -> f64 {
         match self {
+            SessionUsageLimitViolation::Usage { .. } => 0.0,
             SessionUsageLimitViolation::Input { limit, .. }
             | SessionUsageLimitViolation::Output { limit, .. } => *limit as f64,
             SessionUsageLimitViolation::TokenCost { limit_usd, .. } => *limit_usd,
@@ -140,6 +211,109 @@ pub fn find_runtime_usage_limit_violation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn raw_session(input: u64, reads: u64, writes: u64) -> HarnessSession {
+        let totals = crate::turn_tag_state::TokenUsageTotals {
+            input_tokens: input,
+            cache_read_tokens: reads,
+            cache_write_tokens: writes,
+            ..Default::default()
+        };
+        crate::turn_tag_state::set_turn_usage_state(
+            &HarnessSession::default(),
+            &crate::turn_tag_state::TurnUsageState {
+                session: totals,
+                turn: totals,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn default_counts_uncached_input_without_rewriting_raw_totals() {
+        // Providers may report cache counters larger than input; raw values stay observable.
+        assert_eq!(
+            evaluate_session_usage_limit(None, &raw_session(1, 2, 3)).unwrap(),
+            None
+        );
+        let below = raw_session(40_000_009, 10, 11);
+        assert_eq!(evaluate_session_usage_limit(None, &below).unwrap(), None);
+        let reached = raw_session(40_000_010, 10, 11);
+        let Some(SessionUsageLimitViolation::Usage {
+            total,
+            window,
+            window_index,
+        }) = evaluate_session_usage_limit(None, &reached).unwrap()
+        else {
+            panic!("default window must be reached");
+        };
+        assert_eq!(total.input_tokens, 40_000_010);
+        assert_eq!(total.cache_read_tokens, 10);
+        assert_eq!(total.cache_write_tokens, 11);
+        assert_eq!(window, total);
+        assert_eq!(window_index, 0);
+        assert_eq!(
+            crate::turn_tag_state::get_session_token_usage(&reached).input_tokens,
+            40_000_010
+        );
+        assert_eq!(
+            evaluate_session_usage_limit(Some(&SessionUsageLimit::Off), &reached).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn callback_observes_lifetime_and_only_the_approved_window() {
+        let session = raw_session(40, 4, 3);
+        let approved =
+            crate::turn_tag_state::approved_session_usage_window(session.state.as_ref()).unwrap();
+        let session = crate::turn_tag_state::set_session_usage_window(&session, approved).unwrap();
+        let prior = try_get_turn_usage_state(session.state.as_ref()).unwrap();
+        let next = crate::turn_tag_state::accumulate_session_usage(
+            Some(&prior),
+            &crate::turn_tag_state::TokenUsageDelta {
+                input_tokens: Some(12),
+                cache_read_tokens: Some(2),
+                output_tokens: Some(5),
+                ..Default::default()
+            },
+        );
+        let session = crate::turn_tag_state::set_turn_usage_state(&session, &next);
+        let policy = SessionUsageLimit::new(|mut usage| {
+            assert_eq!(usage.total.input_tokens, 52);
+            assert_eq!(usage.window.input_tokens, 12);
+            assert_eq!(usage.window.cache_read_tokens, 2);
+            assert_eq!(usage.window.output_tokens, 5);
+            usage.total.input_tokens = 0;
+            assert_eq!(usage.total.input_tokens, 0);
+            Ok(true)
+        });
+        assert!(
+            evaluate_session_usage_limit(Some(&policy), &session)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            crate::turn_tag_state::get_session_token_usage(&session).input_tokens,
+            52
+        );
+    }
+
+    #[test]
+    fn empty_window_skips_policy_but_errors_and_malformed_state_fail_closed() {
+        let never = SessionUsageLimit::new(|_| panic!("empty window cannot evaluate policy"));
+        assert_eq!(
+            evaluate_session_usage_limit(Some(&never), &HarnessSession::default()).unwrap(),
+            None
+        );
+        let failed = SessionUsageLimit::new(|_| Err(std::io::Error::other("policy failed").into()));
+        assert!(evaluate_session_usage_limit(Some(&failed), &raw_session(1, 0, 0)).is_err());
+        let malformed = HarnessSession::default().with_state_entry(
+            crate::turn_tag_state::HARNESS_TURN_USAGE_STATE_KEY,
+            serde_json::json!({"session":"corrupt"}),
+        );
+        assert!(evaluate_session_usage_limit(Some(&SessionUsageLimit::Off), &malformed).is_err());
+    }
 
     const CONFIGURED: SessionRuntimeUsageLimits = SessionRuntimeUsageLimits {
         cost_usd: Some(1.5),

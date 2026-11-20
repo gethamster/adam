@@ -16,8 +16,7 @@ use adam_harness::proxy_input_requests::{
     clear_proxy_input_requests_for_child, clear_proxy_input_requests_for_task,
 };
 use adam_harness::turn_tag_state::{
-    ChildReservationKind, TokenUsageDelta, accumulate_session_usage, get_turn_usage_state,
-    release_child_allowance, reserve_child_allowance, set_turn_usage_state,
+    TokenUsageDelta, accumulate_session_usage, get_turn_usage_state, set_turn_usage_state,
 };
 use adam_harness::types::HarnessSession;
 use adam_protocol::JsonObject;
@@ -34,15 +33,13 @@ use adam_tasks::workflow_tool_runs::{
 };
 
 use crate::agent_handle_errors::{
-    AGENT_BUSY, AGENT_MISMATCH, AGENT_UNREACHABLE, LOCAL_ALLOWANCE_UNAVAILABLE,
-    format_agent_busy_message,
+    AGENT_BUSY, AGENT_MISMATCH, AGENT_UNREACHABLE, format_agent_busy_message,
 };
 use crate::handle_dispatch::{
     AgentReplyTarget, DispatchOutcome, DispatchToClaimedAgentAddress, create_agent_error_result,
     dispatch_to_claimed_agent_address,
 };
 use crate::http::RemoteHttp;
-use crate::token_budget::{forget_funded_call, record_funded_call};
 use crate::tool::read_dispatch_action;
 use crate::tools::invoke_preparation::OwnerAgentDispatchPlanEntry;
 use crate::tools::receipt_identity::{StartOperationMint, mint_start_operation};
@@ -257,8 +254,8 @@ pub struct DispatchAgentInvocation<'a> {
     pub local_runtime: Arc<dyn Runtime>,
     pub http: &'a dyn RemoteHttp,
     pub child_bindings: Option<&'a crate::ChildBindingLog>,
-    /// The share of the parent's unreserved quota a fresh local child is started with and that
-    /// stays reserved while its handle is live; `None` starts without a reservation.
+    /// Retired numeric quota input. A supplied value is refused before dispatch; children
+    /// resolve their own authored usage policy instead of inheriting a numeric share.
     pub allowance: Option<adam_protocol::RunSessionLimits>,
     /// Starts one fresh child; supplied by the caller because it needs run-input material the
     /// step assembles (`startSubagent`).
@@ -310,6 +307,16 @@ pub async fn dispatch_agent_invocation(
         } => (action.clone(), Some(agent_id.clone())),
         OwnerAgentDispatchPlanEntry::Start { target } => (target.action().clone(), None),
     };
+    if allowance.is_some() || crate::token_budget::require_policy_checkpoint(&session).is_err() {
+        return AgentInvocationDispatchResult::Failed {
+            result: create_agent_error_result(
+                &action,
+                "SESSION_USAGE_POLICY_MIGRATION_REQUIRED",
+                "Retired numeric child funding cannot authorize this invocation; rebuild with an authored session usage policy.",
+            ),
+            session,
+        };
+    }
     let task_activity_observer = {
         use adam_context::ContextReaderExt;
         task_activity_observer(
@@ -339,10 +346,6 @@ pub async fn dispatch_agent_invocation(
                 action,
                 adam_protocol::RuntimeAgentDispatchRequest::RemoteAgentCall { .. }
             );
-            let allowance = match local_allowance(allowance.as_ref(), !remote, &action) {
-                Ok(allowance) => allowance,
-                Err(result) => return AgentInvocationDispatchResult::Failed { result, session },
-            };
             let existing = read_agent_handles(session.state.as_ref())
                 .into_iter()
                 .find(|handle| {
@@ -378,33 +381,7 @@ pub async fn dispatch_agent_invocation(
                     );
                     session = next;
                     match read_claimed_handle(&result) {
-                        Some(handle @ AgentHandle::Claimed { .. }) => {
-                            // A resumed local child holds a fresh share of the unreserved quota
-                            // for this invocation, delivered to it as its first top-up.
-                            if let (
-                                Some(amounts),
-                                AgentHandle::Claimed {
-                                    operation_id,
-                                    address,
-                                    ..
-                                },
-                            ) = (&allowance, &handle)
-                            {
-                                session = reserve_child_allowance(
-                                    &session,
-                                    operation_id,
-                                    amounts,
-                                    ChildReservationKind::Resume,
-                                );
-                                session = record_funded_call(
-                                    &session,
-                                    operation_id,
-                                    &call_id,
-                                    address.session_id(),
-                                );
-                            }
-                            handle
-                        }
+                        Some(handle @ AgentHandle::Claimed { .. }) => handle,
                         _ => {
                             return AgentInvocationDispatchResult::Failed {
                                 result: create_task_claim_error(&action, &agent_id, &result),
@@ -457,14 +434,6 @@ pub async fn dispatch_agent_invocation(
             (outcome, claimed.identity().id.clone())
         }
         (OwnerAgentDispatchPlanEntry::Start { target }, _) => {
-            let local = matches!(
-                target,
-                crate::tools::start::SubagentStartTarget::Local { .. }
-            );
-            let allowance = match local_allowance(allowance.as_ref(), local, &action) {
-                Ok(allowance) => allowance,
-                Err(result) => return AgentInvocationDispatchResult::Failed { result, session },
-            };
             let reserved: Vec<AgentHandle> = read_agent_handles(session.state.as_ref())
                 .into_iter()
                 .filter(|handle| {
@@ -600,20 +569,6 @@ pub async fn dispatch_agent_invocation(
                         },
                     );
                     session = next;
-                    if let Some(amounts) = &allowance {
-                        session = reserve_child_allowance(
-                            &session,
-                            start_mint.operation_id(),
-                            amounts,
-                            ChildReservationKind::Admission,
-                        );
-                        session = record_funded_call(
-                            &session,
-                            start_mint.operation_id(),
-                            &call_id,
-                            address.session_id(),
-                        );
-                    }
                     if read_claimed_handle(&result).is_none() {
                         return AgentInvocationDispatchResult::Failed {
                             result: create_agent_error_result(
@@ -679,29 +634,6 @@ pub async fn dispatch_agent_invocation(
     }
 }
 
-/// The reservable share a local invocation starts or resumes on; `Err` refuses an exhausted share.
-fn local_allowance(
-    allowance: Option<&adam_protocol::RunSessionLimits>,
-    local: bool,
-    action: &adam_protocol::RuntimeAgentDispatchRequest,
-) -> Result<
-    Option<adam_harness::session_usage_limits::SessionRuntimeUsageLimits>,
-    SubagentDispatchFailure,
-> {
-    let Some(share) = allowance.filter(|_| local) else {
-        return Ok(None);
-    };
-    crate::token_budget::allowance_amounts(share)
-        .map(Some)
-        .ok_or_else(|| {
-            create_agent_error_result(
-                action,
-                LOCAL_ALLOWANCE_UNAVAILABLE,
-                "This invocation was not started: no unreserved local allowance is available.",
-            )
-        })
-}
-
 /// What one owner-scoped settlement produced.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettledTaskAgentInvocation {
@@ -731,13 +663,10 @@ pub fn settle_task_agent_invocation(
             session: session.clone(),
         };
     };
-    let (identity, address, operation_id) = match handle {
+    let (identity, address) = match handle {
         AgentHandle::Claimed {
-            identity,
-            address,
-            operation_id,
-            ..
-        } => (identity.clone(), address.clone(), operation_id.clone()),
+            identity, address, ..
+        } => (identity.clone(), address.clone()),
         _ => unreachable!("matched claimed above"),
     };
 
@@ -791,9 +720,7 @@ pub fn settle_task_agent_invocation(
         };
     }
 
-    // Actual usage replaces the reservation in the same transition.
-    next = release_child_allowance(&next, &operation_id);
-    next = forget_funded_call(&next, &operation_id);
+    // Only the child's settled usage delta joins the parent total; no quota is reserved.
     let accumulated = accumulate_session_usage(
         get_turn_usage_state(next.state.as_ref()).as_ref(),
         &TokenUsageDelta::from_token_usage(result.outcome.usage_delta()),

@@ -59,6 +59,46 @@ fn resolve_config_approval(
     }
 }
 
+fn resolve_config_session_usage(
+    module_map: &CompiledModuleMap,
+    node_id: Option<&str>,
+    config: Option<&adam_compiler::manifest::CompiledAgentDefinition>,
+) -> Result<Option<adam_definitions::agent::SessionUsageLimit>, ResolveAgentError> {
+    use adam_definitions::agent::SessionUsageLimit;
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    match config
+        .limits
+        .as_ref()
+        .and_then(|limits| limits.session_usage)
+    {
+        None => Ok(None),
+        Some(false) => Ok(Some(SessionUsageLimit::Off)),
+        Some(true) => match load_resolved_module_export(
+            module_map,
+            node_id,
+            &config.source,
+            "agent session usage policy",
+        )? {
+            Export::Agent(definition) => match definition
+                .limits
+                .as_ref()
+                .and_then(|limits| limits.session_usage.as_ref())
+            {
+                Some(policy @ SessionUsageLimit::Predicate(_)) => Ok(Some(policy.clone())),
+                _ => Err(error(
+                    "The compiled session usage policy is unavailable; rebuild the agent.",
+                )),
+            },
+            other => Err(error(format!(
+                "Expected an agent session usage config, found {}; rebuild the agent.",
+                other.kind()
+            ))),
+        },
+    }
+}
+
 /// Resolves the compiled manifest and flattened module graph into one runtime-owned bundle of
 /// agent nodes.
 pub async fn resolve_runtime_agent_graph(
@@ -84,8 +124,14 @@ pub async fn resolve_runtime_agent_graph(
         Some(ROOT_COMPILED_AGENT_NODE_ID),
         Some(&manifest.node.config),
     )?;
+    let root_session_usage_limit = resolve_config_session_usage(
+        &module_map,
+        Some(ROOT_COMPILED_AGENT_NODE_ID),
+        Some(&manifest.node.config),
+    )?;
     let context = GraphContext {
         root_approval,
+        root_session_usage_limit,
         child_node_ids_by_parent_node_id: &child_node_ids_by_parent_node_id,
         module_map: &module_map,
         subagent_nodes_by_id: &subagent_nodes_by_id,
@@ -112,6 +158,7 @@ pub async fn resolve_runtime_agent_graph(
 
 struct GraphContext<'a> {
     root_approval: Option<adam_definitions::approval::ApprovalPolicy>,
+    root_session_usage_limit: Option<adam_definitions::agent::SessionUsageLimit>,
     child_node_ids_by_parent_node_id: &'a HashMap<String, Vec<String>>,
     module_map: &'a CompiledModuleMap,
     subagent_nodes_by_id: &'a HashMap<&'a str, &'a CompiledSubagentNode>,
@@ -165,6 +212,12 @@ async fn resolve_runtime_agent_node_inner(
             (Some(root), None) => Some(root.clone()),
             (None, own) => own,
         }
+    };
+    let session_usage_limit = if input.node_id == ROOT_COMPILED_AGENT_NODE_ID {
+        context.root_session_usage_limit.clone()
+    } else {
+        resolve_config_session_usage(context.module_map, Some(input.node_id), input.config)?
+            .or_else(|| context.root_session_usage_limit.clone())
     };
     let agent = resolve_agent(ResolveAgentInput {
         resources: input.resources,
@@ -228,6 +281,7 @@ async fn resolve_runtime_agent_node_inner(
 
     let node = Arc::new(ResolvedRuntimeAgentNode {
         approval,
+        session_usage_limit,
         channels: agent.channels.clone(),
         hook_registry: create_runtime_hook_registry(&agent.hooks),
         agent,
@@ -498,5 +552,129 @@ pub fn to_runtime_node_id(node_id: &str) -> String {
         ROOT_RUNTIME_AGENT_NODE_ID.to_string()
     } else {
         node_id.to_string()
+    }
+}
+
+#[cfg(test)]
+mod usage_policy_tests {
+    use super::*;
+    use adam_compiler::compile_from_memory::{
+        CompileFromMemoryInput, CompileFromMemoryResult, compile_from_memory,
+    };
+    use adam_compiler::namespace::ModuleNamespace;
+    use adam_compiler::testing::{TestEnvironment, stub_tool};
+    use adam_definitions::agent::{Limits, SessionUsage, SessionUsageLimit};
+
+    fn compiled_policy() -> CompileFromMemoryResult {
+        let test = TestEnvironment::eve();
+        let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
+        input.limits = Some(Limits {
+            session_usage: Some(SessionUsageLimit::new(|usage| {
+                Ok(usage.window.output_tokens >= 3)
+            })),
+            ..Default::default()
+        });
+        compile_from_memory(&test.framework, &test.catalog, input).unwrap()
+    }
+
+    #[test]
+    fn reconstructs_usage_callback_only_from_the_exact_node_and_config_source() {
+        let compiled = compiled_policy();
+        let config = &compiled.manifest.config;
+        let Some(SessionUsageLimit::Predicate(callback)) = resolve_config_session_usage(
+            &compiled.module_map,
+            Some(ROOT_COMPILED_AGENT_NODE_ID),
+            Some(config),
+        )
+        .unwrap() else {
+            panic!("compiled policy must reconstruct")
+        };
+        let usage = adam_protocol::TokenUsage {
+            output_tokens: 3,
+            ..Default::default()
+        };
+        assert!(
+            callback(SessionUsage {
+                total: usage.clone(),
+                window: usage
+            })
+            .unwrap()
+        );
+        assert!(
+            resolve_config_session_usage(&compiled.module_map, Some("foreign-node"), Some(config))
+                .is_err()
+        );
+        let mut wrong_source = config.clone();
+        wrong_source.source.source_id = "foreign-app:agent.rs".into();
+        assert!(
+            resolve_config_session_usage(
+                &compiled.module_map,
+                Some(ROOT_COMPILED_AGENT_NODE_ID),
+                Some(&wrong_source)
+            )
+            .is_err()
+        );
+        let mut wrong_export = config.clone();
+        wrong_export.source.export_name = Some("different-policy".into());
+        assert!(
+            resolve_config_session_usage(
+                &compiled.module_map,
+                Some(ROOT_COMPILED_AGENT_NODE_ID),
+                Some(&wrong_export)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_function_marker_cannot_fall_back_to_default_or_uncapped() {
+        let compiled = compiled_policy();
+        let config = &compiled.manifest.config;
+        for export in [
+            Export::Agent(Arc::new(adam_definitions::agent::AgentDefinition::new(
+                "openai/gpt-5.4",
+            ))),
+            Export::Tool(stub_tool("wrong export kind")),
+        ] {
+            let mut map = compiled.module_map.clone();
+            map.nodes
+                .get_mut(ROOT_COMPILED_AGENT_NODE_ID)
+                .unwrap()
+                .modules
+                .insert(
+                    config.source.source_id.clone(),
+                    ModuleNamespace::default_export(export),
+                );
+            assert!(
+                resolve_config_session_usage(&map, Some(ROOT_COMPILED_AGENT_NODE_ID), Some(config))
+                    .is_err()
+            );
+        }
+        let mut unavailable = compiled.module_map.clone();
+        unavailable
+            .nodes
+            .get_mut(ROOT_COMPILED_AGENT_NODE_ID)
+            .unwrap()
+            .modules
+            .clear();
+        assert!(
+            resolve_config_session_usage(
+                &unavailable,
+                Some(ROOT_COMPILED_AGENT_NODE_ID),
+                Some(config)
+            )
+            .is_err()
+        );
+        let mut off = config.clone();
+        off.limits.as_mut().unwrap().session_usage = Some(false);
+        assert!(matches!(
+            resolve_config_session_usage(
+                &CompiledModuleMap::default(),
+                Some(ROOT_COMPILED_AGENT_NODE_ID),
+                Some(&off)
+            )
+            .unwrap(),
+            Some(SessionUsageLimit::Off)
+        ));
     }
 }

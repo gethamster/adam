@@ -1,0 +1,31 @@
+{
+  "source_commit": "a01056f92efffbeaee06d55c7bf5adaa7a5bdf48",
+  "gap_keys": [
+    "session-usage-policy-and-approved-window"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-usage-policy-native/native-a01056f9/worker-receipt.json",
+  "worker_receipt_sha256": "be4940f1ca5d1cab7d3ec9fa5b9ea3bcc1a89a680d23de2da13a1b17ff45595c",
+  "source_manifest_sha256": "cb1da366bb928e4f745b3e8988729f01ba589c0342b78168b50fac73aaea5f67",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-usage-policy-native/native-a01056f9/source.patch",
+  "source_patch_sha256": "0fae1b8afad2354e6abc64726e2f8592a75975c2e4752f28d8e4b2a356f6c6e7",
+  "artifact_manifest_sha256": "4c2ddb70b365d6fe3e92563d91da8be010a02f3d14c0e0e180c97ae3ac18b906",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-usage-policy-native/root-native-verification-a01056f9.json",
+  "root_verification_sha256": "7736f1f4f11a293e6cd2c75480ac904103f1e6ca8aea9a98a620f5d67edb8a4a",
+  "acceptance_and_limits": {
+    "behavior": "Current sessionUsage callbacks/default/Off, retry-safe approved windows, independent child accounting and owner-bound budget answers.",
+    "actual": "Real SQLite/Engine paid retry, rejected mirrored/anonymous/foreign answer cold recovery, exact Alice once, independent workflow children and raw usage preservation.",
+    "limits": "One additional MemoryStore native_runtime stack case unqualified; exact selected16 controls pass. No full17, genericstack, v27, stranded-owner lifecycle, provider or deployment claim."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "2,723 distinct composed native tests pass: eight owning libraries 2,675 plus compiled configuration 23, real independent-child workflow 2, paid/manual retry matrix 1, owned budget/cold recovery 1, selected deferred approval 16, stale-budget 1, connection recovery 3 and actual weather CLI compile/info 1. Five scoped strict commands cover eight production libraries and owning/actual targets; docs/examples compile, formatting 71 Rust files and whitespace pass. Root verified 281 artifacts, 34 external references, 74 exact Git/tar/source paths, raw names and ten reconstructed compiled snapshots. Runtime-only copied total/window predicates, explicit Off and the default 40M uncached-input window retain raw lifetime/turn/delegated/discarded/compaction/reporting usage. Callback module/app/node/export and extension scope are verified, child policies apply independently without numeric allocation, dynamic policy selection refuses, and old compiled caps require rebuild. Active legacy funding/top-up state refuses before effects. Real SQLite proves one authenticated Continue keeps original baseline10/index1 while failed paid10 adoption makes lifetime20/window10, parks before model3 and reopens without another call/grant. Ordinary failed receipts remain v2; manual-summary-only v3 accounting is unchanged. Qualification found and fixed a real budget authority gap: Bob/explicit anonymous wrappers and plain mirrors cannot become Alice through projection. Rejected provenance survives SQLite/idle retry; it cannot hide the live prompt, and fresh Alice continues from the same rejected cold checkpoint exactly once. Questions/tool approvals retain existing policy. Macro typing, fixture capabilities/numeric expectations and snapshot changes are recorded; failed runs are excluded. A measured test-only orchestration pin restores both real child cases at default stacks. One additional unchanged deferred native_runtime MemoryStore consumer aborted and remains unqualified; selected16 pass with its exact skip, with no aggregate17 PASS, baseline-equivalence or generic stack claim. Compiled-to-final bridges preserve original executable source identities; later style-only changes are not relabelled. Protected lock/runtime128/eval12/financial/xtask and prior proof classes remain. Required private failure copies remain; copied disposable temp/weather outputs were retired. No provider/model default, dependency, v27, VM, SDK consumer or Hamster deployment change. Component publication is pending separately."
+}

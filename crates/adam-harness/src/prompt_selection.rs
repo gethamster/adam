@@ -92,6 +92,47 @@ fn response_ids(input: Option<&StepInput>) -> BTreeSet<String> {
         .collect()
 }
 
+fn deferred_waiting_response_ids(
+    session: &HarnessSession,
+    pending: &[PendingInputBatch],
+) -> HarnessResult<BTreeSet<String>> {
+    let input = deferred(session)?;
+    let mut ids = response_ids(input.as_ref());
+    let current = crate::approval_delivery_coordinator::current_responder();
+    ids.retain(|id| {
+        let is_budget = pending
+            .iter()
+            .flat_map(|batch| &batch.requests)
+            .any(|request| {
+                request.request_id == *id && request.kind == InputRequestKind::SessionLimit
+            });
+        if !is_budget {
+            return true;
+        }
+        let mut wrappers = input
+            .iter()
+            .flat_map(|input| input.attributed_input_responses.iter().flatten())
+            .filter(|entry| entry.response.request_id == *id)
+            .peekable();
+        if wrappers.peek().is_some() {
+            wrappers.any(|entry| {
+                crate::approval_delivery_coordinator::session_limit_answer_matches_requester(
+                    session,
+                    id,
+                    entry.auth.as_ref(),
+                )
+            })
+        } else {
+            crate::approval_delivery_coordinator::session_limit_answer_matches_requester(
+                session,
+                id,
+                current.as_ref(),
+            )
+        }
+    });
+    Ok(ids)
+}
+
 fn approval_waiting(
     session: &HarnessSession,
 ) -> HarnessResult<(BTreeSet<String>, BTreeMap<String, String>)> {
@@ -152,7 +193,7 @@ pub fn next_prompt_head(
     let pending = batches(session)?;
     let rows = question_scoped_rows(session, crate::prompt_origins::rows(session, &pending)?)?;
     let (mut waiting, candidates) = approval_waiting(session)?;
-    waiting.extend(response_ids(deferred(session)?.as_ref()));
+    waiting.extend(deferred_waiting_response_ids(session, &pending)?);
     waiting.extend(taken.iter().cloned());
     let selected =
         adam_channel::next_prompt::select_next_prompt(rows.iter().map(|r| &r.request), |id| {
@@ -379,12 +420,10 @@ fn bind_native_prompt_view(
     context: &adam_context::SharedContext,
     session: &HarnessSession,
 ) -> HarnessResult<()> {
-    let rows = question_scoped_rows(
-        session,
-        crate::prompt_origins::rows(session, &batches(session)?)?,
-    )?;
+    let pending = batches(session)?;
+    let rows = question_scoped_rows(session, crate::prompt_origins::rows(session, &pending)?)?;
     let (mut waiting, candidates) = approval_waiting(session)?;
-    waiting.extend(response_ids(deferred(session)?.as_ref()));
+    waiting.extend(deferred_waiting_response_ids(session, &pending)?);
     waiting.extend(
         rows.iter()
             .filter(|r| r.closed || !r.waiting.is_empty())

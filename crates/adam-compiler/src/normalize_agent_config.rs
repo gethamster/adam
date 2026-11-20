@@ -134,10 +134,13 @@ pub fn compile_agent_config(
 
     if let Some(limits) = &definition.limits {
         compiled.limits = Some(CompiledAgentLimitsDefinition {
-            max_input_tokens_per_session: limits.max_input_tokens_per_session,
-            max_output_tokens_per_session: limits.max_output_tokens_per_session,
-            max_token_cost_usd_per_session: limits.max_token_cost_usd_per_session,
             session_timeout_ms: limits.session_timeout_ms,
+            session_usage: limits.session_usage.as_ref().map(|policy| {
+                matches!(
+                    policy,
+                    adam_definitions::agent::SessionUsageLimit::Predicate(_)
+                )
+            }),
         });
     }
 

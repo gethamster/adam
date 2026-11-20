@@ -491,6 +491,16 @@ expression: normalized
         "name": "eve",
         "logicalPath": "channels/eve.rs",
         "method": "POST",
+        "urlPath": "/eve/v1/session/:sessionId/end",
+        "sourceId": "eve:root-defaults:channels/eve.rs",
+        "sourceKind": "module",
+        "adapterKind": "http"
+      },
+      {
+        "kind": "channel",
+        "name": "eve",
+        "logicalPath": "channels/eve.rs",
+        "method": "POST",
         "urlPath": "/eve/v1/session/:sessionId/reset",
         "sourceId": "eve:root-defaults:channels/eve.rs",
         "sourceKind": "module",
@@ -574,9 +584,6 @@ expression: normalized
   "dynamicSkills": [],
   "dynamicTools": [
     {
-      "eventNames": [
-        "step.started"
-      ],
       "logicalPath": "tools/connection_tools.rs",
       "slug": "connection_tools",
       "sourceId": "eve:defaults:tools/connection_tools.rs",
@@ -1356,8 +1363,8 @@ expression: normalized
     "name": "weather-agent",
     "reasoning": "medium",
     "limits": {
-      "maxInputTokensPerSession": false,
-      "sessionTimeoutMs": 3600000
+      "sessionTimeoutMs": 3600000,
+      "sessionUsage": false
     },
     "source": {
       "sourceKind": "module",
@@ -1622,9 +1629,6 @@ expression: normalized
         "dynamicSkills": [],
         "dynamicTools": [
           {
-            "eventNames": [
-              "step.started"
-            ],
             "logicalPath": "tools/connection_tools.rs",
             "slug": "connection_tools",
             "sourceId": "eve:defaults:tools/connection_tools.rs",

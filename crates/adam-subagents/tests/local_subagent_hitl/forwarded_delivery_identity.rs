@@ -65,7 +65,6 @@ pub(super) async fn start_parked_child(harness: &Harness, call_id: &str) -> Stri
             }),
             channel_metadata: None,
             inherited_conversation: None,
-            owner_allowance: None,
             initiator_auth: Some(actor("requester")),
             graph: None,
             sandbox_session_id: None,

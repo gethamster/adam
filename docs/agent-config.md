@@ -173,17 +173,20 @@ adam::agent! {
 
 ## Runtime limits
 
-Use `limits` for framework-owned runtime caps. Session usage limits stop the
-current durable session from starting another model call after accumulated
-provider-reported tokens or model token cost reaches a configured limit:
+Use `limits.session_usage` to decide when a durable session must pause before
+another model call. The policy receives `total`, the lifetime provider-reported
+usage, and `window`, usage since the last approved continuation. Return `Ok(true)`
+when the limit is reached, or `Ok(false)` to continue:
 
 ```rust title="agent/agent.rs"
 adam::agent! {
     model: "anthropic/claude-opus-4.8",
     limits: {
-        max_input_tokens_per_session: 200_000,
-        max_output_tokens_per_session: 20_000,
-        max_token_cost_usd_per_session: 1.5,
+        session_usage: adam::SessionUsageLimit::new(|usage| {
+            Ok(usage.window.input_tokens.saturating_sub(usage.window.cache_read_tokens) >= 200_000
+                || usage.window.output_tokens >= 20_000
+                || usage.window.cost_usd.unwrap_or_default() >= 1.5)
+        }),
         session_timeout_ms: 7 * 24 * 60 * 60 * 1_000,
     },
 }
@@ -199,59 +202,39 @@ When the session has been idle for the full window, adam emits
 channel message starts fresh. Set it to `false` to disable the timeout.
 Expiration does not delete stored session data.
 
-Input tokens, output tokens, and model token cost are checked independently.
-The model call that crosses a limit is allowed to finish because exact usage
-arrives after the call completes. Before the next model call, adam pauses the
-session and sends a deterministic continuation prompt with two options:
-**Approve** grants a fresh window of each configured size, and **Stop**
-cancels the in-flight turn through the standard cancellation path
-(`turn.cancelled` → `session.waiting`) — a user decision, not an error. The session stays resumable; because it is
-still over budget, the next message re-raises the prompt. Declining a
-delegated child's prompt cancels the root turn, which cascades to the whole
-delegation tree — the delegating parent never receives an error result it
-could retry against a fresh quota share. A reply that answers neither option
-is queued while the existing prompt stays pending; adam does not raise another
-copy. The reply is processed once the budget is granted.
+When `session_usage` is omitted, the default pauses at `40_000_000` input tokens
+in the approved window, excluding cache reads. Cache writes still count. Set
+`session_usage: false` to disable the guard. Both policy arguments contain raw
+input, output, cache-read, cache-write, and optional model token cost values;
+input includes cached tokens. A custom policy chooses which fields to count.
+Cost is provider-reported model token cost in US dollars, not tool or
+infrastructure spend. Unreported cost does not add a cost value. An empty usage
+window is allowed before evaluating the policy.
 
-Sessions that cannot reach a human — task-mode runs such as schedules and
-delegated runs without input proxying — skip the prompt and fail the next model
-call with `SESSION_TOKEN_LIMIT_REACHED` for token budgets or
-`SESSION_TOKEN_COST_LIMIT_REACHED` for model token cost. A delegated task with
-no inherited quota also fails instead of raising a continuation prompt that
-could only grant another zero-value window.
+A model call may cross the limit because its exact usage arrives after it
+finishes. Before the next call, an interactive session presents a deterministic
+continuation prompt. **Approve** starts a fresh approved window while preserving
+lifetime totals, including delegated work, compaction and discarded attempts.
+**Stop** uses the existing turn cancellation path. A reply that answers neither
+option stays queued behind the prompt; it is processed after an authorized
+continuation. A session that cannot request human input fails with
+`SESSION_USAGE_LIMIT_REACHED` instead. A policy error stops admission before a
+provider call rather than disabling the guard.
 
-When `max_input_tokens_per_session` is omitted, root sessions apply a default
-input budget of `40_000_000` provider-reported input tokens.
-`max_output_tokens_per_session` and `max_token_cost_usd_per_session` are unset by
-default. `max_token_cost_usd_per_session` is a US-dollar limit on model token cost,
-not tool or infrastructure spend. It uses the cost reported with each model
-step; model steps without reported cost do not add to the limit. Set any usage limit to `false` to uncap that axis.
+Each delegated child uses its own authored policy, or the root policy when it
+has none. A child may explicitly disable the guard or choose a different policy.
+Dynamic subagent selections use the root policy. These policies are independent:
+adam does not divide the parent's remaining budget among children or grant
+numeric top-ups. A child's actual usage is counted in its parent's total when
+the child replies, once per settlement. Children can spend concurrently before
+the parent's next policy check; this is not a cap on total in-flight spend.
 
-Delegated subagent sessions have no fixed default. When the parent admits a
-local child, it starts the child on a share of its unreserved remaining quota
-and reserves that share. The share is the remainder divided by the calls that
-may still need one when the child is admitted: the child itself, sibling calls
-its workflow already sent, every other running workflow tool that holds no child
-yet, and one share the parent keeps for itself. A child's share therefore
-depends on what is in flight when it is admitted, and later shares only shrink:
-a refused call and an unsettled background task keep counting. A completed
-child's usage counts against the parent's quota. Token-cost budgets follow the
-same rules. Approving a continuation opens a fresh parent window for later
-child grants without erasing lifetime usage. An authored child limit applies
-only when it is tighter than the parent's grant; an uncapped parent delegates
-uncapped children.
-
-A child funded this way gets one top-up from the parent at its ceiling: another
-share, computed the same way. A child resumed by a later call is funded with a
-fresh share and keeps its top-up. At its next ceiling, or when the parent has
-nothing left to grant, the child fails with `SESSION_TOKEN_LIMIT_REACHED`
-(`SESSION_TOKEN_COST_LIMIT_REACHED` for a cost budget) and its caller gets an
-error result. The person is not asked to continue. A child continued outside a
-call the parent funds keeps the continuation prompt described above.
-
-A reservation lasts while the parent leases the child's handle to the call. If
-the workflow run that made the call ends while its child is still running, the
-reservation is released and that child can keep spending up to its ceiling.
+The retired `max_input_tokens_per_session`, `max_output_tokens_per_session`, and
+`max_token_cost_usd_per_session` options must be replaced with an explicit
+policy and the application recompiled. Old compiled declarations are rejected;
+they do not silently select the default. Persisted lifetime usage remains intact.
+A legacy checkpoint with an unresolved numeric quota obligation is refused
+before further model or child dispatch instead of inventing a settlement.
 
 ## Experimental: workflow durability
 
@@ -264,7 +247,7 @@ adam::agent! {
     description: "Answers weather questions and forecasts.",
     model: "anthropic/claude-sonnet-5",
     reasoning: "medium",
-    limits: { session_timeout_ms: 3_600_000, max_input_tokens_per_session: false },
+    limits: { session_timeout_ms: 3_600_000, session_usage: false },
     experimental: { workflow: { model_calls_per_step: 1, retention: "default" } },
 }
 ```
@@ -322,7 +305,7 @@ The `agent!` macro takes a few more fields, all optional. For the exact struct, 
 | `description`      | `String`                                  | none              | What this agent does. Required for a subagent (it becomes the parent-visible tool description); optional and informational on the root agent.                                                                                                           |
 | `reasoning`        | reasoning effort string                   | provider default | Provider-agnostic reasoning effort forwarded to the agent's turn model calls.                                                                                                                                                                             |
 | `model_options`    | `{ provider_options?, prompt_cache_ttl? }` | none              | Provider option overrides forwarded to the model call, and the Anthropic prompt-cache lifetime (`"5m"` or `"1h"`, see [Prompt cache lifetime](#prompt-cache-lifetime)).                                                                                 |
-| `limits`           | `{ session_timeout_ms, max_input_tokens_per_session, max_output_tokens_per_session, max_token_cost_usd_per_session }` | field-specific   | Framework-owned runtime limits. Sessions complete after 30 idle days by default; usage-limit defaults and inheritance are described above. Set a limit to `false` to disable it.                                                                               |
+| `limits`           | `{ session_timeout_ms, session_usage }` | field-specific   | Framework-owned idle timeout and usage policy. The default usage window allows 40M input tokens excluding cache reads. Set `session_usage` to `false` to disable that guard.                                                                               |
 | `experimental`     | `{ workflow? }`                           | unset             | Unstable opt-ins. `workflow.world` selects the durable backend on the root agent; `workflow.model_calls_per_step` batches sequential model calls into a wider replay unit; `workflow.retention` controls how long the durable runtime keeps run data. |
 | `output_schema`    | a JSON Schema object                      | none              | Structured return type for function-like invocations such as a subagent turn, schedule, or remote job. Ordinary interactive turns ignore it unless the client supplies a per-message schema.                                                              |
 | `build`            | `{ external_dependencies?: [String] }`    | none              | Kept for manifest shape parity with eve's hosted-build packaging controls; adam links everything statically, so this has no build-time effect today.                                                                                                     |

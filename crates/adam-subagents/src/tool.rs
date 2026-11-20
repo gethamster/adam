@@ -5,7 +5,7 @@ use adam_channel::instrumentation::ChannelInstrumentationProjection;
 use adam_channel::runtime::{RunInput, RunInputMessage};
 use adam_harness::types::HarnessSession;
 use adam_protocol::{
-    ActivityObserverConfig, ConversationContext, JsonObject, JsonValue, RunMode, RunSessionLimits,
+    ActivityObserverConfig, ConversationContext, JsonObject, JsonValue, RunMode,
     RuntimeAgentDispatchRequest, SessionAuthContext, SessionCapabilities, UserContent,
 };
 use adam_runtime::graph::ResolvedAgentGraphBundle;
@@ -15,7 +15,6 @@ use crate::invocation::{
     SubagentInputFormatKind, SubagentParentContext, format_subagent_input,
     normalize_requested_output_schema,
 };
-use crate::token_budget::resolve_remaining_session_token_limits;
 
 /// Where the child's synthesized prompt and default output schema come from.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,10 +68,6 @@ pub struct BuildSubagentRunInput<'a> {
     pub channel_metadata: Option<ChannelInstrumentationProjection>,
     /// Parent's immutable conversation classification.
     pub inherited_conversation: Option<ConversationContext>,
-    /// The limits the owner computed and reserved for this child, which it starts with; at its
-    /// ceiling the child asks the owner for one top-up instead of the person. `None`: the child
-    /// inherits the parent's whole remaining quota and has no owner to ask.
-    pub owner_allowance: Option<RunSessionLimits>,
     pub initiator_auth: Option<SessionAuthContext>,
     /// Runtime graph used to detect whether this declared child selected the dispatching parent's
     /// sandbox. Absence means no inheritance.
@@ -110,10 +105,6 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
     let child_continuation_token =
         mint_subagent_continuation_token(&format!("{}:{call_id}", session.session_id));
 
-    let local_allowance = input.owner_allowance.is_some();
-    let inherited_limits = input
-        .owner_allowance
-        .unwrap_or_else(|| resolve_remaining_session_token_limits(session, 1));
     let requested_output_schema =
         normalize_requested_output_schema(action_input.get("outputSchema"));
 
@@ -139,12 +130,6 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
     );
     if let Some(task_id) = &input.task_id {
         adapter_state.insert("taskId".into(), JsonValue::String(task_id.clone()));
-    }
-    if local_allowance {
-        adapter_state.insert(
-            adam_session::allowance_top_up::LOCAL_ALLOWANCE_ADAPTER_KEY.into(),
-            JsonValue::Bool(true),
-        );
     }
     let shares_sandbox = input.self_agent || node_inherits_parent_sandbox(input.graph, node_id);
     if shares_sandbox {
@@ -197,7 +182,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
         conversation_id: input.parent.conversation_id.clone(),
         parent: input.parent.lineage.clone(),
         parent_trace_context: input.parent.trace_context.clone(),
-        limits: Some(inherited_limits),
+        limits: None,
         external_invocation: None,
     };
 
@@ -375,7 +360,6 @@ mod tests {
                 capabilities: self.capabilities,
                 channel_metadata: self.channel_metadata.clone(),
                 inherited_conversation: None,
-                owner_allowance: None,
                 initiator_auth: None,
                 graph: self.graph,
                 sandbox_session_id: self.sandbox_session_id.clone(),
@@ -633,13 +617,11 @@ mod tests {
         );
     }
 
-    /// eve: "threads inherited limits through the child run input".
     #[test]
-    fn threads_inherited_limits_through_the_child_run_input() {
-        assert_eq!(
-            serde_json::to_value(Build::new().run().run_input.limits).unwrap(),
-            json!({ "maxInputTokensPerSession": false, "maxOutputTokensPerSession": false })
-        );
+    fn child_run_does_not_inherit_numeric_quota_or_an_owner_top_up_route() {
+        let built = Build::new().run();
+        assert!(built.run_input.limits.is_none());
+        assert!(adapter_state(&built).get("localAllowance").is_none());
     }
 
     /// eve: "hands the parent's trace window down to the child, and omits it when absent".

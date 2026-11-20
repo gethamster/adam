@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use adam_protocol::TokenUsage;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{HarnessError, HarnessResult};
 use crate::handles::query::read_agent_handles;
 use crate::handles::store::AgentHandle;
 
@@ -85,6 +86,14 @@ impl TokenUsageDelta {
     }
 }
 
+/// The raw lifetime snapshot accepted for the current usage window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionUsageWindow {
+    pub start: TokenUsageTotals,
+    pub index: u64,
+}
+
 /// Rolling token usage for the durable session and the in-flight turn.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,10 +102,107 @@ pub struct TurnUsageState {
     pub turn: TokenUsageTotals,
     pub session: TokenUsageTotals,
     pub turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_window: Option<SessionUsageWindow>,
 }
 
 pub fn get_turn_usage_state(state: Option<&SessionStateMap>) -> Option<TurnUsageState> {
     serde_json::from_value(state_entry(state, HARNESS_TURN_USAGE_STATE_KEY)?.clone()).ok()
+}
+
+/// Reads budget authority without treating malformed persisted usage as an empty session.
+pub fn try_get_turn_usage_state(state: Option<&SessionStateMap>) -> HarnessResult<TurnUsageState> {
+    let Some(value) = state_entry(state, HARNESS_TURN_USAGE_STATE_KEY) else {
+        return Ok(TurnUsageState::default());
+    };
+    if value
+        .get("usageWindow")
+        .is_some_and(serde_json::Value::is_null)
+    {
+        return Err(invalid_usage_window());
+    }
+    let usage: TurnUsageState =
+        serde_json::from_value(value.clone()).map_err(|_| invalid_usage_window())?;
+    if !usage.turn.cost_usd.is_finite()
+        || !usage.session.cost_usd.is_finite()
+        || usage.turn.cost_usd < 0.0
+        || usage.session.cost_usd < 0.0
+    {
+        return Err(invalid_usage_window());
+    }
+    if let Some(window) = &usage.usage_window {
+        validate_session_usage_window(&usage.session, window)?;
+    }
+    Ok(usage)
+}
+
+fn invalid_usage_window() -> HarnessError {
+    HarnessError::type_error("The stored session usage window is invalid.")
+}
+
+pub fn validate_session_usage_window(
+    total: &TokenUsageTotals,
+    window: &SessionUsageWindow,
+) -> HarnessResult<()> {
+    let start = &window.start;
+    if window.index == 0
+        || !total.cost_usd.is_finite()
+        || !start.cost_usd.is_finite()
+        || start.cost_usd < 0.0
+        || start.cache_read_tokens > total.cache_read_tokens
+        || start.cache_write_tokens > total.cache_write_tokens
+        || start.input_tokens > total.input_tokens
+        || start.output_tokens > total.output_tokens
+        || start.cost_usd > total.cost_usd
+        || (start.saw_cost && !total.saw_cost)
+    {
+        return Err(invalid_usage_window());
+    }
+    Ok(())
+}
+
+/// Computes a grant from the original input checkpoint, before failed-attempt usage adoption.
+/// This is data only: the caller must first resolve an owned human budget answer.
+pub fn approved_session_usage_window(
+    state: Option<&SessionStateMap>,
+) -> HarnessResult<SessionUsageWindow> {
+    let usage = try_get_turn_usage_state(state)?;
+    let index = usage
+        .usage_window
+        .as_ref()
+        .map_or(0, |window| window.index)
+        .checked_add(1)
+        .ok_or_else(invalid_usage_window)?;
+    Ok(SessionUsageWindow {
+        start: usage.session,
+        index,
+    })
+}
+
+/// Updates only the approved baseline; raw and reported usage remain unchanged.
+pub fn set_session_usage_window(
+    session: &HarnessSession,
+    window: SessionUsageWindow,
+) -> HarnessResult<HarnessSession> {
+    let usage = try_get_turn_usage_state(session.state.as_ref())?;
+    validate_session_usage_window(&usage.session, &window)?;
+    if usage.usage_window.as_ref() == Some(&window) {
+        return Ok(session.clone());
+    }
+    let expected_index = usage
+        .usage_window
+        .as_ref()
+        .map_or(0, |current| current.index)
+        .checked_add(1)
+        .ok_or_else(invalid_usage_window)?;
+    if window.index != expected_index {
+        return Err(invalid_usage_window());
+    }
+    let next = TurnUsageState {
+        usage_window: Some(window),
+        ..usage
+    };
+    Ok(set_turn_usage_state(session, &next))
 }
 
 pub fn get_session_token_usage(session: &HarnessSession) -> TokenUsageTotals {
@@ -390,6 +496,7 @@ pub fn accumulate_turn_usage(
         turn: add_token_usage(&turn_base, &delta),
         turn_id: turn_id.to_string(),
         session: add_token_usage(&previous_session, &delta),
+        usage_window: previous.and_then(|state| state.usage_window.clone()),
     }
 }
 
@@ -436,6 +543,82 @@ mod tests {
     use super::*;
     use crate::types::CompactionConfig;
     use serde_json::json;
+
+    #[test]
+    fn approved_window_preserves_raw_reporting_and_all_accumulation_paths() {
+        let base = TurnUsageState {
+            session: TokenUsageTotals {
+                input_tokens: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let session = set_turn_usage_state(&HarnessSession::default(), &base).with_state_entry(
+            REPORTED_SESSION_USAGE_STATE_KEY,
+            serde_json::to_value(TokenUsageTotals {
+                input_tokens: 3,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let window = approved_session_usage_window(session.state.as_ref()).unwrap();
+        assert_eq!(window.index, 1);
+        let approved = set_session_usage_window(&session, window.clone()).unwrap();
+        assert_eq!(get_session_token_usage(&approved), base.session);
+        assert_eq!(
+            approved.state_value(REPORTED_SESSION_USAGE_STATE_KEY),
+            session.state_value(REPORTED_SESSION_USAGE_STATE_KEY)
+        );
+        let prior = try_get_turn_usage_state(approved.state.as_ref()).unwrap();
+        let own = accumulate_turn_usage(
+            Some(&prior),
+            "next-turn",
+            Some(&TokenUsageDelta {
+                input_tokens: Some(3),
+                ..Default::default()
+            }),
+        );
+        let delegated = accumulate_session_usage(
+            Some(&own),
+            &TokenUsageDelta {
+                input_tokens: Some(4),
+                ..Default::default()
+            },
+        );
+        assert_eq!(delegated.session.input_tokens, 17);
+        assert_eq!(delegated.usage_window, Some(window));
+        assert_eq!(delegated.turn.input_tokens, 3);
+    }
+
+    #[test]
+    fn malformed_or_decreasing_approved_windows_are_not_empty_usage() {
+        let base = TurnUsageState {
+            session: TokenUsageTotals {
+                input_tokens: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let session = set_turn_usage_state(&HarnessSession::default(), &base);
+        let invalid = SessionUsageWindow {
+            start: TokenUsageTotals {
+                input_tokens: 11,
+                ..Default::default()
+            },
+            index: 1,
+        };
+        assert!(set_session_usage_window(&session, invalid).is_err());
+        let value = serde_json::to_value(TurnUsageState {
+            usage_window: Some(SessionUsageWindow {
+                start: base.session,
+                index: u64::MAX,
+            }),
+            ..base
+        })
+        .unwrap();
+        let session = session.with_state_entry(HARNESS_TURN_USAGE_STATE_KEY, value);
+        assert!(approved_session_usage_window(session.state.as_ref()).is_err());
+    }
 
     const ZERO_SESSION_USAGE: TokenUsageTotals = TokenUsageTotals {
         cache_read_tokens: 0,
@@ -500,6 +683,7 @@ mod tests {
             turn: usage,
             session: usage,
             turn_id: turn_id.into(),
+            usage_window: None,
         }
     }
 
@@ -520,6 +704,7 @@ mod tests {
                     turn: totals(2, 0, 0.0, 10, 3, false),
                     session: totals(2, 0, 0.0, 10, 3, false),
                     turn_id: "turn_0".into(),
+                    usage_window: None,
                 }
             );
         }
@@ -538,6 +723,7 @@ mod tests {
                     turn: totals(800, 200, 0.0, 1000, 50, false),
                     session: totals(800, 200, 0.0, 1000, 50, false),
                     turn_id: "turn_0".into(),
+                    usage_window: None,
                 }
             );
         }
@@ -556,6 +742,7 @@ mod tests {
                     turn: totals(0, 0, 0.0123, 0, 0, true),
                     session: totals(0, 0, 0.0123, 0, 0, true),
                     turn_id: "turn_0".into(),
+                    usage_window: None,
                 }
             );
         }
@@ -590,6 +777,7 @@ mod tests {
                 turn: totals(8, 5, 0.01, 100, 50, true),
                 session: totals(80, 50, 0.05, 1000, 500, true),
                 turn_id: "turn_0".into(),
+                usage_window: None,
             };
             let next = super::super::accumulate_turn_usage(
                 Some(&previous),
@@ -603,6 +791,7 @@ mod tests {
                     turn: totals(0, 0, 0.0, 20, 5, false),
                     session: totals(80, 50, 0.05, 1020, 505, true),
                     turn_id: "turn_1".into(),
+                    usage_window: None,
                 }
             );
         }
@@ -621,6 +810,7 @@ mod tests {
                     turn: ZERO_SESSION_USAGE,
                     session: ZERO_SESSION_USAGE,
                     turn_id: "turn_0".into(),
+                    usage_window: None,
                 }
             );
         }
@@ -635,6 +825,7 @@ mod tests {
                 turn: totals(0, 0, 0.0, 5, 1, false),
                 session: totals(0, 0, 0.0, 5, 1, false),
                 turn_id: "turn_0".into(),
+                usage_window: None,
             };
             let seeded = set_turn_usage_state(&make_session(None), &next);
 

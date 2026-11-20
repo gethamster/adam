@@ -131,7 +131,7 @@ use crate::request_envelope::{
 use crate::request_input_tool::ASK_QUESTION_TOOL_NAME;
 use crate::semantic_errors::{SemanticErrorSummary, SemanticErrorTag, summarize_known_error};
 use crate::session_limit_enforcement::{
-    apply_session_limit_continuation, enforce_session_usage_limit, request_allowance_top_up,
+    apply_session_limit_continuation, enforce_session_usage_limit,
 };
 use crate::session_stream_write_error::throw_if_session_stream_dead;
 use crate::stale_input_responses::{
@@ -189,6 +189,8 @@ impl ToolLoopHarness {
         session: HarnessSession,
         input: Option<StepInput>,
     ) -> HarnessResult<StepResult> {
+        crate::turn_tag_state::try_get_turn_usage_state(session.state.as_ref())?;
+        crate::session_limit_enforcement::reject_legacy_usage_authority(&session)?;
         if let Some(ctx) = current_context() {
             let turn_id = active_turn_id(&get_harness_emission_state(session.state.as_ref()));
             crate::terminal_sign_in::prepare_terminal_sign_in_turn(&mut ctx.lock(), &turn_id);
@@ -2588,18 +2590,6 @@ impl<'a> StepExecution<'a> {
             }))
             .await
             .map(StepResult::without_model_call);
-        }
-
-        // An owner-funded local child at its ceiling hands the step back to its session, which
-        // asks the owner once; no model call runs until the owner answered.
-        if let Some(requested) = request_allowance_top_up(&session) {
-            return Ok(StepResult::new(
-                StepNext::Continue,
-                set_harness_emission_state(
-                    &requested.with_history(messages.clone()),
-                    &advance_step(&emission_state),
-                ),
-            ));
         }
 
         let limit_result = enforce_session_usage_limit(

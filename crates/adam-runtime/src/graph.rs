@@ -17,6 +17,8 @@ pub const ROOT_RUNTIME_AGENT_NODE_ID: &str = "__root__";
 pub struct ResolvedRuntimeAgentNode {
     /// Live root and node request policies, rebound from the compiled module map.
     pub approval: Option<adam_definitions::approval::ApprovalPolicy>,
+    /// This node's live usage guard, falling back to the root when not authored locally.
+    pub session_usage_limit: Option<adam_definitions::agent::SessionUsageLimit>,
     pub agent: ResolvedAgent,
     /// The merged set of channels the host should mount for this node.
     pub channels: Vec<ResolvedChannelDefinition>,

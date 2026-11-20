@@ -375,7 +375,12 @@ async fn executes_an_approval_before_replaying_its_message_after_a_limit_continu
     ]);
     let (tool, executions) = bash_tool(None);
     let collector = EventCollector::new();
-    let harness = resume_harness(&model, tool, &collector);
+    let harness = ToolLoopHarness::new(input_limit_config(
+        RunMode::Conversation,
+        tool_map(vec![tool]),
+        &model,
+        &collector,
+    ));
     let limited_session = {
         let limits = create_limit_reached_session();
         let mut session = one_pending(None);
