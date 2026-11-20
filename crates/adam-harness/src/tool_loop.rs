@@ -3494,6 +3494,14 @@ impl<'a> ModelCallState<'a> {
                     return Err(HarnessError::EmptyModelResponse { cause: None });
                 }
                 if !opts.accepted_work_only {
+                    // A kept inline result is not a successful provider disposition. Publish
+                    // the existing StepCompleted boundary with the failed native fact in place.
+                    if step_result.interrupted.is_some()
+                        && let Some(observation) = &usage_observation
+                    {
+                        observation
+                            .mark_model_terminal(crate::usage_handoff::ModelAttemptOutcome::Failed);
+                    }
                     emit_step_actions(
                         &emit,
                         &self.emission_state,
@@ -3505,7 +3513,9 @@ impl<'a> ModelCallState<'a> {
                         &advertised_harness_tools,
                     )
                     .await?;
-                    if let Some(observation) = &usage_observation {
+                    if step_result.interrupted.is_none()
+                        && let Some(observation) = &usage_observation
+                    {
                         observation.mark_model_terminal(
                             crate::usage_handoff::ModelAttemptOutcome::Completed,
                         );
@@ -3557,8 +3567,12 @@ impl<'a> ModelCallState<'a> {
                 return Err(HarnessError::EmptyModelResponse { cause: None });
             }
             if let Some(observation) = &usage_observation {
-                observation
-                    .mark_model_terminal(crate::usage_handoff::ModelAttemptOutcome::Completed);
+                let outcome = if !opts.accepted_work_only && step_result.interrupted.is_some() {
+                    crate::usage_handoff::ModelAttemptOutcome::Failed
+                } else {
+                    crate::usage_handoff::ModelAttemptOutcome::Completed
+                };
+                observation.mark_model_terminal(outcome);
             }
             Ok(step_result)
         }
