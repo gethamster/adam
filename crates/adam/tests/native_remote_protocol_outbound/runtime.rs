@@ -383,6 +383,48 @@ impl Fixture {
         .expect("native parent turn checkpoint commits");
     }
 
+    pub async fn wait_task_output(&self, parent: &str, call: &str) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                for step in self.engine.store().list_steps(parent).await.unwrap() {
+                    if step.status != adam_workflow::StepStatus::Completed {
+                        continue;
+                    }
+                    let Some(output) = step.output else {
+                        continue;
+                    };
+                    let transition = output.get("ok").unwrap_or(&output);
+                    let Some(state) = transition
+                        .get("sessionState")
+                        .filter(|state| !state.is_null())
+                    else {
+                        continue;
+                    };
+                    let state: adam_session::durable_session_store::DurableSessionState =
+                        serde_json::from_value(state.clone()).unwrap();
+                    for task in adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(
+                        state.session_state(),
+                    )
+                    .unwrap()
+                    {
+                        if task.call_id == call
+                            && let Some(result) = task
+                                .task
+                                .outcome
+                                .as_ref()
+                                .and_then(|outcome| outcome.pointer("/lastOutput/data"))
+                        {
+                            return result.clone();
+                        }
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the exact native task result must be consumed into its parent checkpoint")
+    }
+
     pub async fn routed_count(&self, id: &str) -> usize {
         self.engine
             .store()

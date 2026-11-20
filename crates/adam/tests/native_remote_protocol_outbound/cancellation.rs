@@ -40,7 +40,7 @@ pub(super) async fn run(root: &Path, peer: &peer::Peer) {
         .send(
             &parent,
             json!({
-                "deliveryId":"unrelated-B","message":"unrelated already accepted B",
+                "deliveryId":"unrelated-B","message":"unrelated already accepted B","turnPolicy":"queue",
             }),
             Some("Bearer owner"),
         )

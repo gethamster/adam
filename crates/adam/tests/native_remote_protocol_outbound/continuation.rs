@@ -76,7 +76,8 @@ pub(super) async fn run(root: &Path, peer: &peer::Peer, mode: &str) {
         1,
         "agentId must address retained child"
     );
-    assert_eq!(next["body"]["protocolVersion"], 3);
+    assert!(next["body"].get("protocolVersion").is_none());
+    assert!(next["body"].get("operationId").is_none());
     assert_eq!(next["body"]["callback"].as_object().unwrap().len(), 4);
     assert!(
         next["body"]["callback"]["url"]
@@ -89,13 +90,22 @@ pub(super) async fn run(root: &Path, peer: &peer::Peer, mode: &str) {
         next["body"]["callback"]["callId"]
     );
     assert_ne!(
-        first["body"]["operationId"], next["body"]["operationId"],
+        first["body"]["operationId"], next["body"]["idempotencyKey"],
         "each real call has its own stable operation identity"
     );
     assert!(
-        next["body"]["operationId"]
+        next["body"]["idempotencyKey"]
             .as_str()
             .is_some_and(|id| !id.is_empty())
+    );
+    let continuation_records = fixture.bindings(&parent).await;
+    assert!(
+        continuation_records.iter().any(|record| {
+            record["kind"] == "currentContinuationRequested"
+                && record["call_id"] == next["body"]["callback"]["callId"]
+                && record["continuation_id"] == next["body"]["idempotencyKey"]
+        }),
+        "wire idempotency is the actual private per-call continuation identity"
     );
     assert_eq!(next["definition"], "static");
     assert!(

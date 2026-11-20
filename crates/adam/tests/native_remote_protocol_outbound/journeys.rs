@@ -207,7 +207,9 @@ pub(super) async fn terminal(root: &Path, peer: &peer::Peer, mode: &str) {
             "{}",
             String::from_utf8_lossy(&accepted.body_bytes())
         );
-        fixture.wait_event(&parent, "message.completed", 0).await;
+        let result = fixture
+            .wait_task_output(&parent, &format!("open-{name}-call"))
+            .await;
         fixture.checkpoint(&parent).await;
         let events = fixture.events(&parent).await;
         let expected = if name == "dynamic" {
@@ -215,6 +217,10 @@ pub(super) async fn terminal(root: &Path, peer: &peer::Peer, mode: &str) {
         } else {
             "child-owned success"
         };
+        assert!(
+            serde_json::to_string(&result).unwrap().contains(expected),
+            "exact child outcome consumed by its native parent task"
+        );
         assert!(
             serde_json::to_string(&events).unwrap().contains(expected),
             "child terminal outcome reaches native parent: {events:?}"
@@ -292,10 +298,12 @@ pub(super) async fn uncertain(root: &Path, peer: &peer::Peer, mode: &str) {
         let parent = fixture.create(name).await;
         peer.wait_creates(name, if mode == "second409" { 2 } else { 1 })
             .await;
-        fixture.wait_event(&parent, "message.completed", 0).await;
+        let result = fixture
+            .wait_task_output(&parent, &format!("open-{name}-call"))
+            .await;
         fixture.checkpoint(&parent).await;
         let events = fixture.events(&parent).await;
-        let rendered = serde_json::to_string(&events).unwrap();
+        let rendered = serde_json::to_string(&result).unwrap();
         if matches!(mode, "invalid" | "partial" | "future" | "missing-version") {
             assert!(
                 rendered.contains("may have"),
@@ -359,7 +367,12 @@ pub(super) async fn interactions(root: &Path, peer: &peer::Peer, mode: &str) {
         fixture.wait_event(&parent, "subagent.called", 0).await;
         parents.push((name, parent, create));
     }
-    for kind in ["question", "approval", "sign-in", "budget"] {
+    let kinds = if mode == "redirect-answer" {
+        vec!["approval"]
+    } else {
+        vec!["question", "approval", "sign-in", "budget"]
+    };
+    for kind in kinds {
         let local = format!("same-{kind}");
         for (name, parent, create) in &parents {
             let before = fixture.events(parent).await.len();
@@ -522,6 +535,42 @@ pub(super) async fn interactions(root: &Path, peer: &peer::Peer, mode: &str) {
                         .any(|r| r["path"] == "/redirect-target")
                 );
             }
+            if mode == "redirect-answer" {
+                fixture.wait_event(parent, "session.failed", boundary).await;
+                let retired = fixture.events(parent).await;
+                assert!(
+                    !retired.iter().skip(boundary).any(|event| {
+                        event["type"] == "input.resolved" || event["type"] == "approval.settled"
+                    }),
+                    "a refused redirect has no accepted deciding receipt"
+                );
+                let late = fixture
+                    .callback(
+                        create,
+                        relay(
+                            create,
+                            name,
+                            vec![settled(
+                                &local,
+                                Some(&format!("answer-{name}-{}", answers_before + 1)),
+                            )],
+                        ),
+                    )
+                    .await;
+                assert_eq!(
+                    late.status,
+                    StatusCode::NOT_FOUND,
+                    "actual terminal owner retires its reply capability"
+                );
+                assert_eq!(
+                    fixture.events(parent).await,
+                    retired,
+                    "retired callback cannot settle or restart the owner"
+                );
+                assert_eq!(peer.answers(name).len(), answers_before + 1);
+                assert_eq!(peer.creates(name).len(), 1);
+                continue;
+            }
             callback_negatives(&fixture, peer, parent, create, name, &local).await;
             let delivery = format!("answer-{name}-{}", answers_before + 1);
             let response = fixture
@@ -584,6 +633,10 @@ pub(super) async fn interactions(root: &Path, peer: &peer::Peer, mode: &str) {
                 "settlement cannot resend answer"
             );
         }
+    }
+    if mode == "redirect-answer" {
+        fixture.close().await;
+        return;
     }
     let before_reopen = peer.requests().len();
     fixture.close().await;
