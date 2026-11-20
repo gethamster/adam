@@ -2,9 +2,11 @@
 //! No fabricated events: native dynamic resolver → normal failure/cancellation → SQLite stream.
 
 use super::*;
+use adam_client::message_reducer_types::MessageStatus;
 use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_definitions::connection::DynamicConnectionResult;
 use adam_definitions::dynamic::DynamicDefinition;
+use adam_workflow::WorldStore;
 use std::sync::atomic::AtomicBool;
 
 const UNREAD: &str = "SELECTED-UNREAD-SUBMISSION";
@@ -149,7 +151,7 @@ async fn probe(cancel: bool, queued_control: bool) {
             );
         }
         gate.release.notify_one();
-        let _result = bounded(created.response.result()).await.unwrap();
+        let _result = bounded(created.response.result::<Value>()).await.unwrap();
         let kind = if cancel {
             "turn.cancelled"
         } else {
@@ -202,7 +204,7 @@ async fn probe(cancel: bool, queued_control: bool) {
                 !names(terminal[0], &queued_id),
                 "generic cancellation does not end unrelated queued work"
             );
-            bounded(queued.result()).await.unwrap();
+            bounded(queued.result::<Value>()).await.unwrap();
             let after = fixture.history(&id).await;
             assert_eq!(
                 after
@@ -229,7 +231,11 @@ async fn probe(cancel: bool, queued_control: bool) {
             .await
             .unwrap();
             assert_eq!(
-                bounded(next.result()).await.unwrap().message.as_deref(),
+                bounded(next.result::<Value>())
+                    .await
+                    .unwrap()
+                    .message
+                    .as_deref(),
                 Some("NATIVE-SESSION-RECOVERED")
             );
             assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 1);
@@ -257,4 +263,185 @@ async fn native_cancellation_during_connection_preparation_names_only_its_unread
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ordinary_queued_follow_up_survives_cancellation_of_the_selected_unread_delivery() {
     probe(true, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_agent_store_settles_actual_unread_failure_then_sends_a_distinct_message() {
+    let gate = Arc::new(ResolverGate {
+        armed: AtomicBool::new(true),
+        ..Default::default()
+    });
+    let configured = gate.clone();
+    let fixture = Fixture::start_with(move |app, observed| {
+        let models = observed.clone();
+        let model = MockModel::respond(move |_| {
+            models.models.fetch_add(1, Ordering::SeqCst);
+            MockModelResponse::from("NATIVE-STORE-RECOVERED")
+        });
+        app.with_module(connection_module(configured))
+            .with_model(Arc::new(model) as SharedModel)
+    })
+    .await;
+    let page = fixture.store(None);
+    let checked = AssertUnwindSafe(async {
+        let sending = page.send(UserContent::text(UNREAD), SendTurnOptions::default());
+        let drive_producer =
+            async {
+                bounded(gate.entered.notified()).await;
+                let opening = bounded(async {
+                    loop {
+                        let snapshot = page.snapshot();
+                        if snapshot.session.is_some()
+                            && snapshot.data.messages.iter().any(|message| {
+                                message.metadata.status == Some(MessageStatus::Submitted)
+                            })
+                        {
+                            break snapshot;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await;
+                let id = opening.session.as_ref().unwrap().session_id.clone();
+                assert_eq!(gate.owner.lock().unwrap().as_deref(), Some(id.as_str()));
+                let submitted = opening
+                    .data
+                    .messages
+                    .iter()
+                    .filter(|message| message.metadata.status == Some(MessageStatus::Submitted))
+                    .collect::<Vec<_>>();
+                assert_eq!(submitted.len(), 1);
+                assert!(submitted[0].parts.iter().any(|part| matches!(part,
+                    EveMessagePart::Text { text, .. } if text == UNREAD
+                )));
+                let original_message_id = submitted[0].id.clone();
+                // Read the exact accepted delivery from the real running turn's journal input;
+                // neither this fixture nor the projection supplies a substitute receipt ID.
+                let steps = bounded(fixture.database.list_steps(&id)).await.unwrap();
+                let opening_step = steps
+                    .iter()
+                    .find(|step| step.step_name == "turnStep")
+                    .expect("actual native turn step already owns the gated resolver");
+                let metadata = opening_step.input["input"]["delivery"]["deliveryMetadata"]
+                    .as_array()
+                    .expect("native accepted initial-delivery metadata");
+                assert_eq!(metadata.len(), 1);
+                let delivery = metadata[0]["deliveryId"].as_str().unwrap().to_owned();
+                assert!(!delivery.is_empty());
+                assert_eq!(gate.active.load(Ordering::SeqCst), 1);
+                assert_eq!(gate.retired.load(Ordering::SeqCst), 0);
+                assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+                assert!(!fixture.history(&id).await.iter().any(|event| {
+                    event["type"] == "message.received" && names(event, &delivery)
+                }));
+                gate.release.notify_one();
+                (id, delivery, original_message_id)
+            };
+        // Drive the public Store send and the real backend gate concurrently, without an
+        // unjoined task or a scripted stream. The Store performs its own receipt correlation.
+        let (sent, (id, delivery, original_message_id)) =
+            bounded(async { tokio::join!(sending, drive_producer) }).await;
+        sent.unwrap();
+        let after = page.snapshot();
+        assert!(!matches!(
+            after.status,
+            EveAgentStoreStatus::Submitted
+                | EveAgentStoreStatus::Streaming
+                | EveAgentStoreStatus::Resuming
+        ));
+        assert!(
+            after
+                .data
+                .messages
+                .iter()
+                .all(|message| { message.metadata.status != Some(MessageStatus::Submitted) }),
+            "no public submitted placeholder remains after send settles"
+        );
+        let failed = after
+            .data
+            .messages
+            .iter()
+            .filter(|message| message.metadata.status == Some(MessageStatus::Failed))
+            .collect::<Vec<_>>();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].id, original_message_id);
+        assert!(failed[0].parts.iter().any(|part| matches!(part,
+            EveMessagePart::Text { text, .. } if text == UNREAD
+        )));
+        let native = fixture.history(&id).await;
+        assert_eq!(
+            native
+                .iter()
+                .filter(|event| { event["type"] == "turn.failed" && names(event, &delivery) })
+                .count(),
+            1
+        );
+        assert!(
+            !native
+                .iter()
+                .any(|event| { event["type"] == "message.received" && names(event, &delivery) })
+        );
+        assert!(
+            after.events.iter().any(|event| {
+                event.event_type() == "turn.failed"
+                    && event
+                        .meta
+                        .as_ref()
+                        .and_then(|meta| meta.delivery_ids.as_ref())
+                        .is_some_and(|ids| ids.contains(&delivery))
+            }),
+            "the actual named native event reached Store reconciliation"
+        );
+        assert_eq!(gate.active.load(Ordering::SeqCst), 0);
+        assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+        bounded(page.send(
+            UserContent::text("DISTINCT-NATIVE-STORE-FOLLOWUP"),
+            SendTurnOptions::default(),
+        ))
+        .await
+        .unwrap();
+        let recovered = page.snapshot();
+        assert_eq!(recovered.session.as_ref().unwrap().session_id, id);
+        assert!(
+            recovered
+                .data
+                .messages
+                .iter()
+                .all(|message| { message.metadata.status != Some(MessageStatus::Submitted) })
+        );
+        let original = recovered
+            .data
+            .messages
+            .iter()
+            .find(|message| message.id == original_message_id)
+            .expect("original failed text retains its own message identity");
+        assert_eq!(original.metadata.status, Some(MessageStatus::Failed));
+        assert!(recovered.data.messages.iter().any(|message| {
+            message.id != original_message_id
+                && message.metadata.status == Some(MessageStatus::Complete)
+                && message.parts.iter().any(|part| matches!(part,
+                    EveMessagePart::Text { text, .. } if text == "DISTINCT-NATIVE-STORE-FOLLOWUP"
+                ))
+        }));
+        assert!(
+            recovered
+                .data
+                .messages
+                .iter()
+                .flat_map(|message| &message.parts)
+                .any(|part| matches!(part, EveMessagePart::Text { text, .. }
+                if text == "NATIVE-STORE-RECOVERED"))
+        );
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+        assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
+    })
+    .catch_unwind()
+    .await;
+    page.reset();
+    fixture.close().await;
+    if let Err(panic) = checked {
+        std::panic::resume_unwind(panic);
+    }
 }
