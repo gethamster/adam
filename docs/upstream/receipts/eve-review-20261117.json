@@ -13633,9 +13633,10 @@
       "source_merge_commit": "4280d516e7d4b435631153f8b477807849895f1a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Original preserves already-applied summary/interrupted usage through cancellation. Current Eve uses compaction facts committed before cancellable hooks rather than keepAppliedTurnUsage. Native compaction generates a summary then extracts text without retaining usage, and cancellation restores checkpoint without it. Both single and batched cancellation cases depend on the same absent summary-usage accounting. Confirmed remaining behavior: Original preserves already-applied summary/interrupted usage through cancellation. Current Eve uses compaction facts committed before cancellable hooks rather than keepAppliedTurnUsage. Native compaction generates a summary then extracts text without retaining usage, and cancellation restores checkpoint without it. Both single and batched cancellation cases depend on the same absent summary-usage accounting.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-compaction-summary-usage-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-compaction-summary-usage-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/compaction.rs:212",
           "crates/adam-session/src/cancelled_model_call_batch.rs:70",
@@ -13643,7 +13644,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L316",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L323"
         ],
-        "adam_commit": null,
+        "adam_commit": "e1a0e5127125e7ac7743e488a27a3e8142070463",
         "release": null
       }
     },

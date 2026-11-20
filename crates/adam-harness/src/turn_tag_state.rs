@@ -351,6 +351,22 @@ pub fn take_session_usage_delta(session: &HarnessSession) -> (TokenUsage, Harnes
     )
 }
 
+/// Marks only this maintenance contribution reported, preserving earlier unreported caller usage.
+pub fn mark_session_usage_reported(
+    session: &HarnessSession,
+    usage: &TokenUsageDelta,
+) -> HarnessSession {
+    let reported: TokenUsageTotals = session
+        .state_value(REPORTED_SESSION_USAGE_STATE_KEY)
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or_default();
+    let next = add_token_usage(&reported, &to_token_usage_delta(Some(usage)));
+    session.with_state_entry(
+        REPORTED_SESSION_USAGE_STATE_KEY,
+        serde_json::to_value(next).expect("serializes"),
+    )
+}
+
 pub fn set_turn_usage_state(session: &HarnessSession, next: &TurnUsageState) -> HarnessSession {
     session.with_state_entry(
         HARNESS_TURN_USAGE_STATE_KEY,

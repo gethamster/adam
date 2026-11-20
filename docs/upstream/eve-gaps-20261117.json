@@ -4448,7 +4448,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L316",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L323"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e1a0e5127125e7ac7743e488a27a3e8142070463",
+        "verification": "1665 distinct current native tests pass: Harness1238, Session426 (2ignored), actual Session/SQLite outer1; nine internal journeys and focused subsets unadded. Three strict commands, rustfmt11 and whitespace pass. Root verified61 artifacts/11external references,11 exact source paths/fullpatch and test-only compiled bridge. Whole combined manual+automatic summary usage scope accepted: manual session-only paid Finish including blank/hook-error/two generates, real automatic single/batched successful-hook cancellation before next provider, retained earlier effects, Session waiting/limits, private receipt/publication faults and fresh SQLite runtime reopen with no rebill; v1/v2 and unrelated unreported caller usage guards pass. Manual produces no fake turn/model coordinates/facts. Original default-stack failure is preserved; only new fixture orchestration was pinned, no SDK/store/stack/profile changes or production stack-fix claim. No compaction-memory-identity, fresh OS process, real provider or deployment claim. CLI publication pending exact original automatic build.",
+        "evidence": "docs/upstream/integration/eve-compaction-summary-usage-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-3971-24",
@@ -22790,10 +22799,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
-    "implemented_gap_entries": 131,
-    "open_gap_entries": 517,
-    "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
+    "source_commit": "e1a0e5127125e7ac7743e488a27a3e8142070463",
+    "implemented_gap_entries": 132,
+    "open_gap_entries": 516,
+    "evidence": "docs/upstream/integration/eve-compaction-summary-usage-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23678,6 +23687,14 @@
           "hook-turn-cancel"
         ],
         "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json"
+      },
+      {
+        "source_commit": "e1a0e5127125e7ac7743e488a27a3e8142070463",
+        "gap_entries": 1,
+        "gap_keys": [
+          "compaction-summary-usage-preserved"
+        ],
+        "evidence": "docs/upstream/integration/eve-compaction-summary-usage-20261120.json"
       }
     ],
     "partial_batches": [

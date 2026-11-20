@@ -21,9 +21,10 @@ async fn verified_v1_paid_observations_continue_without_invented_legacy_model_fa
                         reserved: 1,
                         observations: vec![Observation {
                             ordinal: 0,
-                            turn_id: "original".into(),
-                            step_index: 0,
-                            attempt_index: 0,
+                            turn_id: Some("original".into()),
+                            step_index: Some(0),
+                            attempt_index: Some(0),
+                            session_only: false,
                             summary_ordinal: None,
                             input_tokens: Some(7),
                             output_tokens: Some(2),

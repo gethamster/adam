@@ -6,7 +6,8 @@ use adam_protocol::JsonObject;
 use parking_lot::Mutex;
 
 use crate::turn_tag_state::{
-    TokenUsageDelta, accumulate_turn_usage, get_turn_usage_state, set_turn_usage_state,
+    TokenUsageDelta, accumulate_session_usage, accumulate_turn_usage, get_turn_usage_state,
+    mark_session_usage_reported, set_turn_usage_state,
 };
 use crate::types::HarnessSession;
 
@@ -25,11 +26,26 @@ pub(crate) struct AttemptUsageOwner {
     pub purpose: AttemptUsagePurpose,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UsageOwner {
+    Turn(AttemptUsageOwner),
+    ManualSummary { session_id: String, ordinal: u32 },
+}
+
+impl UsageOwner {
+    fn session_id(&self) -> &str {
+        match self {
+            Self::Turn(owner) => &owner.session_id,
+            Self::ManualSummary { session_id, .. } => session_id,
+        }
+    }
+}
+
 /// Opaque native observation installed by the owning harness, never populated from wire data.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct AttemptUsage {
-    owner: Arc<AttemptUsageOwner>,
+    owner: Arc<UsageOwner>,
     state: Arc<Mutex<Observation>>,
 }
 
@@ -66,7 +82,7 @@ impl AttemptUsage {
             })
             .flatten();
         Self {
-            owner: Arc::new(owner),
+            owner: Arc::new(UsageOwner::Turn(owner)),
             state: Arc::new(Mutex::new(Observation {
                 model: ModelLifecycle {
                     attempt_id,
@@ -102,6 +118,9 @@ impl AttemptUsage {
         &self,
         ordinal: u32,
     ) -> Option<crate::usage_handoff::ModelAttemptFact> {
+        let UsageOwner::Turn(owner) = self.owner.as_ref() else {
+            return None;
+        };
         let mut state = self.state.lock();
         let model = &mut state.model;
         model.sealed = true;
@@ -111,9 +130,9 @@ impl AttemptUsage {
         Some(crate::usage_handoff::ModelAttemptFact {
             ordinal,
             attempt_id: model.attempt_id.clone()?,
-            turn_id: self.owner.turn_id.clone(),
-            step_index: self.owner.step_index,
-            attempt_index: self.owner.attempt_index,
+            turn_id: owner.turn_id.clone(),
+            step_index: owner.step_index,
+            attempt_index: owner.attempt_index,
             outcome: model
                 .terminal
                 .unwrap_or(crate::usage_handoff::ModelAttemptOutcome::Abandoned),
@@ -127,6 +146,9 @@ impl AttemptUsage {
         outcome: crate::usage_handoff::ModelAttemptOutcome,
         ordinal: u32,
     ) -> Option<crate::usage_handoff::ModelAttemptFact> {
+        let UsageOwner::Turn(owner) = self.owner.as_ref() else {
+            return None;
+        };
         let state = self.state.lock();
         let model = &state.model;
         if model.attempt_id.as_deref() != Some(attempt_id)
@@ -139,9 +161,9 @@ impl AttemptUsage {
         Some(crate::usage_handoff::ModelAttemptFact {
             ordinal,
             attempt_id: attempt_id.into(),
-            turn_id: self.owner.turn_id.clone(),
-            step_index: self.owner.step_index,
-            attempt_index: self.owner.attempt_index,
+            turn_id: owner.turn_id.clone(),
+            step_index: owner.step_index,
+            attempt_index: owner.attempt_index,
             outcome,
         })
     }
@@ -222,23 +244,47 @@ impl AttemptUsage {
     ) -> Option<crate::usage_handoff::ObservedUsage> {
         let mut state = self.state.lock();
         state.sealed = true;
-        state
-            .latest
-            .map(|delta| crate::usage_handoff::ObservedUsage {
+        state.latest.map(|delta| {
+            let (target, summary_ordinal) = match self.owner.as_ref() {
+                UsageOwner::Turn(owner) => (
+                    crate::usage_handoff::UsageTarget::Turn {
+                        turn_id: owner.turn_id.clone(),
+                        step_index: owner.step_index,
+                        attempt_index: owner.attempt_index,
+                    },
+                    match &owner.purpose {
+                        AttemptUsagePurpose::Model => None,
+                        AttemptUsagePurpose::CompactionSummary { ordinal } => Some(*ordinal),
+                    },
+                ),
+                UsageOwner::ManualSummary { ordinal, .. } => {
+                    (crate::usage_handoff::UsageTarget::Session, Some(*ordinal))
+                }
+            };
+            crate::usage_handoff::ObservedUsage {
                 ordinal,
-                turn_id: self.owner.turn_id.clone(),
-                step_index: self.owner.step_index,
-                attempt_index: self.owner.attempt_index,
-                summary_ordinal: match &self.owner.purpose {
-                    AttemptUsagePurpose::Model => None,
-                    AttemptUsagePurpose::CompactionSummary { ordinal } => Some(*ordinal),
-                },
+                target,
+                summary_ordinal,
                 delta,
-            })
+            }
+        })
     }
 
-    pub(crate) fn owner(&self) -> &AttemptUsageOwner {
-        &self.owner
+    pub(crate) fn session_id(&self) -> &str {
+        self.owner.session_id()
+    }
+
+    pub(crate) fn valid_turn_owner(&self, max_bytes: usize) -> bool {
+        match self.owner.as_ref() {
+            UsageOwner::Turn(owner) => {
+                !owner.turn_id.is_empty() && owner.turn_id.len() <= max_bytes
+            }
+            UsageOwner::ManualSummary { .. } => true,
+        }
+    }
+
+    pub(crate) fn is_manual_summary(&self) -> bool {
+        matches!(self.owner.as_ref(), UsageOwner::ManualSummary { .. })
     }
 
     pub(crate) fn same_attempt(&self, other: &Self) -> bool {
@@ -246,7 +292,7 @@ impl AttemptUsage {
     }
 
     pub(crate) fn owned_by(&self, session_id: &str) -> bool {
-        self.owner.session_id == session_id
+        self.owner.session_id() == session_id
     }
 
     /// Finish reports are cumulative snapshots of this attempt, not separate billed calls.
@@ -312,22 +358,28 @@ impl AttemptUsage {
 }
 
 pub(crate) struct UsageContribution {
-    owner: Arc<AttemptUsageOwner>,
+    owner: Arc<UsageOwner>,
     delta: TokenUsageDelta,
 }
 
 impl UsageContribution {
     /// Only the usage slot crosses adoption; a different session never inherits the spend.
     pub(crate) fn apply(&self, session: &HarnessSession) -> HarnessSession {
-        if session.session_id != self.owner.session_id {
+        if session.session_id != self.owner.session_id() {
             return session.clone();
         }
-        let state = accumulate_turn_usage(
-            get_turn_usage_state(session.state.as_ref()).as_ref(),
-            &self.owner.turn_id,
-            Some(&self.delta),
-        );
-        set_turn_usage_state(session, &state)
+        let previous = get_turn_usage_state(session.state.as_ref());
+        match self.owner.as_ref() {
+            UsageOwner::Turn(owner) => {
+                let state =
+                    accumulate_turn_usage(previous.as_ref(), &owner.turn_id, Some(&self.delta));
+                set_turn_usage_state(session, &state)
+            }
+            UsageOwner::ManualSummary { .. } => {
+                let state = accumulate_session_usage(previous.as_ref(), &self.delta);
+                mark_session_usage_reported(&set_turn_usage_state(session, &state), &self.delta)
+            }
+        }
     }
 }
 
@@ -335,14 +387,28 @@ impl UsageContribution {
 /// frozen before compaction; the ordinal is the actual generate call within that preparation.
 #[derive(Clone)]
 pub(crate) struct SummaryUsage {
-    owner: AttemptUsageOwner,
+    owner: SummaryOwner,
     applied: Option<crate::applied_session::AppliedSession>,
     observations: Arc<Mutex<Vec<AttemptUsage>>>,
     next_ordinal: Arc<std::sync::atomic::AtomicU32>,
 }
 
+#[derive(Clone)]
+enum SummaryOwner {
+    Turn(AttemptUsageOwner),
+    Session(String),
+}
+
 impl SummaryUsage {
     pub(crate) fn new(owner: AttemptUsageOwner) -> Self {
+        Self::with_owner(SummaryOwner::Turn(owner))
+    }
+
+    pub(crate) fn manual(session_id: &str) -> Self {
+        Self::with_owner(SummaryOwner::Session(session_id.into()))
+    }
+
+    fn with_owner(owner: SummaryOwner) -> Self {
         Self {
             owner,
             applied: crate::applied_session::current(),
@@ -355,10 +421,23 @@ impl SummaryUsage {
         let ordinal = self
             .next_ordinal
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        AttemptUsage::reserve(AttemptUsageOwner {
-            purpose: AttemptUsagePurpose::CompactionSummary { ordinal },
-            ..self.owner.clone()
-        })
+        match &self.owner {
+            SummaryOwner::Turn(owner) => AttemptUsage::reserve(AttemptUsageOwner {
+                purpose: AttemptUsagePurpose::CompactionSummary { ordinal },
+                ..owner.clone()
+            }),
+            SummaryOwner::Session(session_id) => {
+                let observation = AttemptUsage {
+                    owner: Arc::new(UsageOwner::ManualSummary {
+                        session_id: session_id.clone(),
+                        ordinal,
+                    }),
+                    state: Arc::default(),
+                };
+                crate::usage_handoff::reserve(&observation)?;
+                Ok(observation)
+            }
+        }
     }
 
     pub(crate) fn complete(&self, observation: AttemptUsage, result: &adam_model::GenerateResult) {
@@ -418,7 +497,7 @@ mod tests {
         );
         observation.observe(&ModelUsage::default(), None);
         let contribution = observation.take_for_call().unwrap();
-        assert_eq!(&*contribution.owner, &owner());
+        assert_eq!(&*contribution.owner, &UsageOwner::Turn(owner()));
         assert_eq!(contribution.delta.input_tokens, Some(9));
         assert_eq!(contribution.delta.output_tokens, Some(2));
         assert_eq!(contribution.delta.cost_usd, Some(0.25));
@@ -549,7 +628,7 @@ mod tests {
             drop(missing); // Failed/unfinished generate has no observable receipt.
             for n in [2, 3] {
                 let observation = summaries.begin().unwrap();
-                assert_ne!(*observation.owner, owner());
+                assert_ne!(*observation.owner, UsageOwner::Turn(owner()));
                 summaries.complete(
                     observation,
                     &adam_model::GenerateResult {
@@ -602,6 +681,76 @@ mod tests {
                 crate::applied_session::merge_uncheckpointed_usage(&ctx, &merged),
                 merged
             );
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn manual_summary_is_session_only_and_does_not_consume_pending_caller_usage() {
+        let ctx = adam_context::share(adam_context::ContextContainer::default());
+        adam_context::scoped(ctx.clone(), async {
+            crate::applied_session::enter();
+            let session = HarnessSession {
+                session_id: "manual".into(),
+                ..Default::default()
+            };
+            let pending = TokenUsageDelta {
+                input_tokens: Some(7),
+                cost_usd: Some(0.5),
+                ..Default::default()
+            };
+            let session = set_turn_usage_state(
+                &session,
+                &accumulate_turn_usage(None, "real-turn", Some(&pending)),
+            );
+            crate::applied_session::record(session.clone(), None);
+            let summaries = SummaryUsage::manual("manual");
+            for _ in 0..2 {
+                let observation = summaries.begin().unwrap();
+                summaries.complete(
+                    observation,
+                    &adam_model::GenerateResult {
+                        usage: ModelUsage {
+                            input_tokens: 11,
+                            output_tokens: 3,
+                            ..Default::default()
+                        },
+                        provider_metadata: Some(
+                            serde_json::from_value(json!({"gateway":{"cost":0.25}})).unwrap(),
+                        ),
+                        ..Default::default()
+                    },
+                );
+            }
+            let applied = crate::applied_session::read(&ctx).unwrap().0;
+            let projected = summaries.apply(&session);
+            assert_eq!(projected.state, applied.state);
+            assert_eq!(summaries.apply(&projected).state, projected.state);
+            let usage = get_turn_usage_state(projected.state.as_ref()).unwrap();
+            assert_eq!(usage.turn_id, "real-turn");
+            assert_eq!(usage.turn.input_tokens, 7);
+            assert_eq!(usage.turn.cost_usd, 0.5);
+            assert_eq!(usage.session.input_tokens, 29);
+            assert_eq!(usage.session.output_tokens, 6);
+            assert_eq!(usage.session.cost_usd, 1.0);
+            let (unreported, reported) =
+                crate::turn_tag_state::take_session_usage_delta(&projected);
+            assert_eq!(unreported.input_tokens, 7);
+            assert_eq!(unreported.output_tokens, 0);
+            assert_eq!(unreported.cost_usd, Some(0.5));
+            assert_eq!(
+                crate::turn_tag_state::take_session_usage_delta(&reported)
+                    .0
+                    .input_tokens,
+                0
+            );
+            for observation in summaries.observations.lock().iter() {
+                assert!(observation.model_fact(0).is_none());
+                assert!(matches!(
+                    observation.handoff_value(0).unwrap().target,
+                    crate::usage_handoff::UsageTarget::Session
+                ));
+            }
         })
         .await;
     }

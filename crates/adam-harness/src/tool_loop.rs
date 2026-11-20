@@ -1035,13 +1035,17 @@ impl<'a> StepExecution<'a> {
         }
         if config.compact_only {
             if !session.history.is_empty() {
+                let summary_usage = crate::attempt_usage::SummaryUsage::manual(&session.session_id);
+                // Maintenance has no new turn. Preserve its exact baseline before a paid generate
+                // so a later hook/stream failure can retain observed session-only spend.
+                crate::applied_session::record(session.clone(), None);
                 let outcome: HarnessResult<HarnessSession> = async {
                     let resolved =
                         resolve_effective_runtime_model(config, store.as_ref(), &session).await?;
                     let resolved_session = resolved.session;
                     let compacted = self
                         .maybe_compact(MaybeCompactInput {
-                            summary_usage: None,
+                            summary_usage: Some(&summary_usage),
                             emit: emit.as_ref(),
                             emission_state: &HarnessEmissionState {
                                 turn_id: active_turn_id(&emission_state),
@@ -1059,8 +1063,9 @@ impl<'a> StepExecution<'a> {
                 }
                 .await;
                 match outcome {
-                    Ok(next) => session = next,
+                    Ok(next) => session = summary_usage.apply(&next),
                     Err(error) => {
+                        session = summary_usage.apply(&session);
                         throw_if_session_stream_dead(&error)?;
                         tracing::error!(error = %error, session_id = %session.session_id, "manual session compaction failed");
                     }

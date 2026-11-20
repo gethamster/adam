@@ -5,12 +5,13 @@
 use std::collections::BTreeMap;
 
 use adam_harness::turn_tag_state::{
-    TokenUsageDelta, accumulate_turn_usage, get_turn_usage_state, set_turn_usage_state,
+    TokenUsageDelta, accumulate_session_usage, accumulate_turn_usage, get_turn_usage_state,
+    mark_session_usage_reported, set_turn_usage_state,
 };
 use adam_harness::types::HarnessSession;
 use adam_harness::usage_handoff::{
     MAX_CONTRIBUTIONS, MAX_OWNER_BYTES, MAX_RECORD_BYTES, ModelAttemptFact, ModelAttemptOutcome,
-    UsageHandoffCapture,
+    UsageHandoffCapture, UsageTarget,
 };
 use adam_protocol::JsonValue;
 use adam_workflow::{DEFAULT_STEP_MAX_RETRIES, RunWritable, StepCtx, StepStatus, WorkflowCtx};
@@ -23,6 +24,7 @@ use crate::durable_session_store::{
 use crate::error::{SessionError, SessionResult};
 
 const VERSION: u32 = 2;
+const MANUAL_COMPACTION_VERSION: u32 = 3;
 const LEGACY_VERSION: u32 = 1;
 const MAX_ATTEMPTS: u32 = DEFAULT_STEP_MAX_RETRIES + 1;
 const MAX_CHUNKS: usize = MAX_ATTEMPTS as usize * 2;
@@ -38,9 +40,14 @@ fn invalid() -> SessionError {
 #[serde(deny_unknown_fields)]
 struct Observation {
     ordinal: u32,
-    turn_id: String,
-    step_index: u64,
-    attempt_index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    step_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    session_only: bool,
     summary_ordinal: Option<u32>,
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
@@ -85,6 +92,7 @@ pub(crate) struct UsageHandoff {
     input_sha256: String,
     capture: UsageHandoffCapture,
     prior: BTreeMap<u32, Record>,
+    manual_compaction: bool,
 }
 
 impl UsageHandoff {
@@ -125,6 +133,7 @@ impl UsageHandoff {
             input_sha256,
             capture: UsageHandoffCapture::new(session_id)?,
             prior: BTreeMap::new(),
+            manual_compaction: is_compaction_input(input, session_id),
         };
         let records = handoff.records().await?;
         // Reserve one immutable append before a provider can incur paid usage. The production
@@ -155,13 +164,17 @@ impl UsageHandoff {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        handoff.capture = UsageHandoffCapture::for_step(
-            session_id,
-            &step.step_id,
-            step.attempt,
-            prior_models,
-            projected_models,
-        )?;
+        handoff.capture = if handoff.manual_compaction {
+            UsageHandoffCapture::for_compaction_step(session_id, &step.step_id, step.attempt)?
+        } else {
+            UsageHandoffCapture::for_step(
+                session_id,
+                &step.step_id,
+                step.attempt,
+                prior_models,
+                projected_models,
+            )?
+        };
         Ok(handoff)
     }
 
@@ -182,12 +195,21 @@ impl UsageHandoff {
         };
         for record in self.prior.values() {
             for observation in &record.observations {
-                let next = accumulate_turn_usage(
-                    get_turn_usage_state(usage.state.as_ref()).as_ref(),
-                    &observation.turn_id,
-                    Some(&observation.delta()),
-                );
-                usage = set_turn_usage_state(&usage, &next);
+                let previous = get_turn_usage_state(usage.state.as_ref());
+                if observation.session_only {
+                    let delta = observation.delta();
+                    let next = accumulate_session_usage(previous.as_ref(), &delta);
+                    usage =
+                        mark_session_usage_reported(&set_turn_usage_state(&usage, &next), &delta);
+                } else {
+                    let turn_id = observation.turn_id.as_deref().ok_or_else(invalid)?;
+                    let next = accumulate_turn_usage(
+                        previous.as_ref(),
+                        turn_id,
+                        Some(&observation.delta()),
+                    );
+                    usage = set_turn_usage_state(&usage, &next);
+                }
             }
         }
         durable.state = usage.state;
@@ -199,7 +221,11 @@ impl UsageHandoff {
         self.ensure_current().await?;
         let snapshot = self.capture.snapshot();
         let record = Record {
-            version: VERSION,
+            version: if self.manual_compaction {
+                MANUAL_COMPACTION_VERSION
+            } else {
+                VERSION
+            },
             run_id: self.step.run_id.clone(),
             session_id: self.step.run_id.clone(),
             step_id: self.step.step_id.clone(),
@@ -209,17 +235,28 @@ impl UsageHandoff {
             observations: snapshot
                 .observations
                 .into_iter()
-                .map(|value| Observation {
-                    ordinal: value.ordinal,
-                    turn_id: value.turn_id,
-                    step_index: value.step_index,
-                    attempt_index: value.attempt_index,
-                    summary_ordinal: value.summary_ordinal,
-                    input_tokens: value.delta.input_tokens,
-                    output_tokens: value.delta.output_tokens,
-                    cache_read_tokens: value.delta.cache_read_tokens,
-                    cache_write_tokens: value.delta.cache_write_tokens,
-                    cost_usd: value.delta.cost_usd,
+                .map(|value| {
+                    let (turn_id, step_index, attempt_index, session_only) = match value.target {
+                        UsageTarget::Turn {
+                            turn_id,
+                            step_index,
+                            attempt_index,
+                        } => (Some(turn_id), Some(step_index), Some(attempt_index), false),
+                        UsageTarget::Session => (None, None, None, true),
+                    };
+                    Observation {
+                        ordinal: value.ordinal,
+                        turn_id,
+                        step_index,
+                        attempt_index,
+                        session_only,
+                        summary_ordinal: value.summary_ordinal,
+                        input_tokens: value.delta.input_tokens,
+                        output_tokens: value.delta.output_tokens,
+                        cache_read_tokens: value.delta.cache_read_tokens,
+                        cache_write_tokens: value.delta.cache_write_tokens,
+                        cost_usd: value.delta.cost_usd,
+                    }
                 })
                 .collect(),
             models: Some(snapshot.models),
@@ -316,8 +353,10 @@ impl UsageHandoff {
     }
 
     fn validate(&self, record: &Record) -> SessionResult<()> {
-        if !matches!(record.version, LEGACY_VERSION | VERSION)
-            || record.run_id != self.step.run_id
+        if !matches!(
+            record.version,
+            LEGACY_VERSION | VERSION | MANUAL_COMPACTION_VERSION
+        ) || record.run_id != self.step.run_id
             || record.session_id != self.step.run_id
             || record.step_id != self.step.step_id
             || record.input_sha256 != self.input_sha256
@@ -331,10 +370,25 @@ impl UsageHandoff {
             LEGACY_VERSION if record.models.is_some() || record.projected_models.is_some() => {
                 return Err(invalid());
             }
-            VERSION if record.models.is_none() || record.projected_models.is_none() => {
+            VERSION | MANUAL_COMPACTION_VERSION
+                if record.models.is_none() || record.projected_models.is_none() =>
+            {
                 return Err(invalid());
             }
             _ => {}
+        }
+        if record.version == MANUAL_COMPACTION_VERSION
+            && (!self.manual_compaction
+                || record
+                    .models
+                    .as_ref()
+                    .is_none_or(|models| !models.is_empty())
+                || record
+                    .projected_models
+                    .as_ref()
+                    .is_none_or(|models| !models.is_empty()))
+        {
+            return Err(invalid());
         }
         if let Some(models) = &record.models {
             if models.len() > record.reserved as usize
@@ -385,10 +439,27 @@ impl UsageHandoff {
         for value in &record.observations {
             if value.ordinal >= record.reserved
                 || previous.is_some_and(|old| old >= value.ordinal)
-                || value.turn_id.is_empty()
-                || value.turn_id.len() > MAX_OWNER_BYTES
                 || value.delta().is_empty()
                 || value.cost_usd.is_some_and(|cost| !cost.is_finite())
+            {
+                return Err(invalid());
+            }
+            if value.session_only {
+                if record.version != MANUAL_COMPACTION_VERSION
+                    || value.turn_id.is_some()
+                    || value.step_index.is_some()
+                    || value.attempt_index.is_some()
+                    || value.summary_ordinal != Some(value.ordinal)
+                {
+                    return Err(invalid());
+                }
+            } else if record.version == MANUAL_COMPACTION_VERSION
+                || value
+                    .turn_id
+                    .as_ref()
+                    .is_none_or(|id| id.is_empty() || id.len() > MAX_OWNER_BYTES)
+                || value.step_index.is_none()
+                || value.attempt_index.is_none()
             {
                 return Err(invalid());
             }
@@ -396,6 +467,19 @@ impl UsageHandoff {
         }
         Ok(())
     }
+}
+
+fn is_compaction_input(input: &JsonValue, session_id: &str) -> bool {
+    use crate::session::turn_step_types::{TurnStepControl, TurnStepJournalInput};
+    serde_json::from_value::<TurnStepJournalInput>(input.clone()).is_ok_and(|journal| {
+        journal.session_state.session_id == session_id
+            && journal.input.is_some_and(|payload| {
+                payload.control == Some(TurnStepControl::Compact)
+                    && payload.delivery.is_none()
+                    && payload.runtime_results.is_none()
+                    && payload.receipt_evidence.is_empty()
+            })
+    })
 }
 
 fn input_digest(input: &JsonValue) -> SessionResult<String> {

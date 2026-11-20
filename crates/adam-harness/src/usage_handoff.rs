@@ -23,11 +23,21 @@ pub const MAX_RECORD_BYTES: usize = 512 * 1024;
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObservedUsage {
     pub ordinal: u32,
-    pub turn_id: String,
-    pub step_index: u64,
-    pub attempt_index: u32,
+    pub target: UsageTarget,
     pub summary_ordinal: Option<u32>,
     pub delta: TokenUsageDelta,
+}
+
+/// Billing attribution only; Session summaries never create a model attempt or a turn.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UsageTarget {
+    Turn {
+        turn_id: String,
+        step_index: u64,
+        attempt_index: u32,
+    },
+    Session,
 }
 
 /// A complete snapshot means the native collection settled, not that an unreported call was free.
@@ -65,6 +75,7 @@ pub enum ModelAttemptOutcome {
 struct NativeOwner {
     step_id: String,
     attempt: u32,
+    manual_compaction: bool,
 }
 
 #[derive(Default)]
@@ -120,6 +131,7 @@ impl UsageHandoffCapture {
             native: Some(NativeOwner {
                 step_id: step_id.into(),
                 attempt,
+                manual_compaction: false,
             }),
             prior_models: Arc::new(prior_models),
             state: Arc::new(Mutex::new(Capture {
@@ -128,6 +140,20 @@ impl UsageHandoffCapture {
             })),
             ..Self::new(session_id)?
         })
+    }
+
+    /// Only the native Session owner calls this after validating a stored Compact control.
+    #[doc(hidden)]
+    pub fn for_compaction_step(
+        session_id: &str,
+        step_id: &str,
+        attempt: u32,
+    ) -> HarnessResult<Self> {
+        let mut capture = Self::for_step(session_id, step_id, attempt, Vec::new(), Vec::new())?;
+        if let Some(owner) = &mut capture.native {
+            owner.manual_compaction = true;
+        }
+        Ok(capture)
     }
 
     /// The actual Session step owns this scope; detached observations retain only its old Arc.
@@ -161,11 +187,13 @@ impl UsageHandoffCapture {
     }
 
     fn reserve(&self, observation: &AttemptUsage) -> HarnessResult<()> {
-        let owner = observation.owner();
         let mut state = self.state.lock();
-        if owner.session_id != self.session_id
-            || owner.turn_id.is_empty()
-            || owner.turn_id.len() > MAX_OWNER_BYTES
+        if observation.session_id() != self.session_id
+            || !observation.valid_turn_owner(MAX_OWNER_BYTES)
+            || self
+                .native
+                .as_ref()
+                .is_some_and(|owner| observation.is_manual_summary() != owner.manual_compaction)
             || state.snapshot.is_some()
             || state.observations.len() >= MAX_CONTRIBUTIONS
         {
@@ -472,6 +500,44 @@ mod tests {
                 assert_eq!(snapshot.observations[0].summary_ordinal, Some(2));
                 assert_eq!(snapshot.observations[0].delta.cost_usd, Some(0.0));
                 assert_eq!(snapshot.observations[0].delta.input_tokens, None);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn manual_summary_requires_the_native_compact_permission_before_generate() {
+        let ordinary = UsageHandoffCapture::for_step("session", "step", 1, vec![], vec![]).unwrap();
+        ordinary
+            .scope(async {
+                assert!(
+                    crate::attempt_usage::SummaryUsage::manual("session")
+                        .begin()
+                        .is_err()
+                );
+                assert_eq!(ordinary.snapshot().reserved, 0);
+            })
+            .await;
+        let compact = UsageHandoffCapture::for_compaction_step("session", "step", 1).unwrap();
+        compact
+            .scope(async {
+                assert!(AttemptUsage::reserve(owner()).is_err());
+                let summaries = crate::attempt_usage::SummaryUsage::manual("session");
+                let observation = summaries.begin().unwrap();
+                summaries.complete(
+                    observation,
+                    &adam_model::GenerateResult {
+                        usage: ModelUsage {
+                            input_tokens: 2,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                );
+                let snapshot = compact.snapshot();
+                assert_eq!(snapshot.reserved, 1);
+                assert_eq!(snapshot.observations[0].target, UsageTarget::Session);
+                assert_eq!(snapshot.observations[0].summary_ordinal, Some(0));
+                assert!(snapshot.models.is_empty());
             })
             .await;
     }

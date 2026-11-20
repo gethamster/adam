@@ -251,9 +251,10 @@ fn paid_handoff_reserved_envelope_fits_the_encoded_bound_before_receipts_arrive(
         observations: (0..MAX_CONTRIBUTIONS)
             .map(|ordinal| Observation {
                 ordinal: ordinal as u32,
-                turn_id: owner.clone(),
-                step_index: u64::MAX,
-                attempt_index: u32::MAX,
+                turn_id: Some(owner.clone()),
+                step_index: Some(u64::MAX),
+                attempt_index: Some(u32::MAX),
+                session_only: false,
                 summary_ordinal: Some(u32::MAX),
                 input_tokens: Some(u64::MAX),
                 output_tokens: Some(u64::MAX),
@@ -390,3 +391,210 @@ async fn paid_handoff_unknown_prior_lookup_is_not_an_empty_receipt() {
 
 #[path = "usage_handoff_tests/attempt_takeover.rs"]
 mod attempt_takeover;
+
+/// These are stored-input/receipt validator units, not the actual paid provider producer proof.
+async fn execute_control(compact: bool, case: Case) -> JsonValue {
+    use crate::session::turn_step_types::{TurnStepControl, TurnStepJournalInput, TurnStepPayload};
+    let registry = WorkflowRegistry::new();
+    registry.register_fn("workflow//handoff//control", move |ctx, _| {
+        let case = case.clone();
+        Box::pin(async move {
+            let session = HarnessSession {
+                session_id: ctx.run_id(),
+                ..Default::default()
+            };
+            let payload = TurnStepPayload::control(if compact {
+                TurnStepControl::Compact
+            } else {
+                TurnStepControl::Clear
+            });
+            let input = serde_json::to_value(TurnStepJournalInput {
+                input: Some(payload),
+                serialized_context: Default::default(),
+                session_state: crate::durable_session_store::create_durable_session_state(&session),
+            })
+            .unwrap();
+            let workflow = ctx.clone();
+            ctx.step("turnStep", input, move |step, input| {
+                case(workflow.clone(), step, input)
+            })
+            .await
+        })
+    });
+    let engine = Engine::new(
+        Arc::new(MemoryStore::new()),
+        registry,
+        EngineConfig {
+            step_retry_delay: std::time::Duration::from_millis(1),
+            ..EngineConfig::for_deployment("handoff")
+        },
+    );
+    let run = engine
+        .start(
+            "workflow//handoff//control",
+            JsonValue::Null,
+            StartOptions::default(),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        engine.drive(run.run_id()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    run.return_value().await.unwrap()
+}
+
+fn manual_record(handoff: &UsageHandoff) -> Record {
+    Record {
+        version: MANUAL_COMPACTION_VERSION,
+        run_id: handoff.step.run_id.clone(),
+        session_id: handoff.step.run_id.clone(),
+        step_id: handoff.step.step_id.clone(),
+        input_sha256: handoff.input_sha256.clone(),
+        attempt: handoff.step.attempt,
+        reserved: 1,
+        observations: vec![Observation {
+            ordinal: 0,
+            turn_id: None,
+            step_index: None,
+            attempt_index: None,
+            session_only: true,
+            summary_ordinal: Some(0),
+            input_tokens: Some(11),
+            output_tokens: Some(3),
+            cache_read_tokens: Some(2),
+            cache_write_tokens: Some(1),
+            cost_usd: Some(0.25),
+        }],
+        models: Some(vec![]),
+        projected_models: Some(vec![]),
+    }
+}
+
+#[tokio::test]
+async fn compact_receipt_requires_stored_control_and_absent_turn_model_coordinates() {
+    for compact in [false, true] {
+        let result = execute_control(
+            compact,
+            Arc::new(move |ctx, step, input| {
+                Box::pin(async move {
+                    let handoff = UsageHandoff::open(&ctx, &step, &input, &step.run_id)
+                        .await
+                        .unwrap();
+                    assert_eq!(handoff.manual_compaction, compact);
+                    let record = manual_record(&handoff);
+                    assert_eq!(handoff.validate(&record).is_ok(), compact);
+                    if compact {
+                        let encoded = serde_json::to_value(&record).unwrap();
+                        assert!(encoded["observations"][0].get("turn_id").is_none());
+                        assert!(encoded["observations"][0].get("step_index").is_none());
+                        assert!(encoded["observations"][0].get("attempt_index").is_none());
+                        for variant in [
+                            "legacy",
+                            "turn",
+                            "step",
+                            "attempt",
+                            "summary",
+                            "foreign-input",
+                            "foreign-session",
+                            "model",
+                        ] {
+                            let mut bad = record.clone();
+                            match variant {
+                                "legacy" => bad.version = VERSION,
+                                "turn" => {
+                                    bad.observations[0].turn_id = Some("historical-turn".into())
+                                }
+                                "step" => bad.observations[0].step_index = Some(0),
+                                "attempt" => bad.observations[0].attempt_index = Some(0),
+                                "summary" => bad.observations[0].summary_ordinal = None,
+                                "foreign-input" => {
+                                    bad.input_sha256 = "foreign-principal-control".into()
+                                }
+                                "foreign-session" => bad.session_id = "another-session".into(),
+                                "model" => {
+                                    bad.projected_models =
+                                        Some(vec![format!("native:{}", "0".repeat(64))])
+                                }
+                                _ => unreachable!(),
+                            }
+                            assert!(handoff.validate(&bad).is_err(), "{variant}");
+                        }
+                    }
+                    Ok(serde_json::json!("checked"))
+                })
+            }),
+        )
+        .await;
+        assert_eq!(result, "checked");
+    }
+}
+
+#[tokio::test]
+async fn compact_receipt_retry_adopts_only_session_totals_and_its_reporting_watermark() {
+    let result = execute_control(
+        true,
+        Arc::new(|ctx, step, input| {
+            Box::pin(async move {
+                let handoff = UsageHandoff::open(&ctx, &step, &input, &step.run_id)
+                    .await
+                    .unwrap();
+                if step.attempt == 1 {
+                    let record = manual_record(&handoff);
+                    handoff.validate(&record).unwrap();
+                    handoff
+                        .writable
+                        .write(serde_json::to_vec(&record).unwrap())
+                        .await
+                        .unwrap();
+                    return Err(adam_workflow::StepError::failed(
+                        "retry confirmed manual receipt",
+                    ));
+                }
+                let session = HarnessSession {
+                    session_id: step.run_id.clone(),
+                    ..Default::default()
+                };
+                let before = accumulate_turn_usage(
+                    None,
+                    "actual-prior-turn",
+                    Some(&TokenUsageDelta {
+                        input_tokens: Some(7),
+                        cost_usd: Some(0.5),
+                        ..Default::default()
+                    }),
+                );
+                let session = set_turn_usage_state(&session, &before);
+                let original = crate::durable_session_store::create_durable_session_state(&session);
+                let adopted = handoff.adopt(&original).unwrap();
+                assert_eq!(adopted, handoff.adopt(&original).unwrap());
+                let current = read_durable_session(&adopted).unwrap();
+                let totals = get_turn_usage_state(current.state.as_ref()).unwrap();
+                assert_eq!(totals.turn_id, "actual-prior-turn");
+                assert_eq!(totals.turn.input_tokens, 7);
+                assert_eq!(totals.turn.cost_usd, 0.5);
+                assert_eq!(totals.session.input_tokens, 18);
+                assert_eq!(totals.session.output_tokens, 3);
+                assert_eq!(totals.session.cache_read_tokens, 2);
+                assert_eq!(totals.session.cache_write_tokens, 1);
+                assert_eq!(totals.session.cost_usd, 0.75);
+                let usage = HarnessSession {
+                    session_id: step.run_id,
+                    state: current.state,
+                    ..Default::default()
+                };
+                let (unreported, _) =
+                    adam_harness::turn_tag_state::take_session_usage_delta(&usage);
+                assert_eq!(unreported.input_tokens, 7);
+                assert_eq!(unreported.output_tokens, 0);
+                assert_eq!(unreported.cost_usd, Some(0.5));
+                Ok(serde_json::json!("adopted"))
+            })
+        }),
+    )
+    .await;
+    assert_eq!(result, "adopted");
+}

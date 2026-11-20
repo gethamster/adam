@@ -1,0 +1,57 @@
+{
+  "source_commit": "e1a0e5127125e7ac7743e488a27a3e8142070463",
+  "gap_keys": [
+    "compaction-summary-usage-preserved"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/manual-compaction-usage-native/native-e1a0e512/worker-receipt.json",
+  "worker_receipt_sha256": "66c822a55c1f9b05eaa2d8713bbe6eb9dae266cbd48aff94703debceb016202a",
+  "source_manifest_sha256": "ea20677486992b4ed0d1fe90168cf7af9f5d4e46f8dcf00f11af5b6d1788605b",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/manual-compaction-usage-native/native-e1a0e512/qualified.patch",
+  "source_patch_sha256": "e4edd2a5e5b1ea9615496aae760f95e530e11f0f83305aa6731efa8d5112caf1",
+  "artifact_manifest_sha256": "253d55b08d496cfb4ddf3c343f91a97ba18f0254274495839193d3072d24c439",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/manual-compaction-usage-native/root-native-verification-e1a0e512.json",
+  "root_verification_sha256": "6c219d956603011d7949139d2ad90f63b73bbf7b2bb5ab483feb0410a4049987",
+  "acceptance_and_limits": {
+    "whole4906_assessment": "Recommend whole compaction-summary-usage-preserved acceptance for combined manual+automatic scope, Root owns closure decision.",
+    "manual_actual": [
+      "public Compact after a real conversation; session-only paid14input/3output/2cache-read/1cache-write/$0.25 per actual typed Finish, no new/old-turn attribution",
+      "normal, paid blank validation, paid Finish then authored hook throw, oversized then fitting second actual generate, actual later cost-limit refusal",
+      "committed session totals/reported manual contribution survive fresh SQLite pool/runtime and no later rebill; other caller usage preserved by owning guard units"
+    ],
+    "automatic_actual": [
+      "single and batched actual compaction.completed handlers request cancel and RETURN SUCCESS; later subscriber runs once; no throwing/shutdown substitute",
+      "real compaction.completed→turn.cancelled→session.waiting ordering, no turn/step failure, no next provider admission",
+      "single no public step.completed versus batched one real earlier inline effect/step.completed/raw retained result; summary $0.25 plus batched $0.125 retained",
+      "fresh pool/runtime does not re-generate/re-publish; actual next input encounters paid Session limit before provider/effect"
+    ],
+    "faults_actual": [
+      "physical public completion append refusal with confirmed private paid receipt causes one second real paid generate; both contributions retained once",
+      "unconfirmed paid receipt permits no next generate, terminal Failed not zero-cost success; fresh reopen cannot bypass refusal"
+    ],
+    "owning_compatibility": [
+      "Harness1238/Session426 cover exact usage target reservation/scope, manual coordinate omission, reported watermark versus other unreported caller spend, original v1/v2 and native model/paid handoff guards",
+      "session-only private v3 requires actual stored Compact input and reserved summary position; no manual model/projection fact; ordinary v2 encoding and legacy readers preserved"
+    ],
+    "wire": "SessionWaiting has no usage field; proof uses actual event plus native committed accounting checkpoint and subsequent real budget behavior, no wire invention",
+    "limits": [
+      "one outer test; nine internal journeys not extra cases",
+      "fresh pool/runtime is in-process, not OS crash/restart",
+      "original stack SIGABRT retained; orchestration-only boxing passed without stack/profile/prod store changes; no measured huge-frame or SQLx/proxy stack fix claim",
+      "only local real LanguageModel typed streams, no live provider/VM/deployment"
+    ]
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1665 distinct current native tests pass: Harness1238, Session426 (2ignored), actual Session/SQLite outer1; nine internal journeys and focused subsets unadded. Three strict commands, rustfmt11 and whitespace pass. Root verified61 artifacts/11external references,11 exact source paths/fullpatch and test-only compiled bridge. Whole combined manual+automatic summary usage scope accepted: manual session-only paid Finish including blank/hook-error/two generates, real automatic single/batched successful-hook cancellation before next provider, retained earlier effects, Session waiting/limits, private receipt/publication faults and fresh SQLite runtime reopen with no rebill; v1/v2 and unrelated unreported caller usage guards pass. Manual produces no fake turn/model coordinates/facts. Original default-stack failure is preserved; only new fixture orchestration was pinned, no SDK/store/stack/profile changes or production stack-fix claim. No compaction-memory-identity, fresh OS process, real provider or deployment claim. CLI publication pending exact original automatic build."
+}
