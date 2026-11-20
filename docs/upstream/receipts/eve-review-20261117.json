@@ -2599,16 +2599,17 @@
       "source_merge_commit": "e5d45dd718d7de4c5c26cc21e66277754c374f21",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve inserts a model-only assistant boundary between previous tool results and a new human steering message, including after a framework note. Current native message preparation has no corresponding boundary predicate/marker, so the Anthropic same-user-turn ambiguity is not addressed. Confirmed remaining behavior: Separate fresh human steering input from preceding tool-result user content in provider history.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-tool-result-steering-boundary-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-result-steering-boundary-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/messages.rs:1",
           "crates/adam-harness/src/tool_loop.rs:1",
           "https://github.com/vercel/eve/commit/e5d45dd718d7de4c5c26cc21e66277754c374f21.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/intake.ts#L176"
         ],
-        "adam_commit": null,
+        "adam_commit": "c9050ce8a1cbf734a8724495be602604f8d685e9",
         "release": null
       }
     },

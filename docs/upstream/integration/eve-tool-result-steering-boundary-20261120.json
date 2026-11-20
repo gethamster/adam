@@ -1,0 +1,51 @@
+{
+  "source_commit": "c9050ce8a1cbf734a8724495be602604f8d685e9",
+  "gap_keys": [
+    "eve-3971-24"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/tool-result-steering-boundary-native/native-c9050ce8/worker-receipt.json",
+  "worker_receipt_sha256": "d29de801e98ed4f562d8152d63ee8b5d0dbe43207384b3b5407dd3cf025fa3f5",
+  "source_manifest_sha256": "0c99f57f6c152c9f694c3db1ce262e42700307d67b4921b219c561fc81cc0d17",
+  "artifact_manifest_sha256": "04eea96d3e302db44f388c2491b355a7989d60faf6d5e68ade01f24a9b7a9925",
+  "external_artifact_manifest_sha256": "d820e9bc896c017cbe4a0c01819fd03e370d3e2f5950adebe427531a146941b1",
+  "qualified_patch_sha256": "ad29628e0a5d4e612907b61014356a4a894076a5e7736739dace8a3ff1e81745",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/tool-result-steering-boundary-native/root-native-verification-c9050ce8.json",
+  "root_verification_sha256": "da14bb2769d476ad7e1230cb398490c3893f66edb18d1394918af60bd159fe79",
+  "distinct_passing_outer_cases": 1221,
+  "actual_new_rust_test_functions": 3,
+  "subsets_and_internal_not_added": "Focused structural1+steering11 and five actual journeys included, not added.",
+  "composition_bridge": {
+    "frozen_source": "32f859bae678ba45076c78a8f91b10c404587cc1",
+    "initial_integrated_head": "60c5af6e9ed023ec9e7714fb747c47e3d05a5a14",
+    "qualified_head": "c9050ce8a1cbf734a8724495be602604f8d685e9",
+    "product_two_paths_unchanged_after_cherry": true,
+    "accepted3893_terminal_correction": "Retained exact normalized source32→integrated ToolLoop difference; see accepted-3893-preserved.diff and transfer composition receipt.",
+    "fixture_correction": "Use supported SESSION_DYNAMIC_INSTRUCTIONS_KEY across both real calls; canonical layout merges base+policy with double newline. Assert exact merged content and actual explicit cache options in captured request and production Anthropic body, not standalone history System retention.",
+    "fixture_correction_paths": [
+      "crates/adam-harness/src/tool_loop/tests/ported/steering.rs"
+    ],
+    "compiled_final_source_binding": "raw/owning-harness-source.json",
+    "no_metadata_rebase_needed": true
+  },
+  "acceptance_and_limits": {
+    "actual_proof": "Actual counted tool executesonce, retained save-1 result precedes fresh ordinary human input via model-history Assistant ellipsis; captured SECOND ModelRequest goes to production AnthropicModel.build_body, where tool_result+optional framework note, assistant ellipsis, human user are separate turns.",
+    "metadata": "Exact joined Test assistant +policy content in actual SystemMessage/body.system; explicitly configured Some(anthropic.cacheControl.ephemeral) survives as wire cache_control.ephemeral. No arbitrary automatic custom-model marker claim.",
+    "preservation": "No visible ellipsis emission; raw action.result unchanged once; Corrected visible reply once; without_refused_input removes actualfresh human slot while preserving separator/result; negative continuation/blank/framework inputs do not insert boundary/repeat effect. Full Harness controls include pending/caller/approval/noemit/quietStop and accepted3893 units.",
+    "internal_history": "Separator is intentionally persisted internal model-history Assistant text, not a visible reply, ToolResult, action, metadata kind or paid receipt.",
+    "failure_provenance": "Preserved initial and first corrected fixture9PASS2FAIL; invalid retained history-System seed and standalone block expectation corrected. Zero-match function filter is unexecuted/excluded, exact structural test1 and steering11 are named passing subsets. No production regression claim from fixture failures.",
+    "limits": "No live-provider effectiveness/eval, HTTP provider call, new publicwire/model/default/adapter/auth/owner policy, deployment/Hamster/SDKconsumer claim. Root owns3971 closure.",
+    "publication": "Original accepted2c1eff watch ongoing independently; no manual retry/marker/track/pipeline/deploy."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_publication",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1221 distinct full Harness tests pass. Exact named-PASS set is prior1218 union three new functions; focused12/five actual journeys included, not added. Production and owning --lib --tests strict-Dwarnings, rustfmt3/diff pass. Root verified51 artifacts,three external references,three exact Git/file/tar source paths/full patch, preserved3893 terminal correction and fixture-only instruction setup bridge. Actual counted local tool result survives; captured SECOND ModelRequest passes through production AnthropicModel.build_body and separates tool_result plus optional framework state, assistant ellipsis and fresh human user into different provider turns. Exact canonical merged base+policy text and explicitly configured ephemeral cache options survive request/body. Actual effect1/raw action.result unchanged, one real visible reply/no marker emission, and refusal-index/digest removal targets fresh input rather than separator. Continuation/blank/framework-only/noTool/Assistant/System guards and full pending/caller/approval/noemit/quietStop controls pass. Separator is intentionally persisted internal model history; no new public event, metadata kind, action, usage receipt, model/default, provider adapter or authority policy. Two9PASS2FAIL fixture runs and zero-match filter are excluded, not product failures or new counts. Original automatic CLI publication pending; native SDK behavior and CLI packaging separate. No live-provider effectiveness/HTTP/SDKconsumer/Hamster deployment claim."
+}
