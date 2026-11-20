@@ -72,7 +72,8 @@ fn assert_waiting_request(request: &ModelRequest) {
     );
 }
 
-async fn run_deferred_case(result_arrives: bool, empty_retry: bool) {
+async fn run_deferred_case(result_arrives: bool, empty_retry: bool, quiet_response: bool) {
+    assert!(!quiet_response || (!result_arrives && !empty_retry));
     let context = test_context();
     set_catalog(&context, "v1");
     let effects = StdArc::new(AtomicUsize::new(0));
@@ -111,14 +112,19 @@ async fn run_deferred_case(result_arrives: bool, empty_retry: bool) {
                 );
             }
             if empty_retry && index == 1 {
-                return Ok(vec![finish(FinishReason::Stop, usage(1, 0))]);
+                // An intentional root Stop is quiet success; Other still exercises retry notes.
+                return Ok(vec![finish(FinishReason::Other, usage(1, 0))]);
             }
             let mut parts = if result_arrives {
                 vec![provider_result()]
             } else {
                 vec![]
             };
-            parts.extend(reply("The next response completed.", FinishReason::Stop));
+            if quiet_response {
+                parts.push(finish(FinishReason::Stop, usage(1, 0)));
+            } else {
+                parts.extend(reply("The next response completed.", FinishReason::Stop));
+            }
             return Ok(parts);
         }
         assert_eq!(
@@ -249,13 +255,16 @@ async fn run_deferred_case(result_arrives: bool, empty_retry: bool) {
 #[tokio::test]
 async fn holds_input_and_catalog_for_one_response_with_and_without_the_deferred_result() {
     for arrives in [false, true] {
-        run_deferred_case(arrives, false).await;
+        run_deferred_case(arrives, false, false).await;
     }
+    // A genuine quiet root Stop still holds queued input/catalog until this response completes,
+    // then the cold next step releases them once and repairs the missing provider result.
+    run_deferred_case(false, false, true).await;
 }
 
 #[tokio::test]
 async fn keeps_empty_retry_notes_system_only_and_releases_queued_input_after_the_response() {
-    run_deferred_case(true, true).await;
+    run_deferred_case(true, true, false).await;
 }
 
 #[test]
