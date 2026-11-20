@@ -183,10 +183,12 @@ fn model(work: Arc<NestedWork>) -> MockModel {
                 .into(),
         );
         let marker = format!("{RESULT}:{case}");
-        if let Some(delivered) = request
+        if let Some(actual) = request
             .messages
             .iter()
-            .find(|message| message.role == "user" && message.text.contains(&marker))
+            .filter(|message| message.role == "user")
+            .flat_map(|message| message.text.lines())
+            .find(|line| line.starts_with(&marker))
         {
             assert_eq!(
                 gate.completed.load(Ordering::SeqCst),
@@ -194,11 +196,6 @@ fn model(work: Arc<NestedWork>) -> MockModel {
                 "final output requires the actual gated producer result"
             );
             gate.final_response.fetch_add(1, Ordering::SeqCst);
-            let actual = delivered
-                .text
-                .lines()
-                .find(|line| line.starts_with(&marker))
-                .expect("the real task notification carries the producer output");
             MockModelResponse::from(format!("{FINAL}:{actual}"))
         } else {
             gate.interim.fetch_add(1, Ordering::SeqCst);
@@ -311,7 +308,10 @@ async fn assert_held(router: &axum::Router, engine: &Engine, invocation: &str) {
             view["structuredContent"]["status"], "working",
             "interim text must not terminate the MCP Task: {view}"
         );
-        assert!(view["structuredContent"].get("result").is_none());
+        assert_eq!(
+            view["structuredContent"]["result"], INTERIM,
+            "working invocation exposes progress text without completing its task"
+        );
         assert!(
             !engine
                 .store()
