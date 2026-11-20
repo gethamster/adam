@@ -30,6 +30,7 @@ enum Failure {
     Stream503ReusedId,
     MissingFinish,
     PersistentUnknown,
+    InlineAfterEffect,
 }
 impl Failure {
     fn exhausted(self) -> bool {
@@ -71,8 +72,38 @@ impl LanguageModel for ProviderModel {
         true
     }
     fn stream(&self, request: ModelRequest) -> BoxFuture<'_, adam_model::ModelResult<ModelStream>> {
-        self.requests.lock().push(request);
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if matches!(self.failure, Failure::InlineAfterEffect) && call > 0 {
+            assert_eq!(
+                call, 1,
+                "no provider retry may replay the already executed tool"
+            );
+            assert_eq!(crate::bundle::INLINE_EFFECTS.load(Ordering::SeqCst), 1);
+            let results = request
+                .messages
+                .iter()
+                .filter_map(|message| match message {
+                    adam_protocol::ModelMessage::Tool { content, .. } => Some(content),
+                    _ => None,
+                })
+                .flatten()
+                .filter_map(|part| match part {
+                    adam_protocol::ToolContentPart::ToolResult {
+                        tool_call_id,
+                        output,
+                        ..
+                    } if tool_call_id == "kept-inline-call" => Some(output),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                results,
+                vec![&adam_protocol::ToolResultOutput::Json {
+                    value: json!({"kept":"effect-once"})
+                }]
+            );
+        }
+        self.requests.lock().push(request);
         let failure = self.failure;
         Box::pin(async move {
             if failure.exhausted() {
@@ -84,6 +115,29 @@ impl LanguageModel for ProviderModel {
                     true,
                     None,
                 ));
+            }
+            if call == 0 && matches!(failure, Failure::InlineAfterEffect) {
+                let parts = futures::stream::iter(vec![
+                    Ok(ModelStreamPart::StreamStart {
+                        warnings: Vec::new(),
+                    }),
+                    Ok(ModelStreamPart::ToolCall {
+                        tool_call_id: "kept-inline-call".into(),
+                        tool_name: "kept_effect".into(),
+                        input: json!({}),
+                        raw_input: "{}".into(),
+                        provider_executed: false,
+                        invalid: None,
+                        provider_metadata: None,
+                    }),
+                ]);
+                // The error cannot arrive until the actual tool body executed and returned.
+                let error = futures::stream::once(async {
+                    crate::bundle::INLINE_RETURNED.notified().await;
+                    assert_eq!(crate::bundle::INLINE_EFFECTS.load(Ordering::SeqCst), 1);
+                    Err(unavailable())
+                });
+                return Ok(Box::pin(futures::StreamExt::chain(parts, error)) as ModelStream);
             }
             let reused_id = matches!(failure, Failure::Stream503ReusedId);
             if call == 0 && matches!(failure, Failure::Method503) {
@@ -429,7 +483,118 @@ async fn run_case(path: &Path, failure: Failure, capture: Capture) {
     database.pool().close().await;
 }
 
+async fn interrupted_inline_work(path: &Path) {
+    eprintln!("MODEL_ORDINARY_FAILURE_CASE=interrupted-after-actual-inline-effect");
+    crate::bundle::INLINE_EFFECTS.store(0, Ordering::SeqCst);
+    let events = host::install_capture(Capture::Registered);
+    let model = Arc::new(ProviderModel::new(Failure::InlineAfterEffect));
+    adam_session::install_default_model_resolver(Arc::new(Resolver(model.clone())));
+    let database = Arc::new(SqliteStore::open(path).await.unwrap());
+    let engine = host::engine(database.clone());
+    let runtime = SessionRuntime::new(
+        engine.clone(),
+        SessionRuntimeConfig {
+            compiled_artifacts_source: RuntimeCompiledArtifactsSource::bundled(),
+            session_timeout_ms: Some(None),
+            ..Default::default()
+        },
+    );
+    let handle = runtime
+        .create_session(RunInput::new(
+            adam_channel::ChannelAdapter::bare("http"),
+            None,
+            RunInputMessage {
+                message: Some(UserContent::text("Keep the executed inline result")),
+                ..Default::default()
+            },
+            RunMode::Conversation,
+        ))
+        .await
+        .unwrap();
+    let id = handle.session_id;
+    drop(handle.events);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded actual native fixture host wait"
+    )]
+    tokio::time::timeout(Duration::from_secs(20), engine.drive(&id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(crate::bundle::INLINE_EFFECTS.load(Ordering::SeqCst), 1);
+    let public = host::chunks(&database, &id, "default").await;
+    let results = public
+        .iter()
+        .filter(|event| {
+            event["type"] == "action.result"
+                && event["data"]["result"]["callId"] == "kept-inline-call"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0]["data"]["result"]["output"],
+        json!({"kept":"effect-once"})
+    );
+    assert_eq!(
+        public
+            .iter()
+            .filter(|event| event["type"] == "step.completed")
+            .count(),
+        2
+    );
+    assert!(
+        public
+            .iter()
+            .any(|event| event["type"] == "message.completed"
+                && event["data"]["message"] == "Ordinary provider retry completed.")
+    );
+    {
+        let captured = events.lock();
+        let starts = captured
+            .iter()
+            .filter_map(|event| match event {
+                InstrumentationEvent::ModelCallStarted(data) => Some(data),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(starts.len(), 2);
+        assert_ne!(starts[0].idempotency_key, starts[1].idempotency_key);
+        assert_eq!(
+            terminals(&captured),
+            vec![
+                ("failed", starts[0].idempotency_key.as_str()),
+                ("completed", starts[1].idempotency_key.as_str())
+            ]
+        );
+        let failed = captured.iter().position(|event| matches!(event, InstrumentationEvent::ModelCallFailed(data) if data.idempotency_key==starts[0].idempotency_key)).unwrap();
+        let step_failed = captured.iter().position(|event| matches!(event, InstrumentationEvent::StepAttemptFailed(data) if data.scope.attempt_id==starts[0].scope.attempt_id)).unwrap();
+        assert!(failed < step_failed);
+    }
+    let before = events.lock().len();
+    let reopened = Arc::new(SqliteStore::open(path).await.unwrap());
+    let fresh = host::engine(reopened.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded actual native fixture replay wait"
+    )]
+    tokio::time::timeout(Duration::from_secs(20), fresh.drive(&id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(model.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(crate::bundle::INLINE_EFFECTS.load(Ordering::SeqCst), 1);
+    assert_eq!(events.lock().len(), before);
+    assert_eq!(host::chunks(&reopened, &id, "default").await, public);
+    drop(fresh);
+    reopened.pool().close().await;
+    drop(runtime);
+    drop(engine);
+    database.pool().close().await;
+}
+
 pub async fn run_all(dir: &Path) {
+    interrupted_inline_work(&dir.join("interrupted-inline.sqlite")).await;
     for (name, failure, capture) in [
         (
             "503-method-absent-id",

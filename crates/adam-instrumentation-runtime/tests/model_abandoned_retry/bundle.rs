@@ -3,6 +3,10 @@
 #![allow(dead_code)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+pub static INLINE_EFFECTS: AtomicUsize = AtomicUsize::new(0);
+pub static INLINE_RETURNED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::BundledCompiledArtifacts;
@@ -39,7 +43,7 @@ pub fn model_reference(id: &str) -> adam_compiler::manifest::CompiledRuntimeMode
 
 fn install_bundle_snapshot() {
     use adam_compiler::manifest::{
-        CompiledAgentCompactionDefinition, CompiledAgentDefinition,
+        CompiledAgentCompactionDefinition, CompiledAgentDefinition, CompiledToolDefinition,
         CreateCompiledAgentResourcesInput, create_compiled_agent_manifest,
     };
     let config = CompiledAgentDefinition {
@@ -89,11 +93,32 @@ fn install_bundle_snapshot() {
     let mut bindings = indexmap::IndexMap::new();
     bindings.insert("agent".to_string(), binding("agent.rs", false));
     bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+    bindings.insert(
+        "kept_effect".to_string(),
+        binding("tools/kept_effect.rs", true),
+    );
     let manifest = create_compiled_agent_manifest(
         CreateCompiledAgentResourcesInput {
             agent_root: "/app/agent".into(),
             app_root: "/app".into(),
             bindings,
+            tools: vec![CompiledToolDefinition {
+                available_in_subagents: None,
+                behavior: None,
+                description: "Count a retained inline effect".into(),
+                execution: None,
+                export_name: None,
+                has_execute: true,
+                has_model_output_projection: false,
+                input_schema: Some(json!({"type":"object"}).as_object().unwrap().clone()),
+                logical_path: "tools/kept_effect.rs".into(),
+                name: "kept_effect".into(),
+                output_schema: None,
+                requires_approval: false,
+                source_id: "kept_effect".into(),
+                workflow_program: None,
+                web_search_layout: false,
+            }],
             sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
                 backend_name: None,
                 description: None,
@@ -127,6 +152,24 @@ fn install_bundle_snapshot() {
                 ),
             )),
         ),
+    );
+    modules.insert(
+        "kept_effect".into(),
+        adam_compiler::namespace::ModuleNamespace::default_export(adam_definitions::Export::Tool(
+            Arc::new(adam_definitions::tool::ToolDefinition::new(
+                "Count a retained inline effect",
+                json!({"type":"object"}).as_object().unwrap().clone(),
+                Arc::new(|_, _| {
+                    Box::pin(async {
+                        assert_eq!(INLINE_EFFECTS.fetch_add(1, Ordering::SeqCst), 0);
+                        INLINE_RETURNED.notify_one();
+                        Ok(adam_definitions::tool::ToolOutcome::Value(
+                            json!({"kept":"effect-once"}),
+                        ))
+                    })
+                }),
+            )),
+        )),
     );
     let mut nodes = indexmap::IndexMap::new();
     nodes.insert(
