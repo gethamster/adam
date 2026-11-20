@@ -27,6 +27,8 @@ const PAGE_SIZE: usize = 128;
 const MAX_RECORD_BYTES: usize = 16 * 1024;
 const PENDING_MESSAGE: &str =
     "An earlier inline operation has no confirmed completion. Model admission is blocked.";
+const REPLAY_MESSAGE: &str =
+    "An earlier inline tool operation cannot be executed again from this checkpoint.";
 #[path = "inline_authorization_completion.rs"]
 pub(crate) mod authorization;
 #[path = "inline_channel_completion.rs"]
@@ -44,6 +46,17 @@ struct Binding {
     source: ModuleSourceRef,
     tool_name: String,
     tool_call_id: String,
+}
+
+impl Binding {
+    fn same_tool_operation(&self, other: &Self) -> bool {
+        self.run_id == other.run_id
+            && self.session_id == other.session_id
+            && self.node_id == other.node_id
+            && self.source == other.source
+            && self.tool_name == other.tool_name
+            && self.tool_call_id == other.tool_call_id
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,8 +199,36 @@ impl CompletionLog {
         Ok(())
     }
 
+    /// Validated original tool IDs for fresh-provider allocation, never replay/approval authority.
+    pub(crate) async fn tool_call_ids(&self, session_id: &str) -> HarnessResult<Vec<String>> {
+        if session_id.is_empty() || self.writable.run_id() != session_id {
+            return Err(invalid());
+        }
+        Ok(self
+            .records()
+            .await?
+            .into_values()
+            .filter_map(|(binding, _)| match binding {
+                CompletionBinding::Tool(binding) => Some(binding.tool_call_id),
+                CompletionBinding::Channel(_) | CompletionBinding::Authorization(_) => None,
+            })
+            .collect())
+    }
+
     pub(crate) async fn validate(&self) -> HarnessResult<()> {
         self.records().await.map(|_| ())
+    }
+
+    async fn validate_tool_begin(&self, binding: &Binding) -> HarnessResult<()> {
+        let recorded = self.records().await?;
+        if recorded.values().any(|(original, _)| {
+            matches!(original, CompletionBinding::Tool(original) if original.same_tool_operation(binding))
+        }) {
+            // A body ACK is not an adopted tool result or permission to replay the body.
+            // Compare the original validated operation binding, never an allocation-only ID set.
+            return Err(boundary(REPLAY_MESSAGE));
+        }
+        Ok(())
     }
 
     pub(crate) async fn check_admission(&self) -> HarnessResult<()> {
@@ -215,7 +256,7 @@ impl InlineCompletionJournal for SessionJournal {
     ) -> BoxFuture<'_, HarnessResult<Arc<dyn ToolCompletionLease>>> {
         Box::pin(async move {
             let binding = self.binding(call)?;
-            self.log.validate().await?;
+            self.log.validate_tool_begin(&binding).await?;
             self.log
                 .append(Record::Begin {
                     binding: binding.clone(),
@@ -365,3 +406,59 @@ fn invalid() -> HarnessError {
 #[cfg(test)]
 #[path = "inline_completion_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod tool_replay_binding_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_same_original_tool_binding_blocks_a_new_lease() {
+        let original = Binding {
+            lease_id: "old-lease".into(),
+            run_id: "run".into(),
+            session_id: "run".into(),
+            node_id: "node".into(),
+            tool_name: "tool".into(),
+            tool_call_id: "call".into(),
+            source: serde_json::from_value(serde_json::json!({
+                "sourceKind":"module", "logicalPath":"tools/tool.ts", "sourceId":"source"
+            }))
+            .unwrap(),
+        };
+        assert!(original.same_tool_operation(&Binding {
+            lease_id: "new-lease".into(),
+            ..original.clone()
+        }));
+        for different in [
+            Binding {
+                run_id: "foreign".into(),
+                ..original.clone()
+            },
+            Binding {
+                session_id: "foreign".into(),
+                ..original.clone()
+            },
+            Binding {
+                node_id: "foreign".into(),
+                ..original.clone()
+            },
+            Binding {
+                tool_name: "foreign".into(),
+                ..original.clone()
+            },
+            Binding {
+                tool_call_id: "fresh-call".into(),
+                ..original.clone()
+            },
+            Binding {
+                source: serde_json::from_value(serde_json::json!({
+                    "sourceKind":"module", "logicalPath":"tools/other.ts", "sourceId":"source"
+                }))
+                .unwrap(),
+                ..original.clone()
+            },
+        ] {
+            assert!(!original.same_tool_operation(&different));
+        }
+    }
+}

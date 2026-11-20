@@ -38,6 +38,7 @@ mod nested_actions;
 mod open_turn;
 mod ordered_prompt_lifecycle;
 mod prompt_cache_layout;
+mod provider_call_ids;
 mod provider_search;
 mod raw_channel_answer;
 mod recovery;

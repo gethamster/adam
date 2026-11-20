@@ -168,6 +168,7 @@ const OUTPUT_SCHEMA_NOT_FULFILLED_MESSAGE: &str =
 /// The tool-loop harness: one instance per session step invocation site.
 pub struct ToolLoopHarness {
     config: ToolLoopHarnessConfig,
+    provider_call_ids: Option<crate::provider_call_ids::ProviderCallIds>,
 }
 
 impl ToolLoopHarness {
@@ -176,7 +177,19 @@ impl ToolLoopHarness {
             config.tools,
             config.agent_approval.as_ref(),
         );
-        Self { config }
+        Self {
+            config,
+            provider_call_ids: None,
+        }
+    }
+
+    /// Installs allocation data already seeded by the owning native Session invocation.
+    #[doc(hidden)]
+    pub fn with_provider_call_ids(self, ids: crate::provider_call_ids::ProviderCallIds) -> Self {
+        Self {
+            provider_call_ids: Some(ids),
+            ..self
+        }
     }
 
     pub fn config(&self) -> &ToolLoopHarnessConfig {
@@ -195,6 +208,20 @@ impl ToolLoopHarness {
             let turn_id = active_turn_id(&get_harness_emission_state(session.state.as_ref()));
             crate::terminal_sign_in::prepare_terminal_sign_in_turn(&mut ctx.lock(), &turn_id);
         }
+        // Capture every raw owner before pruning or model prompt projection. This set allocates
+        // fresh provider IDs only; it cannot authorize an old approval or inline operation.
+        let provider_call_ids = if let Some(ids) = &self.provider_call_ids {
+            ids.include_session(&session)?;
+            ids.clone()
+        } else {
+            match crate::provider_call_ids::ProviderCallIds::current(&session.session_id)? {
+                Some(ids) => {
+                    ids.include_session(&session)?;
+                    ids
+                }
+                None => crate::provider_call_ids::ProviderCallIds::for_session(&session)?,
+            }
+        };
         let completion_report_at_entry = crate::authorization::current_completion_report();
         if let Some(refused) =
             crate::signin_resume::refuse_missing_calls(&session, input.as_ref(), &self.config)
@@ -215,6 +242,7 @@ impl ToolLoopHarness {
                 == Some(true),
         );
         let mut step = StepExecution {
+            provider_call_ids,
             inline_completion_journal: crate::inline_completion::current_journal(),
             config: &self.config,
             generation,
@@ -1096,6 +1124,7 @@ impl StepPublication {
 }
 
 struct StepExecution<'a> {
+    provider_call_ids: crate::provider_call_ids::ProviderCallIds,
     inline_completion_journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     config: &'a ToolLoopHarnessConfig,
     generation: GenerationSteering,
@@ -2478,6 +2507,7 @@ impl<'a> StepExecution<'a> {
             .as_ref()
             .and_then(|store| store.lock().get(&AUTH_KEY).cloned().flatten());
         let mut call = ModelCallState {
+            provider_call_ids: self.provider_call_ids.clone(),
             attempt_calls: crate::emission::AttemptCalls::default(),
             inline_completion_journal: self.inline_completion_journal.clone(),
             config,
@@ -3159,6 +3189,7 @@ fn drain_store(
 
 /// Per-step model call state shared by attempts and recovery stages.
 struct ModelCallState<'a> {
+    provider_call_ids: crate::provider_call_ids::ProviderCallIds,
     attempt_calls: crate::emission::AttemptCalls,
     inline_completion_journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     config: &'a ToolLoopHarnessConfig,
@@ -3541,6 +3572,7 @@ impl<'a> ModelCallState<'a> {
                 session: &self.session,
             };
             let execution = StepExecution {
+                provider_call_ids: self.provider_call_ids.clone(),
                 inline_completion_journal: self.inline_completion_journal.clone(),
                 config,
                 generation: self.generation.clone(),
@@ -3735,14 +3767,18 @@ impl<'a> ModelCallState<'a> {
         }
         let signin_calls = self.signin_calls.clone();
         let completion_report = self.completion_report.clone();
+        self.provider_call_ids.include_session(&self.session)?;
+        let provider_call_ids = self.provider_call_ids.clone();
         let run = move |settings, messages| {
-            crate::model_call::run_prepared_work(
-                settings,
-                messages,
-                signin_calls.clone(),
-                opts.accepted_work_only,
-                completion_report.clone(),
-            )
+            provider_call_ids.sync_scope(|| {
+                crate::model_call::run_prepared_work(
+                    settings,
+                    messages,
+                    signin_calls.clone(),
+                    opts.accepted_work_only,
+                    completion_report.clone(),
+                )
+            })
         };
 
         let outcome: HarnessResult<HarnessStepResult> = async {

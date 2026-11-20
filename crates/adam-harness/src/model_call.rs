@@ -465,11 +465,22 @@ fn run_driver(
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let (part_tx, part_rx) = mpsc::unbounded_channel::<HarnessStreamPart>();
     let ambient = current_context();
+    // Task-local values do not cross spawn: retain this invocation's allocation data explicitly.
+    let provider_call_ids = crate::provider_call_ids::ProviderCallIds::captured();
     let finished = CancelToken::new();
     let driver_finished = finished.clone();
     let driver = async move {
         let _finish = FinishStream(driver_finished);
-        let outcome = drive(settings, messages, part_tx, mode, signin_calls, report).await;
+        let outcome = drive(
+            settings,
+            messages,
+            part_tx,
+            mode,
+            signin_calls,
+            report,
+            provider_call_ids,
+        )
+        .await;
         let _ = result_tx.send(outcome);
     };
     match ambient {
@@ -899,7 +910,13 @@ async fn drive(
     mode: DriverMode,
     signin_calls: Vec<ResumedCall>,
     report: Option<Arc<crate::authorization::CompletionReport>>,
+    provider_call_ids: Option<crate::provider_call_ids::ProviderCallIds>,
 ) -> HarnessResult<HarnessStepResult> {
+    let provider_call_ids = match provider_call_ids {
+        Some(ids) => ids,
+        None => crate::provider_call_ids::ProviderCallIds::new("", std::iter::empty())?,
+    };
+    provider_call_ids.include_messages(&messages)?;
     let applied = crate::applied_session::current();
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<Executed>();
     let mut pending_tools: usize = 0;
@@ -1284,7 +1301,7 @@ async fn drive(
         },
     };
     let mut stream = match opened {
-        Ok(stream) => stream,
+        Ok(stream) => provider_call_ids.normalize_with_history(stream, &messages),
         // The approved calls this call resumed already ran. Their results are this step's
         // output, so a new model call reads them and does not run the tools again.
         Err(error) if inline_work_ran => {

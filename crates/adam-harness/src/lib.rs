@@ -71,6 +71,8 @@ pub mod pending_input_batches;
 pub mod presentation_text;
 mod prompt_origins;
 pub mod prompt_selection;
+#[doc(hidden)]
+pub mod provider_call_ids;
 pub mod provider_safety;
 pub mod provider_tool_history;
 pub mod provider_tools;

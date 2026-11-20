@@ -361,6 +361,13 @@ async fn run_session_step_with_completion_journal(
     let identity_stage = deps.history_identity_stage.clone();
     #[cfg(not(feature = "test-seams"))]
     let identity_stage = None;
+    let provider_call_ids = super::provider_call_ids::seed(
+        workflow_ctx,
+        &deps.session_writable,
+        &initial_session,
+        input.abort.as_ref(),
+    )
+    .await?;
     let history = ExecutionHistoryView::with_identity_stage(&initial_session, identity_stage)?;
     let initial_emission_state = input.session_state.emission_state.clone();
 
@@ -915,7 +922,8 @@ async fn run_session_step_with_completion_journal(
         turn_agent: effective_agent.turn_agent.clone(),
         tasks_enabled: None,
         lifecycles: Some(lifecycles.clone()),
-    });
+    })
+    .with_provider_call_ids(provider_call_ids);
 
     // `runStep`: the harness step runs inside the framework context scope, so the session
     // provider has published `eve.session` before any tool executes.
@@ -1070,10 +1078,8 @@ async fn run_session_step_with_completion_journal(
                                             })
                                             .await
                                         }
-                                        None => harness_for_step
-                                            .run_step(session, step_input)
-                                            .await
-                                            .map_err(adam_channel::BoxError::from),
+                                        None => Box::pin(harness_for_step.run_step(session, step_input))
+                                            .await.map_err(adam_channel::BoxError::from),
                                     };
                                     adam_harness::authorization::check_unhandled_completion_report(completion_report.as_ref())
                                         .map_err(adam_channel::BoxError::from)?;

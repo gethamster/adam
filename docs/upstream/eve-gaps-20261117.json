@@ -5298,7 +5298,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/unique-call-ids.ts#L8",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/unique-call-ids.ts#L28",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L73"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "5761276788d5c41182f4816c02fcd61cc0df5822",
+        "verification": "1,731 distinct native tests pass: Harness 1,305, Session 424 (two ignored), real provider Session journey 1 and existing instrumented writer-retry consumer 1. Three scoped strict commands, formatting 13 Rust paths and whitespace pass. Root verified 140 artifacts, 115 external references, exact staged/Git/tar/full-index patch for 13 source paths, raw named tests, guard exits and three compiled source snapshots. Private allocation state reserves IDs from full durable Session history, validated bindings and typed pending work before pruning, then normalizes only fresh provider streams. Existing metadata, input bytes, provider execution flags, model/transport and verified usage remain intact. A unique unresolved provider-executed call in actual drive messages permits one exact matching deferred result; unknown, answered, duplicate or mismatched references refuse. Existing deferred/search oracles pass unchanged. A validated original Tool binding with an incomplete recorded boundary refuses a second Begin/body after public result refusal; it does not fabricate a result or grant replay authority from an ID set. Real SQLite exercises same/later collisions, approval under Alice/Bob, compaction and cold retention, typed turn failure without duplicate execution, paid v2 retry receipts and immutable earlier checkpoint usage. Exact canonical4b consumer passed while intermediate candidate wrappers stack-aborted; final immutable per-invocation Harness allocation data removes the newly introduced Session task-local chain and the required consumer passes at default stacks. Failure executables, raw diagnostics and database evidence remain preserved; failed runs and focused subsets are excluded. Final576 changes only fixture Copy spelling and the repository-scoped allowance for an external Engine deadline; production bytes match qualified e189/a998 snapshots. Protected runtime state, lock, xtask and prior evidence remain. Component publication is pending separately; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-provider-call-identities-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "stalled-model-stream-recovery",
@@ -22862,10 +22871,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "a01056f92efffbeaee06d55c7bf5adaa7a5bdf48",
-    "implemented_gap_entries": 139,
-    "open_gap_entries": 509,
-    "evidence": "docs/upstream/integration/eve-session-usage-policy-20261120.json",
+    "source_commit": "5761276788d5c41182f4816c02fcd61cc0df5822",
+    "implemented_gap_entries": 140,
+    "open_gap_entries": 508,
+    "evidence": "docs/upstream/integration/eve-provider-call-identities-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23814,6 +23823,14 @@
           "session-usage-policy-and-approved-window"
         ],
         "evidence": "docs/upstream/integration/eve-session-usage-policy-20261120.json"
+      },
+      {
+        "source_commit": "5761276788d5c41182f4816c02fcd61cc0df5822",
+        "gap_entries": 1,
+        "gap_keys": [
+          "session-unique-provider-call-identities"
+        ],
+        "evidence": "docs/upstream/integration/eve-provider-call-identities-20261120.json"
       }
     ],
     "partial_batches": [

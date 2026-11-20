@@ -25,6 +25,7 @@ pub mod next_input;
 pub mod pending_turn_state;
 pub mod program;
 pub mod prompt_reconciliation;
+pub(crate) mod provider_call_ids;
 pub mod route_selected_delivery;
 pub mod state_cursor;
 pub mod timeout;

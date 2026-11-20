@@ -1,0 +1,31 @@
+{
+  "source_commit": "5761276788d5c41182f4816c02fcd61cc0df5822",
+  "gap_keys": [
+    "session-unique-provider-call-identities"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/provider-call-identities-native/native-57612767/worker-receipt.json",
+  "worker_receipt_sha256": "e1227a652dfa0fbfecd19d1ca2152a1793663a79ab7eabb9bbaa39567e1e812b",
+  "source_manifest_sha256": "6c68a4f8883a42c59b5897fd40cb266e2876c08e51beb650cf891219ebf6f15d",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/provider-call-identities-native/native-57612767/source.patch",
+  "source_patch_sha256": "bf7e95e0054ab24e4e8849231072f41f5d66cc5b3fb77e0d37ab1c0ed3f3fcf8",
+  "artifact_manifest_sha256": "67823d03a91ee952b09095a3f477d6e6cc54e93852cbf11266fc5d947830aca8",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/provider-call-identities-native/root-native-verification-57612767.json",
+  "root_verification_sha256": "f917be13cd223b1970a48b601f15865dd4f75c9c4e8bb34a557f4c14e487a513",
+  "acceptance_and_limits": {
+    "behavior": "Fresh provider introductions receive session-unique IDs; streamed references follow their introduction; recorded approvals, accepted work and historical IDs retain their original identity.",
+    "actual": "Real SQLite/Engine collisions and compaction/cold retention, requester-bound approval, physical result-refusal replay fencing, ordinary paid retry and existing recorded-call result adoption.",
+    "limits": "No missing-result fabrication, external provider exactly-once, atomic late-source receipt/D1 foundation, generic stack fix, v27 migration, SDK consumer or Hamster deployment claim."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1,731 distinct native tests pass: Harness 1,305, Session 424 (two ignored), real provider Session journey 1 and existing instrumented writer-retry consumer 1. Three scoped strict commands, formatting 13 Rust paths and whitespace pass. Root verified 140 artifacts, 115 external references, exact staged/Git/tar/full-index patch for 13 source paths, raw named tests, guard exits and three compiled source snapshots. Private allocation state reserves IDs from full durable Session history, validated bindings and typed pending work before pruning, then normalizes only fresh provider streams. Existing metadata, input bytes, provider execution flags, model/transport and verified usage remain intact. A unique unresolved provider-executed call in actual drive messages permits one exact matching deferred result; unknown, answered, duplicate or mismatched references refuse. Existing deferred/search oracles pass unchanged. A validated original Tool binding with an incomplete recorded boundary refuses a second Begin/body after public result refusal; it does not fabricate a result or grant replay authority from an ID set. Real SQLite exercises same/later collisions, approval under Alice/Bob, compaction and cold retention, typed turn failure without duplicate execution, paid v2 retry receipts and immutable earlier checkpoint usage. Exact canonical4b consumer passed while intermediate candidate wrappers stack-aborted; final immutable per-invocation Harness allocation data removes the newly introduced Session task-local chain and the required consumer passes at default stacks. Failure executables, raw diagnostics and database evidence remain preserved; failed runs and focused subsets are excluded. Final576 changes only fixture Copy spelling and the repository-scoped allowance for an external Engine deadline; production bytes match qualified e189/a998 snapshots. Protected runtime state, lock, xtask and prior evidence remain. Component publication is pending separately; no Hamster deployment."
+}
