@@ -19,7 +19,44 @@
     "limits": "No missing-result fabrication, external provider exactly-once, atomic late-source receipt/D1 foundation, generic stack fix, v27 migration, SDK consumer or Hamster deployment claim."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "8fde116c94dd5ee4b46d2e0e7921df497bc28be1",
+    "product_source": "5761276788d5c41182f4816c02fcd61cc0df5822",
+    "build_id": "40e108da5bc068a94e4c02353190e74825ff9c595bb137de18bedb172fc3428b",
+    "publication_generation": 6909,
+    "artifact": {
+      "bytes": 23168049,
+      "sha256": "a3d33f38bc4806bad525e245909b61fb5167c4bb629f0dd6dadebfa285fb9bd8",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/8fde116c94dd5ee4b46d2e0e7921df497bc28be1/a3d33f38bc4806bad525e245909b61fb5167c4bb629f0dd6dadebfa285fb9bd8/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "94c374255f46f2f6c0357dcbf719c89bf9a4be0a46164d25519022b60c3a4a98",
+      "signature_verified": true,
+      "preview_generation": 6909,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "8fde116c94dd5ee4b46d2e0e7921df497bc28be1",
+        "version": "8fde116c94dd5ee4b46d2e0e7921df497bc28be1"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "5daa364e9eaf8eef455342fc3697766985db53793f3298b941d06e6213cdc4a9",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/8fde116c94dd5ee4b46d2e0e7921df497bc28be1/a3d33f38bc4806bad525e245909b61fb5167c4bb629f0dd6dadebfa285fb9bd8.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-provider-call-identities/managed-adam-publication-proof.json",
+    "proof_sha256": "8b7b57554572871f176e8ad174f42478058e801d6761d7ca86a5367c9461097f",
+    "artifact_manifest_sha256": "5d22a91ded9037a786a54b8b7cc6ecb3ad80568f8826ffb269e5715b90807d35",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/provider-call-identities-root-publication-verification-8fde116c.json",
+    "root_verification_sha256": "6a98b7715f9bbade3f3a8389a449f35879073679984739df52ad3914498a9c43",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T20:41:14.672328+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1003.672328,
+    "queue_wait_seconds": 15,
+    "build_execution_seconds": 947,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Fresh actual CLI packaging/source signatures; archive equals prior CLI bytes. Native semantics separately proven by1731tests. No SDKconsumer/System/tenant deployment or genericstack/D1 closure."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
