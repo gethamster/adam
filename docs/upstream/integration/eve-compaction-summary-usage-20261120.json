@@ -43,9 +43,44 @@
     ]
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "d387b9e0840410d9ef5835cb7f0710ddc88f24ae",
+    "product_source": "e1a0e5127125e7ac7743e488a27a3e8142070463",
+    "build_id": "dfe51ec18d6f4c6ad7d479b7a2d12ddda4bac054de6186874b6860823a0ea665",
+    "publication_generation": 6825,
+    "artifact": {
+      "bytes": 23175481,
+      "sha256": "79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/d387b9e0840410d9ef5835cb7f0710ddc88f24ae/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "9f6a9da8dae323e9a63411b377229cd4e8bd5beda80216e9ba4589b2479892dd",
+      "signature_verified": true,
+      "preview_generation": 6825,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "d387b9e0840410d9ef5835cb7f0710ddc88f24ae",
+        "version": "d387b9e0840410d9ef5835cb7f0710ddc88f24ae"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "97c9ebfabe66b9e95714eedd05f83fa89ddd22b8ea5281b28cabdade9cbfe02e",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/d387b9e0840410d9ef5835cb7f0710ddc88f24ae/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-compaction-summary-usage/managed-adam-publication-proof.json",
+    "proof_sha256": "c59a133f9cc5a1bbf7df97b89e22b4896b65228975cdba8bc5a8b54a7ba1577d",
+    "artifact_manifest_sha256": "44d7630c040840388ae1853aa30e22f96dd09a0cab3999961265f3c0357ea795",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-d387b9e0.json",
+    "root_verification_sha256": "e30670586a2fbda102f407747553dc6a6c31d9bab361cef2b132a0d7f7d61c69",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T13:10:50.491713+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 954.491713,
+    "queue_wait_seconds": 31,
+    "build_execution_seconds": 896,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "FreshCLI packaging/source signatures only; native1665 separate. Same prior archivebytes, fresh execution/source binding; no deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -53,5 +88,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1665 distinct current native tests pass: Harness1238, Session426 (2ignored), actual Session/SQLite outer1; nine internal journeys and focused subsets unadded. Three strict commands, rustfmt11 and whitespace pass. Root verified61 artifacts/11external references,11 exact source paths/fullpatch and test-only compiled bridge. Whole combined manual+automatic summary usage scope accepted: manual session-only paid Finish including blank/hook-error/two generates, real automatic single/batched successful-hook cancellation before next provider, retained earlier effects, Session waiting/limits, private receipt/publication faults and fresh SQLite runtime reopen with no rebill; v1/v2 and unrelated unreported caller usage guards pass. Manual produces no fake turn/model coordinates/facts. Original default-stack failure is preserved; only new fixture orchestration was pinned, no SDK/store/stack/profile changes or production stack-fix claim. No compaction-memory-identity, fresh OS process, real provider or deployment claim. CLI publication pending exact original automatic build."
+  "verification": "1665 distinct current native tests pass: Harness1238, Session426 (2ignored), actual Session/SQLite outer1; nine internal journeys and focused subsets unadded. Three strict commands, rustfmt11 and whitespace pass. Root verified61 artifacts/11external references,11 exact source paths/fullpatch and test-only compiled bridge. Whole combined manual+automatic summary usage scope accepted: manual session-only paid Finish including blank/hook-error/two generates, real automatic single/batched successful-hook cancellation before next provider, retained earlier effects, Session waiting/limits, private receipt/publication faults and fresh SQLite runtime reopen with no rebill; v1/v2 and unrelated unreported caller usage guards pass. Manual produces no fake turn/model coordinates/facts. Original default-stack failure is preserved; only new fixture orchestration was pinned, no SDK/store/stack/profile changes or production stack-fix claim. No compaction-memory-identity, fresh OS process, real provider or deployment claim. Original automatic builddfe51ec1 published signed6825; fresh Linux CLI version/help at13:10:50UTC,954.491713s from commit (31s queue/896s build). Same prior archive79fa6d79 has fresh actual execution/new signed source binding. Root verified18 artifacts and both signatures/trustedkey/exactsource-tree-recipe/archive. No deployment."
 }
