@@ -35,7 +35,23 @@
     "prior_evidence": "Accepted Sandbox535/remote2781 unchanged and unadded; old proxy runtime remains OPEN, not rerun."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_publication",
+    "status": "qualified",
+    "accepted_source": "ecb5ba4e42a682aced44f3d2e5356cbe5b4f122a",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-attachments-root-empty-stop/managed-adam-publication-proof.json",
+    "proof_sha256": "4769557ef9a3644e06515d5eda77559636f3a3b83951d058ad56c9dde44ed674",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-ecb5ba4e.json",
+    "root_verification_sha256": "8047ff73c43960ca34c3e2df0b7e26386f2a3d3732c65c183f99ef03eb28fcb5",
+    "evidence_manifest_sha256": "81658f11f4a1862d44e6306186a091401d17bcd05ecbb7780a441fe7e0b6625d",
+    "build_id": "2ffb08d15ed352aa84e28e93c5dd21d56a089896c3c49ba4c0763a6ded2cf3f0",
+    "publication_generation": 6813,
+    "artifact_sha256": "22aecd7667694f231445c660df801a648aac2011795fa93e5e9acf9bec7308fd",
+    "artifact_bytes": 23175382,
+    "same_cli_archive_as_prior": true,
+    "fresh_cli_executed": true,
+    "fresh_cli_smoke_at": "2026-11-20T09:05:16.303906+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1470.303906,
+    "queue_wait_seconds": 16,
+    "build_execution_seconds": 1430,
     "runtime_sdk_deployed": false,
     "hamster_deployment": "excluded_by_user"
   },
@@ -45,5 +61,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1215 distinct Harness tests pass, including14 newRust functions; focused8 acquisition/2 realToolLoop/4 root matrices,24rootinternal scenarios and three existingdeferred controls/newquietcold subcase are included, not added. Production and owninglib/tests strict -Dwarnings without suppression, rustfmt9 and docs diff pass. Root verified88 artifacts,12 external preserved outputs,10 exactGit/file/tar paths/fullpatch, actual10ad compiledbody versus finalmetadata-onlyrebase and exact unchanged proxyfunction-block move. Actual authored FileData getErr afterone tool effect becomesstoredsafe note, nextcapturedmodelrequest seesnote and rawactionresult remainsunchanged; directtools stillerror. User/Tool/Assistant refs boundErr/None degrade while missingkey/readwrite/malformed/ref/metadata boundaries remain. ActualrootConversation/Task emit/noemit emptyStop succeeds once withusage/ordinaryepilogue/no fabricatedmessage; parent/callbackdelegatedsixcall recovery/error and noFinish/Other/filter/schema/pending/abort guards remain. A genuine quietresponse witholdprovider tail uses existing unknown-outcome historyrepair onlyaftercompletion, with livewithholding/coldB-catalogreleaseonce and zeroactionsettlement/effectreplay. OriginalFileData omission,zero-match reporting error,1214/1 legacyretryfixture and newquietcold defect are retained and excluded fromPASS counts. SDK535/remote2781 reused separately/unadded. CLI component publication pending; no providercompute/OSrestart/Hamster deployment."
+  "verification": "1215 distinct Harness tests pass, including14 newRust functions; focused8 acquisition/2 realToolLoop/4 root matrices,24rootinternal scenarios and three existingdeferred controls/newquietcold subcase are included, not added. Production and owninglib/tests strict -Dwarnings without suppression, rustfmt9 and docs diff pass. Root verified88 artifacts,12 external preserved outputs,10 exactGit/file/tar paths/fullpatch, actual10ad compiledbody versus finalmetadata-onlyrebase and exact unchanged proxyfunction-block move. Actual authored FileData getErr afterone tool effect becomesstoredsafe note, nextcapturedmodelrequest seesnote and rawactionresult remainsunchanged; directtools stillerror. User/Tool/Assistant refs boundErr/None degrade while missingkey/readwrite/malformed/ref/metadata boundaries remain. ActualrootConversation/Task emit/noemit emptyStop succeeds once withusage/ordinaryepilogue/no fabricatedmessage; parent/callbackdelegatedsixcall recovery/error and noFinish/Other/filter/schema/pending/abort guards remain. A genuine quietresponse witholdprovider tail uses existing unknown-outcome historyrepair onlyaftercompletion, with livewithholding/coldB-catalogreleaseonce and zeroactionsettlement/effectreplay. OriginalFileData omission,zero-match reporting error,1214/1 legacyretryfixture and newquietcold defect are retained and excluded fromPASS counts. SDK535/remote2781 reused separately/unadded. Original automatic component publication is qualified through signed6813 and fresh Linux CLI in1470.303906s (queue16s/build1430s). Root verified19 artifacts and both saved signatures/trustedkey/source-tree-recipe/archive; same prior CLI archive has fresh actual execution and new signedsource binding. Native SDK1215 and CLI packaging remain separate; no providercompute/OSrestart/SDKconsumer/Hamster deployment."
 }
