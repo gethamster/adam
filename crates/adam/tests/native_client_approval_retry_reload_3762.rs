@@ -673,3 +673,6 @@ mod response_delivery;
 
 #[path = "native_client_approval_retry_reload_3762/proxy_response_delivery.rs"]
 mod proxy_response_delivery;
+
+#[path = "native_client_approval_retry_reload_3762/resumed_answer_cancel.rs"]
+mod resumed_answer_cancel;
