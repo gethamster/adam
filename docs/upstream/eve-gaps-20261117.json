@@ -1851,7 +1851,13 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/optimistic-message-submissions.ts#L48"
-      ]
+      ],
+      "implementation_progress": {
+        "status": "source_complete_native_qualification_pending",
+        "source_commit": "d38735649dbe9d0ae00710ec21e349e37fd3aed4",
+        "closure_credit": 0,
+        "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/unread-submission-settlement-source/final-source-d3873564/handoff.json"
+      }
     },
     {
       "key": "eve-5622-203",
@@ -2545,11 +2551,14 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/session-store.ts#L277"
       ],
-      "implementation_progress": {
-        "status": "source_implementation_complete_native_qualification_pending",
-        "source_commit": "57ad717ef57b6a6ce35a85e97b88f4a223f09cbb",
-        "closure_credit": 0,
-        "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/resumed-answer-cancel-source/final-source-57ad717e/handoff.json"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
+        "verification": "367 distinct current cases pass: Client252, public Session52, public Store58 and completed native5. Three scoped strict gates and Rustfmt11 pass. Root verified122 artifacts,11 exact Git sources and the full patch. Actual Task fresh/restored clients target still-open0 without a new start; Conversation ignores historical0 and targets actual1, with physical retirement before close and Alice/Bob roles preserved. Exact canonical proxy also overflows and remains explicitly unqualified; unchanged duplicate message publication is tracked separately. No deployment.",
+        "evidence": "docs/upstream/integration/eve-resumed-answer-cancel-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
       }
     },
     {
@@ -22668,10 +22677,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
-    "implemented_gap_entries": 118,
-    "open_gap_entries": 530,
-    "evidence": "docs/upstream/integration/eve-nested-delegation-completion-20261119.json",
+    "source_commit": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
+    "implemented_gap_entries": 119,
+    "open_gap_entries": 529,
+    "evidence": "docs/upstream/integration/eve-resumed-answer-cancel-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23467,6 +23476,14 @@
           "unanswered-delegation-terminal-failure"
         ],
         "evidence": "docs/upstream/integration/eve-nested-delegation-completion-20261119.json"
+      },
+      {
+        "source_commit": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4572-93"
+        ],
+        "evidence": "docs/upstream/integration/eve-resumed-answer-cancel-20261119.json"
       }
     ],
     "partial_batches": [

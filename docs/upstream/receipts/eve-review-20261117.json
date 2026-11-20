@@ -8467,16 +8467,17 @@
       "source_merge_commit": "e39a70dc2597f6b28f5adc7f358f2dad46c5a1ce",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full source change identifies a resumed answer turn from input.resolved, while ordinary sends wait for their own turn.started. Native MessageResponse only learns turn ID from TurnStarted and has no resumes_turn marker; an approval-answer stream lacking a new TurnStarted cannot target the resumed turn for cancellation. Confirmed remaining behavior: Identify and cancel the current turn when an input answer resumes it without another turn.started event.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-resumed-answer-cancel-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-resumed-answer-cancel-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-client/src/message_response.rs:194",
           "crates/adam-client/src/session.rs:390",
           "https://github.com/vercel/eve/commit/e39a70dc2597f6b28f5adc7f358f2dad46c5a1ce",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/session-store.ts#L277"
         ],
-        "adam_commit": null,
+        "adam_commit": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
         "release": null
       }
     },
@@ -8664,16 +8665,17 @@
       "source_merge_commit": "caf61ffb9b9977c7d1bc058fa227e894ec7304e7",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full source change identifies a resumed answer turn from input.resolved, while ordinary sends wait for their own turn.started. Native MessageResponse only learns turn ID from TurnStarted and has no resumes_turn marker; an approval-answer stream lacking a new TurnStarted cannot target the resumed turn for cancellation. Confirmed remaining behavior: Identify and cancel the current turn when an input answer resumes it without another turn.started event.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-resumed-answer-cancel-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-resumed-answer-cancel-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-client/src/message_response.rs:194",
           "crates/adam-client/src/session.rs:390",
           "https://github.com/vercel/eve/commit/caf61ffb9b9977c7d1bc058fa227e894ec7304e7",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/session-store.ts#L277"
         ],
-        "adam_commit": null,
+        "adam_commit": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
         "release": null
       }
     },

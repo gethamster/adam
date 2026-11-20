@@ -1,0 +1,68 @@
+{
+  "source_commit": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
+  "gap_keys": [
+    "eve-4572-93"
+  ],
+  "whole_gap_credit": 1,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/resumed-answer-cancel-native/native-28dd14a3/worker-native-receipt.json",
+  "worker_receipt_sha256": "40bb4f7d061a64b62a789571fa476c45081e483d0fd3b920b068a0d837c07e1f",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/resumed-answer-cancel-native/native-28dd14a3/qualified.patch",
+  "source_patch_sha256": "4cfc235a7bec9f0294ba4b13613a5088ff74b72ea135c990a51202571e3b03a9",
+  "source_manifest_sha256": "755bda81bbe549380d7e21d127164cb01c0a0d9914a42532bfae768b40347286",
+  "artifact_manifest_sha256": "d504a5bc42a76d70928a4b464462dbd2b5facad19c827ba5c27bc6bffecb1de7",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/resumed-answer-cancel-native/root-native-verification-28dd14a3.json",
+  "scope_complete": true,
+  "acceptance_and_limits": {
+    "functional_passes": 367,
+    "groups": {
+      "client": 252,
+      "session_integration": 52,
+      "store_integration": 58,
+      "native_completed": 5
+    },
+    "proven": [
+      "Conversation historical InputResolved0 does not target closed0; actual Started1 selected, cancel1 Accepted then physical tool retirement before close, original Alice executor/Bob decider preserved",
+      "Task active0 from genuine SessionRuntime Task producer: fresh cursor0 and restored positive cursor, matched InputResolved0 without another Started, actual cancel0 and physical retirement before close;1outer/2branches",
+      "Follow-up actual accepted delivery appears in ordinary MessageReceived; model consumes AFTER-CANCEL once after exactly1 owned cancelled-result drain and returns SESSION-STILL-USABLE; tool effects0",
+      "Tagged answer finite prefix starts0 after acceptedPOST using same headers/signal; consume(source) retains one provided live connection; failed/missing tail errors propagate; valid empty prefix grants no target; foreign delivery/retired turn stays refused",
+      "Public constructor/state/wire, answerPOST, authority/approval, model and server policy unchanged"
+    ],
+    "proof_limits": [
+      "Exact canonical5477 and current proxy preservation case abort on default Tokio worker stack. OS production stack saved; no proxyPASS/no fullnative6 PASS/no fixture boxing or stack override. Current completed5 excludes it.",
+      "Unchanged server deferred-result drain publishes exact ordinary follow-up received event twice. Strict-once failure/source/patch and exact two records retained at ../strict-once-received-finding; no received uniqueness claim. Model consumption and effects remain once.",
+      "Aggregate Client --tests Clippy unclaimed: canonical-equal client_integration.rs139 disallowed native timeout. Strict production and affected lib/Session/Store/native targets pass; no unrelated edit/suppression.",
+      "Guard-stopped Cargo links are not compilePASS or functionalRED; preserved executable --list and actual guarded execution establish native proof.",
+      "Loopback native Rust Client/SessionRuntime/fileSQLite proof only; no browserUI/provider/deployment/SDKconsumer or real credentials/messages.",
+      "No duplicate count for focused cases or fresh/cold internal branches; Clientlib proof reused because final changes since252 were fixtures only."
+    ],
+    "tagged_answer_read": "After acceptedPOST, one bounded native history prefix from0 uses the same answer headers/signal to verify the still-open turn. consume(source) keeps its provided live connection; this additional finite GET is intentional. Missing-tail/read errors grant no target.",
+    "legacy": "Untagged accepted responses, public MessageResponse constructor and ClientSessionState preserve prior behavior; no public wire/state field or server mode migration."
+  },
+  "known_existing_issues": [
+    {
+      "key": "native-deferred-input-duplicate-received",
+      "status": "open",
+      "scope": "Additional native finding outside frozen648 review entries; no fix credit",
+      "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/deferred-input-message-received-duplicate/initial-5477cfc7/finding.json"
+    },
+    {
+      "key": "native-proxy-default-stack-overflow",
+      "status": "open",
+      "scope": "Additional native finding; exactcanonical/default-native profile abort, no deployment or release-profile assertion",
+      "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-proxy-stack-overflow/finding.json"
+    }
+  ],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "367 distinct current cases pass: Client252, public Session52, public Store58 and completed native5. Three scoped strict gates and Rustfmt11 pass. Root verified122 artifacts,11 exact Git sources and the full patch. Actual Task fresh/restored clients target still-open0 without a new start; Conversation ignores historical0 and targets actual1, with physical retirement before close and Alice/Bob roles preserved. Exact canonical proxy also overflows and remains explicitly unqualified; unchanged duplicate message publication is tracked separately. No deployment."
+}
