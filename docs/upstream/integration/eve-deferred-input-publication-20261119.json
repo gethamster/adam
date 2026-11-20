@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "source_commit": "64e941f80f43d66b55ca2cf1c18347d6fc33dc07",
+  "gap_keys": [],
+  "whole_gap_credit": 0,
+  "additional_native_finding": "native-deferred-input-duplicate-received",
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/deferred-input-publication-native/native-64e941f8/worker-native-receipt.json",
+  "worker_receipt_sha256": "bd9779739613911e3c62b3371a40b20073025ee3d9e2459df53b03065197f191",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/deferred-input-publication-native/native-64e941f8/qualified.patch",
+  "source_patch_sha256": "a34ab0de8cfe8ea66afe8ab50cf2ff2ccd22c860f7716c048ad2d5c1cb8f7e8e",
+  "source_manifest_sha256": "7e55c082f52ace9f4d13c47ed21b1a415510c79d329e2c17261dfa93948297b7",
+  "artifact_manifest_sha256": "da9989714062da67bf88ff86784d76542eecb106edae38521237ed7418458ae0",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/deferred-input-publication-native/root-native-verification-64e941f8.json",
+  "verification": {
+    "functional_distinct_outer_passes": 1197,
+    "groups": {
+      "harness-full-owning-current.log": 1196,
+      "actual-exact-one-sqlite-boxed.log": 1
+    },
+    "strict_gates": 3,
+    "rustfmt_paths": 3,
+    "root_verified_artifacts": 48,
+    "source_paths": 3
+  },
+  "behavior": [
+    "Ordinary preamble publication copy omits only message while pending.deferred_message. Retained original StepInput/auth/source/client context, turn creation, original history and cancelled-result drain are unchanged. Actual consumption later publishes original user input once.",
+    "Actual native HTTP/publicClient approval: Bobdecider/originalAlice executor, one live local tool cancelled on actualturn1, physical retirement before runtimeclose, one cancelled-result drain, exact accepted follow-up delivery published once as ordinary MessageReceived after drain, model consumes follow-up once and returns usable output. No additional tool effects or approval settlements.",
+    "Fresh TestRuntime/fileSQLite reopen replays corrected completed prefix to existing park: identical full stream event IDs/order/delivery identities, no new model/policy/tool effects and one model-history insertion. Source owns a single real run/lease at execution; same-process fresh runtime, not OSrestart.",
+    "Harness3 cover canonical cancelled-tail checkpoint, serialized deferred attribution and distinct equal-text messages within one open turn. FullHarness1196 also covers exact existing deferred-provider, approval/HITL, textapprove/textcancel, furtherrequest and steering/source-receipt controls; all subsets unadded."
+  ],
+  "proof_limits": [
+    "Corrected-prefix fresh TestRuntime/SQLite replay is in-process; no OS restart.",
+    "Already-published legacy duplicate prefixes are not rewritten or retrospectively deduplicated.",
+    "No generic lost-ACK, stale-writer fencing, abandoned outcome, completed-inline recovery or whole Eve6264 guarantee.",
+    "Original fixture stack abort preserved; only two newly introduced test replay orchestration futures boxed. Default stacks and production futures unchanged.",
+    "Pure owned Step vector filter.last→rfind final fixture lint change has exact source bridge; native runtime evidence reused for equivalent selection.",
+    "Known canonical proxy stack overflow remains open and was not rerun or boxed.",
+    "Local native HTTP/public Client is proven; no external service, credentials, real provider, browser, SDK consumer, Hamster/System/tenant deployment."
+  ],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8"
+}
