@@ -91,6 +91,21 @@ pub struct NotifyTurnCallerInput {
 /// routing is the identity, cancellation and termination are no-ops, and there is no caller to
 /// notify.
 pub trait ChildSessionRuntime: Send + Sync {
+    /// Prepares a fresh background remote opening before its native handle is reserved.
+    /// Existing reservations must never use this boundary to backfill missing authority.
+    fn prepare_background_agent_start<'a>(
+        &'a self,
+        _context: &'a adam_context::SharedContext,
+        _session: &'a adam_harness::types::HarnessSession,
+        _owner_id: &'a str,
+        identity: &'a crate::tasks::parent::subagent_task_projection::SubagentTaskIdentity,
+    ) -> BoxFuture<
+        'a,
+        SessionResult<crate::tasks::parent::subagent_task_projection::SubagentTaskIdentity>,
+    > {
+        Box::pin(async move { Ok(identity.clone()) })
+    }
+
     /// Routes a delivery to the descendants it addresses (`route-child-delivery.ts`).
     fn route_deliver_to_children<'a>(
         &'a self,

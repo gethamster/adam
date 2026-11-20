@@ -377,6 +377,76 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
 }
 
 impl ChildSessionRuntime for SubagentChildRuntime {
+    fn prepare_background_agent_start<'a>(
+        &'a self,
+        context: &'a adam_context::SharedContext,
+        session: &'a HarnessSession,
+        owner_id: &'a str,
+        identity: &'a adam_session::tasks::parent::subagent_task_projection::SubagentTaskIdentity,
+    ) -> BoxFuture<
+        'a,
+        SessionResult<adam_session::tasks::parent::subagent_task_projection::SubagentTaskIdentity>,
+    > {
+        Box::pin(async move {
+            let bundle = context
+                .lock()
+                .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+                .cloned()
+                .ok_or_else(|| {
+                    SessionError::message("Fresh remote preparation requires its compiled bundle.")
+                })?;
+            let registry = bundle.subagent_registry();
+            if registry
+                .dynamic_node_ids
+                .contains(&identity.identity.node_id)
+            {
+                // Dynamic openings retain their evaluation at the existing dispatch boundary.
+                return Ok(identity.clone());
+            }
+            let handles =
+                adam_harness::handles::store::get_agent_handle_store(session.state.as_ref())
+                    .map_err(|error| SessionError::message(error.to_string()))?;
+            if handles.is_some_and(|store| {
+                store
+                    .handles
+                    .iter()
+                    .any(|handle| handle.identity().id == identity.identity.id)
+            }) {
+                return Err(SessionError::message(
+                    "An existing reservation cannot establish a fresh remote opening.",
+                ));
+            }
+            let remote = crate::remote_dispatch::resolve_remote_agent_for_action(
+                registry,
+                &identity.identity.node_id,
+                &identity.identity.name,
+            )
+            .map_err(|error| SessionError::message(error.to_string()))?;
+            let callback = self.config.resolved_callback_base_url().ok_or_else(|| {
+                SessionError::message("Fresh remote preparation requires its callback destination.")
+            })?;
+            let bindings = crate::child_binding::ChildBindingLog::for_parent(
+                self.engine(),
+                &session.session_id,
+            )
+            .map_err(|error| SessionError::message(error.to_string()))?;
+            let mint = crate::tools::receipt_identity::StartOperationMint {
+                identity: identity.identity.clone(),
+                operation: identity.operation.clone(),
+            };
+            let original = bindings
+                .prepare_static(&mint, owner_id, &remote, &callback)
+                .await
+                .map_err(|error| SessionError::message(error.to_string()))?;
+            Ok(
+                adam_session::tasks::parent::subagent_task_projection::SubagentTaskIdentity {
+                    identity: original.identity,
+                    operation: original.operation,
+                },
+            )
+        })
+    }
+
     fn route_deliver_to_children<'a>(
         &'a self,
         serialized_context: &'a JsonObject,

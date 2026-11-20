@@ -363,7 +363,7 @@ impl BackgroundToolExecutionScope {
                 )
             });
         }
-        let metadata = match &projection {
+        let mut metadata = match &projection {
             Some(projection) => projection.metadata(),
             None => TaskMetadata {
                 kind: "tool".into(),
@@ -438,11 +438,41 @@ impl BackgroundToolExecutionScope {
         };
 
         let mut receipt_agent_id: Option<String> = None;
-        if let Some(projection) = &projection {
-            receipt_agent_id = Some(projection.agent_id.clone());
-            match &projection.identity {
+        if let Some(projection) = &mut projection {
+            match &mut projection.identity {
                 // Fresh agent: reserve its handle under this task's ownership.
                 Some(identity) => {
+                    let current_session = self.inner.lock().agent_handle_session.clone();
+                    let has_handle = get_agent_handle_store(current_session.state.as_ref())
+                        .map_err(|error| ToolError::message(error.to_string()))?
+                        .is_some_and(|store| {
+                            store
+                                .handles
+                                .iter()
+                                .any(|handle| handle.identity().id == identity.identity.id)
+                        });
+                    if projection.mode
+                        == crate::tasks::parent::subagent_task_projection::SubagentTaskMode::Remote
+                        && !has_handle
+                    {
+                        let context = self.context.as_ref().ok_or_else(|| {
+                            ToolError::message(
+                                "Fresh remote preparation requires its native context.",
+                            )
+                        })?;
+                        let runtime =
+                            crate::child_session_runtime::child_session_runtime(&context.lock());
+                        *identity = runtime
+                            .prepare_background_agent_start(
+                                context,
+                                &current_session,
+                                &task_id,
+                                identity,
+                            )
+                            .await
+                            .map_err(|error| ToolError::message(error.to_string()))?;
+                        projection.agent_id.clone_from(&identity.identity.id);
+                    }
                     let reserved =
                         self.apply_agent_handle_command(AgentHandleStoreCommand::Reserve {
                             identity: identity.identity.clone(),
@@ -522,6 +552,9 @@ impl BackgroundToolExecutionScope {
                     });
                 }
             }
+            receipt_agent_id = Some(projection.agent_id.clone());
+            metadata = projection.metadata();
+            task.task.metadata = metadata.clone();
         }
 
         let owner = WorkflowToolRunOwner {
