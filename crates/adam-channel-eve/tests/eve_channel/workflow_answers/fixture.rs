@@ -233,6 +233,16 @@ impl Ask {
             &create_durable_session_state(&session),
             delivery,
             &[],
+            std::sync::Arc::new(|_| {
+                Box::pin(async {
+                    Ok(
+                        adam_session::child_session_runtime::SessionEventPublicationResult {
+                            transition: Default::default(),
+                            cancelled: false,
+                        },
+                    )
+                })
+            }),
         )
         .await
         .unwrap();

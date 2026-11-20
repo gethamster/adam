@@ -228,6 +228,7 @@ impl ChildSessionRuntime for Children {
         session_state: &'a adam_session::durable_session_store::DurableSessionState,
         delivery: DeliverHookPayload,
         _receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+        _publication: adam_session::child_session_runtime::SessionEventPublication,
     ) -> adam_definitions::BoxFuture<'a, adam_session::error::SessionResult<RoutedDelivery>> {
         *self.route_calls.lock().unwrap() += 1;
         self.observed_states

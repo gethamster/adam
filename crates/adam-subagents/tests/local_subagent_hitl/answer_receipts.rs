@@ -211,6 +211,7 @@ async fn deciding_original_receipt(raw: bool) {
                     &state,
                     selection.delivery,
                     &selection.receipt_evidence,
+                    no_authored_hook_publication(),
                 )
                 .await
                 .unwrap();
@@ -254,6 +255,7 @@ async fn deciding_original_receipt(raw: bool) {
                 &state,
                 selection.delivery,
                 &selection.receipt_evidence,
+                no_authored_hook_publication(),
             )
             .await
             .unwrap();
@@ -322,7 +324,13 @@ async fn deciding_original_receipt(raw: bool) {
     if raw {
         let (delivery, evidence) = deciding_replay.unwrap();
         let replay = children
-            .route_deliver_to_children(&context, &state, delivery, &evidence)
+            .route_deliver_to_children(
+                &context,
+                &state,
+                delivery,
+                &evidence,
+                no_authored_hook_publication(),
+            )
             .await
             .unwrap();
         if let Some(updated) = replay.transition().session_state.clone() {

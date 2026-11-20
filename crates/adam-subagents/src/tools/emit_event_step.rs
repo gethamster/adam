@@ -11,7 +11,8 @@ use parking_lot::Mutex;
 
 use adam_context::ContextReaderExt;
 use adam_session::session::event_sink::{
-    NoSessionEventSinkExtensions, SessionEventSinkInput, create_session_event_sink,
+    HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkInput,
+    create_session_event_sink_with_cancellation,
 };
 
 /// Emits `event` on `session_id`'s stream through the parent's own channel adapter, returning the
@@ -31,17 +32,20 @@ pub async fn emit_subagent_event(
         .cloned()
         .ok_or_else(|| "The channel adapter is missing from the run context.".to_string())?;
     let ctx: SharedContext = Arc::new(Mutex::new(container));
-    let sink = create_session_event_sink(SessionEventSinkInput {
-        adapter,
-        ctx: ctx.clone(),
-        agent_id: session_id.to_string(),
-        agent_name: None,
-        hook_registry: Arc::new(bundle.hook_registry().clone()),
-        session_writable,
-        session_id: session_id.to_string(),
-        is_first_turn: false,
-        extensions: Arc::new(NoSessionEventSinkExtensions),
-    });
+    let sink = create_session_event_sink_with_cancellation(
+        SessionEventSinkInput {
+            adapter,
+            ctx: ctx.clone(),
+            agent_id: session_id.to_string(),
+            agent_name: None,
+            hook_registry: Arc::new(bundle.hook_registry().clone()),
+            session_writable,
+            session_id: session_id.to_string(),
+            is_first_turn: false,
+            extensions: Arc::new(NoSessionEventSinkExtensions),
+        },
+        HookTurnCancellation::Ineligible,
+    );
     (sink.handle_event)(event, None)
         .await
         .map_err(|error| error.to_string())?;
@@ -53,7 +57,7 @@ pub async fn emit_subagent_event(
 mod tests {
     //! Port of `execution/tools/subagent/emit-event-step.integration.test.ts`.
     //!
-    //! adam's [`create_session_event_sink`] always dispatches authored hooks right after writing
+    //! adam's [`create_session_event_sink_with_cancellation`] always dispatches authored hooks right after writing
     //! the durable chunk — there is no separate low-level "publish only" entry point the way eve's
     //! `createSessionEventSink(...).emit()` bypasses `emitSubagentEventStep`'s own hook wiring, so
     //! "the event sink publishes $type without preparing hook or model context" has no adam

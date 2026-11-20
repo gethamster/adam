@@ -384,6 +384,16 @@ async fn remote_proxy_binds_credentials_to_the_retained_parent_runtime_node() {
                 &adam_session::durable_session_store::create_durable_session_state(&parent),
                 delivery,
                 &[],
+                std::sync::Arc::new(|_input| {
+                    Box::pin(async {
+                        Ok(
+                            adam_session::child_session_runtime::SessionEventPublicationResult {
+                                transition: Default::default(),
+                                cancelled: false,
+                            },
+                        )
+                    })
+                }),
             )
             .await
             .unwrap();

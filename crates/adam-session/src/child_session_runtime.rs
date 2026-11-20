@@ -34,6 +34,108 @@ pub struct SessionStateTransition {
     pub session_state: Option<DurableSessionState>,
 }
 
+/// A Session-owned publication, executed only inside its existing routing step.
+/// The writable is retained from the owning cursor, never reconstructed from event data.
+#[derive(Clone)]
+pub struct SessionEventPublication {
+    publish: std::sync::Arc<
+        dyn Fn(
+                Option<adam_workflow::StepCtx>,
+                SessionEventPublicationInput,
+            ) -> BoxFuture<'static, SessionResult<SessionEventPublicationResult>>
+            + Send
+            + Sync,
+    >,
+    step: Option<adam_workflow::StepCtx>,
+}
+
+/// Explicit native publication supplied by an embedder or standalone transport fixture.
+/// Product Session routes retain their cursor's bound writable instead.
+pub type SessionEventPublisher = Arc<
+    dyn Fn(
+            SessionEventPublicationInput,
+        ) -> BoxFuture<'static, SessionResult<SessionEventPublicationResult>>
+        + Send
+        + Sync,
+>;
+
+/// Events admitted by a native routing decision, before any answer transport effect.
+#[derive(Clone)]
+pub struct SessionEventPublicationInput {
+    pub serialized_context: JsonObject,
+    pub session_state: DurableSessionState,
+    pub events: Vec<adam_protocol::StreamEventBody>,
+    pub turn_id: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionEventPublicationResult {
+    pub transition: SessionStateTransition,
+    pub cancelled: bool,
+}
+
+impl SessionEventPublication {
+    pub(crate) fn new(writable: RunWritable, owner_turn_id: String) -> Self {
+        Self {
+            publish: Arc::new(move |step, input| {
+                let writable = writable.clone();
+                let owner_turn_id = owner_turn_id.clone();
+                Box::pin(async move {
+                    let step = step.ok_or_else(|| {
+                        crate::error::SessionError::message(
+                            "Session publication requires the owning routing step.",
+                        )
+                    })?;
+                    if input.turn_id != owner_turn_id
+                        || input.session_state.emission_state.turn_id != owner_turn_id
+                    {
+                        return Err(crate::error::SessionError::message(
+                            "Publication cannot change its native cursor owner.",
+                        ));
+                    }
+                    let can_cancel = !owner_turn_id.is_empty();
+                    if !can_cancel && !input.events.is_empty() {
+                        return Err(crate::error::SessionError::message(
+                            "An ended turn cannot publish invented consumed-input events.",
+                        ));
+                    }
+                    crate::session::state_cursor::publish_session_events(
+                        &step, &writable, input, can_cancel,
+                    )
+                    .await
+                })
+            }),
+            step: None,
+        }
+    }
+
+    /// Supplies a required callback for a standalone native embedding without authored hooks.
+    /// This does not create a Session writable, native receipt, owner, or serialized capability.
+    /// Owning Session production callers always use their cursor's publication capability.
+    pub fn from_callback(publish: SessionEventPublisher) -> Self {
+        Self {
+            publish: Arc::new(move |_, input| publish(input)),
+            step: None,
+        }
+    }
+
+    pub(crate) fn bind(&self, step: adam_workflow::StepCtx) -> Self {
+        Self {
+            publish: self.publish.clone(),
+            step: Some(step),
+        }
+    }
+
+    /// Publishes through the required native callback. A Session-owned callback rejects unbound use.
+    pub async fn publish(
+        &self,
+        input: SessionEventPublicationInput,
+    ) -> SessionResult<SessionEventPublicationResult> {
+        (self.publish)(self.step.clone(), input).await
+    }
+}
+
 /// One owned completion effect, prepared without I/O and invoked by the cursor's durable step.
 pub type BackgroundSubagentCompletion =
     Arc<dyn Fn() -> BoxFuture<'static, SessionResult<SessionStateTransition>> + Send + Sync>;
@@ -113,6 +215,7 @@ pub trait ChildSessionRuntime: Send + Sync {
         _session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
         _receipt_evidence: &'a [crate::session::delivery_receipts::DeliveryReceiptEvidence],
+        _publication: SessionEventPublication,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) })
     }
@@ -513,6 +616,37 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn an_unbound_publication_refuses_before_context_or_stream_effects() {
+        let state = crate::durable_session_store::create_durable_session_state(
+            &adam_harness::types::HarnessSession {
+                session_id: "session-owner".into(),
+                ..Default::default()
+            },
+        );
+        let publication = SessionEventPublication::new(
+            RunWritable::new(
+                Arc::new(adam_workflow::MemoryStore::new()),
+                state.session_id.clone(),
+                None,
+            ),
+            state.emission_state.turn_id.clone(),
+        );
+        let error = publication
+            .publish(SessionEventPublicationInput {
+                serialized_context: JsonObject::new(),
+                session_state: state,
+                events: vec![adam_protocol::StreamEventBody::SessionCompleted],
+                turn_id: "turn_1".into(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Session publication requires the owning routing step."
+        );
+    }
+
+    #[tokio::test]
     async fn the_root_only_runtime_routes_nothing_to_children() {
         let runtime = RootOnlyChildSessionRuntime;
         let delivery = DeliverHookPayload::default();
@@ -520,7 +654,20 @@ mod tests {
             &adam_harness::types::HarnessSession::default(),
         );
         let routed = runtime
-            .route_deliver_to_children(&JsonObject::new(), &state, delivery.clone(), &[])
+            .route_deliver_to_children(
+                &JsonObject::new(),
+                &state,
+                delivery.clone(),
+                &[],
+                SessionEventPublication::new(
+                    RunWritable::new(
+                        Arc::new(adam_workflow::MemoryStore::new()),
+                        state.session_id.clone(),
+                        None,
+                    ),
+                    state.emission_state.turn_id.clone(),
+                ),
+            )
             .await
             .unwrap();
         assert_eq!(routed, RoutedDelivery::passthrough(delivery));

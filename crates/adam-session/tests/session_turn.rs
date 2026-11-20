@@ -150,6 +150,7 @@ impl ChildSessionRuntime for Children {
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
         _receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+        _publication: adam_session::child_session_runtime::SessionEventPublication,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         // Only a task-owned answer (eve's mocked `routeDeliverToChildren` in this one test) is
         // addressed to a child; every other delivery is this session's own steering, exactly as

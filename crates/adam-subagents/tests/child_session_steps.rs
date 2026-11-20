@@ -122,6 +122,7 @@ impl ChildSessionRuntime for Counting {
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
         receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+        publication: adam_session::child_session_runtime::SessionEventPublication,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         record("route_deliver_to_children", serialized_context);
         self.0.route_deliver_to_children(
@@ -129,6 +130,7 @@ impl ChildSessionRuntime for Counting {
             session_state,
             delivery,
             receipt_evidence,
+            publication,
         )
     }
     fn cancel_descendant_turns<'a>(
@@ -221,7 +223,13 @@ fn install_bundle_snapshot() {
             compaction: CompiledAgentCompactionDefinition::default(),
             default_tools: Some(false),
             description: None,
-            experimental: None,
+            // These reset/replay controls inspect terminal history after actual finalization.
+            experimental: Some(
+                serde_json::from_value(serde_json::json!({
+                    "workflow": {"retention": "default"}
+                }))
+                .unwrap(),
+            ),
             name: "test-agent".into(),
             output_schema: None,
             reasoning: None,

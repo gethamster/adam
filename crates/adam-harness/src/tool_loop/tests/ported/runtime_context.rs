@@ -233,3 +233,52 @@ async fn continues_the_normal_turn_flow_when_runtime_context_throws() {
         Some("runtime context resolver failed")
     );
 }
+
+/// The owning sink applies a successful authored cancellation after subscriber fan-out.
+/// Exercise the next native boundary with counted definitions/provider work.
+#[tokio::test]
+async fn start_cancellation_precedes_dynamic_definitions_and_provider_admission() {
+    for cancel_at in ["turn.started", "step.started"] {
+        let abort = adam_definitions::context::CancelToken::new();
+        let preparations = StdArc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = ScriptedModel::new(|_, _| Ok(reply("must not run", FinishReason::Stop)));
+        let collector = EventCollector::new();
+        let mut config = scripted_config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            &model,
+            &collector,
+        );
+        config.abort = Some(abort.clone());
+        let cancellation = abort.clone();
+        config.handle_event = Some(Arc::new(move |event, _| {
+            if event.event_type() == cancel_at {
+                cancellation.cancel();
+            }
+            Box::pin(async { Ok(()) })
+        }));
+        let counted = preparations.clone();
+        config.prepare_dynamic_definitions = Some(StdArc::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }));
+        let context = adam_context::share(adam_context::ContextContainer::new());
+        let error = adam_context::scoped(
+            context,
+            ToolLoopHarness::new(config)
+                .run_step(test_session(), Some(user_input("cancel before work"))),
+        )
+        .await
+        .expect_err("start cancellation must stop the step");
+        assert!(
+            crate::turn_cancellation::is_turn_cancellation(&error),
+            "{cancel_at}: {error:?}"
+        );
+        assert_eq!(
+            preparations.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "{cancel_at}"
+        );
+        assert_eq!(model.calls(), 0, "{cancel_at}");
+    }
+}

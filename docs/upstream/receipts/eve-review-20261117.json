@@ -2055,8 +2055,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Current hooks commit queued commands only after a successful handler return. Handler failures are caught per subscriber so fan-out completes, but reportEffectFailure queues a controlled active-turn failure; they do not leave ordinary work successful. Native has no cancel command API and returns on its first subscriber error; native error propagation and boundary wrapping already provide the turn-failure precursor. Confirmed remaining behavior: Native hooks cannot request controlled active-turn cancellation and maintain subscriber completion/boundary restrictions. Catch each authored hook failure, discard commands requested by that failed handler, let remaining subscribers finish, then settle the active turn through a recorded failure intent. Native dispatch returns at the first error; it already propagates hook errors and wraps turn/step-start boundary errors, so failing the active turn itself is not missing.",
+        "reason": "Partial implementation update: hook-turn-cancel shipped at ced187d27ed569b2579d90b69d57a9d1c943db2e, with focused behavior verification in docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. This source still contributes open gaps: hook-failure-isolation. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/hook.rs:50",
           "crates/adam-session/src/session/event_sink.rs:77",
@@ -9910,8 +9911,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Same surviving implementation effect as4744: native proxied delivery sends answers directly and emits reports outside cancellable running-turn publication, while current Eve routes both through cancellable publication. Original/merge role effects are identical. Confirmed remaining behavior: Same surviving implementation effect as4744: native proxied delivery sends answers directly and emits reports outside cancellable running-turn publication, while current Eve routes both through cancellable publication. Original/merge role effects are identical.",
+        "reason": "Partial implementation update: native controlled hook cancellation and conditional active Task/Current3 relayed answers/reports verified at ced187d27ed569b2579d90b69d57a9d1c943db2e. Whole cancellable-relayed-answer-and-report-hooks remains open: default Conversation/child question lifetime and stated supported-role limits remain. See docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:265",
           "crates/adam-subagents/src/proxied_deliver.rs:294",
@@ -9948,8 +9950,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The original and merge include production cancellation plumbing also carried by4746, despite the historical test-only description. Native proxy routing forwards consumed text before any cancellable session publication, and workflow report emission has no running-turn cancellation result. Current Eve publishes consumed delivery/report hooks before forwarding and propagates cancellation to the turn. Confirmed remaining behavior: The original and merge include production cancellation plumbing also carried by4746, despite the historical test-only description. Native proxy routing forwards consumed text before any cancellable session publication, and workflow report emission has no running-turn cancellation result. Current Eve publishes consumed delivery/report hooks before forwarding and propagates cancellation to the turn.",
+        "reason": "Partial implementation update: native controlled hook cancellation and conditional active Task/Current3 relayed answers/reports verified at ced187d27ed569b2579d90b69d57a9d1c943db2e. Whole cancellable-relayed-answer-and-report-hooks remains open: default Conversation/child question lifetime and stated supported-role limits remain. See docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:265",
           "crates/adam-subagents/src/proxied_deliver.rs:294",
@@ -13138,8 +13141,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Implementation update at e521fcb73b94bb03a7d0b68e0ea997275a701a8b: closed Scoped remembered approval decisions. This source record remains blocked on 3 other confirmed contracts in eve-gaps-20261117.json. The original assessment is preserved in eve-review-20261117.json; current gap statuses supersede its remaining-work descriptions.",
+        "reason": "Partial implementation update: hook-turn-cancel shipped at ced187d27ed569b2579d90b69d57a9d1c943db2e, with focused behavior verification in docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. This source still contributes open gaps: v27-delivery-line-facts, maintenance-control-cancel-isolation. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/integration/eve-approval-memory-20261117.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/approval.rs:187",
@@ -13883,8 +13887,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: typed-channel-delivery-preservation shipped at b4c9a6da011b1c940fd22ec05ccb8a6126d8aed4, with focused behavior verification in docs/upstream/integration/eve-typed-channel-delivery-20261118.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, session-usage-policy-and-approved-window, session-unique-provider-call-identities, budget-continuation-held-turn, extension-distribution-version-contract, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, hook-turn-cancel, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: hook-turn-cancel shipped at ced187d27ed569b2579d90b69d57a9d1c943db2e, with focused behavior verification in docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, session-usage-policy-and-approved-window, session-unique-provider-call-identities, budget-continuation-held-turn, extension-distribution-version-contract, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/integration/eve-typed-channel-delivery-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/integration/eve-slack-event-principal-20261118.json",

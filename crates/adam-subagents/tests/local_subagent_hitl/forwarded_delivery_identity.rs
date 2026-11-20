@@ -236,7 +236,13 @@ async fn state_bearing_answers_keep_each_parked_child_identity_and_requester_acr
     ] {
         let delivery = answer_delivery(&request_ids, responder, source_id);
         let routed = children
-            .route_deliver_to_children(&context, &state, delivery.clone(), &[])
+            .route_deliver_to_children(
+                &context,
+                &state,
+                delivery.clone(),
+                &[],
+                no_authored_hook_publication(),
+            )
             .await
             .unwrap();
         let RoutedDelivery::Remainder {
@@ -269,7 +275,13 @@ async fn state_bearing_answers_keep_each_parked_child_identity_and_requester_acr
         state = transition.session_state.unwrap_or(state);
         // The identical accepted envelope may be replayed after forwarding, before either child runs.
         children
-            .route_deliver_to_children(&context, &state, delivery, &[])
+            .route_deliver_to_children(
+                &context,
+                &state,
+                delivery,
+                &[],
+                no_authored_hook_publication(),
+            )
             .await
             .unwrap();
         for id in [&child_a, &child_b] {

@@ -178,6 +178,7 @@ impl journey::Journey {
         assert!(journal.check_admission().await.is_err());
         self.counts.fail_close.store(false, Ordering::SeqCst);
         dispatch_stream_event_hooks(DispatchStreamEventHooksInput {
+            can_cancel_turn: false,
             ctx: &context,
             registry: bundle.hook_registry(),
             event: &StreamEvent {

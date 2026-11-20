@@ -43,8 +43,8 @@ use crate::node_step::{
 };
 use crate::reconcile_session_continuation_token::reconcile_session_continuation_token;
 use crate::session::event_sink::{
-    NoSessionEventSinkExtensions, SessionEventSinkExtensions, SessionEventSinkInput,
-    create_session_event_sink,
+    HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkExtensions,
+    SessionEventSinkInput, create_session_event_sink_with_cancellation,
 };
 use crate::session::pending_turn_state::derive_pending_state;
 use crate::session::turn_step_result::resolve_session_step_result_for_turn;
@@ -479,30 +479,51 @@ async fn run_session_step_with_completion_journal(
         },
     ));
     adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &initial_session)?;
-    let sink = create_session_event_sink(SessionEventSinkInput {
-        adapter: adapter.clone(),
-        ctx: ctx.clone(),
-        agent_id: effective_agent.turn_agent.id.clone(),
-        agent_name: bundle
-            .resolved_agent()
-            .config
-            .as_ref()
-            .map(|config| config.name.clone()),
-        hook_registry: Arc::new(bundle.hook_registry().clone()),
-        session_writable: deps.session_writable.clone(),
-        session_id: initial_session.session_id.clone(),
-        is_first_turn: initial_emission_state.sequence == 0,
-        extensions: Arc::new(LifecycleEventSinkExtensions {
-            lifecycles: lifecycles.clone(),
-            inner: match &instrumentation.extensions {
-                None => deps.extensions.clone(),
-                Some(extensions) => Arc::new(ChainedEventSinkExtensions {
-                    first: extensions.clone(),
-                    second: deps.extensions.clone(),
-                }),
-            },
-        }),
-    });
+    let hook_cancellation = match (
+        input.input.as_ref().and_then(|payload| payload.control),
+        input.abort.as_ref(),
+    ) {
+        (Some(TurnStepControl::Clear | TurnStepControl::Compact), _) => {
+            HookTurnCancellation::Ineligible
+        }
+        (None, Some(abort)) => HookTurnCancellation::Active {
+            turn_id: active_turn_id(&initial_emission_state),
+            abort: abort.clone(),
+        },
+        (None, None) if !bundle.hook_registry().is_empty() => {
+            return Err(SessionError::message(
+                "Authored turn hooks require the owning cancellation signal.",
+            ));
+        }
+        (None, None) => HookTurnCancellation::Ineligible,
+    };
+    let sink = create_session_event_sink_with_cancellation(
+        SessionEventSinkInput {
+            adapter: adapter.clone(),
+            ctx: ctx.clone(),
+            agent_id: effective_agent.turn_agent.id.clone(),
+            agent_name: bundle
+                .resolved_agent()
+                .config
+                .as_ref()
+                .map(|config| config.name.clone()),
+            hook_registry: Arc::new(bundle.hook_registry().clone()),
+            session_writable: deps.session_writable.clone(),
+            session_id: initial_session.session_id.clone(),
+            is_first_turn: initial_emission_state.sequence == 0,
+            extensions: Arc::new(LifecycleEventSinkExtensions {
+                lifecycles: lifecycles.clone(),
+                inner: match &instrumentation.extensions {
+                    None => deps.extensions.clone(),
+                    Some(extensions) => Arc::new(ChainedEventSinkExtensions {
+                        first: extensions.clone(),
+                        second: deps.extensions.clone(),
+                    }),
+                },
+            }),
+        },
+        hook_cancellation,
+    );
 
     // Run the adapter's deliver hook for each queued payload and coalesce the resulting step
     // inputs; runtime results ride the same input.

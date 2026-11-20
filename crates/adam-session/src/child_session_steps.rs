@@ -219,6 +219,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
         receipt_evidence: &'a [crate::session::delivery_receipts::DeliveryReceiptEvidence],
+        publication: crate::child_session_runtime::SessionEventPublication,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         // `routeDeliverToChildren` short-circuits via `hasProxyInputRequests` so the common
         // no-active-descendant path skips a durable step boundary: nothing in the delivery can be
@@ -231,19 +232,41 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         // Keep the established step name/input projection and invocation order unchanged.
         let receipt_evidence = receipt_evidence.to_vec();
         let input = serde_json::json!({ "delivery": to_json(&delivery) });
-        Box::pin(self.step("routeProxiedDeliver", input, move |inner| {
-            let (context, state, delivery, receipt_evidence) = (
-                context.clone(),
-                state.clone(),
-                delivery.clone(),
-                receipt_evidence.clone(),
-            );
-            async move {
-                inner
-                    .route_deliver_to_children(&context, &state, delivery, &receipt_evidence)
-                    .await
-            }
-        }))
+        let inner = self.inner.clone();
+        let ctx = self.ctx.clone();
+        Box::pin(async move {
+            let output = ctx
+                .step("routeProxiedDeliver", input, move |step, _| {
+                    let (inner, context, state, delivery, receipt_evidence, publication) = (
+                        inner.clone(),
+                        context.clone(),
+                        state.clone(),
+                        delivery.clone(),
+                        receipt_evidence.clone(),
+                        publication.bind(step),
+                    );
+                    async move {
+                        Ok(
+                            match inner
+                                .route_deliver_to_children(
+                                    &context,
+                                    &state,
+                                    delivery,
+                                    &receipt_evidence,
+                                    publication,
+                                )
+                                .await
+                            {
+                                Ok(value) => serde_json::json!({"ok": serde_json::to_value(value)
+                            .map_err(|error| StepError::fatal(error.to_string()))?}),
+                                Err(error) => serde_json::json!({"error": encode_error(&error)}),
+                            },
+                        )
+                    }
+                })
+                .await?;
+            decode_envelope(output)
+        })
     }
 
     fn cancel_descendant_turns<'a>(
@@ -853,5 +876,170 @@ mod tests {
         let recorded = serde_json::json!({ "ok": serde_json::to_value(&routed).unwrap() });
         let decoded: RoutedDelivery = decode_envelope(recorded).unwrap();
         assert_eq!(decoded, routed);
+    }
+
+    struct ReopenRouting {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        retained:
+            Arc<std::sync::Mutex<Option<crate::child_session_runtime::SessionEventPublication>>>,
+        refuse: bool,
+    }
+
+    impl ChildSessionRuntime for ReopenRouting {
+        fn route_deliver_to_children<'a>(
+            &'a self,
+            _: &'a JsonObject,
+            _: &'a DurableSessionState,
+            delivery: DeliverHookPayload,
+            _: &'a [crate::session::delivery_receipts::DeliveryReceiptEvidence],
+            publication: crate::child_session_runtime::SessionEventPublication,
+        ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
+            Box::pin(async move {
+                assert!(
+                    !self.refuse,
+                    "a completed old route must not execute the upgraded producer"
+                );
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                *self.retained.lock().unwrap() = Some(publication);
+                Ok(RoutedDelivery::passthrough(delivery))
+            })
+        }
+    }
+
+    fn reopen_registry(
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        retained: Arc<
+            std::sync::Mutex<Option<crate::child_session_runtime::SessionEventPublication>>,
+        >,
+        upgraded: bool,
+    ) -> adam_workflow::WorkflowRegistry {
+        let registry = adam_workflow::WorkflowRegistry::new();
+        registry.register_fn("workflow//test//routeUpgrade", move |ctx, _| {
+            let (calls, retained) = (calls.clone(), retained.clone());
+            Box::pin(async move {
+                let mut state = crate::durable_session_store::create_durable_session_state(
+                    &adam_harness::types::HarnessSession {
+                        session_id: ctx.run_id(),
+                        ..Default::default()
+                    },
+                );
+                state.has_proxy_input_requests = true;
+                let children = StepChildSessionRuntime::new(
+                    ctx.clone(),
+                    Arc::new(ReopenRouting {
+                        calls,
+                        retained,
+                        refuse: upgraded,
+                    }),
+                );
+                let routed = children
+                    .route_deliver_to_children(
+                        &JsonObject::new(),
+                        &state,
+                        DeliverHookPayload::default(),
+                        &[],
+                        crate::child_session_runtime::SessionEventPublication::new(
+                            ctx.writable(None),
+                            state.emission_state.turn_id.clone(),
+                        ),
+                    )
+                    .await
+                    .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                assert!(matches!(routed, RoutedDelivery::Remainder { .. }));
+                let gate = ctx.create_hook(adam_workflow::HookOptions {
+                    token: Some("route-upgrade-gate".into()),
+                    ..Default::default()
+                });
+                gate.get_conflict().await?;
+                gate.next().await?;
+                Ok(serde_json::json!({"upgradedBody": upgraded}))
+            })
+        });
+        registry
+    }
+
+    /// This is a journal/fence control, not a substitute for the actual authored-hook journey.
+    #[tokio::test]
+    async fn completed_route_adopts_on_fresh_engine_and_retained_publisher_is_fenced() {
+        use adam_workflow::{Engine, EngineConfig, ExecutionOutcome, RunStatus, SqliteStore};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("route-upgrade.sqlite");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let retained = Arc::new(std::sync::Mutex::new(None));
+        let config = || EngineConfig {
+            park_after: std::time::Duration::ZERO,
+            ..EngineConfig::for_deployment("route-upgrade")
+        };
+        let first = Engine::new(
+            Arc::new(SqliteStore::open(&path).await.unwrap()),
+            reopen_registry(calls.clone(), retained.clone(), false),
+            config(),
+        );
+        let run = first
+            .start(
+                "workflow//test//routeUpgrade",
+                serde_json::json!(null),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let id = run.run_id().to_string();
+        assert_eq!(
+            first.execute_once(&id).await.unwrap(),
+            ExecutionOutcome::Parked { wake_at: None }
+        );
+        assert_eq!(
+            run.status().await.unwrap(),
+            RunStatus::Running,
+            "history must be genuinely unfinished before producer upgrade"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let old = retained.lock().unwrap().take().unwrap();
+        let state = crate::durable_session_store::create_durable_session_state(
+            &adam_harness::types::HarnessSession {
+                session_id: id.clone(),
+                ..Default::default()
+            },
+        );
+        let error = old
+            .publish(crate::child_session_runtime::SessionEventPublicationInput {
+                serialized_context: JsonObject::new(),
+                turn_id: state.emission_state.turn_id.clone(),
+                session_state: state,
+                events: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            error.is_execution_ownership_lost(),
+            "old step must be fenced before context/hook effects: {error}"
+        );
+        drop(old);
+        drop(run);
+        drop(first);
+
+        let next = Engine::new(
+            Arc::new(SqliteStore::open(&path).await.unwrap()),
+            reopen_registry(calls.clone(), retained, true),
+            config(),
+        );
+        next.resume_hook("route-upgrade-gate", serde_json::json!({"continue": true}))
+            .await
+            .unwrap();
+        assert_eq!(
+            next.execute_once(&id).await.unwrap(),
+            ExecutionOutcome::Terminal(RunStatus::Completed)
+        );
+        assert_eq!(
+            next.get_run(&id).return_value().await.unwrap(),
+            serde_json::json!({"upgradedBody": true}),
+            "new registered body must adopt old completed route, not retain the old closure"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "no backfill or resend from the completed route"
+        );
     }
 }

@@ -80,6 +80,14 @@ impl SessionStateCursor {
         Ok(())
     }
 
+    /// Retains the cursor's actual writable; the routing wrapper must bind its step before use.
+    pub fn event_publication(&self) -> crate::child_session_runtime::SessionEventPublication {
+        crate::child_session_runtime::SessionEventPublication::new(
+            self.session_writable.clone(),
+            self.session_state.emission_state.turn_id.clone(),
+        )
+    }
+
     pub fn session_writable(&self) -> &RunWritable {
         &self.session_writable
     }
@@ -128,6 +136,49 @@ impl SessionStateCursor {
             })
             .await?;
         Ok(())
+    }
+
+    /// Publishes a workflow report through authored hooks in its existing durable operation.
+    /// A completed historical null output is adopted without re-running publication.
+    pub(crate) async fn publish_workflow_report(
+        &mut self,
+        event: adam_protocol::StreamEventBody,
+        turn_id: String,
+        can_cancel_turn: bool,
+    ) -> SessionResult<bool> {
+        let writable = self.session_writable.clone();
+        let publication = crate::child_session_runtime::SessionEventPublicationInput {
+            serialized_context: self.serialized_context.clone(),
+            session_state: self.session_state.clone(),
+            events: vec![event.clone()],
+            turn_id,
+        };
+        // Keep the old operation's exact name/input; old completed histories return null.
+        let output = self
+            .workflow_ctx()
+            .step(
+                "emitWorkflowToolRunReport",
+                serde_json::to_value(event)?,
+                move |step, _| {
+                    let (writable, publication) = (writable.clone(), publication.clone());
+                    async move {
+                        let result =
+                            publish_session_events(&step, &writable, publication, can_cancel_turn)
+                                .await
+                                .map_err(|error| {
+                                    adam_workflow::StepError::fatal(error.to_string())
+                                })?;
+                        serde_json::to_value(result)
+                            .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))
+                    }
+                },
+            )
+            .await?;
+        let Some(result) = decode_report_publication(output)? else {
+            return Ok(false);
+        };
+        self.apply(&result.transition).await?;
+        Ok(result.cancelled)
     }
 
     /// Owns background completion durability for both raw and step-wrapped child runtimes.
@@ -199,6 +250,163 @@ impl SessionStateCursor {
             input,
             serialized_context: self.serialized_context.clone(),
             session_state: self.session_state.clone(),
+        }
+    }
+}
+
+/// One owning Session publication within an already journaled operation. The writable is
+/// bound before callback/context restoration; neither event IDs nor serialized context mint it.
+pub(crate) async fn publish_session_events(
+    step: &adam_workflow::StepCtx,
+    writable: &RunWritable,
+    input: crate::child_session_runtime::SessionEventPublicationInput,
+    can_cancel_turn: bool,
+) -> SessionResult<crate::child_session_runtime::SessionEventPublicationResult> {
+    use super::event_sink::{
+        HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkInput,
+        create_session_event_sink_with_cancellation,
+    };
+    use crate::child_session_runtime::{SessionEventPublicationResult, SessionStateTransition};
+    use adam_context::{ContextReaderExt, serialize_context, share};
+
+    let writable = step.bind_writable(writable)?;
+    // Refuse a retained callback from a completed/replaced attempt before context or effects.
+    writable.write_many(Vec::new()).await?;
+    let durable = crate::durable_session_store::read_durable_session(&input.session_state)?;
+    if writable.run_id() != durable.session_id {
+        return Err(crate::error::SessionError::message(
+            "Publication writable does not own this session.",
+        ));
+    }
+    if !can_cancel_turn && input.turn_id.is_empty() && input.events.is_empty() {
+        // A real ended cursor still proves this current routing attempt before forwarding.
+        // It has no event coordinates or cancellation authority to restore or publish.
+        writable.write_many(Vec::new()).await?;
+        return Ok(SessionEventPublicationResult {
+            transition: SessionStateTransition::default(),
+            cancelled: false,
+        });
+    }
+    if can_cancel_turn
+        && (input.turn_id.is_empty() || input.session_state.emission_state.turn_id != input.turn_id)
+    {
+        return Err(crate::error::SessionError::message(
+            "Publication does not own the running turn.",
+        ));
+    }
+    let container = adam_context::deserialize_context(input.serialized_context.clone()).await?;
+    let adapter = container
+        .get(&adam_runtime::runtime_context_keys::CHANNEL_KEY)
+        .cloned()
+        .ok_or_else(|| {
+            crate::error::SessionError::message("The session context is missing its channel.")
+        })?;
+    let bundle = container
+        .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+        .cloned()
+        .ok_or_else(|| {
+            crate::error::SessionError::message("The session context is missing its bundle.")
+        })?;
+    let effective =
+        crate::effective_agent_config::resolve_effective_agent_runtime(&bundle, &container)?;
+    let session = crate::session::hydrate_durable_session(
+        &durable,
+        &effective.turn_agent,
+        effective.threshold_percent,
+    )?;
+    let ctx = share(container);
+    let projection = adam_context::session_provider::derive_session(&ctx, session.state.as_ref())
+        .map_err(crate::error::SessionError::Other)?;
+    ctx.lock()
+        .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
+    let abort = adam_definitions::context::CancelToken::new();
+    let scope = if can_cancel_turn {
+        HookTurnCancellation::Active {
+            turn_id: input.turn_id,
+            abort: abort.clone(),
+        }
+    } else {
+        HookTurnCancellation::Ineligible
+    };
+    let sink = create_session_event_sink_with_cancellation(
+        SessionEventSinkInput {
+            adapter,
+            ctx: ctx.clone(),
+            agent_id: effective.turn_agent.id,
+            agent_name: bundle
+                .resolved_agent()
+                .config
+                .as_ref()
+                .map(|config| config.name.clone()),
+            hook_registry: std::sync::Arc::new(bundle.hook_registry().clone()),
+            session_writable: writable.clone(),
+            session_id: durable.session_id,
+            extensions: std::sync::Arc::new(NoSessionEventSinkExtensions),
+            is_first_turn: false,
+        },
+        scope,
+    );
+    for event in input.events {
+        (sink.handle_event)(event, None).await?;
+        if abort.is_cancelled() {
+            break;
+        }
+    }
+    // Hooks and channel callbacks may await; retain the same attempt through the final decision.
+    writable.write_many(Vec::new()).await?;
+    let serialized_context = serialize_context(&ctx.lock())?;
+    Ok(SessionEventPublicationResult {
+        transition: SessionStateTransition {
+            serialized_context: (serialized_context != input.serialized_context)
+                .then_some(serialized_context),
+            session_state: None,
+        },
+        cancelled: abort.is_cancelled(),
+    })
+}
+
+fn decode_report_publication(
+    output: adam_protocol::JsonValue,
+) -> SessionResult<Option<crate::child_session_runtime::SessionEventPublicationResult>> {
+    if output.is_null() {
+        return Ok(None);
+    }
+    Ok(Some(serde_json::from_value(output)?))
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn completed_legacy_report_is_adopted_without_a_new_decision() {
+        assert!(
+            decode_report_publication(serde_json::Value::Null)
+                .unwrap()
+                .is_none()
+        );
+        let result = decode_report_publication(serde_json::json!({
+            "transition": {"serializedContext": {"hook.adopted": true}, "sessionState": null},
+            "cancelled": true
+        }))
+        .unwrap()
+        .unwrap();
+        assert!(result.cancelled);
+        assert_eq!(
+            result.transition.serialized_context.unwrap()["hook.adopted"],
+            true
+        );
+    }
+
+    #[test]
+    fn unknown_or_partial_publication_is_not_permission_to_forward() {
+        for output in [
+            serde_json::json!({}),
+            serde_json::json!({"cancelled": false}),
+            serde_json::json!({"transition": {}, "cancelled": "false"}),
+            serde_json::json!({"transition": {}, "cancelled": false, "unknown": true}),
+        ] {
+            assert!(decode_report_publication(output).is_err());
         }
     }
 }

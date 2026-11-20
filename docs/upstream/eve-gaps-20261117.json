@@ -8775,7 +8775,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/hooks.ts#L120",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/hooks.ts#L180",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/definitions/hooks.ts#L60"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
+        "verification": "2468 distinct current native tests pass: Harness1236, Session424 (2ignored), Subagents404, Runtime359, actual SQLite/authored-hook outer1, Session input9/turn26, childStep2, Eve6, mounted1. Focused subsets/internal journeys unadded. Eight strict commands, rustfmt38 and whitespace checks pass. Root verified259 artifacts/20external references,38 exact source paths/full patch and six-path test-only compiled bridge. P2 hook command success-only/fanout/late/owner/boundary/start contract accepted. P1 relay remains conditional partial0: real Task/direct, blocking delegated parent, Current3 question/approval/report and ordinary ended-Conversation controls pass; child Conversation workflow may remain live and Current2 v3 callback is negative only. LocalHITL target excluded: candidate and exact canonicalfd414 both default-stack MemoryStore proxy abort; preserved unresolved variant, no regression or identicalSQLite claim. No OSrestart/provider/deployment claim. CLI publication pending exact original automatic build.",
+        "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "host-independent-session-execution",
@@ -22781,15 +22790,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "2629bd749b262f57c63f5799c77841b04c8bf984",
-    "implemented_gap_entries": 130,
-    "open_gap_entries": 518,
-    "evidence": "docs/upstream/integration/eve-settled-memory-history-20261120.json",
+    "source_commit": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
+    "implemented_gap_entries": 131,
+    "open_gap_entries": 517,
+    "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 2,
+    "in_progress_gap_entries": 3,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23661,6 +23670,14 @@
           "eve-3985-25"
         ],
         "evidence": "docs/upstream/integration/eve-settled-memory-history-20261120.json"
+      },
+      {
+        "source_commit": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
+        "gap_entries": 1,
+        "gap_keys": [
+          "hook-turn-cancel"
+        ],
+        "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json"
       }
     ],
     "partial_batches": [
@@ -23769,6 +23786,16 @@
         "evidence": "docs/upstream/integration/eve-explicit-sandbox-delete-checkpoint-20261120.json",
         "status": "partial_native_verified_publication_qualified",
         "closed_gap_entries": 0
+      },
+      {
+        "source_commit": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
+        "gap_keys": [
+          "cancellable-relayed-answer-and-report-hooks"
+        ],
+        "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
+        "status": "partial_native_verified_publication_pending",
+        "closed_gap_entries": 0,
+        "limits": "Default Conversation held question lifetime missing; native child may remain live; Current2 v3 callback unsupported negative only. Separate source work in progress."
       }
     ],
     "git_working_directory_in_progress": {
@@ -24061,6 +24088,14 @@
       "evidence": "docs/upstream/integration/eve-writer-attempt-fence-20261119.json",
       "proof": "A real initial journal read ends at slot 2; a native HookReceived then commits at slot 3 before RunStarted at slot 4. Without the loaded cursor, the executor loses slot 3. The actual loaded-tail cursor returns that skipped event; the MemoryStore/SQLite regression and all four native HTTP cases pass.",
       "publication_generation": 6786
+    },
+    "native_proxy_stack_memory_variant": {
+      "status": "open",
+      "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
+      "candidate": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
+      "canonical_comparison": "fd414d8f225104e717918fca896f97262313eece",
+      "result": "Exact candidate and canonical test both abort at default stacks in MemoryStore proxy path; target excluded. Distinct inner path from earlier SQLite finding; no candidate regression or stack fix claim.",
+      "snapshot": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/cancellable-relay-hooks-native/local-hitl-stack-abort/snapshot.json"
     }
   }
 }

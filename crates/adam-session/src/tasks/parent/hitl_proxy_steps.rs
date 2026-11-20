@@ -487,7 +487,7 @@ async fn withdraw_clear_interactions_step(
     context
         .lock()
         .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
-    let sink = crate::session::event_sink::create_session_event_sink(
+    let sink = crate::session::event_sink::create_session_event_sink_with_cancellation(
         crate::session::event_sink::SessionEventSinkInput {
             adapter,
             ctx: context.clone(),
@@ -505,6 +505,7 @@ async fn withdraw_clear_interactions_step(
                 crate::session::event_sink::NoSessionEventSinkExtensions,
             ),
         },
+        crate::session::event_sink::HookTurnCancellation::Ineligible,
     );
     let withdrawn = adam_harness::clear_context::withdraw_interactions(
         &session,

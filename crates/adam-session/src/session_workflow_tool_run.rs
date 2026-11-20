@@ -60,7 +60,21 @@ pub async fn handle_workflow_tool_run_message(
     children: &dyn ChildSessionRuntime,
     message: &WorkflowToolRunMessage,
 ) -> SessionResult<WorkflowMessageOutcome> {
-    match message {
+    handle_workflow_tool_run_message_with_owner(ctx, cursor, children, message, None)
+        .await
+        .map(|(outcome, _)| outcome)
+}
+
+/// The owning Session passes its exact active turn, never a serialized event's claimed owner.
+pub(crate) async fn handle_workflow_tool_run_message_with_owner(
+    ctx: &WorkflowCtx,
+    cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
+    message: &WorkflowToolRunMessage,
+    owning_turn_id: Option<&str>,
+) -> SessionResult<(WorkflowMessageOutcome, bool)> {
+    let mut cancelled = false;
+    let outcome = match message {
         WorkflowToolRunMessage::Report(report) => {
             let live = if let Some(task_id) = &report.from.task_id {
                 find_background_workflow_tool_run(cursor.session_state().session_state(), task_id)
@@ -86,7 +100,7 @@ pub async fn handle_workflow_tool_run_message(
                 .is_some_and(|entry| entry.address.run_id == report.from.run_id)
             };
             if !live {
-                return Ok(WorkflowMessageOutcome::None);
+                return Ok((WorkflowMessageOutcome::None, false));
             }
             let event = StreamEventBody::ActionPartial(ActionPartialData {
                 presentation: None,
@@ -102,9 +116,18 @@ pub async fn handle_workflow_tool_run_message(
                 step_index: report.from.step_index,
                 turn_id: report.from.turn_id.clone(),
             });
-            cursor
-                .emit_session_event_step("emitWorkflowToolRunReport", event)
-                .await?;
+            if let Some(owner) = owning_turn_id {
+                // Background work and reports from another turn cannot borrow this owner.
+                let eligible = report.from.task_id.is_none() && report.from.turn_id == owner;
+                cancelled = cursor
+                    .publish_workflow_report(event, owner.to_owned(), eligible)
+                    .await?;
+            } else {
+                // Explicitly ineligible standalone/idle publication has no active-turn capability.
+                cursor
+                    .emit_session_event_step("emitWorkflowToolRunReport", event)
+                    .await?;
+            }
             Ok(WorkflowMessageOutcome::None)
         }
         WorkflowToolRunMessage::Outcome(outcome) => {
@@ -114,7 +137,8 @@ pub async fn handle_workflow_tool_run_message(
             handle_workflow_tool_run_request(ctx, cursor, children, request).await?;
             Ok(WorkflowMessageOutcome::None)
         }
-    }
+    }?;
+    Ok((outcome, cancelled))
 }
 
 async fn handle_workflow_tool_run_outcome(

@@ -2046,6 +2046,9 @@ impl<'a> StepExecution<'a> {
         messages.extend(prepared_turn_input.iter().cloned());
         session = session.with_history(messages.clone());
         crate::applied_session::record(session.clone(), None);
+        // Start hooks may cancel after publication. Retain admitted state before stopping,
+        // and do not enter model resolution or authored definition callbacks after that decision.
+        throw_if_turn_aborted(config.abort.as_ref())?;
 
         let create_model_messages = |durable: &[ModelMessage],
                                      context: Option<&TurnClientContextState>|
@@ -2148,6 +2151,8 @@ impl<'a> StepExecution<'a> {
                 )
                 .await;
         }
+        // step.started subscribers have finished; cancellation precedes authored preparation.
+        throw_if_turn_aborted(config.abort.as_ref())?;
         if !accepted_work_only
             && let (Some(ctx), Some(prepare)) = (&store, &config.prepare_dynamic_definitions)
         {

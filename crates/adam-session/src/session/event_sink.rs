@@ -9,11 +9,13 @@
 //! nothing.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use adam_channel::adapter::ChannelAdapter;
 use adam_channel::adapter_context::{AdapterContext, build_adapter_context};
 use adam_context::SharedContext;
 use adam_definitions::BoxFuture;
+use adam_definitions::context::CancelToken;
 use adam_harness::session_stream_write_error::SessionStreamWriteError;
 use adam_harness::types::HarnessEmitFn;
 use adam_harness::{HarnessError, HarnessResult};
@@ -96,6 +98,17 @@ impl SessionWriter {
         })
     }
 
+    /// Existing owned empty-batch semantics validate the captured attempt without appending.
+    async fn validate_owner(&self) -> HarnessResult<()> {
+        self.ensure_live()?;
+        if let Err(cause) = self.writable.write_many(Vec::new()).await {
+            let failure = SessionStreamWriteError::from_writer(Box::new(cause));
+            *self.failure.lock() = Some(failure.clone());
+            return Err(HarnessError::SessionStreamWrite(failure));
+        }
+        Ok(())
+    }
+
     async fn write(&self, bytes: bytes::Bytes) -> HarnessResult<u64> {
         // No authored or adapter callback runs under this gate; only physical append does.
         let _append = self.append.lock().await;
@@ -136,8 +149,78 @@ pub struct SessionEventSinkInput {
     pub is_first_turn: bool,
 }
 
-/// Builds the event sink for one durable step.
+/// Cancellation authority supplied by the actual publication owner, never inferred from a
+/// persisted event's turn id. Settlement, child forwarding and maintenance are ineligible.
+#[derive(Clone, Debug)]
+pub enum HookTurnCancellation {
+    Ineligible,
+    Active { turn_id: String, abort: CancelToken },
+}
+
+impl HookTurnCancellation {
+    fn permits(&self, event: &StreamEventBody) -> bool {
+        let Self::Active { turn_id, .. } = self else {
+            return false;
+        };
+        if turn_id.is_empty() {
+            return false;
+        }
+        // Only events of the still-running owner are cancellable. A completed/failed turn,
+        // clear operation, session boundary or child's event must never borrow this authority.
+        let event_turn = match event {
+            StreamEventBody::MessageReceived(data) => &data.turn_id,
+            StreamEventBody::MessageAppended(data) => &data.turn_id,
+            StreamEventBody::MessageCompleted(data) => &data.turn_id,
+            StreamEventBody::ReasoningAppended(data) => &data.turn_id,
+            StreamEventBody::ReasoningCompleted(data) => &data.turn_id,
+            StreamEventBody::ActionPartial(data) => &data.turn_id,
+            StreamEventBody::ActionResult(data) => &data.turn_id,
+            StreamEventBody::ActionsRequested(data) => &data.turn_id,
+            StreamEventBody::InputRequested(data) => &data.turn_id,
+            StreamEventBody::InputResolved(data) => &data.turn_id,
+            StreamEventBody::AuthorizationRequired(data) => &data.turn_id,
+            StreamEventBody::AuthorizationCompleted(data) => &data.turn_id,
+            StreamEventBody::TurnStarted(data) => &data.turn_id,
+            StreamEventBody::StepStarted(data) => &data.turn_id,
+            StreamEventBody::StepCompleted(data) => &data.turn_id,
+            StreamEventBody::CompactionRequested(data) => &data.turn_id,
+            StreamEventBody::CompactionCompleted(data) => &data.turn_id,
+            _ => return false,
+        };
+        event_turn == turn_id
+    }
+
+    fn ends_owner(&self, event: &StreamEventBody) -> bool {
+        let Self::Active { turn_id, .. } = self else {
+            return false;
+        };
+        match event {
+            StreamEventBody::TurnCompleted(data) => &data.turn_id == turn_id,
+            StreamEventBody::TurnFailed(data) => &data.turn_id == turn_id,
+            StreamEventBody::TurnCancelled(data) => &data.turn_id == turn_id,
+            StreamEventBody::SessionCompleted | StreamEventBody::SessionFailed(_) => true,
+            _ => false,
+        }
+    }
+
+    fn cancel(&self) {
+        if let Self::Active { abort, .. } = self {
+            abort.cancel();
+        }
+    }
+}
+
+/// Builds an explicitly noncancellable sink for standalone or non-owning publication.
+/// Owning Session routes use [`create_session_event_sink_with_cancellation`] instead.
 pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSink {
+    create_session_event_sink_with_cancellation(input, HookTurnCancellation::Ineligible)
+}
+
+/// Builds the common event sink with explicit authority from its publication owner.
+pub fn create_session_event_sink_with_cancellation(
+    input: SessionEventSinkInput,
+    cancellation: HookTurnCancellation,
+) -> SessionEventSink {
     let adapter_ctx = build_adapter_context(&input.adapter, input.ctx.clone());
     let writer = Arc::new(SessionWriter::new(input.session_writable.clone()));
     let adapter = input.adapter.clone();
@@ -148,6 +231,7 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
     let stream = writer.clone();
     let is_first_turn = input.is_first_turn;
     let session_id = input.session_id.clone();
+    let owner_ended = Arc::new(AtomicBool::new(false));
     // Retain the native handle strongly: authored context scopes may clear virtual values.
     let held_admission =
         super::held_request_admission::current(&ctx, &session_id, input.session_writable.run_id());
@@ -161,7 +245,15 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
         let stream = stream.clone();
         let session_id = session_id.clone();
         let held_admission = held_admission.clone();
+        let cancellation = cancellation.clone();
+        let owner_ended = owner_ended.clone();
         Box::pin(async move {
+            if cancellation.ends_owner(&event) {
+                owner_ended.store(true, Ordering::Release);
+            }
+            if matches!(&cancellation, HookTurnCancellation::Active { .. }) {
+                stream.validate_owner().await?;
+            }
             // Reserve before any provider/forwarding await. Commit only after the actual
             // normalized publication succeeds; authored hooks may hold this step open later.
             let held_reservation = match &held_admission {
@@ -299,14 +391,28 @@ pub fn create_session_event_sink(input: SessionEventSinkInput) -> SessionEventSi
             // Authored hook failures propagate (eve's `hook-lifecycle.ts`): the harness turns a
             // `turn.started` / `step.started` failure into the recoverable boundary-hook cascade
             // and any other failure into the turn's own error path.
-            adam_runtime::lifecycles::hook_lifecycle::dispatch_stream_event_hooks(
+            if matches!(&cancellation, HookTurnCancellation::Active { .. }) {
+                stream.validate_owner().await?;
+            }
+            if cancellation.ends_owner(&stamped.body) {
+                owner_ended.store(true, Ordering::Release);
+            }
+            let cancelled = adam_runtime::lifecycles::hook_lifecycle::dispatch_stream_event_hooks(
                 adam_runtime::lifecycles::hook_lifecycle::DispatchStreamEventHooksInput {
                     ctx: &ctx,
                     registry: &hook_registry,
                     event: &stamped,
+                    can_cancel_turn: !owner_ended.load(Ordering::Acquire)
+                        && cancellation.permits(&stamped.body),
                 },
             )
             .await?;
+            if matches!(&cancellation, HookTurnCancellation::Active { .. }) {
+                stream.validate_owner().await?;
+            }
+            if cancelled {
+                cancellation.cancel();
+            }
             Ok(())
         })
     });
@@ -329,4 +435,111 @@ impl SessionEventSink {
 /// The step's serialized adapter state, for writing back onto the context.
 pub fn adapter_state_snapshot(adapter_ctx: &AdapterContext) -> JsonObject {
     adapter_ctx.state_snapshot()
+}
+
+#[cfg(test)]
+mod cancellation_scope_tests {
+    use super::HookTurnCancellation;
+    use adam_definitions::context::CancelToken;
+    use adam_protocol::{
+        CompactionCompletedData, ContextClearedData, StepStartedData, StreamEventBody,
+        SubagentCompletedData, TurnCancelledData, TurnCompletedData, TurnStartedData,
+    };
+
+    fn active(abort: &CancelToken) -> HookTurnCancellation {
+        HookTurnCancellation::Active {
+            turn_id: "turn_7".into(),
+            abort: abort.clone(),
+        }
+    }
+
+    fn owning_boundaries() -> [StreamEventBody; 3] {
+        [
+            StreamEventBody::TurnStarted(TurnStartedData {
+                sequence: 7,
+                turn_id: "turn_7".into(),
+                trace: None,
+            }),
+            StreamEventBody::StepStarted(StepStartedData {
+                model_id: "model".into(),
+                sequence: 7,
+                step_index: 0,
+                turn_id: "turn_7".into(),
+            }),
+            StreamEventBody::CompactionCompleted(CompactionCompletedData {
+                model_id: "model".into(),
+                sequence: 7,
+                session_id: "session".into(),
+                turn_id: "turn_7".into(),
+            }),
+        ]
+    }
+
+    #[test]
+    fn running_owner_allows_start_and_automatic_compaction_boundaries() {
+        let abort = CancelToken::new();
+        let scope = active(&abort);
+        for event in owning_boundaries() {
+            assert!(scope.permits(&event));
+        }
+        assert!(!abort.is_cancelled());
+    }
+
+    #[test]
+    fn maintenance_scope_cannot_borrow_matching_historical_turn_id() {
+        for event in owning_boundaries() {
+            assert!(!HookTurnCancellation::Ineligible.permits(&event));
+        }
+    }
+
+    #[test]
+    fn repeated_cancellation_of_the_same_live_owner_is_idempotent() {
+        let abort = CancelToken::new();
+        let scope = active(&abort);
+        let foreign = StreamEventBody::TurnStarted(TurnStartedData {
+            sequence: 8,
+            turn_id: "turn_8".into(),
+            trace: None,
+        });
+        assert!(!scope.permits(&foreign));
+        assert!(!scope.ends_owner(&foreign));
+        assert!(scope.ends_owner(&StreamEventBody::SessionCompleted));
+        scope.cancel();
+        assert!(abort.is_cancelled());
+        // A cancelled token alone does not prove that its scoped publication owner ended.
+        for event in owning_boundaries() {
+            assert!(scope.permits(&event));
+        }
+        assert!(!scope.permits(&foreign));
+    }
+
+    #[test]
+    fn clear_settlement_and_child_events_cannot_cancel_the_owner() {
+        let scope = active(&CancelToken::new());
+        let events = [
+            StreamEventBody::ContextCleared(ContextClearedData {
+                sequence: 7,
+                session_id: "session".into(),
+                turn_id: "turn_7".into(),
+            }),
+            StreamEventBody::TurnCompleted(TurnCompletedData {
+                sequence: 7,
+                turn_id: "turn_7".into(),
+            }),
+            StreamEventBody::TurnCancelled(TurnCancelledData {
+                sequence: 7,
+                turn_id: "turn_7".into(),
+            }),
+            StreamEventBody::SessionCompleted,
+            StreamEventBody::SubagentCompleted(SubagentCompletedData {
+                background_task: None,
+                call_id: "call".into(),
+                output: "done".into(),
+                subagent_name: "child".into(),
+            }),
+        ];
+        for event in events {
+            assert!(!scope.permits(&event));
+        }
+    }
 }

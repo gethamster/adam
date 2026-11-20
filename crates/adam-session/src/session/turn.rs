@@ -504,7 +504,7 @@ impl SessionExecution {
                     RuntimeEvent::Workflow(message) => {
                         if let crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
                             delivery,
-                        ) = self.handle_workflow_message(cursor, &message).await?
+                        ) = self.handle_active_workflow_message(cursor, &message, turn).await?
                         {
                             queue.enqueue_delivery(delivery);
                         }
@@ -587,6 +587,28 @@ impl SessionExecution {
         message: &WorkflowToolRunMessage,
     ) -> SessionResult<crate::session_workflow_tool_run::WorkflowMessageOutcome> {
         handle_workflow_tool_run_message(&self.ctx, cursor, self.children.as_ref(), message).await
+    }
+
+    async fn handle_active_workflow_message(
+        &self,
+        cursor: &mut SessionStateCursor,
+        message: &WorkflowToolRunMessage,
+        turn: &ActiveTurn,
+    ) -> SessionResult<crate::session_workflow_tool_run::WorkflowMessageOutcome> {
+        let (outcome, cancelled) =
+            crate::session_workflow_tool_run::handle_workflow_tool_run_message_with_owner(
+                &self.ctx,
+                cursor,
+                self.children.as_ref(),
+                message,
+                (!turn.maintenance).then_some(turn.expected_turn_id.as_str()),
+            )
+            .await?;
+        // Publication has journaled and the cursor has adopted its transition before abort.
+        if cancelled {
+            turn.abort.cancel();
+        }
+        Ok(outcome)
     }
 
     async fn finish_cancelled_turn(
@@ -683,7 +705,10 @@ impl SessionExecution {
                     results.extend(accepted);
                 }
                 RuntimeEvent::Workflow(message) => {
-                    match self.handle_workflow_message(cursor, &message).await? {
+                    match self
+                        .handle_active_workflow_message(cursor, &message, turn)
+                        .await?
+                    {
                         crate::session_workflow_tool_run::WorkflowMessageOutcome::ToolResult(
                             result,
                         ) => {
@@ -868,6 +893,7 @@ impl SessionExecution {
                     cursor.session_state(),
                     delivery,
                     &queue.native_receipts_for_admission(sequence),
+                    cursor.event_publication(),
                 )
                 .await?;
             cursor.apply(routed.transition()).await?;

@@ -12,7 +12,7 @@ use adam_context::callback_context::build_callback_context_from;
 use adam_context::keys::CONTINUATION_TOKEN_KEY;
 use adam_context::{ContextReaderExt, SharedContext, scoped};
 use adam_definitions::context::SessionContext;
-use adam_definitions::hook::{HookAgentInfo, HookChannelInfo, HookContext};
+use adam_definitions::hook::{HookAgentInfo, HookCancellation, HookChannelInfo, HookContext};
 use adam_harness::error::{HarnessError, HarnessResult};
 use adam_protocol::StreamEvent;
 
@@ -24,21 +24,26 @@ pub struct DispatchStreamEventHooksInput<'a> {
     pub ctx: &'a SharedContext,
     pub registry: &'a RuntimeHookRegistry,
     pub event: &'a StreamEvent,
+    /// Granted only by the publication's exact active-turn owner.
+    pub can_cancel_turn: bool,
 }
 
 /// Fans one runtime stream event out to every matching subscriber.
 pub async fn dispatch_stream_event_hooks(
     input: DispatchStreamEventHooksInput<'_>,
-) -> HarnessResult<()> {
+) -> HarnessResult<bool> {
     let subscribers = input.registry.subscribers(input.event.event_type());
     if subscribers.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let parts = build_hook_context_parts(input.ctx)?;
+    let mut cancelled = false;
     for entry in subscribers {
         let handler = entry.handler.clone();
         let event = input.event.clone();
-        let outcome = scoped(input.ctx.clone(), handler(event, parts.build())).await;
+        let (context, cancellation) = parts.build(input.can_cancel_turn);
+        let outcome = scoped(input.ctx.clone(), handler(event, context)).await;
+        let requested = cancellation.finish(outcome.is_ok());
         if let Err(error) = outcome {
             let error = HarnessError::from_box(error);
             return Err(match input.event.event_type() {
@@ -46,12 +51,13 @@ pub async fn dispatch_stream_event_hooks(
                 _ => error,
             });
         }
+        cancelled |= requested;
     }
-    Ok(())
+    Ok(cancelled)
 }
 
 /// The reusable pieces of the [`HookContext`] surfaced to each handler. `HookContext` itself is
-/// not `Clone` (its session handle is a trait object), so it is rebuilt per subscriber.
+/// not `Clone`: each subscriber receives its own cancellation request lifetime.
 struct HookContextParts {
     session: Arc<dyn SessionContext>,
     agent_name: String,
@@ -61,18 +67,19 @@ struct HookContextParts {
 }
 
 impl HookContextParts {
-    fn build(&self) -> HookContext {
-        HookContext {
-            session: self.session.clone(),
-            agent: HookAgentInfo {
+    fn build(&self, can_cancel_turn: bool) -> (HookContext, HookCancellation) {
+        HookContext::for_handler(
+            self.session.clone(),
+            HookAgentInfo {
                 name: self.agent_name.clone(),
                 node_id: self.node_id.clone(),
             },
-            channel: HookChannelInfo {
+            HookChannelInfo {
                 kind: self.kind.clone(),
                 continuation_token: self.continuation_token.clone(),
             },
-        }
+            can_cancel_turn,
+        )
     }
 }
 
@@ -207,6 +214,7 @@ mod tests {
             ctx: &ctx,
             registry: &registry,
             event: &StreamEventBody::SessionCompleted.stamp(None),
+            can_cancel_turn: false,
         })
         .await
         .unwrap();
@@ -223,6 +231,7 @@ mod tests {
             ctx: &ctx,
             registry: &broken_registry,
             event: &StreamEventBody::SessionCompleted.stamp(None),
+            can_cancel_turn: false,
         })
         .await
         .unwrap_err();
@@ -259,6 +268,7 @@ mod tests {
             ctx: &ctx,
             registry: &registry,
             event: &event.stamp(None),
+            can_cancel_turn: false,
         })
         .await
         .unwrap_err();
@@ -270,6 +280,149 @@ mod tests {
             }
             other => panic!("expected a boundary-hook error, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn cancellation_finishes_fanout_and_closes_the_handler_lifetime() {
+        let retained: Arc<parking_lot::Mutex<Option<HookContext>>> = Default::default();
+        let saved = Arc::clone(&retained);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&calls);
+        let registry = create_runtime_hook_registry(&[
+            hook(
+                "cancel",
+                &[(
+                    "step.started",
+                    Arc::new(move |_event, context| {
+                        let saved = Arc::clone(&saved);
+                        Box::pin(async move {
+                            context.cancel()?;
+                            context.cancel()?;
+                            *saved.lock() = Some(context);
+                            Ok(())
+                        })
+                    }),
+                )],
+            ),
+            hook(
+                "observer",
+                &[(
+                    "*",
+                    Arc::new(move |_event, context| {
+                        let observed = Arc::clone(&observed);
+                        Box::pin(async move {
+                            context.cancel()?;
+                            observed.fetch_add(1, Ordering::SeqCst);
+                            Ok(())
+                        })
+                    }),
+                )],
+            ),
+        ]);
+        let ctx = build_ctx();
+        let event = crate::lifecycles::test_support::step_started("turn_0", 0).stamp(None);
+        let cancelled = dispatch_stream_event_hooks(DispatchStreamEventHooksInput {
+            ctx: &ctx,
+            registry: &registry,
+            event: &event,
+            can_cancel_turn: true,
+        })
+        .await
+        .expect("successful cancellation request");
+        assert!(cancelled);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "remaining subscriber ran");
+        assert_eq!(
+            retained.lock().as_ref().expect("retained context").cancel(),
+            Err(adam_definitions::hook::HookCancelError::Closed),
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_then_throw_keeps_the_original_boundary_failure() {
+        let retained: Arc<parking_lot::Mutex<Option<HookContext>>> = Default::default();
+        let saved = Arc::clone(&retained);
+        let registry = create_runtime_hook_registry(&[hook(
+            "failed-cancel",
+            &[(
+                "step.started",
+                Arc::new(move |_event, context| {
+                    let saved = Arc::clone(&saved);
+                    Box::pin(async move {
+                        context.cancel()?;
+                        *saved.lock() = Some(context);
+                        Err("cancel handler rejected".into())
+                    })
+                }),
+            )],
+        )]);
+        let ctx = build_ctx();
+        let event = crate::lifecycles::test_support::step_started("turn_0", 0).stamp(None);
+        let error = dispatch_stream_event_hooks(DispatchStreamEventHooksInput {
+            ctx: &ctx,
+            registry: &registry,
+            event: &event,
+            can_cancel_turn: true,
+        })
+        .await
+        .expect_err("failed handler cannot produce a cancellation decision");
+        assert!(matches!(error, HarnessError::BoundaryHook { .. }));
+        assert!(error.to_string().contains("cancel handler rejected"));
+        assert_eq!(
+            retained.lock().as_ref().expect("retained context").cancel(),
+            Err(adam_definitions::hook::HookCancelError::Closed),
+        );
+    }
+
+    #[tokio::test]
+    async fn ineligible_publication_refuses_cancellation_without_cancelling() {
+        let registry = create_runtime_hook_registry(&[hook(
+            "terminal-observer",
+            &[(
+                "session.completed",
+                Arc::new(|_event, context| {
+                    Box::pin(async move {
+                        assert_eq!(
+                            context.cancel(),
+                            Err(adam_definitions::hook::HookCancelError::Ineligible),
+                        );
+                        Ok(())
+                    })
+                }),
+            )],
+        )]);
+        let ctx = build_ctx();
+        let cancelled = dispatch_stream_event_hooks(DispatchStreamEventHooksInput {
+            ctx: &ctx,
+            registry: &registry,
+            event: &StreamEventBody::SessionCompleted.stamp(None),
+            can_cancel_turn: false,
+        })
+        .await
+        .expect("ineligible hook can observe without cancelling");
+        assert!(!cancelled);
+    }
+
+    #[test]
+    fn failed_and_abandoned_handlers_do_not_keep_a_live_request_capability() {
+        let ctx = build_ctx();
+        let parts = build_hook_context_parts(&ctx).expect("callback context");
+        let (failed, completion) = parts.build(true);
+        failed.cancel().expect("eligible request");
+        assert!(
+            !completion.finish(false),
+            "failed request must not be adopted"
+        );
+        assert_eq!(
+            failed.cancel(),
+            Err(adam_definitions::hook::HookCancelError::Closed)
+        );
+
+        let (abandoned, completion) = parts.build(true);
+        drop(completion);
+        assert_eq!(
+            abandoned.cancel(),
+            Err(adam_definitions::hook::HookCancelError::Closed)
+        );
     }
 
     struct NoopSession;
@@ -402,6 +555,7 @@ mod tests {
             ctx: &ctx,
             registry: &registry,
             event: &StreamEventBody::SessionCompleted.stamp(None),
+            can_cancel_turn: false,
         })
         .await
         .unwrap();

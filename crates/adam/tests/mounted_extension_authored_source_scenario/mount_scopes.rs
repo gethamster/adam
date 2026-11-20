@@ -387,6 +387,7 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
                 &adam_context::keys::SESSION_ID_KEY,
                 format!("session-{}", node.node_id),
             );
+            input.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
             let input = adam_context::dynamic_resolve_context::build_resolve_context(
                 &input,
                 Vec::new(),
@@ -466,14 +467,14 @@ async fn verify(graph: &adam_runtime::graph::ResolvedAgentGraphBundle, values: [
             for handler in hook.definition.events.values() {
                 handler(
                     adam_protocol::StreamEventBody::SessionCompleted.stamp(None),
-                    HookContext {
-                        session: context(),
-                        agent: adam_definitions::hook::HookAgentInfo {
+                    HookContext::new(
+                        context(),
+                        adam_definitions::hook::HookAgentInfo {
                             name: expected.clone(),
                             node_id: Some(node.node_id.clone()),
                         },
-                        channel: Default::default(),
-                    },
+                        Default::default(),
+                    ),
                 )
                 .await
                 .unwrap();

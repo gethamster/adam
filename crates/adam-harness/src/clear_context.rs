@@ -101,6 +101,19 @@ pub(crate) fn verified_proxy_event(
     Ok(origin.event.clone())
 }
 
+/// Reads recorded native display provenance without inferring coordinates for old histories.
+/// Absence grants no display event; a present record retains the strict fingerprint checks.
+#[doc(hidden)]
+pub fn verified_proxy_event_if_recorded(
+    state: Option<&JsonObject>,
+    id: &str,
+) -> HarnessResult<Option<PendingInputBatchEvent>> {
+    if !origins(state, PROXY_EVENTS)?.contains_key(id) {
+        return Ok(None);
+    }
+    verified_proxy_event(state, id).map(Some)
+}
+
 /// Route removal/replacement retires display provenance with it. Malformed provenance is not repaired.
 pub fn prune_proxy_coordinates(state: Option<JsonObject>) -> Option<JsonObject> {
     let mut state = state?;
@@ -586,6 +599,55 @@ mod tests {
             remember_proxy_coordinates(session.state.as_ref(), &["question".into()], event())
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn optional_proxy_origin_preserves_reopened_identity_without_inventing_legacy_history() {
+        let session: HarnessSession =
+            serde_json::from_slice(&serde_json::to_vec(&proxy()).unwrap()).unwrap();
+        let before = serde_json::to_value(&session).unwrap();
+        assert_eq!(
+            verified_proxy_event_if_recorded(session.state.as_ref(), "question").unwrap(),
+            Some(event())
+        );
+        assert_eq!(
+            serde_json::to_value(&session).unwrap(),
+            before,
+            "read-only display lookup"
+        );
+        let legacy = session.without_state_entry(PROXY_EVENTS);
+        assert_eq!(
+            verified_proxy_event_if_recorded(legacy.state.as_ref(), "question").unwrap(),
+            None
+        );
+        assert!(
+            verified_proxy_event(legacy.state.as_ref(), "question").is_err(),
+            "strict getter still refuses absent provenance"
+        );
+    }
+
+    #[test]
+    fn optional_proxy_origin_refuses_malformed_and_replaced_recorded_routes() {
+        let session = proxy();
+        let malformed = session.with_state_entry(PROXY_EVENTS, json!(42));
+        assert!(verified_proxy_event_if_recorded(malformed.state.as_ref(), "question").is_err());
+        let replaced = session.with_state_entry(
+            PROXY_INPUT_REQUESTS_KEY,
+            json!({"question":route("replacement")}),
+        );
+        assert!(verified_proxy_event_if_recorded(replaced.state.as_ref(), "question").is_err());
+    }
+
+    #[test]
+    fn retired_proxy_origin_cannot_be_projected_or_backfilled_again() {
+        let session = retire_proxy_input_requests(&proxy(), &["question".into()]);
+        let reopened: HarnessSession =
+            serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+        assert_eq!(
+            verified_proxy_event_if_recorded(reopened.state.as_ref(), "question").unwrap(),
+            None
+        );
+        assert!(verified_proxy_event(reopened.state.as_ref(), "question").is_err());
     }
 
     #[tokio::test]

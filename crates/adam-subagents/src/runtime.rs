@@ -29,7 +29,7 @@ use adam_protocol::{
 use adam_session::allowance_top_up::TopUpAnswer;
 use adam_session::child_session_runtime::{
     CallerLifecycle, ChildSessionRuntime, NotifyTurnCallerInput, RoutedDelivery,
-    SessionStateTransition, set_child_session_runtime,
+    SessionEventPublication, SessionStateTransition, set_child_session_runtime,
 };
 use adam_session::durable_session_store::{
     DurableSessionState, read_durable_session, replace_durable_session_snapshot,
@@ -453,6 +453,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
         receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+        publication: SessionEventPublication,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         Box::pin(async move {
             let mut durable = read_durable_session(session_state)?;
@@ -483,6 +484,10 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 &current,
                 delivery,
                 receipt_evidence,
+                Arc::new(move |input| {
+                    let publication = publication.clone();
+                    Box::pin(async move { publication.publish(input).await })
+                }),
             )
             .await?;
             if changed {

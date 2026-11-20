@@ -17,6 +17,7 @@
 //! surviving payloads.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use adam_definitions::BoxFuture;
 use adam_harness::proxy_input_requests::{
@@ -29,7 +30,10 @@ use adam_protocol::{
     ChannelDeliveryMetadataEntry, DeliverHookPayload, DeliverPayload, InputResponse, JsonObject,
     JsonValue, TaskInboundAnswerInput,
 };
-use adam_session::child_session_runtime::{RoutedDelivery, SessionStateTransition};
+use adam_session::child_session_runtime::{
+    RoutedDelivery, SessionEventPublicationInput, SessionEventPublicationResult,
+    SessionStateTransition,
+};
 use adam_session::deliver_payloads::coalesce_deliver_payloads;
 use adam_session::durable_session_store::{
     DurableSessionState, read_durable_session, replace_durable_session_snapshot,
@@ -43,6 +47,16 @@ use crate::hitl_proxy::{RoutedParentAction, route_deliver_payload};
 
 mod remote_interaction;
 pub use remote_interaction::RemoteInteractionAnswer;
+
+/// The owning Session supplies this callback inside its existing fenced routing step.
+/// Routing may not substitute a transport-local publication or an unbound engine writer.
+pub type ConsumedDeliveryPublisher = Arc<
+    dyn Fn(
+            SessionEventPublicationInput,
+        ) -> BoxFuture<'static, SessionResult<SessionEventPublicationResult>>
+        + Send
+        + Sync,
+>;
 
 /// Whether a task controller took an answer (`sendTaskInboundPayload`'s result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +132,66 @@ pub trait ProxiedDeliverTransport: Send + Sync {
         _target: Option<adam_protocol::RemoteWorkflowAnswerTarget>,
     ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>> {
         self.post_remote_answers(url, responses)
+    }
+}
+
+fn joined_delivery_context(
+    context: &JsonObject,
+    previous_ids: &[String],
+    delivery: &DeliverHookPayload,
+    payload_indexes: &BTreeSet<usize>,
+    same_turn_principal: bool,
+) -> SessionResult<JsonObject> {
+    let mut next = context.clone();
+    let mut ids = previous_ids.to_vec();
+    for metadata in delivery.delivery_metadata.iter().flatten() {
+        if payload_indexes
+            .iter()
+            .any(|index| metadata.payload_index == *index as u64)
+            && !ids.contains(&metadata.metadata.delivery_id)
+        {
+            ids.push(metadata.metadata.delivery_id.clone());
+        }
+    }
+    if ids != previous_ids {
+        next.insert(
+            adam_context::keys::TURN_DELIVERY_IDS_KEY.name().into(),
+            serde_json::json!(ids),
+        );
+    }
+    if same_turn_principal && let Some(incoming) = delivery.auth.clone() {
+        let auth_key = adam_context::keys::AUTH_KEY.name();
+        let previous = context
+            .get(auth_key)
+            .cloned()
+            .map(serde_json::from_value::<Option<adam_protocol::SessionAuthContext>>)
+            .transpose()?
+            .flatten();
+        let refreshed = adam_session::session::turn_principal::refreshed_turn_auth(
+            previous.as_ref(),
+            incoming,
+        )?;
+        next.insert(auth_key.into(), serde_json::to_value(refreshed)?);
+    }
+    Ok(next)
+}
+
+// Keep the same verified service-actor projection used for ordinary native message.received.
+fn service_message_author(auth: &adam_protocol::SessionAuthContext) -> Option<String> {
+    let namespace = auth.authenticator.strip_suffix("-service")?;
+    let actor = auth.attributes.get(&format!("{namespace}_actor_id"))?;
+    if auth
+        .attributes
+        .keys()
+        .filter(|key| key.ends_with("_actor_id") && !key.ends_with("_initiating_actor_id"))
+        .count()
+        != 1
+    {
+        return None;
+    }
+    match actor {
+        adam_protocol::AuthAttributeValue::One(actor) => Some(actor.clone()),
+        _ => None,
     }
 }
 
@@ -347,6 +421,7 @@ pub async fn route_proxied_deliver(
     session_state: &DurableSessionState,
     delivery: DeliverHookPayload,
     receipt_evidence: &[adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+    publication: ConsumedDeliveryPublisher,
 ) -> SessionResult<RoutedDelivery> {
     delivery
         .validate_original_delivery_auth()
@@ -423,6 +498,7 @@ pub async fn route_proxied_deliver(
     let mut parent_payloads: BTreeMap<usize, DeliverPayload> = BTreeMap::new();
     let mut children: IndexMap<String, ChildBucket> = IndexMap::new();
     let mut cancel_turn = false;
+    let mut consumed_payload_indexes = BTreeSet::new();
     for (source_payload_index, payload) in delivery.payloads.iter().enumerate() {
         let head = if resolve_message
             && payload.input_responses.as_ref().is_none_or(Vec::is_empty)
@@ -498,6 +574,13 @@ pub async fn route_proxied_deliver(
         if routed.parent_action == Some(RoutedParentAction::CancelTurn) {
             cancel_turn = true;
         }
+        if resolve_message
+            && payload.message.is_some()
+            && routed.for_self.is_none()
+            && !routed.for_children.is_empty()
+        {
+            consumed_payload_indexes.insert(source_payload_index);
+        }
         if let Some(for_self) = routed.for_self {
             parent_payloads.insert(source_payload_index, for_self);
         }
@@ -556,6 +639,87 @@ pub async fn route_proxied_deliver(
                     child.metadata.push(metadata);
                 }
             }
+        }
+    }
+
+    // Validate retained remote ownership before authored hooks can observe an admission.
+    // These checks prepare no answer receipt and perform no transport effect.
+    for child in children.values() {
+        if remote_interaction::target(serialized_context, &session, child, &proxy_routes)
+            .await?
+            .is_some()
+        {
+            remote_interaction::source_auth(&delivery, &child.source_payload_indexes)?;
+        } else if child.child_response_url.is_some() {
+            remote_answer_target(serialized_context, &session, child).await?;
+        }
+    }
+
+    let mut publication_transition = SessionStateTransition::default();
+    let mut publication_context = serialized_context.clone();
+    if !consumed_payload_indexes.is_empty() {
+        publication_context = joined_delivery_context(
+            serialized_context,
+            &parent_delivery_ids,
+            &delivery,
+            &consumed_payload_indexes,
+            same_turn_principal,
+        )?;
+        let emission =
+            adam_harness::emission_state::get_harness_emission_state(session.state.as_ref());
+        let author = publication_context
+            .get(adam_context::keys::AUTH_KEY.name())
+            .cloned()
+            .map(serde_json::from_value::<Option<adam_protocol::SessionAuthContext>>)
+            .transpose()?
+            .flatten()
+            .as_ref()
+            .and_then(service_message_author);
+        let events = if emission.turn_id.is_empty() {
+            // Existing ended-Conversation answers still route, without inventing an event
+            // or borrowing the old turn's cancellation authority. The publisher still probes
+            // the real bound routing attempt before any answer effect.
+            Vec::new()
+        } else {
+            consumed_payload_indexes
+                .iter()
+                .filter_map(|index| delivery.payloads[*index].message.as_ref())
+                .map(|message| {
+                    let mut event = adam_protocol::create_message_received_event(
+                        None,
+                        message,
+                        emission.sequence,
+                        emission.turn_id.clone(),
+                    );
+                    if let adam_protocol::StreamEventBody::MessageReceived(data) = &mut event {
+                        data.author_id = author.clone();
+                    }
+                    event
+                })
+                .collect()
+        };
+        let published = publication(SessionEventPublicationInput {
+            serialized_context: publication_context.clone(),
+            session_state: session_state.clone(),
+            events,
+            turn_id: emission.turn_id,
+        })
+        .await?;
+        publication_transition = published.transition;
+        if let Some(context) = &publication_transition.serialized_context {
+            publication_context = context.clone();
+        }
+        // Joining the original accepted identities is itself part of the transition, even
+        // when the channel/hook publisher has no additional context changes to return.
+        publication_transition.serialized_context =
+            (publication_context != *serialized_context).then(|| publication_context.clone());
+        if published.cancelled {
+            return Ok(RoutedDelivery::CancelTurn {
+                transition: publication_transition,
+            });
+        }
+        if let Some(state) = &publication_transition.session_state {
+            session.state = read_durable_session(state)?.state;
         }
     }
 
@@ -750,44 +914,48 @@ pub async fn route_proxied_deliver(
         });
     }
 
-    // A fully consumed answer still belongs to the public parent's accepted delivery.
-    // Keep that ownership on the durable cursor even when no parent turn step sees it.
-    let mut next_delivery_ids = parent_delivery_ids.clone();
-    for metadata in delivery.delivery_metadata.iter().flatten() {
-        if forwarded_payload_indexes
-            .iter()
-            .any(|index| metadata.payload_index == *index as u64)
-            && !next_delivery_ids.contains(&metadata.metadata.delivery_id)
-        {
-            next_delivery_ids.push(metadata.metadata.delivery_id.clone());
-        }
-    }
-    let mut next_context = serialized_context.clone();
-    if next_delivery_ids != parent_delivery_ids {
-        next_context.insert(delivery_key.into(), serde_json::json!(next_delivery_ids));
-    }
-    if same_turn_principal && let Some(incoming) = delivery.auth.clone() {
-        let auth_key = adam_context::keys::AUTH_KEY.name();
-        let previous = serialized_context
-            .get(auth_key)
+    // Keep both consumed and successfully forwarded shares under the original parent identity.
+    let published_delivery_ids = if delivery
+        .delivery_metadata
+        .as_ref()
+        .is_some_and(|metadata| !metadata.is_empty())
+    {
+        publication_context
+            .get(delivery_key)
             .cloned()
-            .map(serde_json::from_value::<Option<adam_protocol::SessionAuthContext>>)
+            .map(serde_json::from_value::<Vec<String>>)
             .transpose()?
-            .flatten();
-        let refreshed = adam_session::session::turn_principal::refreshed_turn_auth(
-            previous.as_ref(),
-            incoming,
-        )?;
-        next_context.insert(auth_key.into(), serde_json::to_value(refreshed)?);
-    }
-    let next_context = (next_context != *serialized_context).then_some(next_context);
+            .unwrap_or(parent_delivery_ids)
+    } else {
+        parent_delivery_ids
+    };
+    let next_context = joined_delivery_context(
+        &publication_context,
+        &published_delivery_ids,
+        &delivery,
+        &forwarded_payload_indexes,
+        same_turn_principal,
+    )?;
     let transition = SessionStateTransition {
-        serialized_context: next_context,
-        session_state: (retired && session.state != durable.state).then(|| {
-            let mut next = durable.clone();
+        serialized_context: (next_context != *serialized_context).then_some(next_context),
+        session_state: if retired && session.state != durable.state {
+            let mut next = publication_transition
+                .session_state
+                .as_ref()
+                .map(read_durable_session)
+                .transpose()?
+                .unwrap_or_else(|| durable.clone());
             next.state = session.state.clone();
-            replace_durable_session_snapshot(session_state, &next)
-        }),
+            Some(replace_durable_session_snapshot(
+                publication_transition
+                    .session_state
+                    .as_ref()
+                    .unwrap_or(session_state),
+                &next,
+            ))
+        } else {
+            publication_transition.session_state
+        },
     };
     if cancel_turn {
         return Ok(RoutedDelivery::CancelTurn { transition });
@@ -974,6 +1142,19 @@ mod tests {
         }
     }
 
+    // These transport-only fixtures do not install authored hooks. The native runtime must
+    // instead supply the Session-owned, step-bound publisher.
+    fn ineligible_fixture_publication() -> ConsumedDeliveryPublisher {
+        Arc::new(|_input| {
+            Box::pin(async {
+                Ok(SessionEventPublicationResult {
+                    transition: SessionStateTransition::default(),
+                    cancelled: false,
+                })
+            })
+        })
+    }
+
     fn route(value: JsonValue) -> ProxyInputRequest {
         serde_json::from_value(value).expect("route")
     }
@@ -1131,6 +1312,226 @@ mod tests {
         adam_harness::prompt_selection::record_proxy_requests(&session, &[request], event).unwrap()
     }
 
+    fn cancellable_question_state() -> DurableSessionState {
+        let session = publish_question(
+            with_routes(
+                session(None),
+                "answer-token",
+                vec![(
+                    "ask-1",
+                    json!({
+                        "answerHook": {
+                            "question": { "allowFreeform": true, "dismissible": true },
+                            "runId": "run-1"
+                        },
+                        "childContinuationToken": "answer-token", "kind": "question"
+                    }),
+                )],
+            ),
+            "ask-1",
+        );
+        let session = adam_harness::emission_state::set_harness_emission_state(
+            &session,
+            &adam_context::emission_state::HarnessEmissionState {
+                sequence: 7,
+                turn_id: "parent-turn".into(),
+                ..Default::default()
+            },
+        );
+        create_durable_session_state(&session)
+    }
+
+    fn service_answer() -> DeliverHookPayload {
+        deliver(json!({
+            "auth": { "authenticator":"test-service", "principalId":"service", "principalType":"service",
+                "attributes": { "test_actor_id":"verified-human" } },
+            "deliveryMetadata": [source_metadata(0, "accepted-answer")],
+            "payloads": [{ "message":"Use the canary pool." }]
+        }))
+    }
+
+    // Transport boundary proof; the actual authored-hook/SQLite producer journey belongs to
+    // the integration fixture. This callback observes routing's real consumed message.
+    #[tokio::test]
+    async fn consumed_message_publication_precedes_answer_and_preserves_original_identity() {
+        for cancelled in [true, false] {
+            let state = cancellable_question_state();
+            let recorder = Arc::new(Recorder::default());
+            let observed = Arc::new(Mutex::new(Vec::new()));
+            let publication: ConsumedDeliveryPublisher = Arc::new({
+                let recorder = recorder.clone();
+                let observed = observed.clone();
+                move |input| {
+                    assert!(
+                        recorder.calls.lock().unwrap().is_empty(),
+                        "publication precedes every transport"
+                    );
+                    observed.lock().unwrap().push(input.clone());
+                    Box::pin(async move {
+                        let mut context = input.serialized_context;
+                        context.insert("hook-adopted".into(), json!(true));
+                        Ok(SessionEventPublicationResult {
+                            transition: SessionStateTransition {
+                                serialized_context: Some(context),
+                                session_state: Some(input.session_state),
+                            },
+                            cancelled,
+                        })
+                    })
+                }
+            });
+            let context = json!({
+                "eve.turnDeliveryIds":["prior"],
+                "eve.auth": service_answer().auth.flatten(),
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let mut answer = service_answer();
+            if !cancelled {
+                answer.auth = None; // An omitted auth retains the verified owning service actor.
+            }
+            let routed = route_proxied_deliver(
+                recorder.as_ref(),
+                &context,
+                &state,
+                answer,
+                &[],
+                publication,
+            )
+            .await
+            .unwrap();
+            let observed = observed.lock().unwrap();
+            assert_eq!(observed.len(), 1);
+            let input = &observed[0];
+            assert_eq!(input.turn_id, "parent-turn");
+            assert_eq!(
+                input.serialized_context["eve.turnDeliveryIds"],
+                json!(["prior", "accepted-answer"])
+            );
+            assert_eq!(
+                input.serialized_context["eve.auth"]["principalId"],
+                "service"
+            );
+            let [adam_protocol::StreamEventBody::MessageReceived(message)] =
+                input.events.as_slice()
+            else {
+                panic!("real consumed input message")
+            };
+            assert_eq!(message.message, "Use the canary pool.");
+            assert_eq!(message.author_id.as_deref(), Some("verified-human"));
+            assert_eq!(message.sequence, 7);
+            assert_eq!(message.turn_id, "parent-turn");
+            assert!(
+                message
+                    .parts
+                    .as_ref()
+                    .is_some_and(|parts| !parts.is_empty())
+            );
+            let adopted = routed.transition().serialized_context.as_ref().unwrap();
+            assert_eq!(adopted["hook-adopted"], true);
+            assert_eq!(
+                adopted["eve.turnDeliveryIds"],
+                json!(["prior", "accepted-answer"])
+            );
+            if cancelled {
+                assert!(matches!(routed, RoutedDelivery::CancelTurn { .. }));
+                assert!(recorder.calls().is_empty());
+                assert_eq!(
+                    routed_state(&routed, &state),
+                    state,
+                    "no answer receipt or route retirement"
+                );
+            } else {
+                assert!(matches!(
+                    routed,
+                    RoutedDelivery::Remainder {
+                        remainder: None,
+                        ..
+                    }
+                ));
+                assert_eq!(
+                    recorder.calls().len(),
+                    1,
+                    "uncancelled answer forwards once"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_consumed_message_publication_cannot_forward_or_retire_a_question() {
+        let state = cancellable_question_state();
+        let original = state.clone();
+        let recorder = Recorder::default();
+        let publication: ConsumedDeliveryPublisher = Arc::new(|_input| {
+            Box::pin(async { Err(SessionError::message("authored publication failed")) })
+        });
+        let context = json!({"eve.auth": service_answer().auth.flatten()})
+            .as_object()
+            .unwrap()
+            .clone();
+        let error = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            service_answer(),
+            &[],
+            publication,
+        )
+        .await
+        .expect_err("publication must settle before transport");
+        assert!(error.to_string().contains("authored publication failed"));
+        assert!(recorder.calls().is_empty());
+        assert_eq!(state, original);
+        assert!(get_proxy_input_requests(state.session_state()).contains_key("ask-1"));
+    }
+
+    #[tokio::test]
+    async fn foreign_or_delegated_text_cannot_enter_cancellable_consumed_publication() {
+        for context in [
+            json!({"eve.channel":{"kind":"subagent"}}),
+            json!({"eve.auth":{"authenticator":"test", "principalId":"different", "principalType":"user", "attributes":{}}}),
+        ] {
+            let state = cancellable_question_state();
+            let recorder = Recorder::default();
+            let publication: ConsumedDeliveryPublisher =
+                Arc::new(|_input| panic!("ineligible text must not acquire owning-hook admission"));
+            let routed = route_proxied_deliver(
+                &recorder,
+                context.as_object().unwrap(),
+                &state,
+                service_answer(),
+                &[],
+                publication,
+            )
+            .await
+            .unwrap();
+            assert!(matches!(
+                routed,
+                RoutedDelivery::Remainder {
+                    remainder: Some(_),
+                    ..
+                }
+            ));
+            assert!(recorder.calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn consumed_service_author_rejects_ambiguous_actor_attribution() {
+        let mut auth = service_answer().auth.flatten().unwrap();
+        assert_eq!(
+            service_message_author(&auth).as_deref(),
+            Some("verified-human")
+        );
+        auth.attributes.insert(
+            "other_actor_id".into(),
+            adam_protocol::AuthAttributeValue::One("other".into()),
+        );
+        assert_eq!(service_message_author(&auth), None);
+    }
+
     fn deliver(value: JsonValue) -> DeliverHookPayload {
         let mut value = value;
         value["kind"] = json!("deliver");
@@ -1178,7 +1579,7 @@ mod tests {
             &JsonObject::new(),
             &state,
             deliver(json!({ "payloads": [{ "inputResponses": [{ "requestId": "request-1", "text": "yes" }] }] })),
-         &[])
+         &[], ineligible_fixture_publication())
         .await
         .expect("routed");
         assert_eq!(
@@ -1225,7 +1626,7 @@ mod tests {
                 "auth": auth,
                 "payloads": [{ "inputResponses": [{ "optionId": "approve", "requestId": "request-1" }] }],
             })),
-         &[])
+         &[], ineligible_fixture_publication())
         .await
         .expect("routed");
         assert_eq!(remainder(&routed), None);
@@ -1309,6 +1710,7 @@ mod tests {
                 "turnPolicy": "queue",
             })),
             &[],
+            ineligible_fixture_publication(),
         )
         .await
         .expect("routed");
@@ -1436,10 +1838,16 @@ mod tests {
     async fn hands_a_task_owned_answer_to_its_task_controller() {
         let state = task_route_state("child-token", None, true);
         let recorder = Recorder::default();
-        let routed =
-            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-                .await
-                .expect("routed");
+        let routed = route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("routed");
         assert_eq!(remainder(&routed), None);
         let mut calls = recorder.calls();
         let Call::TaskAnswer { answer, .. } = &mut calls[0] else {
@@ -1453,9 +1861,16 @@ mod tests {
         assert!(forwarding.as_str().is_some_and(
             |id| id.starts_with("answer:") && adam_protocol::is_receipt_identifier(id)
         ));
-        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-            .await
-            .expect("same native forwarding identity");
+        route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("same native forwarding identity");
         let Call::TaskAnswer {
             answer: repeated, ..
         } = &recorder.calls()[0]
@@ -1517,6 +1932,7 @@ mod tests {
                         }] }],
                     })),
                     &[],
+                    ineligible_fixture_publication(),
                 )
                 .await
                 .expect("answer forwarded");
@@ -1540,9 +1956,16 @@ mod tests {
     async fn preserves_the_task_owned_workflow_tool_answer_route_for_its_controller() {
         let state = task_route_state("eve:workflow-tool-run-answer:run-1:0", None, true);
         let recorder = Recorder::default();
-        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-            .await
-            .expect("routed");
+        route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("routed");
         let calls = recorder.calls();
         assert_eq!(calls.len(), 1, "{calls:?}");
         let Call::TaskAnswer { token, answer } = &calls[0] else {
@@ -1566,9 +1989,16 @@ mod tests {
         let url = format!("https://child.example/eve/v1/task-input/{capability}");
         let state = task_route_state(child_token, Some(&url), true);
         let recorder = Recorder::default();
-        route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-            .await
-            .expect("routed");
+        route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("routed");
         let calls = recorder.calls();
         let Call::TaskAnswer { token, answer } = &calls[0] else {
             panic!("expected a task answer: {calls:?}");
@@ -1584,10 +2014,16 @@ mod tests {
     async fn keeps_a_response_for_a_task_this_session_does_not_own_on_the_parent() {
         let state = task_route_state("child-token", None, false);
         let recorder = Recorder::default();
-        let routed =
-            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-                .await
-                .expect("routed");
+        let routed = route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("routed");
         assert_eq!(remainder(&routed), Some(unanswered_remainder()));
         assert_eq!(recorder.calls(), Vec::new());
     }
@@ -1602,10 +2038,16 @@ mod tests {
             .lock()
             .unwrap()
             .push_back(Ok(TaskAnswerDelivery::Unreachable));
-        let routed =
-            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-                .await
-                .expect("routed");
+        let routed = route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("routed");
         assert_eq!(remainder(&routed), Some(unanswered_remainder()));
     }
 
@@ -1618,15 +2060,27 @@ mod tests {
             Err(SessionError::message("transient")),
             Ok(TaskAnswerDelivery::Delivered),
         ]);
-        let error =
-            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-                .await
-                .expect_err("the first delivery fails");
+        let error = route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect_err("the first delivery fails");
         assert!(error.to_string().contains("transient"), "{error}");
-        let routed =
-            route_proxied_deliver(&recorder, &JsonObject::new(), &state, task_delivery(), &[])
-                .await
-                .expect("the retry delivers");
+        let routed = route_proxied_deliver(
+            &recorder,
+            &JsonObject::new(),
+            &state,
+            task_delivery(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("the retry delivers");
         assert_eq!(remainder(&routed), None);
         assert_eq!(recorder.calls().len(), 2);
     }
@@ -1664,6 +2118,7 @@ mod tests {
                 ],
             })),
             &[],
+            ineligible_fixture_publication(),
         )
         .await
         .expect("routed");
@@ -1735,6 +2190,7 @@ mod tests {
                 &state,
                 deliver(json!({ "payloads": [{ "message": "Approve" }] })),
                 &[],
+                ineligible_fixture_publication(),
             )
             .await
             .expect("routed");
@@ -1776,9 +2232,16 @@ mod tests {
             .unwrap(),
         );
         let recorder = Recorder::default();
-        let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-            .await
-            .expect("forwarded");
+        let routed = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            delivery,
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("forwarded");
         let mut expected = before.clone();
         expected.insert(
             "eve.turnDeliveryIds".into(),
@@ -1807,9 +2270,16 @@ mod tests {
             delivery.delivery_metadata =
                 metadata.map(|value| serde_json::from_value(value).unwrap());
             let recorder = Recorder::default();
-            let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-                .await
-                .expect("forwarded");
+            let routed = route_proxied_deliver(
+                &recorder,
+                &context,
+                &state,
+                delivery,
+                &[],
+                ineligible_fixture_publication(),
+            )
+            .await
+            .expect("forwarded");
             assert_eq!(routed.transition().serialized_context, None);
             assert_eq!(context["eve.turnDeliveryIds"], json!(["owned"]));
             assert_eq!(context["unrelated"], 7);
@@ -1836,9 +2306,16 @@ mod tests {
             delivery.delivery_metadata =
                 Some(serde_json::from_value(json!([source_metadata(0, "unforwarded")])).unwrap());
             let expected = serde_json::to_value(&delivery).unwrap();
-            let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-                .await
-                .expect("unreachable remains retryable");
+            let routed = route_proxied_deliver(
+                &recorder,
+                &context,
+                &state,
+                delivery,
+                &[],
+                ineligible_fixture_publication(),
+            )
+            .await
+            .expect("unreachable remains retryable");
             assert_eq!(routed.transition().serialized_context, None);
             assert_eq!(remainder(&routed), Some(expected));
             assert_eq!(routed_state(&routed, &state), state);
@@ -1863,15 +2340,29 @@ mod tests {
         let mut delivery = task_delivery();
         delivery.delivery_metadata =
             Some(serde_json::from_value(json!([source_metadata(0, "retry-answer")])).unwrap());
-        let error = route_proxied_deliver(&recorder, &context, &state, delivery.clone(), &[])
-            .await
-            .expect_err("failed forwarding");
+        let error = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            delivery.clone(),
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect_err("failed forwarding");
         assert!(error.to_string().contains("transient"));
         assert_eq!(context["eve.turnDeliveryIds"], json!(["prior"]));
         assert_eq!(serde_json::to_value(&state).unwrap(), state_before);
-        let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-            .await
-            .expect("successful retry");
+        let routed = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            delivery,
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect("successful retry");
         assert_eq!(
             routed.transition().serialized_context.as_ref().unwrap()["eve.turnDeliveryIds"],
             json!(["prior", "retry-answer"])
@@ -1905,7 +2396,7 @@ mod tests {
                     {"message":"parent-only message"},
                 ],
             })),
-         &[]).await.expect("both child shares forwarded");
+         &[], ineligible_fixture_publication()).await.expect("both child shares forwarded");
         assert_eq!(
             routed.transition().serialized_context.as_ref().unwrap()["eve.turnDeliveryIds"],
             json!(["full", "partial"])
@@ -1959,9 +2450,16 @@ mod tests {
         let mut delivery = task_delivery();
         delivery.delivery_metadata =
             Some(serde_json::from_value(json!([source_metadata(0, "answer")])).unwrap());
-        let error = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-            .await
-            .expect_err("typed context rejected before forwarding");
+        let error = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            delivery,
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .expect_err("typed context rejected before forwarding");
         assert!(error.to_string().contains("Invalid parent delivery IDs"));
         assert!(recorder.calls().is_empty());
         assert_eq!(context["eve.turnDeliveryIds"], "invalid");
@@ -2005,7 +2503,7 @@ mod tests {
                 "auth": auth, "__eveOriginalDeliveryAuth": [original],
                 "deliveryMetadata": [source_metadata(0, "native-original")],
                 "payloads": [{"state":{"parentOnly":true}, "inputResponses": ids.map(|id| json!({"requestId":id,"optionId":"approve"}))}],
-            })), &[]).await.unwrap();
+            })), &[], ineligible_fixture_publication()).await.unwrap();
             let mut shares = BTreeMap::new();
             for call in recorder.calls() {
                 let Call::ChildInbox { delivery, .. } = call else {
@@ -2065,9 +2563,16 @@ mod tests {
             .clone();
         let recorder = Recorder::default();
         let delivery: DeliverHookPayload = serde_json::from_value(json!({ "kind": "deliver", "auth": auth("bob"), "payloads": [{ "message": "Bob later" }, { "inputResponses": [{ "requestId": "stale", "text": "stale" }] }] })).unwrap();
-        let result = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-            .await
-            .unwrap();
+        let result = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            delivery,
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .unwrap();
         assert!(recorder.calls().is_empty());
         let RoutedDelivery::Remainder {
             remainder: Some(remainder),
@@ -2105,9 +2610,16 @@ mod tests {
             json!({ "kind": "deliver", "auth": refreshed, "payloads": [{ "message": "answer" }] }),
         )
         .unwrap();
-        let result = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-            .await
-            .unwrap();
+        let result = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            delivery,
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .unwrap();
         let next = result
             .transition()
             .serialized_context
@@ -2150,9 +2662,16 @@ mod tests {
             ],
         }));
         let recorder = Recorder::default();
-        let routed = route_proxied_deliver(&recorder, &context, &state, delivery, &[])
-            .await
-            .unwrap();
+        let routed = route_proxied_deliver(
+            &recorder,
+            &context,
+            &state,
+            delivery,
+            &[],
+            ineligible_fixture_publication(),
+        )
+        .await
+        .unwrap();
         let calls = recorder.calls();
         assert_eq!(calls.len(), 2);
         for (index, id) in ["first", "second"].into_iter().enumerate() {
@@ -2211,7 +2730,8 @@ mod tests {
                 &JsonObject::new(),
                 &state,
                 deliver(json!({"payloads":[{"message":"answer"}]})),
-                &[]
+                &[],
+                ineligible_fixture_publication()
             )
             .await
             .is_err()
@@ -2223,10 +2743,16 @@ mod tests {
                 .extra
                 .insert(adam_protocol::INPUT_TEXT_KEY.into(), raw);
             let original = serde_json::to_value(&suppressed.payloads).unwrap();
-            let routed =
-                route_proxied_deliver(&recorder, &JsonObject::new(), &state, suppressed, &[])
-                    .await
-                    .unwrap();
+            let routed = route_proxied_deliver(
+                &recorder,
+                &JsonObject::new(),
+                &state,
+                suppressed,
+                &[],
+                ineligible_fixture_publication(),
+            )
+            .await
+            .unwrap();
             assert_eq!(remainder(&routed).unwrap()["payloads"], original);
             assert!(
                 recorder.calls().is_empty(),
@@ -2249,14 +2775,14 @@ mod tests {
                     {"message":"answer"}
                 ]})),
                 &[],
-            ).await.is_err());
+             ineligible_fixture_publication()).await.is_err());
             assert!(
                 recorder.calls().is_empty(),
                 "unowned JSON must not open a route"
             );
         }
         let routed = route_proxied_deliver(&recorder,&JsonObject::new(),&state,
-            deliver(json!({"payloads":[{"inputResponses":[{"requestId":"question","text":"explicit"}]}]})),&[]).await.unwrap();
+            deliver(json!({"payloads":[{"inputResponses":[{"requestId":"question","text":"explicit"}]}]})),&[], ineligible_fixture_publication()).await.unwrap();
         assert!(remainder(&routed).is_none());
         assert_eq!(recorder.calls().len(), 1);
     }

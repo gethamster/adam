@@ -567,6 +567,7 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
                 ..Default::default()
             },
             &[],
+            no_authored_hook_publication(),
         )
         .await
         .expect("route the answer to the child");
@@ -897,4 +898,19 @@ fn route_args() -> adam_channel::routes::RouteHandlerArgs {
         request_ip: None,
         extensions: Default::default(),
     }
+}
+
+// Standalone transport/receipt fixtures explicitly have no authored publication hooks.
+// Actual Session hook publication is covered by adam/tests/cancellable_relay_hooks.rs.
+fn no_authored_hook_publication() -> adam_session::child_session_runtime::SessionEventPublication {
+    adam_session::child_session_runtime::SessionEventPublication::from_callback(Arc::new(|_| {
+        Box::pin(async {
+            Ok(
+                adam_session::child_session_runtime::SessionEventPublicationResult {
+                    transition: Default::default(),
+                    cancelled: false,
+                },
+            )
+        })
+    }))
 }

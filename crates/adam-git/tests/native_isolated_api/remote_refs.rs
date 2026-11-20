@@ -127,6 +127,7 @@ impl journey::Journey {
                 .is_boundary_hook()
         );
         dispatch_stream_event_hooks(DispatchStreamEventHooksInput {
+            can_cancel_turn: false,
             ctx: &context,
             registry: bundle.hook_registry(),
             event: &StreamEvent {

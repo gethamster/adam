@@ -21,7 +21,8 @@ use adam_runtime::runtime_context_keys::BUNDLE_KEY;
 use adam_session::child_session_runtime::SessionStateTransition;
 use adam_session::durable_session_store::{DurableSessionState, read_durable_session};
 use adam_session::session::event_sink::{
-    NoSessionEventSinkExtensions, SessionEventSinkInput, create_session_event_sink,
+    HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkInput,
+    create_session_event_sink_with_cancellation,
 };
 use adam_workflow::RunWritable;
 use parking_lot::Mutex;
@@ -142,17 +143,20 @@ async fn proxy_event(
         },
     )
     .map_err(|e| e.to_string())?;
-    let sink = create_session_event_sink(SessionEventSinkInput {
-        adapter,
-        ctx: ctx.clone(),
-        agent_id: durable.session_id.clone(),
-        agent_name: None,
-        hook_registry: Arc::new(bundle.hook_registry().clone()),
-        session_writable,
-        session_id: durable.session_id.clone(),
-        is_first_turn: false,
-        extensions: Arc::new(NoSessionEventSinkExtensions),
-    });
+    let sink = create_session_event_sink_with_cancellation(
+        SessionEventSinkInput {
+            adapter,
+            ctx: ctx.clone(),
+            agent_id: durable.session_id.clone(),
+            agent_name: None,
+            hook_registry: Arc::new(bundle.hook_registry().clone()),
+            session_writable,
+            session_id: durable.session_id.clone(),
+            is_first_turn: false,
+            extensions: Arc::new(NoSessionEventSinkExtensions),
+        },
+        HookTurnCancellation::Ineligible,
+    );
 
     // A re-emitted child event is a distinct event on the parent stream, so it gets its own id
     // rather than the child's.

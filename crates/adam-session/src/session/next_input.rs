@@ -76,6 +76,7 @@ pub async fn next_turn_delivery(
                     cursor.session_state(),
                     delivery,
                     &queue.native_receipts_for_admission(admission.sequence),
+                    cursor.event_publication(),
                 )
                 .await?;
             cursor.apply(routed.transition()).await?;

@@ -19,7 +19,7 @@ use adam_harness::handles::transitions::{
 };
 use adam_harness::input_requests::clear_pending_session_limit_prompt;
 use adam_harness::proxy_input_requests::{
-    clear_all_proxy_input_requests, has_proxy_input_requests,
+    clear_all_proxy_input_requests, get_proxy_input_requests, has_proxy_input_requests,
 };
 use adam_harness::turn_tag_state::{get_turn_usage_state, to_usage};
 use adam_protocol::{JsonObject, TokenUsage};
@@ -36,7 +36,8 @@ use crate::effective_agent_config::resolve_effective_agent_runtime;
 use crate::error::{SessionError, SessionResult};
 use crate::reconcile_session_continuation_token::reconcile_session_continuation_token;
 use crate::session::event_sink::{
-    NoSessionEventSinkExtensions, SessionEventSinkInput, create_session_event_sink,
+    HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkInput,
+    create_session_event_sink_with_cancellation,
 };
 use crate::session::hydrate_durable_session;
 
@@ -238,21 +239,24 @@ async fn settle_cancelled_turn_with_log(
             ctx.lock()
                 .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
         }
-        let sink = create_session_event_sink(SessionEventSinkInput {
-            adapter,
-            ctx: ctx.clone(),
-            agent_id: effective_agent.turn_agent.id.clone(),
-            agent_name: bundle
-                .resolved_agent()
-                .config
-                .as_ref()
-                .map(|config| config.name.clone()),
-            hook_registry: Arc::new(bundle.hook_registry().clone()),
-            session_writable: session_writable.clone(),
-            session_id: session.session_id.clone(),
-            is_first_turn: false,
-            extensions: Arc::new(NoSessionEventSinkExtensions),
-        });
+        let sink = create_session_event_sink_with_cancellation(
+            SessionEventSinkInput {
+                adapter,
+                ctx: ctx.clone(),
+                agent_id: effective_agent.turn_agent.id.clone(),
+                agent_name: bundle
+                    .resolved_agent()
+                    .config
+                    .as_ref()
+                    .map(|config| config.name.clone()),
+                hook_registry: Arc::new(bundle.hook_registry().clone()),
+                session_writable: session_writable.clone(),
+                session_id: session.session_id.clone(),
+                is_first_turn: false,
+                extensions: Arc::new(NoSessionEventSinkExtensions),
+            },
+            HookTurnCancellation::Ineligible,
+        );
         let publications =
             adam_harness::authorization::cancelled_signin_publications(&session, &owning_turn_id)?;
         let publishers = publications
@@ -298,6 +302,9 @@ async fn settle_cancelled_turn_with_log(
                 }
             })
         });
+        for event in cancelled_proxy_question_events(&session, &owning_turn_id)? {
+            guarded(event, None).await?;
+        }
         session = adam_harness::clear_context::retire_cancelled_signins(
             &session,
             &owning_turn_id,
@@ -355,9 +362,104 @@ async fn settle_cancelled_turn_with_log(
     })
 }
 
+/// A stopped owner's Question mirrors retire at their recorded native display coordinates.
+/// Legacy absence is not a license to infer an event; consent-bearing requests stay separate.
+fn cancelled_proxy_question_events(
+    session: &adam_harness::types::HarnessSession,
+    owning_turn_id: &str,
+) -> adam_harness::HarnessResult<Vec<adam_protocol::StreamEventBody>> {
+    let mut events = Vec::new();
+    for (id, route) in get_proxy_input_requests(session.state.as_ref()) {
+        if route.kind != adam_protocol::InputRequestKind::Question {
+            continue;
+        }
+        let Some(origin) = adam_harness::clear_context::verified_proxy_event_if_recorded(
+            session.state.as_ref(),
+            &id,
+        )?
+        else {
+            continue;
+        };
+        if origin.turn_id != owning_turn_id {
+            continue;
+        }
+        events.push(adam_protocol::StreamEventBody::InputResolved(
+            adam_protocol::InputResolvedData {
+                resolutions: vec![adam_protocol::InputResolution {
+                    request_id: id,
+                    kind: route.kind,
+                    outcome: adam_protocol::InputResolutionOutcome::Ignored,
+                    response: None,
+                }],
+                sequence: origin.sequence,
+                step_index: origin.step_index,
+                turn_id: origin.turn_id,
+            },
+        ));
+    }
+    Ok(events)
+}
+
 #[cfg(test)]
 mod input_tests {
     use super::*;
+
+    #[test]
+    fn question_retirement_uses_only_exact_recorded_owner_and_never_approval_or_legacy_coordinates()
+    {
+        use adam_harness::pending_input_batches::PendingInputBatchEvent;
+        use adam_harness::proxy_input_requests::{ProxyInputRequest, upsert_proxy_input_requests};
+        let mut session = adam_harness::types::HarnessSession::default();
+        for (id, kind, turn) in [
+            ("own", "question", "owner"),
+            ("foreign", "question", "foreign"),
+            ("approval", "tool-approval", "owner"),
+        ] {
+            let route: ProxyInputRequest = serde_json::from_value(
+                serde_json::json!({"childContinuationToken":id,"kind":kind}),
+            )
+            .unwrap();
+            session = upsert_proxy_input_requests(&session, &[(id.into(), route)], id);
+            session = session.with_state(
+                adam_harness::clear_context::remember_proxy_coordinates(
+                    session.state.as_ref(),
+                    &[id.into()],
+                    PendingInputBatchEvent {
+                        sequence: 17,
+                        step_index: 4,
+                        turn_id: turn.into(),
+                    },
+                )
+                .unwrap(),
+            );
+        }
+        let legacy: ProxyInputRequest = serde_json::from_value(
+            serde_json::json!({"childContinuationToken":"legacy","kind":"question"}),
+        )
+        .unwrap();
+        session = upsert_proxy_input_requests(&session, &[("legacy".into(), legacy)], "legacy");
+        let events = cancelled_proxy_question_events(&session, "owner").unwrap();
+        let [adam_protocol::StreamEventBody::InputResolved(data)] = events.as_slice() else {
+            panic!("only exact owning question")
+        };
+        assert_eq!(
+            (data.sequence, data.step_index, data.turn_id.as_str()),
+            (17, 4, "owner")
+        );
+        assert_eq!(data.resolutions.len(), 1);
+        assert_eq!(data.resolutions[0].request_id, "own");
+        assert_eq!(
+            data.resolutions[0].outcome,
+            adam_protocol::InputResolutionOutcome::Ignored
+        );
+        assert!(data.resolutions[0].response.is_none());
+        let retired = adam_harness::proxy_input_requests::clear_all_proxy_input_requests(&session);
+        assert!(
+            cancelled_proxy_question_events(&retired, "owner")
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn ordinary_cancellation_preserves_the_existing_durable_step_input() {
