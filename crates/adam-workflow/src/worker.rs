@@ -62,6 +62,7 @@ impl Worker {
                 if *stopped.borrow() {
                     break;
                 }
+                let mut discarded_duplicate = false;
                 let capacity = config.worker_concurrency.saturating_sub(tasks.len());
                 // A full worker asks idle resident bodies to park so their slots free up.
                 engine.set_capacity_pressure(capacity == 0);
@@ -85,6 +86,7 @@ impl Worker {
                         Ok(leases) => {
                             for lease in leases {
                                 if !in_flight.insert(lease.run_id.clone()) {
+                                    discarded_duplicate = true;
                                     tracing::warn!(
                                         run_id = %lease.run_id,
                                         "Step execution already in flight in this process; \
@@ -126,7 +128,9 @@ impl Worker {
                 }
                 tokio::select! {
                     _ = stopped.changed() => break,
-                    notice = notices.recv() => {
+                    // Releasing a duplicate emits RunDue. Wait for the normal poll/join/stop
+                    // instead of immediately feeding that notice back into another claim.
+                    notice = notices.recv(), if !discarded_duplicate => {
                         match notice {
                             Ok(StoreNotice::RunDue { .. }) => {}
                             Ok(_) => {}
@@ -318,6 +322,19 @@ mod in_flight_guard_tests {
         assert!(
             logged_containing(&events, "Step execution already in flight in this process"),
             "expected the single-flight skip to be logged"
+        );
+        let duplicate_claims = events
+            .lock()
+            .iter()
+            .filter(|fields| {
+                fields.get("message").is_some_and(|message| {
+                    message.contains("Step execution already in flight in this process")
+                })
+            })
+            .count();
+        assert!(
+            duplicate_claims <= 4,
+            "the 30ms window uses the 10ms poll, not a RunDue feedback loop: {duplicate_claims}"
         );
 
         // The old acquisition must lose authority and join before a new attempt can run.
