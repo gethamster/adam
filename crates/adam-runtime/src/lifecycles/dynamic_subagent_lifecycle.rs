@@ -473,6 +473,7 @@ mod tests {
             Ok(DynamicSubagentResult::Remote(
                 adam_definitions::subagent::define_remote_agent(
                     adam_definitions::subagent::RemoteAgentInput {
+                        remote_protocol: Default::default(),
                         auth: Some(Arc::new(move || {
                             auth_seen.fetch_add(1, Ordering::SeqCst);
                             Box::pin(async {
