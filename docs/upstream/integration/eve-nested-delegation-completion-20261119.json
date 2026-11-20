@@ -1,0 +1,59 @@
+{
+  "source_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
+  "gap_keys": [
+    "delegated-completion-after-owned-nested-work",
+    "nested-delegation-completion",
+    "unanswered-delegation-terminal-failure"
+  ],
+  "whole_gap_credit": 3,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/nested-delegation-completion-native/native-1a8ca353/worker-native-receipt.json",
+  "worker_receipt_sha256": "cd284c1763df74d9f211be0e6465af05fd7e929ea22b087c4cee46e6a1afb11d",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/nested-delegation-completion-native/native-1a8ca353/qualified.patch",
+  "source_patch_sha256": "0715609dc766762a43dd4087aa314a1d834e11c201ab3147af7124678710ea99",
+  "source_manifest_sha256": "bb5aeb5a581d2c85926f9956c58874586e455f45662c097c21bd63c6cff1f28d",
+  "artifact_manifest_sha256": "667e1dd7674cf6a6e3f277d0186226c2b4ce5ee825bc580083929f121b7b8650",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/nested-delegation-completion-native/root-native-verification-1a8ca353.json",
+  "scope_complete": true,
+  "acceptance_and_limits": {
+    "functional_passes": 1244,
+    "groups": {
+      "harness": 1193,
+      "tasks": 13,
+      "held_caller": 7,
+      "projection": 6,
+      "actual_session": 6,
+      "actual_mcp": 2,
+      "actual_parent": 5,
+      "existing_cancellation": 6,
+      "terminal_sandbox_checkpoint": 6
+    },
+    "proven": [
+      "Successful delegated completion waits for exact original-owner nested work across Auto/Cohort receipts and receipt-spawned tasks; distinct callers remain queued; older unrelated work does not hold a fresh reply.",
+      "Ordinary Task/MCP withhold completion until real background producers finish; self/local/remote parent consumers fold final child usage once.",
+      "Held cancellation reports only its delta after prior reported usage, advances the watermark only after notification ACK, and preserves queued caller usage.",
+      "Unanswered reset/expiry returns one terminal failure with full250 and unreported150 after prior100; actual parent folds once and in-process SQLite reopen does not recharge or reanswer.",
+      "Legacy notification semantics, immediate error, cancellation identity, remote repeated callback dedup and terminal cleanup append/checkpoint controls remain valid."
+    ],
+    "proof_limits": [
+      "SQLite reopen uses a new in-process Engine, not an OS service restart.",
+      "Remote outer fixture uses an isolated subprocess with two actual runtimes/stores and loopback HTTP, not two deployed services.",
+      "Shared closure finalizer is source-covered; no separate closed-inbox runtime journey claimed.",
+      "Parent Cargo guard stops are not Cargo pass; exact immutable executables were validated and actually executed. Final fixture changes are host lint applicability and needless borrow only.",
+      "No protocol migration, provider/credential actions, deployment, or broader writer/Git/terminal-sandbox closure."
+    ],
+    "narrative": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/nested-delegation-completion-native/native-1a8ca353/acceptance-and-limits.md"
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1244 distinct current native cases pass: Harness1193, Tasks13, held-caller7, projection6, actual SessionRuntime/SQLite6, actual MCP2, actual self/local/remote parent5, existing cancellation6 and terminal sandbox checkpoint6. Scoped production and owning test strict checks plus Rustfmt23 pass. Root verified163 artifacts,24 exact Git sources and the full patch. Prior unknown-authorization-ACK1 reused with exact source proof, unadded. No deployment."
+}

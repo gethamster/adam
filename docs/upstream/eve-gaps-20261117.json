@@ -2544,7 +2544,13 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/session-store.ts#L277"
-      ]
+      ],
+      "implementation_progress": {
+        "status": "source_implementation_complete_native_qualification_pending",
+        "source_commit": "57ad717ef57b6a6ce35a85e97b88f4a223f09cbb",
+        "closure_credit": 0,
+        "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/resumed-answer-cancel-source/final-source-57ad717e/handoff.json"
+      }
     },
     {
       "key": "eve-4749-108",
@@ -5618,7 +5624,7 @@
         "A delegated task must return its final work result rather than interim acknowledgement."
       ],
       "requirements": [
-        "Native nested cancellation already forwards tasks:true locally/remotely, native recorded outcomes deduplicate late notifications, and durable background task registry remains separate from blocking calls. But turn_step_result explicitly sets notify_caller:true for every settled park and takes usage delta without checking tasks started by that turn. Current call/task lifecycle still withholds final delegated completion until owned nested work settles. Cancellation/receipt/read-helper refactoring is covered natively; final notification and unreported-usage-on-owner-end remain the bounded missing contract."
+        "Retain the accepted delegated caller and unreported usage while background work owned by that invocation remains live, then notify once after final settlement. Preserve immediate errors, older-turn isolation, terminal failure and cascaded cancellation semantics."
       ],
       "consequences": [
         "Caller can receive Verification is running as the final result while a nested worker continues; usage can be reported before final settlement."
@@ -5637,7 +5643,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/body.ts#L136"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
+        "verification": "1244 distinct current native cases pass: Harness1193, Tasks13, held-caller7, projection6, actual SessionRuntime/SQLite6, actual MCP2, actual self/local/remote parent5, existing cancellation6 and terminal sandbox checkpoint6. Scoped production and owning test strict checks plus Rustfmt23 pass. Root verified163 artifacts,24 exact Git sources and the full patch. Prior unknown-authorization-ACK1 reused with exact source proof, unadded. No deployment.",
+        "evidence": "docs/upstream/integration/eve-nested-delegation-completion-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "dynamic-connection-failure-recovery",
@@ -5996,7 +6011,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn-step-result.ts#L40",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/finalization.ts#L170"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
+        "verification": "1244 distinct current native cases pass: Harness1193, Tasks13, held-caller7, projection6, actual SessionRuntime/SQLite6, actual MCP2, actual self/local/remote parent5, existing cancellation6 and terminal sandbox checkpoint6. Scoped production and owning test strict checks plus Rustfmt23 pass. Root verified163 artifacts,24 exact Git sources and the full patch. Prior unknown-authorization-ACK1 reused with exact source proof, unadded. No deployment.",
+        "evidence": "docs/upstream/integration/eve-nested-delegation-completion-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "ordered-typed-prompt-queue",
@@ -6187,7 +6211,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn-step-result.ts#L40",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/finalization.ts#L170"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
+        "verification": "1244 distinct current native cases pass: Harness1193, Tasks13, held-caller7, projection6, actual SessionRuntime/SQLite6, actual MCP2, actual self/local/remote parent5, existing cancellation6 and terminal sandbox checkpoint6. Scoped production and owning test strict checks plus Rustfmt23 pass. Root verified163 artifacts,24 exact Git sources and the full patch. Prior unknown-authorization-ACK1 reused with exact source proof, unadded. No deployment.",
+        "evidence": "docs/upstream/integration/eve-nested-delegation-completion-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "unavailable-approved-call-settlement",
@@ -22635,15 +22668,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "b823ef82537b7e8ffe23e5ae5533dacd389a01bc",
-    "implemented_gap_entries": 115,
-    "open_gap_entries": 533,
-    "evidence": "docs/upstream/integration/eve-terminal-sandbox-cleanup-20261119.json",
+    "source_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
+    "implemented_gap_entries": 118,
+    "open_gap_entries": 530,
+    "evidence": "docs/upstream/integration/eve-nested-delegation-completion-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 8,
+    "in_progress_gap_entries": 6,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23424,6 +23457,16 @@
         "gap_entries": 0,
         "gap_keys": [],
         "evidence": "docs/upstream/integration/eve-terminal-sandbox-cleanup-20261119.json"
+      },
+      {
+        "source_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
+        "gap_entries": 3,
+        "gap_keys": [
+          "delegated-completion-after-owned-nested-work",
+          "nested-delegation-completion",
+          "unanswered-delegation-terminal-failure"
+        ],
+        "evidence": "docs/upstream/integration/eve-nested-delegation-completion-20261119.json"
       }
     ],
     "partial_batches": [

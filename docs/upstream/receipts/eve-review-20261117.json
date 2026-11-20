@@ -785,9 +785,10 @@
       "source_merge_commit": "20173613f2c3d572b884960cba3afbc7f9d1768b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native cascades cancellation to owned local/remote nested tasks (tasks:true), retries retained cancelled ownership, preserves terminal outcomes, rejects stale model notifications and releases cohorts whose outcomes were recorded directly. It still notifies every settled child park and consumes its usage immediately, and task-mode final completion is deferred only for scheduled tasks. Expiry returns empty success without the unanswered caller usage. Current held-on-tasks and terminal caller failure preserve the source semantics under the new session machine. Confirmed remaining behavior: Hold a caller while background tasks started by its current delegated turn remain working, preserve unreported usage across yields, and complete ordinary task/MCP mode only once that work settles. Earlier-turn background work must not hold the current reply and errors answer immediately. On expiry/reset/closure with an unanswered delegated caller, return an explicit terminal error with all unreported usage instead of empty success.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-nested-delegation-completion-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-nested-delegation-completion-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/tools/task_cancel.rs:92",
           "crates/adam-session/src/tasks/parent/dispatch.rs:153",
@@ -800,7 +801,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn-step-result.ts#L40",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/finalization.ts#L170"
         ],
-        "adam_commit": null,
+        "adam_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
         "release": null
       }
     },
@@ -886,9 +887,10 @@
       "source_merge_commit": "d6fc658b9f76ddafaa4517153880609add8caef4",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native nested cancellation already forwards tasks:true locally/remotely, native recorded outcomes deduplicate late notifications, and durable background task registry remains separate from blocking calls. But turn_step_result explicitly sets notify_caller:true for every settled park and takes usage delta without checking tasks started by that turn. Current call/task lifecycle still withholds final delegated completion until owned nested work settles. Cancellation/receipt/read-helper refactoring is covered natively; final notification and unreported-usage-on-owner-end remain the bounded missing contract. Confirmed remaining behavior: Native nested cancellation already forwards tasks:true locally/remotely, native recorded outcomes deduplicate late notifications, and durable background task registry remains separate from blocking calls. But turn_step_result explicitly sets notify_caller:true for every settled park and takes usage delta without checking tasks started by that turn. Current call/task lifecycle still withholds final delegated completion until owned nested work settles. Cancellation/receipt/read-helper refactoring is covered natively; final notification and unreported-usage-on-owner-end remain the bounded missing contract.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-nested-delegation-completion-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-nested-delegation-completion-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/turn_step_result.rs:89",
           "https://github.com/vercel/eve/commit/d6fc658b9f76ddafaa4517153880609add8caef4.diff",
@@ -896,7 +898,7 @@
           "crates/adam-session/src/session_workflow_tool_run.rs:470",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/body.ts#L136"
         ],
-        "adam_commit": null,
+        "adam_commit": "1a8ca353817c5bad3de045c2bdd9e823433fc250",
         "release": null
       }
     },
