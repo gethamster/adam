@@ -22,6 +22,9 @@ use adam_client::Client;
 use adam_client::types::ClientOptions;
 use tokio::process::{Child, Command};
 
+mod state_directory;
+use state_directory::StateDirectory;
+
 /// The environment flag an adam server reads to know it is under an eval run
 /// (eve: `EVE_EVALUATION_ENV_FLAG`).
 pub const ADAM_EVALUATION_ENV_FLAG: &str = "ADAM_EVALUATION";
@@ -99,6 +102,7 @@ pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(20);
 pub struct SpawnedTarget {
     child: Option<Child>,
     url: String,
+    state: StateDirectory,
     /// The server's process group (its own pid), registered with `teardown` while it runs.
     #[cfg(unix)]
     group: Option<i32>,
@@ -128,25 +132,8 @@ impl SpawnedTarget {
     /// The server first gets `SIGTERM` and up to [`SHUTDOWN_GRACE`] to drain, so its shutdown
     /// path runs: that is what stops the sandbox sessions (Docker containers) it opened. Whatever
     /// is left of the group is then `SIGKILL`ed.
-    pub async fn shutdown(mut self) -> Result<(), String> {
-        let Some(mut child) = self.child.take() else {
-            return Ok(());
-        };
-        #[cfg(unix)]
-        if let Some(pid) = child.id() {
-            teardown::terminate(pid as i32);
-            let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
-        }
-        // `id()` turns `None` once the child is reaped; its group id could then be reused. The
-        // leader may have exited in the grace period, so kill the group by its registered id
-        // while it is still registered, not by the (possibly reaped) child's pid.
-        self.kill_group();
-        let killed = child.start_kill().map_err(|error| error.to_string());
-        let waited = child.wait().await.map_err(|error| error.to_string());
-        self.release_group();
-        killed?;
-        waited?;
-        Ok(())
+    pub async fn shutdown(self) -> Result<(), String> {
+        state_directory::shutdown(self).await
     }
 
     /// SIGKILLs the server's whole process group, so helpers it forked go with it.
@@ -197,21 +184,9 @@ pub async fn spawn_target(options: SpawnTargetOptions) -> Result<SpawnedTarget, 
     };
     let url = format!("http://{}:{port}", options.host);
 
-    let mut target = start_server(&options, &binary, port, &url)?;
-
-    match wait_for_health(&url, options.health_timeout).await {
-        Ok(()) => Ok(target),
-        Err(error) => {
-            let exit = target
-                .child
-                .as_mut()
-                .and_then(|child| child.try_wait().ok().flatten());
-            Err(match exit {
-                Some(status) => format!("{error} The server exited with {status}."),
-                None => error,
-            })
-        }
-    }
+    let state = StateDirectory::create(&options.app_root, new_run_id())?;
+    let target = start_server(&options, &binary, port, &url, state)?;
+    state_directory::ready(target, options.health_timeout).await
 }
 
 /// Starts the server process (without waiting for health): in its own process group, registered
@@ -221,6 +196,7 @@ fn start_server(
     binary: &std::path::Path,
     port: u16,
     url: &str,
+    state: StateDirectory,
 ) -> Result<SpawnedTarget, String> {
     let mut command = Command::new(binary);
     command
@@ -231,12 +207,12 @@ fn start_server(
         .arg(port.to_string())
         .current_dir(&options.app_root)
         .env(ADAM_EVALUATION_ENV_FLAG, "1")
-        .env(ADAM_EVALUATION_RUN_ID_ENV, new_run_id())
         .env(ADAM_LOCAL_BASE_URL_ENV, url)
         .kill_on_drop(true);
     for (key, value) in &options.env {
         command.env(key, value);
     }
+    state.configure(&mut command);
     if !options.inherit_output {
         command.stdout(Stdio::null()).stderr(Stdio::null());
     }
@@ -270,9 +246,13 @@ fn start_server(
         }
     }
 
-    let child = command
-        .spawn()
-        .map_err(|error| format!("cannot start {}: {error}", binary.display()))?;
+    let child = command.spawn().map_err(|error| {
+        let message = format!("cannot start {}: {error}", binary.display());
+        match state.remove_stopped() {
+            Ok(()) => message,
+            Err(cleanup) => format!("{message} Eval cleanup failed: {cleanup}"),
+        }
+    })?;
     #[cfg(unix)]
     let group = child.id().map(|pid| {
         let group = pid as i32;
@@ -282,6 +262,7 @@ fn start_server(
     Ok(SpawnedTarget {
         child: Some(child),
         url: url.to_string(),
+        state,
         #[cfg(unix)]
         group,
     })
@@ -631,6 +612,8 @@ mod tests {
     /// waits. `start_server` appends `--host/--port`, which become `sh`'s positional parameters.
     #[cfg(unix)]
     fn fake_server(pid_file: &str) -> SpawnTargetOptions {
+        let root = PathBuf::from(format!("{pid_file}.state"));
+        std::fs::create_dir_all(&root).unwrap();
         SpawnTargetOptions {
             serve_args: vec![
                 "-c".to_string(),
@@ -639,7 +622,7 @@ mod tests {
                 ),
                 "sh".to_string(),
             ],
-            ..SpawnTargetOptions::new(std::env::temp_dir())
+            ..SpawnTargetOptions::new(root)
         }
     }
 
@@ -677,6 +660,11 @@ mod tests {
             std::path::Path::new("/bin/sh"),
             1,
             "http://127.0.0.1:1",
+            StateDirectory::create(
+                &PathBuf::from(format!("{}.state", pid_file.display())),
+                new_run_id(),
+            )
+            .unwrap(),
         )
         .unwrap();
         wait_until(
@@ -700,6 +688,7 @@ mod tests {
             !alive(pids[1])
         });
         let _ = std::fs::remove_file(&pid_file);
+        std::fs::remove_dir_all(format!("{}.state", pid_file.display())).unwrap();
     }
 
     /// The runner half of the signal test: never returns; the signal ends the process.
@@ -715,6 +704,8 @@ mod tests {
                 std::path::Path::new("/bin/sh"),
                 1,
                 "http://127.0.0.1:1",
+                StateDirectory::create(&PathBuf::from(format!("{pid_file}.state")), new_run_id())
+                    .unwrap(),
             )
             .unwrap();
             std::future::pending::<()>().await;
@@ -777,6 +768,9 @@ mod tests {
                 }
             }
             let _ = std::fs::remove_file(&pid_file);
+            if survivors.is_empty() {
+                std::fs::remove_dir_all(format!("{}.state", pid_file.display())).unwrap();
+            }
             assert!(
                 survivors.is_empty(),
                 "target processes {survivors:?} outlived the runner after signal {signal}"

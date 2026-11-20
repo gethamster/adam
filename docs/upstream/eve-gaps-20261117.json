@@ -7301,7 +7301,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/evals/cli/eval-state-directory.ts#L6"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "52c539f3397574630233c8f95986a149d3d9a95c",
+        "verification": "462 distinct current native tests pass: owning Evals457, serve-state4 and actual selected ignored CLI outer1 in136.78s. Three strict commands, rustfmt8/doc whitespace pass. Root verified74 artifacts/40external references,9 exact Git paths/full-index patch/tar and exact captured-source bridge; all5 production blobs unchanged from author. Real DevSupervisor+two simultaneous eval processes isolate journals/generations/ownership/artifacts/traces, reject cross-journal IDs and preserve dev session through generation replacement. Real two-member workspace state is isolated through supported member endpoints. Explicit shutdown, startup failure, Drop, live runner, dead runner/live child and dead-owner sweep controls pass; teardown removes only owned eval state. First fixture failure preserved: relative compile-receipt paths are now canonicalized against verified app root before containment/hash read; independent foreign probes run concurrently with same assertions. Root-health404 support remains separate; no real provider/VM/deployment/model/default/wire change. Protected generated development auth state remains retained privately. CLI publication pending original automatic build; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-eval-runtime-state-isolation-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "turn-specific-tui-cancellation",
@@ -22799,10 +22808,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f079abaefc7cd46f6818f4ae1285d214cfeed8fb",
-    "implemented_gap_entries": 132,
-    "open_gap_entries": 516,
-    "evidence": "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
+    "source_commit": "52c539f3397574630233c8f95986a149d3d9a95c",
+    "implemented_gap_entries": 133,
+    "open_gap_entries": 515,
+    "evidence": "docs/upstream/integration/eve-eval-runtime-state-isolation-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23695,6 +23704,14 @@
           "compaction-summary-usage-preserved"
         ],
         "evidence": "docs/upstream/integration/eve-compaction-summary-usage-20261120.json"
+      },
+      {
+        "source_commit": "52c539f3397574630233c8f95986a149d3d9a95c",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eval-owned-runtime-state-isolation"
+        ],
+        "evidence": "docs/upstream/integration/eve-eval-runtime-state-isolation-20261120.json"
       }
     ],
     "partial_batches": [

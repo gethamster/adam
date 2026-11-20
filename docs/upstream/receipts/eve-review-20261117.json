@@ -11010,9 +11010,10 @@
       "source_merge_commit": "0aea7fce9e081aeecbb3f15dd5ec5e519379c432",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Upstream gives each eval-owned server a separate state/generation directory so it can run beside dev without touching dev state. Native spawn_target starts serve --dev in the same app root, sets a run ID but does not override ADAM_DB or supply a per-eval state root; serve defaults to that root/.adam/adam.db. The isolated storage lifecycle is therefore absent even though a free port is selected. Confirmed remaining behavior: Spawned eval servers use the ordinary app root journal/generation paths without a per-run state override.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-eval-runtime-state-isolation-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-eval-runtime-state-isolation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-evals/src/spawn.rs:69",
           "crates/adam-evals/src/spawn.rs:226",
@@ -11020,7 +11021,7 @@
           "coverage/diagnostics/5060-paths.json",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/evals/cli/eval-state-directory.ts#L6"
         ],
-        "adam_commit": null,
+        "adam_commit": "52c539f3397574630233c8f95986a149d3d9a95c",
         "release": null
       }
     },

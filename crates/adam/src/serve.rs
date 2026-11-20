@@ -36,9 +36,12 @@ use adam_workflow::{
 #[path = "serve_deployments.rs"]
 mod deployments;
 pub use deployments::{COMPATIBLE_DEPLOYMENTS_ENV, FROZEN_ARTIFACTS_ENV};
+#[path = "serve_state.rs"]
+pub(crate) mod state;
+pub use state::DEV_STATE_DIR_ENV;
 
 use crate::channels::framework_channel_export;
-use crate::compile::{compile_linked, linked_grammar};
+use crate::compile::{compile_linked, compile_linked_in_workspace, linked_grammar};
 use crate::link::LinkedLoader;
 
 pub(crate) type BoxError = adam_definitions::BoxError;
@@ -198,13 +201,27 @@ fn prepare_artifacts_with_mode(
     app_root: &str,
     frozen: bool,
 ) -> Result<PreparedArtifacts, BoxError> {
+    prepare_artifacts_in_state(manifest, app_root, frozen, None)
+}
+
+fn prepare_artifacts_in_state(
+    manifest: &LinkedManifest,
+    app_root: &str,
+    frozen: bool,
+    state_root: Option<&Path>,
+) -> Result<PreparedArtifacts, BoxError> {
     let authored_tree_present = manifest
         .root()
         .map(|node| Path::new(node.root).is_dir())
         .unwrap_or(false);
     let (compiled, metadata) = if authored_tree_present && !frozen {
-        let result = compile_linked(manifest, app_root)
-            .map_err(|error| -> BoxError { format!("{error}").into() })?;
+        let result = match state_root {
+            Some(root) => {
+                compile_linked_in_workspace(manifest, app_root, state::artifact_locations(root)?)
+            }
+            None => compile_linked(manifest, app_root),
+        }
+        .map_err(|error| -> BoxError { format!("{error}").into() })?;
         for line in adam_compiler::compile_agent::format_discover_warnings(&result.diagnostics) {
             eprintln!("{line}");
         }
@@ -553,15 +570,25 @@ pub async fn build_deployment(
     let app_root = resolve_app_root(manifest, options);
     // Generated channel modules read their stored credentials from this agent's vault.
     crate::channels::set_credential_root(&app_root);
-    let artifacts = prepare_artifacts(manifest, &app_root)?;
+    let state_root = state::from_environment(Path::new(&app_root), options.development)?;
+    let storage_root = match &state_root {
+        Some(root) => state::path_text(root)?,
+        None => &app_root,
+    };
+    let artifacts = prepare_artifacts_in_state(
+        manifest,
+        &app_root,
+        deployments::frozen_artifacts_from_environment()?,
+        state_root.as_deref(),
+    )?;
     let source = install_artifacts(&artifacts);
     let deployment_id = deployment_id(&artifacts, options)?;
     let sandbox_backend = install_sandbox_access(options.development);
-    let instrumentation = install_instrumentation(&artifacts, &app_root, options);
+    let instrumentation = install_instrumentation(&artifacts, storage_root, options);
 
     let store = match &options.store {
         Some(HostStore(store)) => store.clone(),
-        None => open_store(&app_root).await?,
+        None => open_store(storage_root).await?,
     };
     let registry = WorkflowRegistry::new();
     install_session_registrations(&registry);

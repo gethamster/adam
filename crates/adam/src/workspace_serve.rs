@@ -24,8 +24,8 @@ use tokio::process::{Child, Command};
 
 use crate::entry::LinkedWorkspaceAgent;
 use crate::serve::{
-    APP_ROOT_ENV, BIND_ENV, BoxError, DB_ENV, PUBLIC_URL_ENV, ServeOptions, loopback_origin,
-    resolve_bind_addr,
+    APP_ROOT_ENV, BIND_ENV, BoxError, DB_ENV, DEV_STATE_DIR_ENV, PUBLIC_URL_ENV, ServeOptions,
+    loopback_origin, resolve_bind_addr, state,
 };
 
 /// The `serve` flag that selects workspace mode.
@@ -142,6 +142,7 @@ async fn serve_workspace(
     let shared_db = std::env::var(DB_ENV)
         .ok()
         .filter(|db| !db.trim().is_empty());
+    let state_root = state::from_environment(&root, options.development)?;
 
     let mut members = Vec::with_capacity(agents.len());
     let mut mounts = Vec::with_capacity(agents.len());
@@ -169,7 +170,12 @@ async fn serve_workspace(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        if let Some(db) = &shared_db {
+        if let Some(root) = &state_root {
+            let member_root = state::member_directory(root, agent.name)?;
+            command
+                .env(DEV_STATE_DIR_ENV, &member_root)
+                .env(DB_ENV, state::database_path(&member_root));
+        } else if let Some(db) = &shared_db {
             command.env(DB_ENV, member_db_path(db, agent.name));
         }
         // A member's output is piped through this process; keep its log lines plain unless they

@@ -392,6 +392,19 @@ match exactly or by directory prefix (`adam eval weather` runs everything under 
 Exits `0` when every eval passed its checks, `1` when any eval failed (a failed check, an execution
 error, or a `--strict` threshold miss), and `2` on configuration errors.
 
+Without `--url`, the eval runner starts its own local server on a free port. Each target owns
+`.adam/eval-servers/<run id>/`: its execution journal, compiled runtime artifacts, local traces
+and process ownership record stay separate from an active `adam dev` session for the same app.
+The authored application and its credential root remain unchanged. The runner sets
+`ADAM_DEV_STATE_DIR` for this development-only storage override; normal servers without the
+override and production servers retain their existing paths.
+
+Normal teardown waits for the child process and its process group to stop before removing that
+target's state. An uncertain shutdown retains the directory and reports the cleanup failure.
+A later local eval may reclaim fully recorded abandoned state only when its runner, child and
+process group are gone. Live processes, incomplete startup records and unknown ownership are
+preserved. `--url` connects to the supplied target without allocating local server state.
+
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--url <url>` | string | none | Remote agent URL (skip local host startup) |
