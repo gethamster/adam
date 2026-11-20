@@ -114,6 +114,10 @@ impl Fixture {
             .unwrap()
             .session_id
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
     pub async fn expire_at_recorded_deadline(&self, id: &str) {
         let runs = self
             .engine
@@ -143,9 +147,17 @@ impl Fixture {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
     pub async fn quiet(&self) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
     pub async fn wait_gates(&self, observations: &Observations, labels: &[&str]) {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
@@ -162,6 +174,10 @@ impl Fixture {
         .await
         .expect("real authored body must reach its durable gate");
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
     pub async fn wait_model_calls(&self, model: &MockModel, n: usize) {
         tokio::time::timeout(Duration::from_secs(20), async {
             while model.calls().len() < n {
@@ -235,6 +251,10 @@ impl Fixture {
         let token = observations.gates.lock().unwrap()[label].clone();
         self.engine.resume_hook(&token,json!({"method":"POST","url":"https://fixture.invalid/release","body":serde_json::to_string(&body).unwrap()})).await.unwrap();
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
     pub async fn result(&self, id: &str) -> WorkflowEntryResult {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {

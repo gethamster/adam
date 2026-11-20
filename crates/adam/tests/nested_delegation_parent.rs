@@ -418,6 +418,10 @@ async fn expiry_of_a_real_yielded_child_reaches_the_parent_with_only_unreported_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded native subprocess orchestration outside workflow bodies"
+)]
 async fn remote_parent_waits_for_a_second_native_runtime_and_deduplicates_its_real_callback() {
     let directory = tempfile::tempdir().unwrap();
     let output = tokio::time::timeout(
@@ -451,6 +455,10 @@ async fn remote_parent_waits_for_a_second_native_runtime_and_deduplicates_its_re
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "isolated development-loopback subprocess; invoked by remote parent proof"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test-process isolation sentinel outside workflow bodies"
+)]
 async fn remote_parent_process() {
     assert_eq!(std::env::var("ADAM_NESTED_PARENT_CHILD").unwrap(), "1");
     let _globals = GLOBALS.lock().await;

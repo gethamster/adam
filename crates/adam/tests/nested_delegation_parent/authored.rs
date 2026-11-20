@@ -16,7 +16,7 @@ pub(super) async fn install(observations: Observations, remote_origin: Option<&s
         slot.strip_prefix("channels/").map(|name| {
             Export::Channel(adam_channel::define_channel::define_channel(
                 adam_channel::define_channel::ChannelDefinition::<()>::new(vec![
-                    adam_channel::routes::get(&format!("/fixture/{name}"), |_, _| async {
+                    adam_channel::routes::get(format!("/fixture/{name}"), |_, _| async {
                         Ok(adam_channel::http::ChannelResponse::new(
                             http::StatusCode::NOT_FOUND,
                         ))
