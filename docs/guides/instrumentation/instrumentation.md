@@ -98,8 +98,9 @@ key, which can serve as a destination row ID.
 
 Native Session model keys include the Workflow run, step and attempt identity, so a durable
 retry opens a distinct model lifecycle. If a public stream write cuts a started model before
-its completion is accepted, the verified retry publishes `model.call.abandoned` under the
-original model key before `step.attempt.failed` closes the failed step. The replacement model
+its completion is accepted, the native cut path publishes `model.call.abandoned` under the
+original model key before `step.attempt.failed` closes the failed step, including when retries
+exhaust. Verified retry metadata prevents settling that key again. The replacement model
 has its own key and normal completion. A paid provider Finish retains its observed usage;
 it does not establish that the model completion was published.
 
