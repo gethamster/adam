@@ -97,11 +97,9 @@ async fn install(calls: Arc<Calls>) {
         }
     });
     adam_session::install_default_model_resolver(Arc::new(Model(model)));
-    let grammar = adam_discover::module_grammar::ModuleGrammar::rust();
-    let framework = adam_tools::framework_registry(grammar.primary_extension, &|_| None).unwrap();
+    let framework = adam_tools::framework_registry(".ts", &|_| None).unwrap();
     let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
     input.name = Some("sandbox-delete-checkpoint".into());
-    input.grammar = Some(grammar);
     for name in ["open", "delete", "finish"] {
         let mut tool = ToolDefinition::new(
             format!("Fixture {name}"),
@@ -142,7 +140,7 @@ async fn install(calls: Arc<Calls>) {
         }
         let tool = Arc::new(tool);
         input.modules.push(ProgrammaticAgentModule::default_export(
-            format!("tools/{name}.rs"),
+            format!("tools/{name}.ts"),
             move || Ok(Export::Tool(tool.clone())),
         ));
     }
@@ -154,7 +152,7 @@ async fn install(calls: Arc<Calls>) {
         revalidation_key: None,
     }));
     input.modules.push(ProgrammaticAgentModule::default_export(
-        "sandbox.rs",
+        "sandbox.ts",
         move || Ok(Export::Sandbox(sandbox.clone())),
     ));
     let compiled = compile_from_memory(&framework, &BuiltInModelCatalog::new(), input).unwrap();
