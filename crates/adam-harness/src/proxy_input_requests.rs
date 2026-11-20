@@ -527,6 +527,27 @@ fn is_allowed_child_response_url(value: &str) -> bool {
     url.scheme() == "http" && url.host_str().is_some_and(is_loopback_hostname)
 }
 
+/// Whether an exact parent request id already has an authoritative closed proxy publication.
+pub fn is_proxy_input_request_retired(
+    session: &HarnessSession,
+    request_id: &str,
+) -> crate::HarnessResult<bool> {
+    crate::prompt_origins::is_proxy_request_retired(session, request_id)
+}
+
+/// Retires only one verified current remote invocation's prompts.
+pub fn clear_remote_interaction_requests_for_call(
+    session: &HarnessSession,
+    child_session_id: &str,
+    call_id: &str,
+) -> HarnessSession {
+    clear_proxy_input_requests_where(session, |route| {
+        route.remote_interaction.as_ref().is_some_and(|owner| {
+            owner.child_session_id == child_session_id && owner.call_id == call_id
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     //! Port of `harness/proxy-input-requests.test.ts`.
@@ -1037,25 +1058,4 @@ mod tests {
             );
         }
     }
-}
-
-/// Whether an exact parent request id already has an authoritative closed proxy publication.
-pub fn is_proxy_input_request_retired(
-    session: &HarnessSession,
-    request_id: &str,
-) -> crate::HarnessResult<bool> {
-    crate::prompt_origins::is_proxy_request_retired(session, request_id)
-}
-
-/// Retires only one verified current remote invocation's prompts.
-pub fn clear_remote_interaction_requests_for_call(
-    session: &HarnessSession,
-    child_session_id: &str,
-    call_id: &str,
-) -> HarnessSession {
-    clear_proxy_input_requests_where(session, |route| {
-        route.remote_interaction.as_ref().is_some_and(|owner| {
-            owner.child_session_id == child_session_id && owner.call_id == call_id
-        })
-    })
 }
