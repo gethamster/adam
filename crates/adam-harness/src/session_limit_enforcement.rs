@@ -4,7 +4,7 @@
 use adam_protocol::{InputRequestedData, JsonObject, ModelMessage, RunMode, StreamEventBody};
 use serde_json::json;
 
-use crate::emission::{emit_failed_step, emit_turn_epilogue};
+use crate::emission::{emit_failed_step, emit_turn_epilogue_with_history};
 use crate::emission_state::{HarnessEmissionState, set_harness_emission_state};
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_requests::append_pending_input_batch;
@@ -201,11 +201,12 @@ async fn park_on_session_usage_limit(
     )
     .await?;
     if config.mode == RunMode::Conversation {
-        emission_state = emit_turn_epilogue(
+        emission_state = emit_turn_epilogue_with_history(
             emit,
             &emission_state,
             config.mode,
             &parked_session.continuation_token,
+            &parked_session.history,
         )
         .await?;
     }

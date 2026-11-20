@@ -68,7 +68,7 @@ use crate::current_messages::{CurrentMessages, has_tail_approval_response};
 use crate::dynamic_tools::build_response_authorization_tools_with_agent;
 use crate::emission::{
     StreamActionEmissionOptions, advance_step, emit_failed_step, emit_recoverable_failed_turn,
-    emit_step_started, emit_stream_content, emit_turn_epilogue, emit_turn_preamble,
+    emit_step_started, emit_stream_content, emit_turn_epilogue_with_history, emit_turn_preamble,
     session_waiting_event,
 };
 use crate::emission_state::{
@@ -1669,11 +1669,12 @@ impl<'a> StepExecution<'a> {
                     }
                     Ok(next) => emission_state = next,
                 }
-                emission_state = emit_turn_epilogue(
+                emission_state = emit_turn_epilogue_with_history(
                     emit,
                     &emission_state,
                     config.mode,
                     &parked_session.continuation_token,
+                    &parked_session.history,
                 )
                 .await?;
                 return Ok(StepResult::park(set_harness_emission_state(
@@ -1685,11 +1686,12 @@ impl<'a> StepExecution<'a> {
                 if let Some(emit) = &emit
                     && config.mode == RunMode::Conversation
                 {
-                    emission_state = emit_turn_epilogue(
+                    emission_state = emit_turn_epilogue_with_history(
                         emit,
                         &emission_state,
                         config.mode,
                         &parked_session.continuation_token,
+                        &parked_session.history,
                     )
                     .await?;
                     parked_session = set_harness_emission_state(&parked_session, &emission_state);
@@ -4413,11 +4415,12 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             )
             .await?;
             if config.mode == RunMode::Conversation {
-                emission_state = emit_turn_epilogue(
+                emission_state = emit_turn_epilogue_with_history(
                     emit,
                     &emission_state,
                     config.mode,
                     &parked.continuation_token,
+                    &parked.history,
                 )
                 .await?;
                 parked = set_harness_emission_state(&parked, &emission_state);
@@ -4489,11 +4492,12 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 .await?;
             }
             if config.mode == RunMode::Conversation {
-                emission_state = emit_turn_epilogue(
+                emission_state = emit_turn_epilogue_with_history(
                     emit,
                     &emission_state,
                     config.mode,
                     &base_session.continuation_token,
+                    &interrupt.history,
                 )
                 .await?;
             }
@@ -4615,11 +4619,12 @@ async fn defer_task_turn(
         session.output_schema = schema.cloned();
     }
     if let Some(emit) = emit {
-        emission_state = emit_turn_epilogue(
+        emission_state = emit_turn_epilogue_with_history(
             emit,
             &emission_state,
             RunMode::Conversation,
             &session.continuation_token,
+            &session.history,
         )
         .await?;
         session = set_harness_emission_state(&session, &emission_state);
@@ -4638,6 +4643,7 @@ async fn emit_structured_result(
     structured: &JsonValue,
     mode: RunMode,
     continuation_token: &str,
+    history: &[ModelMessage],
 ) -> HarnessResult<HarnessEmissionState> {
     emit(
         StreamEventBody::ResultCompleted(ResultCompletedData {
@@ -4649,7 +4655,7 @@ async fn emit_structured_result(
         None,
     )
     .await?;
-    emit_turn_epilogue(emit, emission_state, mode, continuation_token).await
+    emit_turn_epilogue_with_history(emit, emission_state, mode, continuation_token, history).await
 }
 
 /// Closes a terminal task turn. Task runs cannot park, so an unmet output schema fails.
@@ -4665,11 +4671,12 @@ async fn finish_task_turn(
     let mut session = clear_turn_client_context_state(&session);
     let Some(_schema) = schema else {
         if let Some(emit) = emit {
-            emission_state = emit_turn_epilogue(
+            emission_state = emit_turn_epilogue_with_history(
                 emit,
                 &emission_state,
                 RunMode::Task,
                 &session.continuation_token,
+                &session.history,
             )
             .await?;
             session = set_harness_emission_state(&session, &emission_state);
@@ -4706,6 +4713,7 @@ async fn finish_task_turn(
             &structured,
             RunMode::Task,
             &session.continuation_token,
+            &session.history,
         )
         .await?;
         session = set_harness_emission_state(&session, &emission_state);
@@ -4729,11 +4737,12 @@ async fn finish_conversation_turn(
     let mut session = clear_turn_client_context_state(&session);
     let Some(_schema) = schema else {
         if let Some(emit) = emit {
-            emission_state = emit_turn_epilogue(
+            emission_state = emit_turn_epilogue_with_history(
                 emit,
                 &emission_state,
                 RunMode::Conversation,
                 &session.continuation_token,
+                &session.history,
             )
             .await?;
             session = set_harness_emission_state(&session, &emission_state);
@@ -4775,6 +4784,7 @@ async fn finish_conversation_turn(
             &structured,
             RunMode::Conversation,
             &session.continuation_token,
+            &session.history,
         )
         .await?;
         session = set_harness_emission_state(&session, &emission_state);

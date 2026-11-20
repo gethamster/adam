@@ -308,12 +308,33 @@ pub async fn emit_turn_epilogue(
     mode: RunMode,
     continuation_token: &str,
 ) -> HarnessResult<HarnessEmissionState> {
+    emit_turn_epilogue_internal(emit, state, mode, continuation_token, None).await
+}
+
+/// Supplies settled native history to completion lifecycles without changing wire events.
+pub(crate) async fn emit_turn_epilogue_with_history(
+    emit: &HarnessEmitFn,
+    state: &HarnessEmissionState,
+    mode: RunMode,
+    continuation_token: &str,
+    history: &[ModelMessage],
+) -> HarnessResult<HarnessEmissionState> {
+    emit_turn_epilogue_internal(emit, state, mode, continuation_token, Some(history)).await
+}
+
+async fn emit_turn_epilogue_internal(
+    emit: &HarnessEmitFn,
+    state: &HarnessEmissionState,
+    mode: RunMode,
+    continuation_token: &str,
+    history: Option<&[ModelMessage]>,
+) -> HarnessResult<HarnessEmissionState> {
     emit(
         StreamEventBody::TurnCompleted(TurnCompletedData {
             sequence: state.sequence,
             turn_id: state.turn_id.clone(),
         }),
-        None,
+        history.map(<[ModelMessage]>::to_vec),
     )
     .await?;
     if mode == RunMode::Conversation {
