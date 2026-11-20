@@ -84,6 +84,21 @@ fn returned_file(data: FileData) -> ToolResultOutput {
     }
 }
 
+fn returned_inline_variants() -> [ToolResultOutput; 2] {
+    let file = returned_file(FileData::Bytes(small_image()));
+    let mut canonical = file.clone();
+    let ToolResultOutput::Content { value } = &mut canonical else {
+        unreachable!()
+    };
+    value[1] = ToolResultContentPart::FileData {
+        data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, small_image()),
+        filename: Some("chart.png".into()),
+        media_type: "image/png".into(),
+        provider_options: Some(options("inline-file")),
+    };
+    [file, canonical]
+}
+
 fn returned_note(note: &str) -> ToolResultOutput {
     ToolResultOutput::Content {
         value: vec![
@@ -176,62 +191,65 @@ fn first_file(messages: &[ModelMessage]) -> &FileData {
 
 #[tokio::test]
 async fn historical_tool_and_typed_assistant_refs_degrade_only_when_acquisition_is_unavailable() {
-    let (sandbox, mock) = fresh();
-    let original = structured_history(returned_file(FileData::Bytes(small_image())));
-    let staged = adam_context::scoped(
-        bound_context(Some(sandbox.clone()), None),
-        stage_tool_result_media(original),
-    )
-    .await
-    .unwrap();
-    let reference = sandbox_ref(first_file(&staged));
-    let ModelMessage::Tool { content, .. } = &staged[0] else {
-        unreachable!()
-    };
-    let ToolContentPart::ToolResult {
-        output: ToolResultOutput::Content { value },
-        ..
-    } = &content[0]
-    else {
-        unreachable!()
-    };
-    assert!(
-        matches!(&value[1],ToolResultContentPart::File {provider_options:Some(retained),..} if retained == &options("inline-file")),
-        "successful inline staging retains file provider options"
-    );
-    assert_eq!(
-        mock.writes().len(),
-        2,
-        "each typed result is staged through the actual bound sandbox"
-    );
-    let note = format!(
-        "FileNotFound: Current snapshot may be newer and does not contain {}.",
-        reference.path
-    );
-    for outcome in [Unavailable::Error, Unavailable::Missing] {
-        let (context, gets) = unavailable(outcome);
-        let hydrated = adam_context::scoped(context, hydrate_sandbox_attachments(staged.clone()))
-            .await
-            .unwrap();
-        assert_eq!(
-            hydrated,
-            structured_history(returned_note(&note)),
-            "{outcome:?}: roles, IDs, providerExecuted, options and siblings are retained"
+    for output in returned_inline_variants() {
+        let (sandbox, mock) = fresh();
+        let original = structured_history(output);
+        let staged = adam_context::scoped(
+            bound_context(Some(sandbox.clone()), None),
+            stage_tool_result_media(original),
+        )
+        .await
+        .unwrap();
+        let reference = sandbox_ref(first_file(&staged));
+        let ModelMessage::Tool { content, .. } = &staged[0] else {
+            unreachable!()
+        };
+        let ToolContentPart::ToolResult {
+            output: ToolResultOutput::Content { value },
+            ..
+        } = &content[0]
+        else {
+            unreachable!()
+        };
+        assert!(
+            matches!(&value[1],ToolResultContentPart::File {provider_options:Some(retained),..} if retained == &options("inline-file")),
+            "successful inline staging retains file provider options"
         );
         assert_eq!(
-            gets.load(Ordering::SeqCst),
-            1,
-            "one real acquisition attempt per hydration"
+            mock.writes().len(),
+            2,
+            "each typed result is staged through the actual bound sandbox"
         );
-        assert!(
-            !serde_json::to_string(&hydrated)
-                .unwrap()
-                .contains("private-fixture-secret")
+        let note = format!(
+            "FileNotFound: Current snapshot may be newer and does not contain {}.",
+            reference.path
         );
-        assert!(
-            matches!(first_file(&staged), FileData::Url(_)),
-            "hydration cannot mutate historical refs"
-        );
+        for outcome in [Unavailable::Error, Unavailable::Missing] {
+            let (context, gets) = unavailable(outcome);
+            let hydrated =
+                adam_context::scoped(context, hydrate_sandbox_attachments(staged.clone()))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                hydrated,
+                structured_history(returned_note(&note)),
+                "{outcome:?}: roles, IDs, providerExecuted, options and siblings are retained"
+            );
+            assert_eq!(
+                gets.load(Ordering::SeqCst),
+                1,
+                "one real acquisition attempt per hydration"
+            );
+            assert!(
+                !serde_json::to_string(&hydrated)
+                    .unwrap()
+                    .contains("private-fixture-secret")
+            );
+            assert!(
+                matches!(first_file(&staged), FileData::Url(_)),
+                "hydration cannot mutate historical refs"
+            );
+        }
     }
 }
 
@@ -357,27 +375,25 @@ async fn unavailable_inbound_inline_file_becomes_safe_note_while_noninline_parts
 #[tokio::test]
 async fn post_tool_inline_file_get_error_and_none_become_exact_safe_returned_file_notes() {
     for outcome in [Unavailable::Error, Unavailable::Missing] {
-        let (context, gets) = unavailable(outcome);
-        let staged = adam_context::scoped(
-            context,
-            stage_tool_result_media(structured_history(returned_file(FileData::Bytes(
-                small_image(),
-            )))),
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            staged,
-            structured_history(returned_note(
-                "Returned file chart.png (image/png) could not be stored."
-            ))
-        );
-        assert_eq!(gets.load(Ordering::SeqCst), 1);
-        assert!(
-            !serde_json::to_string(&staged)
-                .unwrap()
-                .contains("private-fixture-secret")
-        );
+        for output in returned_inline_variants() {
+            let (context, gets) = unavailable(outcome);
+            let staged =
+                adam_context::scoped(context, stage_tool_result_media(structured_history(output)))
+                    .await
+                    .unwrap();
+            assert_eq!(
+                staged,
+                structured_history(returned_note(
+                    "Returned file chart.png (image/png) could not be stored."
+                ))
+            );
+            assert_eq!(gets.load(Ordering::SeqCst), 1);
+            assert!(
+                !serde_json::to_string(&staged)
+                    .unwrap()
+                    .contains("private-fixture-secret")
+            );
+        }
     }
 }
 
