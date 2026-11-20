@@ -479,4 +479,234 @@ mod eve_ports {
         assert_eq!(projection.data().messages.len(), 1);
         assert!(!projection.data().messages[0].metadata.optimistic);
     }
+
+    fn terminal(kind: &str, ids: Option<&[&str]>) -> StreamEvent {
+        serde_json::from_value(serde_json::json!({
+            "type":kind,
+            "data":{"sequence":0,"turnId":"original-turn","code":"LOCAL","message":"Local failure"},
+            "meta":{"at":"fixture","id":format!("{kind}-terminal"),"deliveryIds":ids}
+        }))
+        .unwrap()
+    }
+
+    fn failed_text(projection: &Projection) -> Vec<String> {
+        projection
+            .events()
+            .iter()
+            .filter_map(|event| match event {
+                EveAgentReducerEvent::ClientMessageFailed(failed) => Some(failed.message.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn named_terminal_settles_only_unread_a_and_preserves_b_in_both_projection_modes() {
+        for optimistic in [true, false] {
+            for kind in ["turn.cancelled", "turn.failed"] {
+                let (mut projection, mut submissions) = setup(optimistic);
+                let a = submissions
+                    .submit(&mut projection, &text("Original unread A"), 0, 0)
+                    .unwrap();
+                let b = submissions
+                    .submit(&mut projection, &text("Unrelated B"), 0, 0)
+                    .unwrap();
+                submissions.correlate(&mut projection, Some(&a), Some("delivery-a"), &[]);
+                submissions.correlate(&mut projection, Some(&b), Some("delivery-b"), &[]);
+                let end = terminal(kind, Some(&["delivery-a"]));
+                let outcome = submissions
+                    .apply_outcome(&mut projection, end.clone())
+                    .unwrap();
+                let SubmissionSettlement::Terminal {
+                    already_projected,
+                    event,
+                    ids,
+                } = outcome
+                else {
+                    panic!("terminal result cannot manufacture received data")
+                };
+                assert!(!already_projected);
+                assert_eq!(event, end);
+                assert_eq!(ids, vec![a]);
+                assert_eq!(failed_text(&projection), vec!["Original unread A"]);
+                assert_eq!(
+                    submissions
+                        .pending
+                        .iter()
+                        .map(|p| p.id.as_str())
+                        .collect::<Vec<_>>(),
+                    vec![b.as_str()]
+                );
+                assert!(submissions.apply_outcome(&mut projection, end).is_none());
+                assert_eq!(
+                    failed_text(&projection),
+                    vec!["Original unread A"],
+                    "repeated terminal must not fail twice"
+                );
+                let received = submissions
+                    .apply(&mut projection, received("Unrelated B", &["delivery-b"]))
+                    .unwrap();
+                assert_eq!(received.ids, vec![b]);
+                let _: MessageReceivedData = received.data;
+                assert!(submissions.pending.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn pre_receipt_terminal_correlation_uses_actual_event_once_and_preserves_other_unknown_submission()
+     {
+        for kind in ["turn.cancelled", "turn.failed"] {
+            let (mut projection, mut submissions) = setup(true);
+            let a = submissions
+                .submit(&mut projection, &text("Unread before receipt"), 0, 0)
+                .unwrap();
+            let b = submissions
+                .submit(&mut projection, &text("Same timing different B"), 0, 0)
+                .unwrap();
+            let end = terminal(kind, Some(&["delivery-a"]));
+            assert!(
+                submissions
+                    .apply_outcome(&mut projection, end.clone())
+                    .is_none()
+            );
+            let outcome = submissions
+                .correlate_outcome(
+                    &mut projection,
+                    Some(&a),
+                    Some("delivery-a"),
+                    &[end.clone()],
+                )
+                .unwrap();
+            let SubmissionSettlement::Terminal {
+                already_projected,
+                event,
+                ids,
+            } = outcome
+            else {
+                panic!("terminal outcome")
+            };
+            assert!(already_projected);
+            assert_eq!(event, end);
+            assert_eq!(ids, vec![a.clone()]);
+            assert_eq!(
+                projection
+                    .events()
+                    .iter()
+                    .filter(|e| matches!(e,EveAgentReducerEvent::Server(event) if event==&end))
+                    .count(),
+                1
+            );
+            assert_eq!(failed_text(&projection), vec!["Unread before receipt"]);
+            assert!(
+                submissions
+                    .correlate_outcome(
+                        &mut projection,
+                        Some(&a),
+                        Some("delivery-a"),
+                        &[end.clone()]
+                    )
+                    .is_none()
+            );
+            assert!(
+                submissions
+                    .correlate_outcome(&mut projection, Some(&b), Some("delivery-b"), &[end])
+                    .is_none()
+            );
+            assert_eq!(submissions.pending.len(), 1);
+            assert_eq!(submissions.pending[0].id, b);
+        }
+    }
+
+    #[test]
+    fn terminal_never_uses_legacy_first_message_fallback_or_unknown_delivery_identity() {
+        for named in [None, Some(vec![]), Some(vec!["other"])] {
+            let (mut projection, mut submissions) = setup(true);
+            let a = submissions
+                .submit(&mut projection, &text("Keep A"), 0, 0)
+                .unwrap();
+            submissions.correlate(&mut projection, Some(&a), Some("delivery-a"), &[]);
+            assert!(
+                submissions
+                    .apply_outcome(
+                        &mut projection,
+                        terminal("turn.cancelled", named.as_deref())
+                    )
+                    .is_none()
+            );
+            assert_eq!(submissions.pending.len(), 1);
+            assert!(failed_text(&projection).is_empty());
+        }
+        let (mut projection, mut submissions) = setup(true);
+        let a = submissions
+            .submit(&mut projection, &text("Legacy uncorrelated"), 0, 0)
+            .unwrap();
+        submissions.correlate(&mut projection, Some(&a), None, &[]);
+        assert!(
+            submissions
+                .apply_outcome(
+                    &mut projection,
+                    terminal("turn.failed", Some(&["delivery-a"]))
+                )
+                .is_none()
+        );
+        assert_eq!(submissions.pending.len(), 1);
+        assert!(failed_text(&projection).is_empty());
+    }
+
+    #[test]
+    fn already_received_a_cannot_retarget_same_text_b_on_late_terminal() {
+        let (mut projection, mut submissions) = setup(true);
+        let a = submissions
+            .submit(&mut projection, &text("Same text"), 0, 0)
+            .unwrap();
+        submissions.correlate(&mut projection, Some(&a), Some("delivery-a"), &[]);
+        submissions
+            .apply(&mut projection, received("Same text", &["delivery-a"]))
+            .unwrap();
+        let b = submissions
+            .submit(&mut projection, &text("Same text"), 0, 0)
+            .unwrap();
+        submissions.correlate(&mut projection, Some(&b), Some("delivery-b"), &[]);
+        assert!(
+            submissions
+                .apply_outcome(
+                    &mut projection,
+                    terminal("turn.cancelled", Some(&["delivery-a"]))
+                )
+                .is_none()
+        );
+        assert_eq!(submissions.pending.len(), 1);
+        assert_eq!(submissions.pending[0].id, b);
+        assert!(failed_text(&projection).is_empty());
+    }
+
+    #[test]
+    fn public_received_only_wrappers_apply_terminal_projection_without_changing_return_contract() {
+        let (mut projection, mut submissions) = setup(true);
+        let a = submissions
+            .submit(&mut projection, &text("A"), 0, 0)
+            .unwrap();
+        submissions.correlate(&mut projection, Some(&a), Some("delivery-a"), &[]);
+        assert!(
+            submissions
+                .apply(
+                    &mut projection,
+                    terminal("turn.cancelled", Some(&["delivery-a"]))
+                )
+                .is_none()
+        );
+        let b = submissions
+            .submit(&mut projection, &text("B"), 0, 0)
+            .unwrap();
+        let end = terminal("turn.failed", Some(&["delivery-b"]));
+        assert!(submissions.apply(&mut projection, end.clone()).is_none());
+        assert!(
+            submissions
+                .correlate(&mut projection, Some(&b), Some("delivery-b"), &[end])
+                .is_none()
+        );
+        assert_eq!(failed_text(&projection), vec!["A", "B"]);
+        assert!(submissions.pending.is_empty());
+    }
 }
