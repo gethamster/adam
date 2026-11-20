@@ -7,12 +7,12 @@ use adam_definitions::context::CancelToken;
 use adam_model::{ModelRequest, SharedModel, SystemMessage};
 use adam_protocol::{
     AssistantContentPart, AssistantMessageContent, JsonObject, ModelMessage, ToolContentPart,
-    UserMessageContent, UserMessageKind, js_length,
+    UserContentPart, UserMessageContent, UserMessageKind, js_length,
 };
 
 use crate::compaction_prompt::{
     COMPACTION_CHECKPOINT_MARKER, COMPACTION_RESUMPTION_MESSAGE, TRANSCRIPT_PAYLOAD_LIMIT,
-    compaction_prompt_envelope, create_compaction_prompt, slice_utf16_safe,
+    clip_middle_utf16_safe, compaction_prompt_envelope, create_compaction_prompt, slice_utf16_safe,
     stub_content_output_file_parts,
 };
 use crate::error::{HarnessError, HarnessResult};
@@ -20,7 +20,7 @@ use crate::messages::{create_framework_user_message, is_framework_user_message};
 use crate::token_estimate::estimate_tokens;
 use crate::types::{CompactionConfig, ResolveModelFn};
 
-const COMPACTION_SUMMARY_RESERVE_TOKENS: f64 = 2_048.0;
+const KEPT_TAIL_TOKENS: f64 = 20_000.0;
 
 /// Static envelope estimate for the summarization call.
 pub fn compaction_prompt_overhead_tokens() -> f64 {
@@ -200,10 +200,11 @@ pub(crate) async fn compact_messages_with_start(
     } else {
         config.clone()
     };
-    let mut keep = select_recent_window_size(&conversation, &recent_config);
+    let budget = KEPT_TAIL_TOKENS.min((config.threshold / 2) as f64);
+    let first = plan_tail(&conversation, &recent_config, budget);
 
-    if !force_summary {
-        let (older, recent) = split_messages_for_compaction(&conversation, keep);
+    if !force_summary && first.fit.is_none() {
+        let (older, recent) = split_messages_for_compaction(&conversation, first.keep);
         if older.is_empty() && previous_checkpoint.is_none() {
             return Ok(keep_non_tool_result_messages(&recent));
         }
@@ -224,64 +225,380 @@ pub(crate) async fn compact_messages_with_start(
         }
     }
 
-    loop {
-        let (older, recent) = split_messages_for_compaction(&conversation, keep);
-        let summary_prompt = create_compaction_prompt(
-            &older,
-            previous_checkpoint.as_deref(),
-            Some(config.threshold as f64),
-        );
-        let mut request = ModelRequest::new(vec![create_framework_user_message(
-            UserMessageKind::ContextCompaction,
-            summary_prompt.prompt,
-        )]);
-        request.system = vec![SystemMessage::new(summary_prompt.system)];
-        request.provider_options = provider_options.cloned();
-        request.headers = headers.clone();
-        request.temperature = Some(0.0);
-        request.abort = abort.cloned();
-        if let Some(start) = &start {
-            start().await?;
-        }
-        let observation = summary_usage
-            .map(crate::attempt_usage::SummaryUsage::begin)
-            .transpose()?;
-        let result = model.generate(request).await?;
-        // Credit only a completed native receipt, before blank/fit validation can fail.
-        if let (Some(usage), Some(observation)) = (summary_usage, observation) {
-            usage.complete(observation, &result);
-        }
-        let text = result.text();
-        if text.trim().is_empty() {
-            return Err(HarnessError::message(format!(
-                "The compaction model returned an empty summary. Finish reason: {}.",
-                result
-                    .finish_reason
-                    .map(|reason| reason.as_str().to_string())
-                    .unwrap_or_else(|| "unknown".into())
-            )));
-        }
-        let summary_head = vec![
-            create_framework_user_message(
-                UserMessageKind::ContextCompaction,
-                COMPACTION_CHECKPOINT_MARKER,
-            ),
-            ModelMessage::assistant_text(text),
-        ];
-        let mut verbatim = summary_head.clone();
-        verbatim.extend(recent.iter().cloned());
-        let verbatim = with_resumption_guard(verbatim, &conversation, config.threshold as f64);
-        if evaluate_threshold(&verbatim, config, ThresholdRuler::Estimate, 0.0) {
-            return Ok(verbatim);
-        }
-        let mut stripped = summary_head;
-        stripped.extend(keep_non_tool_result_messages(&recent));
-        let stripped = with_resumption_guard(stripped, &conversation, config.threshold as f64);
-        if evaluate_threshold(&stripped, config, ThresholdRuler::Estimate, 0.0) || keep == 0 {
-            return Ok(stripped);
-        }
-        keep -= 1;
+    // A recent result must not consume the entire tail simply because it is recent.
+    let capped = cap_tool_results(&conversation);
+    let mut plan = plan_tail(&capped, &recent_config, budget);
+    let awaited = crate::provider_tool_history::awaited_provider_tool_call_ids(&capped);
+    if !awaited.is_empty() {
+        // This existing provider continuation cannot append a replay after its tool results.
+        // Its summary must receive the original request, not only a middle whose replay
+        // would then be suppressed by the provider-history guard.
+        plan.fit = None;
     }
+    let required_tail = required_provider_tail(&capped, &awaited);
+    if estimate_tokens(&required_tail) > budget {
+        return Err(compaction_over_limit(config));
+    }
+    plan.keep = plan.keep.max(required_tail.len());
+    let current = plan.current_index.and_then(|index| capped.get(index));
+    let no_files = current.map(omit_files);
+    let floor_request = no_files.as_ref().map(|message| {
+        fit_current_message(message, 1.0)
+            .map(|fit| fit.replay)
+            .filter(|cut| {
+                estimate_tokens(std::slice::from_ref(cut))
+                    < estimate_tokens(std::slice::from_ref(message))
+            })
+            .unwrap_or_else(|| message.clone())
+    });
+    let floor = resume_after(
+        checkpoint_with_tail("", &required_tail),
+        floor_request.as_ref(),
+        f64::INFINITY,
+    );
+    if !evaluate_threshold(&floor, config, ThresholdRuler::Estimate, 0.0) {
+        return Err(compaction_over_limit(config));
+    }
+
+    let (mut older, recent) = split_messages_for_compaction(&capped, plan.keep);
+    if let (Some(index), Some(fit)) = (plan.current_index, &plan.fit)
+        && let Some(current) = older.get_mut(index)
+    {
+        *current = fit.cut.clone();
+    }
+    let summary_prompt = create_compaction_prompt(
+        &older,
+        previous_checkpoint.as_deref(),
+        Some(config.threshold as f64),
+    );
+    let mut request = ModelRequest::new(vec![create_framework_user_message(
+        UserMessageKind::ContextCompaction,
+        summary_prompt.prompt,
+    )]);
+    request.system = vec![SystemMessage::new(summary_prompt.system)];
+    request.provider_options = provider_options.cloned();
+    request.headers = headers;
+    request.temperature = Some(0.0);
+    request.abort = abort.cloned();
+    if let Some(start) = &start {
+        start().await?;
+    }
+    let observation = summary_usage
+        .map(crate::attempt_usage::SummaryUsage::begin)
+        .transpose()?;
+    let result = model.generate(request).await?;
+    // Credit only a completed native receipt, before blank/fit validation can fail.
+    if let (Some(usage), Some(observation)) = (summary_usage, observation) {
+        usage.complete(observation, &result);
+    }
+    let text = result.text();
+    if text.trim().is_empty() {
+        return Err(HarnessError::message(format!(
+            "The compaction model returned an empty summary. Finish reason: {}.",
+            result
+                .finish_reason
+                .map(|reason| reason.as_str().to_string())
+                .unwrap_or_else(|| "unknown".into())
+        )));
+    }
+    let fits = |candidate: &[ModelMessage]| {
+        evaluate_threshold(candidate, config, ThresholdRuler::Estimate, 0.0)
+            && crate::provider_tool_history::awaited_provider_tool_call_ids(candidate) == awaited
+    };
+    // One paid summary, then only deterministic reductions. Never retry the same summary
+    // because the tail got shorter, and never drop an unresolved provider continuation.
+    for tail in [
+        recent.clone(),
+        keep_non_tool_result_messages(&recent),
+        required_tail.clone(),
+    ] {
+        let candidate = resume_after(
+            checkpoint_with_tail(&text, &tail),
+            plan.replay.as_ref(),
+            config.threshold as f64,
+        );
+        if fits(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    if let Some(candidate) = fit_summary(&text, &required_tail, plan.replay.as_ref(), config, &fits)
+    {
+        return Ok(candidate);
+    }
+    let request_budget = config.threshold as f64
+        - estimate_tokens(&resume_after(
+            checkpoint_with_tail("", &required_tail),
+            None,
+            config.threshold as f64,
+        ));
+    let smaller = no_files.as_ref().map(|message| {
+        fit_current_message(message, request_budget)
+            .map(|fit| fit.replay)
+            .unwrap_or_else(|| message.clone())
+    });
+    fit_summary(&text, &required_tail, smaller.as_ref(), config, &fits)
+        .or_else(|| fit_summary(&text, &required_tail, floor_request.as_ref(), config, &fits))
+        .ok_or_else(|| compaction_over_limit(config))
+}
+
+fn compaction_over_limit(config: &CompactionConfig) -> HarnessError {
+    HarnessError::CompactionOverLimit {
+        message: format!(
+            "The instructions, tools and protected context leave only ~{} tokens for the conversation, too few to compact it while preserving the current request. Shorten the instructions, remove tools or trim context.",
+            config.threshold,
+        ),
+    }
+}
+
+fn checkpoint_with_tail(summary: &str, tail: &[ModelMessage]) -> Vec<ModelMessage> {
+    let mut messages = vec![
+        create_framework_user_message(
+            UserMessageKind::ContextCompaction,
+            COMPACTION_CHECKPOINT_MARKER,
+        ),
+        ModelMessage::assistant_text(summary),
+    ];
+    messages.extend_from_slice(tail);
+    messages
+}
+
+fn fit_summary(
+    summary: &str,
+    tail: &[ModelMessage],
+    replay: Option<&ModelMessage>,
+    config: &CompactionConfig,
+    fits: &impl Fn(&[ModelMessage]) -> bool,
+) -> Option<Vec<ModelMessage>> {
+    let build = |units| {
+        resume_after(
+            checkpoint_with_tail(&clip_middle_utf16_safe(summary, units), tail),
+            replay,
+            config.threshold as f64,
+        )
+    };
+    if !fits(&build(0)) {
+        return None;
+    }
+    let (mut low, mut high) = (0, js_length(summary));
+    while low < high {
+        let mid = low + (high - low).div_ceil(2);
+        if fits(&build(mid)) {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    Some(build(low))
+}
+
+fn required_provider_tail(
+    messages: &[ModelMessage],
+    awaited: &std::collections::HashSet<String>,
+) -> Vec<ModelMessage> {
+    messages.iter().position(|message| matches!(message,
+        ModelMessage::Assistant { content: AssistantMessageContent::Parts(parts), .. }
+            if parts.iter().any(|part| matches!(part,
+                AssistantContentPart::ToolCall { tool_call_id, .. } if awaited.contains(tool_call_id)
+            ))
+    )).map(|index| messages[index..].to_vec()).unwrap_or_default()
+}
+
+struct FittedMessage {
+    cut: ModelMessage,
+    replay: ModelMessage,
+}
+struct TailPlan {
+    current_index: Option<usize>,
+    fit: Option<FittedMessage>,
+    replay: Option<ModelMessage>,
+    keep: usize,
+}
+
+fn plan_tail(history: &[ModelMessage], config: &CompactionConfig, budget: f64) -> TailPlan {
+    let current_index = history.iter().rposition(|message| {
+        matches!(message, ModelMessage::User { .. }) && !is_framework_user_message(message)
+    });
+    let current = current_index.and_then(|index| history.get(index));
+    let fit = current.and_then(|message| fit_current_message(message, budget));
+    let replay = fit
+        .as_ref()
+        .map(|fit| fit.replay.clone())
+        .or_else(|| current.cloned());
+    let mut keep = select_recent_window_size(history, config, budget);
+    if let (Some(replay), Some(index)) = (&replay, current_index)
+        && index < history.len().saturating_sub(keep)
+    {
+        keep = select_recent_window_size(
+            history,
+            config,
+            (budget - estimate_tokens(std::slice::from_ref(replay))).max(0.0),
+        );
+    }
+    TailPlan {
+        current_index,
+        fit,
+        replay,
+        keep,
+    }
+}
+
+fn message_text(message: &ModelMessage) -> Option<String> {
+    let ModelMessage::User { content, .. } = message else {
+        return None;
+    };
+    match content {
+        UserMessageContent::Text(text) => Some(text.clone()),
+        UserMessageContent::Parts(parts) => {
+            let texts: Vec<_> = parts
+                .iter()
+                .filter_map(|part| match part {
+                    UserContentPart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            (!texts.is_empty()).then(|| texts.concat())
+        }
+    }
+}
+
+fn fit_current_message(message: &ModelMessage, budget: f64) -> Option<FittedMessage> {
+    let text = message_text(message)?;
+    if budget <= 0.0 || estimate_tokens(std::slice::from_ref(message)) <= budget {
+        return None;
+    }
+    let mut keep = ((budget * 4.0).floor() as usize).min(js_length(&text));
+    while keep > 0 {
+        let start = slice_utf16_safe(&text, keep / 5).len();
+        let end = suffix_start(&text, keep - keep / 5);
+        if start < end {
+            let fit =
+                split_message_text(message, start, end, &cut_note(js_length(&text[start..end])));
+            if estimate_tokens(std::slice::from_ref(&fit.replay)) <= budget {
+                return Some(fit);
+            }
+        }
+        keep = ((keep as f64 * 0.9).floor() as usize).saturating_sub(1);
+    }
+    Some(split_message_text(
+        message,
+        0,
+        text.len(),
+        &cut_note(js_length(&text)),
+    ))
+}
+
+fn cut_note(omitted: usize) -> String {
+    format!(
+        "\n\n[eve: {omitted} characters from the middle of this message were cut during context compaction to fit the context window.]\n\n"
+    )
+}
+
+fn suffix_start(text: &str, units: usize) -> usize {
+    let (mut kept, mut start) = (0, text.len());
+    for (index, ch) in text.char_indices().rev() {
+        if kept + ch.len_utf16() > units {
+            break;
+        }
+        kept += ch.len_utf16();
+        start = index;
+    }
+    start
+}
+
+fn split_message_text(
+    message: &ModelMessage,
+    start: usize,
+    end: usize,
+    note: &str,
+) -> FittedMessage {
+    let (mut cut, mut replay) = (message.clone(), message.clone());
+    let ModelMessage::User { content, .. } = message else {
+        unreachable!("native user message");
+    };
+    let (cut_content, replay_content) = match content {
+        UserMessageContent::Text(text) => (
+            UserMessageContent::Text(text[start..end].into()),
+            UserMessageContent::Text(format!("{}{}{}", &text[..start], note, &text[end..])),
+        ),
+        UserMessageContent::Parts(parts) => {
+            let (mut cut_parts, mut replay_parts) = (Vec::new(), Vec::new());
+            let (mut offset, mut noted) = (0, false);
+            for part in parts {
+                let UserContentPart::Text { text, .. } = part else {
+                    cut_parts.push(part.clone());
+                    replay_parts.push(part.clone());
+                    continue;
+                };
+                let from = start.saturating_sub(offset).min(text.len());
+                let to = end.saturating_sub(offset).min(text.len()).max(from);
+                offset += text.len();
+                if to > from {
+                    let mut middle = part.clone();
+                    if let UserContentPart::Text { text: value, .. } = &mut middle {
+                        *value = text[from..to].into();
+                    }
+                    cut_parts.push(middle);
+                }
+                let insert = to > from && !noted;
+                if insert {
+                    noted = true;
+                }
+                let kept = format!(
+                    "{}{}{}",
+                    &text[..from],
+                    if insert { note } else { "" },
+                    &text[to..]
+                );
+                if !kept.is_empty() {
+                    let mut kept_part = part.clone();
+                    if let UserContentPart::Text { text, .. } = &mut kept_part {
+                        *text = kept;
+                    }
+                    replay_parts.push(kept_part);
+                }
+            }
+            if !noted {
+                replay_parts.push(UserContentPart::Text {
+                    text: note.into(),
+                    provider_options: None,
+                });
+            }
+            (
+                UserMessageContent::Parts(cut_parts),
+                UserMessageContent::Parts(replay_parts),
+            )
+        }
+    };
+    if let ModelMessage::User { content, .. } = &mut cut {
+        *content = cut_content;
+    }
+    if let ModelMessage::User { content, .. } = &mut replay {
+        *content = replay_content;
+    }
+    FittedMessage { cut, replay }
+}
+
+fn omit_files(message: &ModelMessage) -> ModelMessage {
+    let mut message = message.clone();
+    if let ModelMessage::User {
+        content: UserMessageContent::Parts(parts),
+        ..
+    } = &mut message
+    {
+        let mut noted = false;
+        *parts = parts.iter().filter_map(|part| match part {
+            UserContentPart::Text { .. } => Some(part.clone()),
+            UserContentPart::File { .. } | UserContentPart::Image { .. } => {
+                if noted { return None; }
+                noted = true;
+                Some(UserContentPart::Text {
+                    text: "[eve: a file in this message was omitted during context compaction: it is too large for the context window.]".into(),
+                    provider_options: None,
+                })
+            }
+        }).collect();
+    }
+    message
 }
 
 const CAPPED_RESULT_ANNOTATION: &str = "[Truncated by eve: tool result reduced during context compaction. Re-run the tool if you need the full output.]";
@@ -325,15 +642,19 @@ fn cap_tool_results(messages: &[ModelMessage]) -> Vec<ModelMessage> {
                         };
                     }
                     changed = true;
+                    let value = format!(
+                        "{CAPPED_RESULT_ANNOTATION}\n\n{}",
+                        slice_utf16_safe(&serialized, TRANSCRIPT_PAYLOAD_LIMIT),
+                    );
+                    let output = if crate::action_result_helpers::is_tool_result_error(output) {
+                        adam_protocol::ToolResultOutput::ErrorText { value }
+                    } else {
+                        adam_protocol::ToolResultOutput::Text { value }
+                    };
                     ToolContentPart::ToolResult {
                         tool_call_id: tool_call_id.clone(),
                         tool_name: tool_name.clone(),
-                        output: adam_protocol::ToolResultOutput::Text {
-                            value: format!(
-                                "{CAPPED_RESULT_ANNOTATION}\n\n{}",
-                                slice_utf16_safe(&serialized, TRANSCRIPT_PAYLOAD_LIMIT)
-                            ),
-                        },
+                        output,
                         provider_options: provider_options.clone(),
                     }
                 })
@@ -354,13 +675,27 @@ fn cap_tool_results(messages: &[ModelMessage]) -> Vec<ModelMessage> {
 /// replay the conversation's last real user message when compaction folded it away, else
 /// "Continue.".
 fn with_resumption_guard(
-    mut messages: Vec<ModelMessage>,
+    messages: Vec<ModelMessage>,
     conversation: &[ModelMessage],
     threshold: f64,
 ) -> Vec<ModelMessage> {
+    resume_after(
+        messages,
+        find_last_real_user_message(conversation).as_ref(),
+        threshold,
+    )
+}
+
+fn resume_after(
+    mut messages: Vec<ModelMessage>,
+    replay: Option<&ModelMessage>,
+    threshold: f64,
+) -> Vec<ModelMessage> {
+    if crate::provider_tool_history::awaits_provider_tool_result(&messages) {
+        return messages;
+    }
     let last_role = messages.last().map(ModelMessage::role);
-    let replay = find_last_real_user_message(conversation);
-    let already_kept = replay.as_ref().is_some_and(|replay| {
+    let already_kept = replay.is_some_and(|replay| {
         messages.iter().any(|message| match (message, replay) {
             (ModelMessage::User { content: a, .. }, ModelMessage::User { content: b, .. }) => {
                 a == b
@@ -372,7 +707,7 @@ fn with_resumption_guard(
         && role != "assistant"
     {
         if role == "tool"
-            && let Some(replay) = &replay
+            && let Some(replay) = replay
             && !already_kept
             && estimate_tokens(std::slice::from_ref(replay)) <= threshold
             && !crate::provider_tool_history::awaits_provider_tool_result(&messages)
@@ -382,7 +717,7 @@ fn with_resumption_guard(
         return messages;
     }
     match replay {
-        Some(replay) if !already_kept => messages.push(replay),
+        Some(replay) if !already_kept => messages.push(replay.clone()),
         _ => messages.push(create_framework_user_message(
             UserMessageKind::ExecutionContinuation,
             COMPACTION_RESUMPTION_MESSAGE,
@@ -397,13 +732,7 @@ fn find_last_real_user_message(conversation: &[ModelMessage]) -> Option<ModelMes
         .iter()
         .rev()
         .find(|message| {
-            matches!(
-                message,
-                ModelMessage::User {
-                    content: UserMessageContent::Text(_),
-                    ..
-                }
-            ) && !is_framework_user_message(message)
+            matches!(message, ModelMessage::User { .. }) && !is_framework_user_message(message)
         })
         .cloned()
 }
@@ -465,11 +794,14 @@ fn assistant_message_text(message: &ModelMessage) -> String {
     }
 }
 
-fn select_recent_window_size(messages: &[ModelMessage], config: &CompactionConfig) -> usize {
+fn select_recent_window_size(
+    messages: &[ModelMessage],
+    config: &CompactionConfig,
+    budget: f64,
+) -> usize {
     let max_keep = config
         .recent_window_size
         .min(messages.len().saturating_sub(1));
-    let reserve = resolve_compaction_summary_reserve(config);
     let mut keep = 0;
     let mut recent_tokens = 0.0;
     for message in messages.iter().rev() {
@@ -477,17 +809,13 @@ fn select_recent_window_size(messages: &[ModelMessage], config: &CompactionConfi
             break;
         }
         let message_tokens = estimate_tokens(std::slice::from_ref(message));
-        if recent_tokens + message_tokens + reserve > config.threshold as f64 {
+        if recent_tokens + message_tokens > budget {
             break;
         }
         recent_tokens += message_tokens;
         keep += 1;
     }
     keep
-}
-
-fn resolve_compaction_summary_reserve(config: &CompactionConfig) -> f64 {
-    COMPACTION_SUMMARY_RESERVE_TOKENS.min((64.0f64).max((config.threshold as f64 / 4.0).floor()))
 }
 
 /// The recent tail must not open with tool results whose calls fall in the older region.
@@ -1779,15 +2107,18 @@ mod tests {
 
         // Derive a threshold between the stripped and verbatim tail sizes so the regime is
         // explicit rather than encoded in magic numbers.
-        let summary = "s".repeat(2_400);
+        // The selected tail must fit the bounded half-threshold budget before the
+        // summary forces deterministic stripping of its tool activity.
+        let summary = "s".repeat(8_000);
         let summary_head = checkpoint_head(&summary);
         let mut verbatim = summary_head.clone();
-        verbatim.extend(tail);
+        verbatim.extend(tail.clone());
         let verbatim_size = estimate_tokens(&verbatim);
         let mut stripped = summary_head;
         stripped.extend([user("do the thing"), assistant("Running the tool.")]);
         let stripped_size = estimate_tokens(&stripped);
         let threshold = ((verbatim_size + stripped_size) / 2.0).floor();
+        assert!(estimate_tokens(&tail) <= (threshold as u64 / 2) as f64);
         assert!(stripped_size < threshold);
         assert!(verbatim_size > threshold);
 

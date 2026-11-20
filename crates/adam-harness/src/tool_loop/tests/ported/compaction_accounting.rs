@@ -157,12 +157,15 @@ async fn keeps_private_memory_out_of_the_summary_while_retaining_its_attributed_
     config.history_projector = Some(Arc::new(|messages, state| {
         project_memory_history_from_session_state(messages, state).unwrap()
     }));
-    let mut session = accounting_session(0, 100);
+    // Afford the protected request envelope while forcing actual public-history
+    // summarization; an irreducible floor refusal cannot test memory privacy.
+    let mut session = accounting_session(0, 2_000);
     session.history = recalled.history;
     session.history.push(ModelMessage::user_text(format!(
         "ordinary {}",
-        "conversation ".repeat(100)
+        "conversation ".repeat(2_000)
     )));
+    assert!(crate::token_estimate::estimate_tokens(&session.history) > 2_000.0);
     session.state = Some(recalled.state);
 
     let result = ToolLoopHarness::new(config)

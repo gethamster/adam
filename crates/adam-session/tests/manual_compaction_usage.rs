@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use adam_harness::turn_tag_state::{TurnUsageState, get_turn_usage_state};
 use adam_session::durable_session_store::DurableSessionState;
-use adam_workflow::RunStatus;
+use adam_workflow::{RunStatus, Step, StepStatus, WorldStore};
 use serde_json::Value;
 
 #[path = "manual_compaction_usage/bundle.rs"]
@@ -63,6 +63,26 @@ fn directory(scenario: Scenario) -> tempfile::TempDir {
     directory
 }
 
+// Successful maintenance commits its usage in the completed step checkpoint. Only
+// failed-attempt adoption requires the separate v3 usage-handoff stream below.
+async fn compact_checkpoints(host: &Host, id: &str) -> Vec<Step> {
+    host.database
+        .list_steps(id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|step| {
+            step.step_name == "turnStep"
+                && step.status == StepStatus::Completed
+                && step
+                    .input
+                    .get("input")
+                    .and_then(|input| input.get("control"))
+                    == Some(&serde_json::json!("compact"))
+        })
+        .collect()
+}
+
 async fn manual(model: &Model, scenario: Scenario) {
     let directory = directory(scenario);
     let path = directory.path().join("session.sqlite");
@@ -72,7 +92,49 @@ async fn manual(model: &Model, scenario: Scenario) {
     let before_usage = usage(&before);
     assert_eq!(model.observation(&id).ordinary, 1);
     let waiting_before = event_count(&host.events(&id).await, "session.waiting");
-    host.compact(&id).await;
+    if scenario == Scenario::TwoSummaries {
+        let before_checkpoints = compact_checkpoints(&host, &id).await;
+        assert!(before_checkpoints.is_empty());
+        host.compact(&id).await;
+        let first = host.checkpoint(&id, true).await;
+        assert_eq!(
+            model.observation(&id).summaries,
+            1,
+            "one generate fits the first Compact"
+        );
+        assert_summary_delta(&before_usage, &usage(&first), 1);
+        let first_checkpoints = compact_checkpoints(&host, &id).await;
+        assert_eq!(
+            first_checkpoints.len(),
+            1,
+            "first actual Compact has its own completed native checkpoint"
+        );
+        let first_result: adam_session::session::turn_step_types::DurableStepResult =
+            serde_json::from_value(first_checkpoints[0].output.clone().unwrap()).unwrap();
+        assert_eq!(first_result.fields.session_state, first);
+        // Explicitly request and adopt a second maintenance operation. A smaller tail must
+        // never manufacture a second generate inside the first operation merely to fit it.
+        host.compact(&id).await;
+        let second = host.checkpoint(&id, true).await;
+        assert_summary_delta(&usage(&first), &usage(&second), 1);
+        let second_checkpoints = compact_checkpoints(&host, &id).await;
+        assert_eq!(
+            second_checkpoints.len(),
+            2,
+            "two real Compact commands commit distinct native checkpoints"
+        );
+        assert_eq!(second_checkpoints[0], first_checkpoints[0]);
+        assert_ne!(second_checkpoints[0].step_id, second_checkpoints[1].step_id);
+        let second_result: adam_session::session::turn_step_types::DurableStepResult =
+            serde_json::from_value(second_checkpoints[1].output.clone().unwrap()).unwrap();
+        assert_eq!(second_result.fields.session_state, second);
+        assert!(
+            host.receipts(&id).await.is_empty(),
+            "successful maintenance needs no failed-attempt handoff"
+        );
+    } else {
+        host.compact(&id).await;
+    }
     let compacted = host.checkpoint(&id, true).await;
     let observed = model.observation(&id);
     let summaries = if scenario == Scenario::TwoSummaries {
@@ -88,10 +150,15 @@ async fn manual(model: &Model, scenario: Scenario) {
         observed.ordinary, 1,
         "Compact is not an ordinary model turn"
     );
+    let committed_compacts = compact_checkpoints(&host, &id).await;
+    let compacted_receipts = host.receipts(&id).await;
     let compacted_usage = usage(&compacted);
     assert_summary_delta(&before_usage, &compacted_usage, summaries);
     let events = host.events(&id).await;
-    assert_eq!(event_count(&events, "session.waiting"), waiting_before + 1);
+    assert_eq!(
+        event_count(&events, "session.waiting"),
+        waiting_before + summaries
+    );
     assert_eq!(event_count(&events, "turn.cancelled"), 0);
     if scenario == Scenario::Blank {
         assert_eq!(
@@ -109,13 +176,13 @@ async fn manual(model: &Model, scenario: Scenario) {
         assert_eq!(event_count(&events, "compaction.completed"), 1);
         assert_eq!(compacted.session().history, before.session().history);
     } else {
-        assert_eq!(observed.completed_hooks, 1);
-        assert_eq!(observed.later_hooks, 1);
+        assert_eq!(observed.completed_hooks, summaries);
+        assert_eq!(observed.later_hooks, summaries);
         assert_eq!(
-            observed.ineligible, 1,
+            observed.ineligible, summaries,
             "manual hook must explicitly observe Ineligible"
         );
-        assert_eq!(event_count(&events, "compaction.completed"), 1);
+        assert_eq!(event_count(&events, "compaction.completed"), summaries);
     }
     let report_before = compacted
         .session_state()
@@ -128,6 +195,8 @@ async fn manual(model: &Model, scenario: Scenario) {
     host.drive(&id).await;
     let reopened = host.checkpoint(&id, true).await;
     assert_eq!(usage(&reopened), compacted_usage);
+    assert_eq!(compact_checkpoints(&host, &id).await, committed_compacts);
+    assert_eq!(host.receipts(&id).await, compacted_receipts);
     assert_eq!(
         reopened
             .session_state()

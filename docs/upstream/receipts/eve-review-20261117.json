@@ -13542,9 +13542,10 @@
       "source_merge_commit": "181caeddccbc2d478ef11ff2099a0ebc703fc3e6",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full portable compaction contract includes provider-count credit, fixed protected envelope accounting, a bounded 20k-token kept tail, 2k-character tool results, start/end replay and summarization of oversized current-message middle, UTF16-safe cuts, file-to-note fallback, bounded summary clipping and terminal non-retrying failure when irreducible state cannot fit. Native compact_messages repeatedly summarizes and accepts by estimate while current-message resumption can preserve the oversized part; it does not bound the kept tail/fixed protected footprint equivalently. Fixture/report changes exercise the same task-survival/accounting contract. Confirmed remaining behavior: Full portable compaction contract includes provider-count credit, fixed protected envelope accounting, a bounded 20k-token kept tail, 2k-character tool results, start/end replay and summarization of oversized current-message middle, UTF16-safe cuts, file-to-note fallback, bounded summary clipping and terminal non-retrying failure when irreducible state cannot fit. Native compact_messages repeatedly summarizes and accepts by estimate while current-message resumption can preserve the oversized part; it does not bound the kept tail/fixed protected footprint equivalently. Fixture/report changes exercise the same task-survival/accounting contract.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-bounded-compaction-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-bounded-compaction-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:1988",
           "crates/adam-harness/src/compaction.rs:197",
@@ -13552,7 +13553,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L58",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L343"
         ],
-        "adam_commit": null,
+        "adam_commit": "11fffeb4c406021023f08803476b8f563a77337e",
         "release": null
       }
     },

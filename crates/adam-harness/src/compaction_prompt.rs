@@ -92,7 +92,13 @@ fn degrade_oversized_transcript(
         let Some(message) = messages.get(index) else {
             continue;
         };
-        let degraded = render_compaction_message_content(message, Some(DEGRADED_TEXT_LIMIT));
+        // Keep as much of an oversized current-message middle as this prompt can hold.
+        // The slack absorbs rounding instead of unnecessarily degrading the next entry.
+        let limit = js_length(&entry.content)
+            .saturating_sub((excess_tokens * 4.0).ceil() as usize)
+            .saturating_sub(64)
+            .max(DEGRADED_TEXT_LIMIT);
+        let degraded = render_compaction_message_content(message, Some(limit));
         if js_length(&degraded) >= js_length(&entry.content) {
             continue;
         }
@@ -351,6 +357,40 @@ pub fn slice_utf16_safe(value: &str, limit: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Bounded UTF16-safe summary text, retaining both ends when the omission note fits.
+pub(crate) fn clip_middle_utf16_safe(value: &str, limit: usize) -> String {
+    let length = js_length(value);
+    if length <= limit {
+        return value.into();
+    }
+    if limit < 40 {
+        return slice_utf16_safe(value, limit);
+    }
+    let mut keep = limit.saturating_sub(40);
+    loop {
+        let prefix = slice_utf16_safe(value, keep / 2);
+        let mut units = 0;
+        let mut start = value.len();
+        for (index, ch) in value.char_indices().rev() {
+            if units + ch.len_utf16() > keep - keep / 2 {
+                break;
+            }
+            units += ch.len_utf16();
+            start = index;
+        }
+        let suffix = &value[start..];
+        let omitted = length - js_length(&prefix) - js_length(suffix);
+        let clipped = format!("{prefix}\n… [{omitted} chars omitted] …\n{suffix}");
+        if js_length(&clipped) <= limit {
+            return clipped;
+        }
+        if keep == 0 {
+            return slice_utf16_safe(value, limit);
+        }
+        keep -= 1;
+    }
 }
 
 fn cap_text(value: &str, limit: usize) -> String {

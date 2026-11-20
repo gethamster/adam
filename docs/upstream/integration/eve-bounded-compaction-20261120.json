@@ -1,0 +1,34 @@
+{
+  "source_commit": "11fffeb4c406021023f08803476b8f563a77337e",
+  "gap_keys": [
+    "bounded-compaction-fixed-part-and-tail"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/bounded-compaction-native/native-11fffeb4/worker-receipt.json",
+  "worker_receipt_sha256": "f870a126002b3a6258f9d7d160fe5bbf95bcacfd77e893387b3f7008713364c4",
+  "source_manifest_sha256": "7f5ae8090e1ad3fdc41f5ed763bce3541e836683af0c4ca0166665457b11942c",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/bounded-compaction-native/native-11fffeb4/qualified.patch",
+  "source_patch_sha256": "e2147bd4eb6c6040baec8732b075ff567ed584580c0c5ea6eb0d5ab37ad4c3a6",
+  "artifact_manifest_sha256": "f5432c9f8274ff76c46b2f701df1a0cfa44bbc393e4523bf348f746ffff9b315",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/bounded-compaction-native/root-native-verification-11fffeb4.json",
+  "root_verification_sha256": "a3126f5b763c02510f09b779240bb258ef86bf82266ed3e4c2ef3a422ed3b7cb",
+  "acceptance_and_limits": {
+    "behavior": "One summary with bounded tail, deterministic fit/clip, UTF-16-safe current request replay and affordable file fallback; original pending provider handles kept or refused before payment.",
+    "actual": "Real compiled Session/Engine and file-backed SQLite; five bounded and nine manual subjourneys with exact native successful checkpoints, immutable distinct Compact operations, fault-only v3 receipts, fresh pool/Engine adoption and actual no-extra model/tool calls.",
+    "limits": "No OS-process crash, live provider, VM, deployment, memory-operation identity, v27 or generic stack closure. Existing provider-count/fixed-window guards reused, no new unknown-window policy."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "11fffeb4c406021023f08803476b8f563a77337e",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1,282 distinct current native tests pass: coherent Harness 1,280, actual SQLite bounded-compaction outer 1 in 5.39 seconds and actual manual-compaction outer 1 in 1.61 seconds. Nine focused cases, five bounded journeys and nine manual journeys are unadded; one existing context-limit test rename adds no test. Two strict commands, formatting eight files and whitespace pass. Root verified 93 artifacts, 73 external references, eight exact Git source paths/full-index patch/tar and reconstructed the bounded actual compiled snapshot with an isolated Git index. Production compaction prefix and entire prompt file match the frozen author; subsequent differences are demonstrated fixture preconditions, loader and success-checkpoint assertions. Recent tail is bounded by 20,000 tokens or half the available conversation budget; one paid summary is followed by deterministic tail reduction and summary clipping. Oversized current text/multipart requests retain valid UTF-16 start/end and metadata, summarize the removed middle and use a truthful file note only when needed. Native pending provider handles and call/result adjacency are retained, or an irreducible protected floor refuses before summary payment. Existing fixed-envelope/provider-count credit, unknown-window policy, hooks, explicit cancellation and input markers remain. Successful automatic summary plus ordinary call has exact settled/checkpoint usage 21/5, cache 2/1, cost 0.375; fresh SQLite pool/Engine adoption adds no usage or effect. Two genuine manual Compact steps have distinct immutable journal IDs and exact session-only 14/3, cache 2/1, cost 0.25 each while turn usage remains unchanged. Successful checkpoints do not invent failure-handoff rows; known/unknown fault version-3 receipt assertions remain. Privacy fixtures still exclude private memory from the summary while retaining attributed records. Loader setup, successful-receipt assumptions, H1278/2, invalid CLI filter and duplicate/subset runs are preserved and excluded; the recorded partial-preservation caveat is retained without reconstructing missing original stat fields. Protected lock d34, runtime 128, eval state and prior proof classes remain. Same-process reopen only; no OS crash, live provider, VM, deployment, memory-operation identity, v27 or generic stack claim. Original automatic CLI publication pending; no Hamster deployment."
+}

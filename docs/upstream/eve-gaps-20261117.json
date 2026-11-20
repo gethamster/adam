@@ -4405,7 +4405,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L58",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/compaction/step.ts#L343"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "11fffeb4c406021023f08803476b8f563a77337e",
+        "verification": "1,282 distinct current native tests pass: coherent Harness 1,280, actual SQLite bounded-compaction outer 1 in 5.39 seconds and actual manual-compaction outer 1 in 1.61 seconds. Nine focused cases, five bounded journeys and nine manual journeys are unadded; one existing context-limit test rename adds no test. Two strict commands, formatting eight files and whitespace pass. Root verified 93 artifacts, 73 external references, eight exact Git source paths/full-index patch/tar and reconstructed the bounded actual compiled snapshot with an isolated Git index. Production compaction prefix and entire prompt file match the frozen author; subsequent differences are demonstrated fixture preconditions, loader and success-checkpoint assertions. Recent tail is bounded by 20,000 tokens or half the available conversation budget; one paid summary is followed by deterministic tail reduction and summary clipping. Oversized current text/multipart requests retain valid UTF-16 start/end and metadata, summarize the removed middle and use a truthful file note only when needed. Native pending provider handles and call/result adjacency are retained, or an irreducible protected floor refuses before summary payment. Existing fixed-envelope/provider-count credit, unknown-window policy, hooks, explicit cancellation and input markers remain. Successful automatic summary plus ordinary call has exact settled/checkpoint usage 21/5, cache 2/1, cost 0.375; fresh SQLite pool/Engine adoption adds no usage or effect. Two genuine manual Compact steps have distinct immutable journal IDs and exact session-only 14/3, cache 2/1, cost 0.25 each while turn usage remains unchanged. Successful checkpoints do not invent failure-handoff rows; known/unknown fault version-3 receipt assertions remain. Privacy fixtures still exclude private memory from the summary while retaining attributed records. Loader setup, successful-receipt assumptions, H1278/2, invalid CLI filter and duplicate/subset runs are preserved and excluded; the recorded partial-preservation caveat is retained without reconstructing missing original stat fields. Protected lock d34, runtime 128, eval state and prior proof classes remain. Same-process reopen only; no OS crash, live provider, VM, deployment, memory-operation identity, v27 or generic stack claim. Original automatic CLI publication pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-bounded-compaction-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "compaction-memory-operation-identity",
@@ -22835,10 +22844,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "6e480e01b3158119dfa04b73cc0604b09bf45594",
-    "implemented_gap_entries": 136,
-    "open_gap_entries": 512,
-    "evidence": "docs/upstream/integration/eve-steered-step-completion-20261120.json",
+    "source_commit": "11fffeb4c406021023f08803476b8f563a77337e",
+    "implemented_gap_entries": 137,
+    "open_gap_entries": 511,
+    "evidence": "docs/upstream/integration/eve-bounded-compaction-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23763,6 +23772,14 @@
           "eve-4283-55"
         ],
         "evidence": "docs/upstream/integration/eve-steered-step-completion-20261120.json"
+      },
+      {
+        "source_commit": "11fffeb4c406021023f08803476b8f563a77337e",
+        "gap_entries": 1,
+        "gap_keys": [
+          "bounded-compaction-fixed-part-and-tail"
+        ],
+        "evidence": "docs/upstream/integration/eve-bounded-compaction-20261120.json"
       }
     ],
     "partial_batches": [

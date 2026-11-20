@@ -226,7 +226,8 @@ async fn context_limit_fixed_window_failure_preserves_input_and_smaller_followup
 }
 
 #[tokio::test]
-async fn context_limit_paid_summary_blank_or_late_fit_failure_retains_receipt_and_history_once() {
+async fn context_limit_paid_summary_blank_or_late_callback_failure_retains_receipt_and_history_once()
+ {
     for blank in [true, false] {
         let model = ScriptedModel::new(move |request, _| {
             assert!(
@@ -241,12 +242,20 @@ async fn context_limit_paid_summary_blank_or_late_fit_failure_retains_receipt_an
             Ok(paid_summary(&text))
         });
         let collector = EventCollector::new();
-        let harness = ToolLoopHarness::new(scripted_config(
+        let mut config = scripted_config(
             RunMode::Conversation,
             HarnessToolMap::new(),
             &model,
             &collector,
-        ));
+        );
+        if !blank {
+            // An oversized successful summary now fits by clipping. Preserve the distinct
+            // paid-then-late-failure contract through the existing real callback boundary.
+            #[allow(clippy::result_large_err)]
+            let fail_validation = || Err(HarnessError::message("late compaction callback failure"));
+            config.on_compaction = Some(Arc::new(fail_validation));
+        }
+        let harness = ToolLoopHarness::new(config);
         let mut session = limited_session(Some(10_000), 5_000, "short policy");
         session.history = vec![ModelMessage::user_text("old evidence ".repeat(10_000))];
         session.compaction.recent_window_size = 0;
@@ -345,31 +354,40 @@ async fn context_limit_multiple_actual_summary_generates_keep_distinct_ordinals(
                 attempt_index: 7,
                 purpose: crate::attempt_usage::AttemptUsagePurpose::Model,
             });
-        crate::compaction::compact_messages_with_start(
-            &[
-                ModelMessage::user_text("old prose ".repeat(1_000)),
-                ModelMessage::assistant_text("recent answer"),
-                ModelMessage::user_text("current request"),
-            ],
-            &(model.clone() as SharedModel),
-            &CompactionConfig {
-                threshold: 500,
-                recent_window_size: 2,
-                ..Default::default()
-            },
-            None,
-            BTreeMap::new(),
-            None,
-            false,
-            None,
-            None,
-            Some(&observed),
-        )
-        .await
-        .unwrap();
-        assert!(
-            model.calls() > 1,
-            "current compactor shrinks the kept tail through real summaries"
+        let mut history = vec![
+            ModelMessage::user_text("old prose ".repeat(1_000)),
+            ModelMessage::assistant_text("recent answer"),
+            ModelMessage::user_text("current request"),
+        ];
+        for batch in 0..2 {
+            if batch > 0 {
+                // A genuinely separate compaction after new history, not another summary
+                // solely to retry fitting the same checkpoint beside a shorter tail.
+                history.push(ModelMessage::user_text("new evidence ".repeat(1_000)));
+            }
+            history = crate::compaction::compact_messages_with_start(
+                &history,
+                &(model.clone() as SharedModel),
+                &CompactionConfig {
+                    threshold: 500,
+                    recent_window_size: 2,
+                    ..Default::default()
+                },
+                None,
+                BTreeMap::new(),
+                None,
+                false,
+                None,
+                None,
+                Some(&observed),
+            )
+            .await
+            .unwrap();
+        }
+        assert_eq!(
+            model.calls(),
+            2,
+            "one actual summary per independently triggered compaction"
         );
         let credited = observed.apply(&session);
         let usage = get_turn_usage_state(credited.state.as_ref()).unwrap();

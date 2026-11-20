@@ -15,6 +15,7 @@ mod attachment_degradation_journey;
 mod attachment_staging_integration;
 mod audit;
 mod background;
+mod bounded_compaction;
 mod budget_answer_order;
 mod compaction_accounting;
 mod compaction_context;
