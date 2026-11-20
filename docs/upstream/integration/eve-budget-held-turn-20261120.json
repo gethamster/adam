@@ -19,7 +19,44 @@
     "limits": "No numeric quota restoration, protocol migration, public-event authority, generic stack fix or deployment. Other held workflow/sign-in/relay gaps remain separate."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "5d141de6301dcea3a3d6e9396f100b7e9efd8e75",
+    "product_source": "4644961fff4ac1cba050bf509ab292a0a2adb542",
+    "build_id": "679fa58ed8c0a8db4caffdb1b01121e8187514a7dedc1b2b7c7f7e62f8347662",
+    "publication_generation": 6928,
+    "artifact": {
+      "bytes": 23165714,
+      "sha256": "955ae1fbdd50e69c9cf8819189ee2fdc18aaf51e9925ed599405101f48c0a303",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/5d141de6301dcea3a3d6e9396f100b7e9efd8e75/955ae1fbdd50e69c9cf8819189ee2fdc18aaf51e9925ed599405101f48c0a303/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "f04085efb69aa4ed995f154a8007cc39ead5c0f210ea14979c99003b6bef59af",
+      "signature_verified": true,
+      "preview_generation": 6928,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "5d141de6301dcea3a3d6e9396f100b7e9efd8e75",
+        "version": "5d141de6301dcea3a3d6e9396f100b7e9efd8e75"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "5cef82ccc8d9b8c8fc4241df84d5583bbbde925b80a895f7759f19c9f2fd7917",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/5d141de6301dcea3a3d6e9396f100b7e9efd8e75/955ae1fbdd50e69c9cf8819189ee2fdc18aaf51e9925ed599405101f48c0a303.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-budget-held-turn/managed-adam-publication-proof.json",
+    "proof_sha256": "95d47499e62891320c0b55330023a4f586b614b234298bc2cd9f6585589f93c3",
+    "artifact_manifest_sha256": "b0aa65cd24b1789ba6b2fa2bd948cc48cd3dee83c62c6a0bed43a24ec5477f30",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-held-turn-root-publication-verification-5d141de6.json",
+    "root_verification_sha256": "3d8da5728c2b2a594b8a97c1771f82ed9386828d92e4205a8c33cb9328d5e1ba",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T22:08:17.588756+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 943.588756,
+    "queue_wait_seconds": 16,
+    "build_execution_seconds": 898,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Fresh actual CLI packaging with unchanged prior archive bytes and newly verified signed source binding. Native behavior separately proven by1743tests; no SDKconsumer/System/tenant deployment or genericstack closure."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
