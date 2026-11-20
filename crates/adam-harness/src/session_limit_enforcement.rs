@@ -4,7 +4,7 @@
 use adam_protocol::{InputRequestedData, JsonObject, ModelMessage, RunMode, StreamEventBody};
 use serde_json::json;
 
-use crate::emission::{emit_failed_step, emit_turn_epilogue_with_history};
+use crate::emission::emit_failed_step;
 use crate::emission_state::{HarnessEmissionState, set_harness_emission_state};
 use crate::error::{HarnessError, HarnessResult};
 use crate::input_requests::append_pending_input_batch;
@@ -132,15 +132,8 @@ pub async fn enforce_session_usage_limit(
                 .is_some_and(|c| c.request_input == Some(true)))
     {
         return Ok(Some(
-            park_on_session_usage_limit(
-                config,
-                emit,
-                emission_state,
-                messages,
-                session,
-                &violation,
-            )
-            .await?,
+            park_on_session_usage_limit(emit, emission_state, messages, session, &violation)
+                .await?,
         ));
     }
     Ok(Some(
@@ -149,7 +142,6 @@ pub async fn enforce_session_usage_limit(
 }
 
 async fn park_on_session_usage_limit(
-    config: &ToolLoopHarnessConfig,
     emit: &HarnessEmitFn,
     emission_state: &HarnessEmissionState,
     messages: &[ModelMessage],
@@ -161,7 +153,6 @@ async fn park_on_session_usage_limit(
         emission_state.sequence,
         violation,
     );
-    let mut emission_state = emission_state.clone();
     let parked_session = append_pending_input_batch(
         &session.with_history(messages.to_vec()),
         Some(PendingInputBatchEvent {
@@ -175,8 +166,7 @@ async fn park_on_session_usage_limit(
         Vec::new(),
     );
     let parked_session = crate::held_turn::latest_input(&parked_session)?;
-    let parked_session =
-        crate::prompt_selection::record_local_requests(&parked_session).unwrap_or(parked_session);
+    let parked_session = crate::prompt_selection::record_local_requests(&parked_session)?;
     crate::prompt_selection::publish_prompt_view(&parked_session)?;
     emit(
         StreamEventBody::InputRequested(InputRequestedData {
@@ -188,19 +178,11 @@ async fn park_on_session_usage_limit(
         None,
     )
     .await?;
-    if config.mode == RunMode::Conversation {
-        emission_state = emit_turn_epilogue_with_history(
-            emit,
-            &emission_state,
-            config.mode,
-            &parked_session.continuation_token,
-            &parked_session.history,
-        )
-        .await?;
-    }
+    // The pending request owns this unfinished turn. Only its authorized answer or
+    // cancellation may release it; parking does not complete or advance the turn.
     Ok(StepResult::park(set_harness_emission_state(
         &parked_session,
-        &emission_state,
+        emission_state,
     )))
 }
 

@@ -45,11 +45,62 @@ pub fn has_step_input(input: Option<&StepInput>) -> bool {
             .is_some_and(|r| !r.is_empty())
 }
 
+/// Whether the session still has the budget gate, including a supported historical prompt.
+pub(crate) fn has_pending_session_limit_input(session: &HarnessSession) -> HarnessResult<bool> {
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    Ok(matches!(
+        route_pending_input(&batches)?,
+        PendingInputRoute::SessionLimit(_)
+    ))
+}
+
+fn has_resolving_session_limit_input(
+    session: &HarnessSession,
+    batch: &PendingInputBatch,
+    input: &StepInput,
+) -> bool {
+    let current = crate::approval_delivery_coordinator::current_responder();
+    batch.requests.iter().all(|request| {
+        let matches = |response: &InputResponse, responder| {
+            response.request_id == request.request_id
+                && matches!(response.option_id.as_deref(), Some("continue" | "stop"))
+                && crate::approval_delivery_coordinator::session_limit_answer_matches_requester(
+                    session,
+                    &request.request_id,
+                    responder,
+                )
+        };
+        let mut attributed = input
+            .attributed_input_responses
+            .iter()
+            .flatten()
+            .filter(|entry| entry.response.request_id == request.request_id)
+            .peekable();
+        if attributed.peek().is_some() {
+            // Explicit wrappers, including anonymous attribution, never inherit ambient auth.
+            attributed.any(|entry| matches(&entry.response, entry.auth.as_ref()))
+        } else {
+            input
+                .input_responses
+                .iter()
+                .flatten()
+                .any(|response| matches(response, current.as_ref()))
+        }
+    })
+}
+
 /// Stored partial answers are not runnable work until they can resolve a batch.
 pub fn has_runnable_deferred_step_input(session: &HarnessSession) -> HarnessResult<bool> {
     let Some(deferred) = get_deferred_step_input(session) else {
         return Ok(false);
     };
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    let route = route_pending_input(&batches)?;
+    if let PendingInputRoute::SessionLimit(batch) = &route {
+        // Queued work cannot repeatedly wake an exhausted turn. Its owned answer must win
+        // before message/context/runtime-result fast paths can make the queue runnable.
+        return Ok(has_resolving_session_limit_input(session, batch, &deferred));
+    }
     if deferred.message.is_some()
         || deferred
             .context
@@ -75,13 +126,8 @@ pub fn has_runnable_deferred_step_input(session: &HarnessSession) -> HarnessResu
     if responses.is_empty() {
         return Ok(false);
     }
-    let batches = try_get_pending_input_batches(session.state.as_ref())?;
-    Ok(match route_pending_input(&batches)? {
-        PendingInputRoute::SessionLimit(batch) => batch.requests.iter().all(|request| {
-            responses
-                .iter()
-                .any(|response| response.request_id == request.request_id)
-        }),
+    Ok(match route {
+        PendingInputRoute::SessionLimit(_) => unreachable!("budget input returned above"),
         PendingInputRoute::Approval {
             approval_batches,
             question_batches,
@@ -604,6 +650,29 @@ pub(crate) fn answer_session_limit_before_deferred_input(
             });
     if has_answer {
         return Ok(Some(input.clone()));
+    }
+    // Native plain-text deliveries also carry explicit responder provenance. Preserve
+    // it before queued text and older rejected responses can join this fresh input.
+    if input.input_text.is_none()
+        && let Some(auth) = &input.message_auth
+        && let Some(text) = input.answer_text()
+        && let Some(request) =
+            adam_channel::next_prompt::select_next_prompt(&batch.requests, |_| false)
+        && let Some(response) = resolve_text_to_response(text, request)
+    {
+        let mut answered = input.clone();
+        answered
+            .attributed_input_responses
+            .get_or_insert_with(Vec::new)
+            .push(adam_protocol::AttributedInputResponse {
+                auth: auth.clone(),
+                source_delivery_id: input.message_source_delivery_id.clone(),
+                response,
+            });
+        answered.message = None;
+        answered.message_auth = None;
+        answered.message_source_delivery_id = None;
+        return Ok(Some(answered));
     }
     let Some(mut answered) = promote_authenticated_typed_answers(policy, session, Some(input))?
     else {

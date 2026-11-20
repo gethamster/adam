@@ -17,7 +17,6 @@ use adam_harness::emission_state::{is_harness_between_turns, set_harness_emissio
 use adam_harness::handles::transitions::{
     abandon_agent_invocation_owners, abandon_running_agent_turns,
 };
-use adam_harness::input_requests::clear_pending_session_limit_prompt;
 use adam_harness::proxy_input_requests::{
     clear_all_proxy_input_requests, get_proxy_input_requests, has_proxy_input_requests,
 };
@@ -216,6 +215,20 @@ async fn settle_cancelled_turn_with_log(
             .map(|batch| batch.event.turn_id)
             .unwrap_or_else(|| session_state.emission_state.turn_id.clone())
     };
+    // Recheck the exact budget publication inside this journaled, owner-bound settlement.
+    // A public pending ID or historical completed turn cannot withdraw a live request.
+    if let Some(budget) =
+        adam_harness::prompt_selection::session_limit_scope_for_turn(&session, &owning_turn_id)?
+        && !crate::session::held_request_admission::request_owners_verified(
+            &session,
+            &budget.owners,
+            session_writable.run_id(),
+        )
+    {
+        return Err(SessionError::message(
+            "The cancelled session-limit publication owner is unavailable.",
+        ));
+    }
     let has_signins =
         adam_harness::clear_context::has_cancelled_signins(&session, &owning_turn_id)?;
     if has_signins && completion_log.is_none() {
@@ -321,6 +334,12 @@ async fn settle_cancelled_turn_with_log(
             &guarded,
         )
         .await?;
+        session = adam_harness::clear_context::retire_cancelled_session_limit(
+            &session,
+            &owning_turn_id,
+            &guarded,
+        )
+        .await?;
         if !already_epilogued {
             emission_state = emit_cancelled_turn(
                 &sink.handle_event,
@@ -353,7 +372,6 @@ async fn settle_cancelled_turn_with_log(
         .map_err(|error| SessionError::message(error.to_string()))?;
     session = commit_cancelled_coordination_batch(&session)?;
     session = clear_all_proxy_input_requests(&session);
-    session = clear_pending_session_limit_prompt(&session);
     let state = remove_blocking_workflow_tool_runs(session.state.as_ref(), &owning_turn_id, None)
         .map_err(|error| SessionError::message(error.to_string()))?;
     session = session.with_state(state);

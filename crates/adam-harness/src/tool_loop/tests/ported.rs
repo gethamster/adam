@@ -720,11 +720,17 @@ async fn parks_on_a_deterministic_continuation_prompt_when_the_session_reaches_i
             "message.received",
             "step.started",
             "input.requested",
-            "turn.completed",
-            "session.waiting",
         ]
     );
     let requested = serde_json::to_value(collector.find("input.requested").unwrap()).unwrap();
+    let held = crate::emission_state::get_harness_emission_state(result.session.state.as_ref());
+    assert!(
+        !held.turn_id.is_empty(),
+        "the original budget turn remains unfinished"
+    );
+    assert_eq!(requested["data"]["turnId"], json!(held.turn_id));
+    assert_eq!(requested["data"]["sequence"], json!(held.sequence));
+    assert_eq!(requested["data"]["stepIndex"], json!(held.step_index));
     let request = &requested["data"]["requests"][0];
     assert_eq!(request["requestId"], json!(LIMIT_REQUEST_ID));
     assert_eq!(request["kind"], json!("session-limit"));

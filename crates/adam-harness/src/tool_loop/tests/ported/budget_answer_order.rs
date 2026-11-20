@@ -35,7 +35,7 @@ fn user_texts(messages: &[ModelMessage]) -> Vec<&str> {
 
 #[tokio::test]
 async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_history() {
-    for native_text in [false, true] {
+    for answer_kind in 0..3 {
         let effects = StdArc::new(AtomicUsize::new(0));
         let performed = effects.clone();
         let mut tool = inline_tool("mark", json!("done"));
@@ -58,6 +58,7 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
             let texts = user_texts(&request.messages);
             assert_eq!(texts.iter().filter(|text| **text == QUEUED).count(), 1);
             assert!(!texts.contains(&"approve"));
+            assert!(!texts.contains(&"continue"));
             assert!(!texts.iter().any(|text| text.contains("DISPLAY decision")));
             assert!(
                 texts.iter().position(|text| *text == INITIAL).unwrap()
@@ -85,6 +86,28 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
         )
         .await
         .unwrap();
+        let original =
+            crate::emission_state::get_harness_emission_state(parked.session.state.as_ref());
+        assert!(!original.turn_id.is_empty());
+        assert_eq!(
+            collector
+                .types()
+                .iter()
+                .filter(|kind| **kind == "turn.started")
+                .count(),
+            1
+        );
+        for absent in [
+            "turn.completed",
+            "turn.cancelled",
+            "session.waiting",
+            "result.completed",
+        ] {
+            assert!(
+                !collector.types().contains(&absent),
+                "budget wait emitted {absent}"
+            );
+        }
         let held = adam_context::scoped(
             ctx.clone(),
             harness.run_step(parked.session, Some(user_input(QUEUED))),
@@ -92,6 +115,39 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
         .await
         .unwrap();
         assert!(held.next.is_park());
+        assert_eq!(
+            crate::emission_state::get_harness_emission_state(held.session.state.as_ref()),
+            original
+        );
+        assert_eq!(
+            collector
+                .types()
+                .iter()
+                .filter(|kind| **kind == "turn.started")
+                .count(),
+            1
+        );
+        assert_eq!(
+            collector
+                .types()
+                .iter()
+                .filter(|kind| **kind == "message.received")
+                .count(),
+            1,
+            "queued work is not published before the budget grant"
+        );
+        for absent in [
+            "turn.completed",
+            "turn.cancelled",
+            "session.waiting",
+            "result.completed",
+        ] {
+            assert!(
+                !collector.types().contains(&absent),
+                "queued budget wait emitted {absent}"
+            );
+        }
+        assert!(!crate::input_requests::has_runnable_deferred_step_input(&held.session).unwrap());
         assert_eq!(model.calls(), 0);
         assert_eq!(effects.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -104,7 +160,7 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
                 .request_id
                 .clone();
         collector.clear();
-        let answer = if native_text {
+        let answer = if answer_kind == 1 {
             StepInput {
                 message: Some("DISPLAY decision from Alice".into()),
                 input_text: Some("approve".into()),
@@ -112,8 +168,10 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
                 message_source_delivery_id: Some("budget-current-source".into()),
                 ..Default::default()
             }
+        } else if answer_kind == 2 {
+            respond("continue", &request_id)
         } else {
-            user_input("approve")
+            user_input("continue")
         };
         let reopened =
             serde_json::from_value(serde_json::to_value(&held.session).unwrap()).unwrap();
@@ -150,6 +208,19 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
         );
         let kinds = collector.types();
         assert!(
+            !kinds.contains(&"turn.started"),
+            "Continue must resume the original turn"
+        );
+        let resumed_step = serde_json::to_value(collector.find("step.started").unwrap()).unwrap();
+        assert_eq!(resumed_step["data"]["turnId"], json!(original.turn_id));
+        assert_eq!(resumed_step["data"]["sequence"], json!(original.sequence));
+        assert_eq!(
+            resumed_step["data"]["stepIndex"],
+            json!(original.step_index)
+        );
+        let completed = serde_json::to_value(collector.find("turn.completed").unwrap()).unwrap();
+        assert_eq!(completed["data"]["turnId"], resumed_step["data"]["turnId"]);
+        assert!(
             kinds
                 .iter()
                 .position(|kind| *kind == "input.resolved")
@@ -165,9 +236,43 @@ async fn a_fresh_budget_answer_releases_queued_work_once_without_entering_model_
             .unwrap();
         assert_eq!(granted_window.index, 1);
         assert_eq!(granted_window.start.input_tokens, 12);
-        let settled =
+        let settled: HarnessSession =
             serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();
         collector.clear();
+        for attributed in [false, true] {
+            let mut stale = respond("continue", &request_id);
+            if attributed {
+                stale.native_approval_receipts.push(
+                    adam_protocol::NativeApprovalReceipt::for_admitted_response(
+                        adam_protocol::AcceptedDeliveryReceipt::new(
+                            settled.session_id.clone(),
+                            "unit-stale-delivery-receipt".into(),
+                        )
+                        .unwrap(),
+                        &settled.session_id,
+                        Some(actor()),
+                        Some("replayed-native-answer".into()),
+                        stale.input_responses.as_ref().unwrap()[0].clone(),
+                    )
+                    .unwrap(),
+                );
+                stale.attributed_input_responses =
+                    Some(vec![adam_protocol::AttributedInputResponse {
+                        auth: Some(actor()),
+                        source_delivery_id: Some("replayed-native-answer".into()),
+                        response: stale.input_responses.as_ref().unwrap()[0].clone(),
+                    }]);
+            }
+            let replayed =
+                adam_context::scoped(ctx.clone(), harness.run_step(settled.clone(), Some(stale)))
+                    .await
+                    .unwrap();
+            assert!(replayed.next.is_park());
+            assert_eq!(replayed.session, settled);
+            assert_eq!(model.calls(), 2);
+            assert_eq!(effects.load(Ordering::SeqCst), 1);
+            assert!(collector.types().is_empty());
+        }
         // A new direct Harness invocation may call the model. It must not replay queued work
         // or grant another continuation after the original budget request was settled.
         let idle = adam_context::scoped(ctx, harness.run_step(settled, None))
@@ -304,5 +409,194 @@ async fn an_old_budget_answer_cannot_release_current_queued_work() {
         )
         .unwrap()
         .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_budget_queue_is_runnable_only_for_its_owned_resolving_answer() {
+    let model = ScriptedModel::new(|_, _| panic!("runnable inspection does not enter a provider"));
+    let collector = EventCollector::new();
+    let harness = ToolLoopHarness::new(input_limit_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+    let ctx = context();
+    let parked = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(create_limit_reached_session(), Some(user_input(INITIAL))),
+    )
+    .await
+    .unwrap();
+    let request_id =
+        crate::pending_input_batches::get_pending_input_batches(parked.session.state.as_ref())[0]
+            .requests[0]
+            .request_id
+            .clone();
+    let response = InputResponse {
+        request_id,
+        option_id: Some("continue".into()),
+        text: None,
+    };
+    let mut foreign = actor();
+    foreign.principal_id = "bob".into();
+    for (auth, expected) in [(None, false), (Some(foreign), false), (Some(actor()), true)] {
+        let input = StepInput {
+            message: Some(QUEUED.into()),
+            context: Some(vec!["queued context".into()]),
+            client_context: Some(vec!["queued client context".into()]),
+            input_responses: Some(vec![response.clone()]),
+            attributed_input_responses: Some(vec![adam_protocol::AttributedInputResponse {
+                auth,
+                response: response.clone(),
+                source_delivery_id: Some("native-answer-delivery".into()),
+            }]),
+            ..Default::default()
+        };
+        let queued =
+            crate::pending_input_batches::queue_deferred_step_input(&parked.session, &input);
+        let runnable = adam_context::scoped(ctx.clone(), async {
+            crate::input_requests::has_runnable_deferred_step_input(&queued).unwrap()
+        })
+        .await;
+        assert_eq!(
+            runnable, expected,
+            "explicit answer ownership precedes all queued work"
+        );
+        for (auth, fresh_expected) in [(None, false), (Some(actor()), true)] {
+            let fresh = StepInput {
+                message: Some("continue".into()),
+                message_auth: Some(auth.clone()),
+                message_source_delivery_id: Some("fresh-native-delivery".into()),
+                ..Default::default()
+            };
+            let answered = crate::input_requests::answer_session_limit_before_deferred_input(
+                crate::InputTextPolicy::HumanResponses,
+                &queued,
+                Some(&fresh),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(answered.message.is_none());
+            let entry = &answered.attributed_input_responses.as_ref().unwrap()[0];
+            assert_eq!(entry.auth, auth);
+            assert_eq!(
+                entry.source_delivery_id.as_deref(),
+                Some("fresh-native-delivery")
+            );
+            let merged =
+                crate::pending_input_batches::queue_deferred_step_input(&queued, &answered);
+            let runnable = adam_context::scoped(ctx.clone(), async {
+                crate::input_requests::has_runnable_deferred_step_input(&merged).unwrap()
+            })
+            .await;
+            assert_eq!(
+                runnable,
+                fresh_expected || expected,
+                "fresh captured responder is independent of retained wrappers"
+            );
+        }
+    }
+    let queued = crate::pending_input_batches::queue_deferred_step_input(
+        &parked.session,
+        &StepInput {
+            message: Some(QUEUED.into()),
+            context: Some(vec!["queued".into()]),
+            ..Default::default()
+        },
+    );
+    assert!(!crate::input_requests::has_runnable_deferred_step_input(&queued).unwrap());
+    assert_eq!(model.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_supported_completed_budget_turn_stays_completed_until_continue_opens_the_next() {
+    let model = ScriptedModel::new(|request, _| {
+        assert_eq!(
+            user_texts(&request.messages)
+                .iter()
+                .filter(|text| **text == QUEUED)
+                .count(),
+            1
+        );
+        Ok(reply("Finished legacy queued work", FinishReason::Stop))
+    });
+    let collector = EventCollector::new();
+    let harness = ToolLoopHarness::new(input_limit_config(
+        RunMode::Conversation,
+        HarnessToolMap::new(),
+        &model,
+        &collector,
+    ));
+    let ctx = context();
+    let parked = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(create_limit_reached_session(), Some(user_input(INITIAL))),
+    )
+    .await
+    .unwrap();
+    let original = crate::emission_state::get_harness_emission_state(parked.session.state.as_ref());
+    // Reproduce the previous implementation's committed epilogue using the same emitter;
+    // this fixture carries current policy/window state, never a retired numeric quota.
+    let completed = crate::emission::emit_turn_epilogue_with_history(
+        harness.config().handle_event.as_ref().unwrap(),
+        &original,
+        RunMode::Conversation,
+        &parked.session.continuation_token,
+        &parked.session.history,
+    )
+    .await
+    .unwrap();
+    let legacy = crate::emission_state::set_harness_emission_state(&parked.session, &completed);
+    let request_id = crate::pending_input_batches::get_pending_input_batches(legacy.state.as_ref())
+        [0]
+    .requests[0]
+        .request_id
+        .clone();
+    collector.clear();
+    let queued = adam_context::scoped(
+        ctx.clone(),
+        harness.run_step(legacy, Some(user_input(QUEUED))),
+    )
+    .await
+    .unwrap();
+    assert!(queued.next.is_park());
+    assert_eq!(
+        crate::emission_state::get_harness_emission_state(queued.session.state.as_ref()),
+        completed
+    );
+    assert!(
+        collector.types().is_empty(),
+        "queued legacy work cannot revive its completed turn"
+    );
+    assert_eq!(model.calls(), 0);
+    let reopened = serde_json::from_value(serde_json::to_value(&queued.session).unwrap()).unwrap();
+    let result = adam_context::scoped(
+        ctx,
+        harness.run_step(reopened, Some(respond("continue", &request_id))),
+    )
+    .await
+    .unwrap();
+    assert!(result.next.is_park());
+    assert_eq!(model.calls(), 1);
+    let started = serde_json::to_value(collector.find("turn.started").unwrap()).unwrap();
+    assert_ne!(started["data"]["turnId"], json!(original.turn_id));
+    assert_eq!(started["data"]["sequence"], json!(completed.sequence));
+    assert_eq!(
+        collector
+            .types()
+            .iter()
+            .filter(|kind| **kind == "input.resolved")
+            .count(),
+        1
+    );
+    assert_eq!(
+        get_turn_usage_state(result.session.state.as_ref())
+            .unwrap()
+            .usage_window
+            .unwrap()
+            .index,
+        1
     );
 }

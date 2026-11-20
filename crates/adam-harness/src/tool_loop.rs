@@ -1408,6 +1408,40 @@ impl<'a> StepExecution<'a> {
             }
         };
 
+        if is_harness_between_turns(&session)
+            && pending_coordination.is_none()
+            && !crate::pending_input_batches::has_deferred_step_input(&session)
+            && typed_step_input.as_ref().is_some_and(|input| {
+                input
+                    .input_responses
+                    .as_ref()
+                    .is_some_and(|r| !r.is_empty())
+                    || input
+                        .attributed_input_responses
+                        .as_ref()
+                        .is_some_and(|r| !r.is_empty())
+            })
+            && effective_step_input.as_ref().is_none_or(|input| {
+                input.message.is_none()
+                    && input.message_auth.is_none()
+                    && input.input_text.is_none()
+                    && input.message_source_delivery_id.is_none()
+                    && input.input_responses.is_none()
+                    && input.attributed_input_responses.is_none()
+                    && input.context.is_none()
+                    && input.client_context.is_none()
+                    && input.output_schema.is_none()
+                    && input.runtime_action_results.is_none()
+                    && input.framework_message_kind.is_none()
+                    && !input.text_responses_disabled
+            })
+        {
+            // Removing an obsolete control response leaves no work to start a new turn.
+            // A native receipt records that removed response, not new work. Companion input
+            // and pending workflow/provider results keep their normal path.
+            return Ok(StepResult::park(session));
+        }
+
         session = crate::steered_sign_in::withdraw_for_steering(
             config.input_text_policy,
             &session,
@@ -1853,6 +1887,8 @@ impl<'a> StepExecution<'a> {
         if pending.outcome == ResolutionOutcome::Unresolved {
             let holds_question =
                 crate::prompt_selection::current_question_hold(&pending.session)?.is_some();
+            let holds_budget =
+                crate::input_requests::has_pending_session_limit_input(&pending.session)?;
             let mut parked_session =
                 if resolved_coordination.outcome == CoordinationOutcome::Resolved {
                     pending
@@ -1866,6 +1902,7 @@ impl<'a> StepExecution<'a> {
             if let Some(emit) = &emit
                 && config.mode == RunMode::Conversation
                 && !holds_question
+                && !holds_budget
                 && pending.deferred_message
                 && has_step_input(input.as_ref())
             {
@@ -1950,6 +1987,7 @@ impl<'a> StepExecution<'a> {
                 if let Some(emit) = &emit
                     && config.mode == RunMode::Conversation
                     && !holds_question
+                    && !holds_budget
                 {
                     emission_state = emit_turn_epilogue_with_history(
                         emit,
@@ -1970,6 +2008,7 @@ impl<'a> StepExecution<'a> {
                 && let Some(emit) = &emit
                 && config.mode == RunMode::Conversation
                 && !holds_question
+                && !holds_budget
             {
                 // A refused response settles its delivery, not the original request or turn.
                 emit(

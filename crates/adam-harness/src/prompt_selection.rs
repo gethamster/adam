@@ -258,6 +258,96 @@ pub fn question_scope_for_turn(
     }))
 }
 
+/// Selectors for a captured budget prompt on the actual unfinished turn. These values are
+/// read-only: Session must verify their persisted native publication before cancellation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionLimitHold {
+    pub turn_id: String,
+    pub request_ids: Vec<String>,
+    pub owners: Vec<String>,
+}
+
+/// Budget prompts gate the whole held turn without changing ordinary Question semantics.
+/// A historical prompt cannot reopen an already completed turn; malformed active ownership
+/// cannot be repaired from the public prompt view or a reused request ID.
+pub fn session_limit_scope_for_turn(
+    session: &HarnessSession,
+    turn_id: &str,
+) -> HarnessResult<Option<SessionLimitHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    if turn_id.is_empty() || emission.turn_id.is_empty() || emission.turn_id != turn_id {
+        return Ok(None);
+    }
+    let pending = batches(session)?;
+    let selected = pending
+        .iter()
+        .filter(|batch| {
+            batch
+                .event
+                .as_ref()
+                .is_some_and(|event| event.turn_id == turn_id)
+                && batch
+                    .requests
+                    .iter()
+                    .any(|request| request.kind == InputRequestKind::SessionLimit)
+        })
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    if selected.len() != 1
+        || selected[0]
+            .requests
+            .iter()
+            .any(|request| request.kind != InputRequestKind::SessionLimit)
+    {
+        return Err(invalid());
+    }
+    let event = selected[0].event.as_ref().ok_or_else(invalid)?;
+    if event.sequence != emission.sequence
+        || event.step_index > emission.step_index
+        || crate::held_turn::event(session).as_ref() != Some(event)
+    {
+        return Err(invalid());
+    }
+    let recorded = session
+        .state_value(crate::prompt_origins::KEY)
+        .and_then(|value| value.get("rows"))
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(invalid)?;
+    let rows = crate::prompt_origins::rows(session, &pending)?;
+    let mut request_ids = BTreeSet::new();
+    let mut owners = BTreeSet::new();
+    for request in &selected[0].requests {
+        let mut matches = rows.iter().filter(|row| {
+            row.source == crate::prompt_origins::Source::Local
+                && row.request == *request
+                && !row.closed
+                && row.event.as_ref() == Some(event)
+        });
+        let row = matches.next().ok_or_else(invalid)?;
+        if matches.next().is_some()
+            || !recorded.contains_key(&row.owner)
+            || !request_ids.insert(request.request_id.clone())
+            || !owners.insert(row.owner.clone())
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(Some(SessionLimitHold {
+        turn_id: turn_id.to_owned(),
+        request_ids: request_ids.into_iter().collect(),
+        owners: owners.into_iter().collect(),
+    }))
+}
+
+pub fn current_session_limit_hold(
+    session: &HarnessSession,
+) -> HarnessResult<Option<SessionLimitHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    session_limit_scope_for_turn(session, &emission.turn_id)
+}
+
 /// A human wait needs unanswered work. Its scope still includes prepared sibling answers,
 /// which must not become executable after that same question call is cancelled.
 pub fn question_hold_for_turn(
@@ -857,5 +947,51 @@ mod question_hold_tests {
             active().with_state_entry(PENDING_INPUT_BATCHES_KEY, json!({"invalid":"batches"}));
         assert!(current_question_hold(&session).is_err());
         assert!(question_hold_for_turn(&session, "turn_2").is_err());
+    }
+    #[test]
+    fn budget_hold_requires_its_captured_owner_and_never_reopens_completed_turn() {
+        let published = publish(
+            &active(),
+            "turn_2",
+            "budget",
+            InputRequestKind::SessionLimit,
+        );
+        assert!(
+            current_session_limit_hold(&published).is_err(),
+            "publication data alone is not a held owner"
+        );
+        let captured = crate::held_turn::latest_input(&published).unwrap();
+        let hold = current_session_limit_hold(&captured).unwrap().unwrap();
+        assert_eq!(hold.turn_id, "turn_2");
+        assert_eq!(hold.request_ids, vec!["budget"]);
+        assert_eq!(hold.owners.len(), 1);
+        assert!(
+            session_limit_scope_for_turn(&captured, "different")
+                .unwrap()
+                .is_none()
+        );
+        assert!(current_question_hold(&captured).unwrap().is_none());
+        let unbound = captured.without_state_entry(crate::prompt_origins::KEY);
+        assert!(current_session_limit_hold(&unbound).is_err());
+        let forged = captured.with_state_entry(
+            crate::held_turn::KEY,
+            json!({"kind":"input","event":{
+            "sequence":2,"stepIndex":3,"turnId":"turn_2"},"requests":["unbound"]}),
+        );
+        assert!(current_session_limit_hold(&forged).is_err());
+        let completed = set_harness_emission_state(
+            &captured,
+            &HarnessEmissionState {
+                session_started: true,
+                sequence: 3,
+                ..Default::default()
+            },
+        );
+        assert!(current_session_limit_hold(&completed).unwrap().is_none());
+        assert!(
+            session_limit_scope_for_turn(&completed, "turn_2")
+                .unwrap()
+                .is_none()
+        );
     }
 }

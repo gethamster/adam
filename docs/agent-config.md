@@ -215,10 +215,15 @@ A model call may cross the limit because its exact usage arrives after it
 finishes. Before the next call, an interactive session presents a deterministic
 continuation prompt. **Approve** starts a fresh approved window while preserving
 lifetime totals, including delegated work, compaction and discarded attempts.
-**Stop** uses the existing turn cancellation path. A reply that answers neither
-option stays queued behind the prompt; it is processed after an authorized
-continuation. A session that cannot request human input fails with
-`SESSION_USAGE_LIMIT_REACHED` instead. A policy error stops admission before a
+The active turn remains open while this prompt waits; parking emits no turn
+epilogue. **Approve** resumes that same turn and the model call that was stopped
+before admission. **Stop** uses the existing turn cancellation path and withdraws
+the prompt. A reply that answers neither option stays queued behind the prompt;
+it is processed once, after an authorized continuation. A fresh typed answer is
+matched before queued text is merged. An older supported checkpoint whose turn
+already completed keeps that history: queued text stays silent, and an authorized
+continuation can start the next turn. A session that cannot request human input
+fails with `SESSION_USAGE_LIMIT_REACHED` instead. A policy error stops admission before a
 provider call rather than disabling the guard.
 
 Each delegated child uses its own authored policy, or the root policy when it

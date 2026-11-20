@@ -603,6 +603,24 @@ async fn approved_window_retry(model: &Model) {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].requester.as_ref().unwrap().principal_id, "alice");
     let request = pending[0].requests[0].request_id.clone();
+    let held_origin = pending[0].event.clone().unwrap();
+    assert_eq!(parked.emission_state.turn_id, held_origin.turn_id);
+    assert_eq!(parked.emission_state.sequence, held_origin.sequence);
+    assert_eq!(parked.emission_state.step_index, held_origin.step_index);
+    let held_event_cut = host
+        .events(&id)
+        .await
+        .iter()
+        .position(|event| {
+            event["type"] == "input.requested"
+                && event["data"]["requests"]
+                    .as_array()
+                    .is_some_and(|requests| {
+                        requests.iter().any(|entry| entry["requestId"] == request)
+                    })
+        })
+        .unwrap();
+    assert_no_turn_terminal(&host.events(&id).await[held_event_cut..]);
     assert_eq!(
         model.observation(&id).ordinary,
         1,
@@ -648,6 +666,13 @@ async fn approved_window_retry(model: &Model) {
     assert_eq!(next.len(), 1);
     assert_ne!(next[0].requests[0].request_id, request);
     assert_eq!(next[0].requester.as_ref().unwrap().principal_id, "alice");
+    assert_eq!(next[0].event.as_ref().unwrap().turn_id, held_origin.turn_id);
+    assert_eq!(
+        next[0].event.as_ref().unwrap().sequence,
+        held_origin.sequence
+    );
+    assert_eq!(after.emission_state.turn_id, held_origin.turn_id);
+    assert_no_turn_terminal(&host.events(&id).await[held_event_cut..]);
     assert!(
         !serde_json::to_string(&after.session().history)
             .unwrap()
@@ -729,6 +754,8 @@ async fn approved_window_retry(model: &Model) {
             .is_some_and(|value| !value.is_empty())
     );
     assert!(observation.get("session_only").is_none());
+    assert_eq!(observation["turn_id"], held_origin.turn_id);
+    assert_eq!(observation["step_index"], held_origin.step_index);
     let checkpoint = step.output.clone();
     let events = host.events(&id).await;
     host.close().await;
@@ -745,6 +772,360 @@ async fn approved_window_retry(model: &Model) {
     assert_eq!(host.events(&id).await, events);
     host.close().await;
     directory.close().unwrap();
+}
+
+const HELD_WORK: &str = "Held budget work keeps its original turn";
+const HELD_QUEUED: &str = "Queued budget work must run once after approval";
+
+fn user_text_count(messages: &[adam_protocol::ModelMessage], text: &str) -> usize {
+    messages.iter().filter(|message| matches!(message,
+        adam_protocol::ModelMessage::User { content: adam_protocol::UserMessageContent::Text(value), .. }
+            if value == text
+    )).count()
+}
+
+fn budget_request(
+    state: &DurableSessionState,
+) -> adam_harness::pending_input_batches::PendingInputBatch {
+    let mut batches =
+        adam_harness::pending_input_batches::get_pending_input_batches(state.session_state())
+            .into_iter()
+            .filter(|batch| {
+                batch
+                    .requests
+                    .iter()
+                    .any(|request| request.kind == adam_protocol::InputRequestKind::SessionLimit)
+            });
+    let batch = batches.next().expect("a real pending Session usage prompt");
+    assert!(batches.next().is_none());
+    assert_eq!(batch.requester.as_ref().unwrap().principal_id, "alice");
+    batch
+}
+
+fn assert_no_turn_terminal(events: &[Value]) {
+    for name in ["turn.completed", "turn.cancelled", "result.completed"] {
+        assert_eq!(
+            event_count(events, name),
+            0,
+            "budget wait must not emit {name}"
+        );
+    }
+}
+
+fn resolutions<'a>(
+    events: &'a [Value],
+    request: &'a str,
+) -> impl Iterator<Item = (&'a Value, &'a Value)> {
+    events
+        .iter()
+        .filter(|event| event["type"] == "input.resolved")
+        .flat_map(move |event| {
+            event["data"]["resolutions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(move |resolution| resolution["requestId"] == request)
+                .map(move |resolution| (event, resolution))
+        })
+}
+
+// Keep the new journey's concrete state machine out of the enclosing matrix stack.
+fn held_budget_continue(model: &Model, scenario: Scenario) -> adam_definitions::BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let directory = directory(scenario);
+        let path = directory.path().join("session.sqlite");
+        let host = Host::open(&path).await;
+        let id = Box::pin(host.start(scenario)).await;
+        let before = host.events(&id).await.len();
+        host.send(&id, HELD_WORK).await;
+        let held = host.checkpoint(&id, false).await;
+        let batch = budget_request(&held);
+        let original = batch.event.clone().unwrap();
+        let request = batch.requests[0].request_id.clone();
+        assert!(!original.turn_id.is_empty());
+        assert_eq!(held.emission_state.turn_id, original.turn_id);
+        assert_eq!(held.emission_state.sequence, original.sequence);
+        assert_eq!(held.emission_state.step_index, original.step_index);
+        assert_eq!(model.observation(&id).ordinary, 1);
+        assert_eq!(model.observation(&id).effects, 0);
+        assert_no_turn_terminal(&host.events(&id).await[before..]);
+
+        let queued_at = host.events(&id).await.len();
+        host.send(&id, HELD_QUEUED).await;
+        let queued = host.checkpoint(&id, false).await;
+        assert_eq!(budget_request(&queued).requests[0].request_id, request);
+        assert_eq!(queued.emission_state, held.emission_state);
+        let queued_events = host.events(&id).await;
+        assert_no_turn_terminal(&queued_events[queued_at..]);
+        assert_eq!(event_count(&queued_events[queued_at..], "turn.started"), 0);
+        assert_eq!(event_count(&queued_events[queued_at..], "step.started"), 0);
+        assert_eq!(model.observation(&id).ordinary, 1);
+        assert_eq!(model.observation(&id).effects, 0);
+        host.close().await;
+
+        let host = Host::open(&path).await;
+        host.drive(&id).await;
+        assert_eq!(host.events(&id).await, queued_events);
+        assert_eq!(
+            host.checkpoint(&id, false).await.emission_state,
+            original_emission(&held)
+        );
+        // A public request ID never lends Alice's budget authority to Bob or an explicit anonymous caller.
+        for principal in [Some("bob"), None] {
+            host.answer_as(&id, &request, principal).await;
+            host.drive(&id).await;
+            let refused = host.checkpoint(&id, false).await;
+            assert_eq!(budget_request(&refused).requests[0].request_id, request);
+            assert!(usage(&refused).usage_window.is_none());
+            assert_eq!(model.observation(&id).ordinary, 1);
+            assert_eq!(model.observation(&id).effects, 0);
+            assert_no_turn_terminal(&host.events(&id).await[before..]);
+        }
+        if scenario == Scenario::HeldTyped {
+            host.send(&id, "continue").await;
+        } else {
+            host.answer(&id, &request, "alice").await;
+            host.drive(&id).await;
+        }
+        let after = host.checkpoint(&id, false).await;
+        let events = host.events(&id).await;
+        let observation = model.observation(&id);
+        assert_eq!(
+            (
+                observation.ordinary,
+                observation.effects,
+                observation.summaries
+            ),
+            (3, 1, 0)
+        );
+        assert_eq!(
+            event_count(&events[before..], "turn.started"),
+            1,
+            "Continue retains the original public turn"
+        );
+        assert_eq!(event_count(&events[before..], "turn.completed"), 1);
+        assert_eq!(event_count(&events[before..], "turn.cancelled"), 0);
+        let answers: Vec<_> = resolutions(&events, &request)
+            .filter(|(_, resolution)| resolution["outcome"] == "answered")
+            .collect();
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].0["data"]["turnId"], original.turn_id);
+        assert_eq!(answers[0].1["response"]["optionId"], "continue");
+        for started in events[before..]
+            .iter()
+            .filter(|event| event["type"] == "step.started")
+        {
+            assert_eq!(started["data"]["turnId"], original.turn_id);
+        }
+        assert!(
+            events[before..]
+                .iter()
+                .any(|event| event["type"] == "step.started"
+                    && event["data"]["stepIndex"] == original.step_index)
+        );
+        let calls = events
+            .iter()
+            .filter(|event| event["type"] == "actions.requested")
+            .flat_map(|event| event["data"]["actions"].as_array().into_iter().flatten())
+            .filter(|action| action["callId"] == "held-budget-effect")
+            .count();
+        assert_eq!(calls, 1, "the actual inline call is introduced once");
+        assert_eq!(user_text_count(&after.session().history, HELD_WORK), 1);
+        assert_eq!(user_text_count(&after.session().history, HELD_QUEUED), 1);
+        assert_eq!(user_text_count(&after.session().history, "continue"), 0);
+        for prompt in &observation.prompts[1..] {
+            assert_eq!(user_text_count(prompt, HELD_WORK), 1);
+            assert_eq!(user_text_count(prompt, HELD_QUEUED), 1);
+            assert_eq!(user_text_count(prompt, "continue"), 0);
+        }
+        let total = usage(&after);
+        assert_eq!(total.session.input_tokens, 12);
+        assert_eq!(total.usage_window.as_ref().unwrap().start.input_tokens, 10);
+        assert_eq!(total.usage_window.as_ref().unwrap().index, 1);
+        host.answer(&id, &request, "alice").await;
+        host.drive(&id).await;
+        assert_eq!(model.observation(&id).ordinary, 3);
+        assert_eq!(model.observation(&id).effects, 1);
+        assert_eq!(usage(&host.checkpoint(&id, false).await), total);
+        let events = host.events(&id).await;
+        host.close().await;
+        let host = Host::open(&path).await;
+        host.drive(&id).await;
+        assert_eq!(host.events(&id).await, events);
+        assert_eq!(usage(&host.checkpoint(&id, false).await), total);
+        assert_eq!(
+            (
+                model.observation(&id).ordinary,
+                model.observation(&id).effects
+            ),
+            (3, 1)
+        );
+        host.close().await;
+        directory.close().unwrap();
+    })
+}
+
+fn original_emission(
+    state: &DurableSessionState,
+) -> adam_harness::emission_state::HarnessEmissionState {
+    state.emission_state.clone()
+}
+
+// Keep the new journey's concrete state machine out of the enclosing matrix stack.
+fn held_budget_cancel(model: &Model, scenario: Scenario) -> adam_definitions::BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let background = scenario == Scenario::HeldBackgroundCancel;
+        let fault = scenario == Scenario::HeldCancelFault;
+        let directory = directory(scenario);
+        let path = directory.path().join("session.sqlite");
+        let host = Host::open(&path).await;
+        let id = Box::pin(host.start(scenario)).await;
+        if !background {
+            host.send(&id, HELD_WORK).await;
+        }
+        let held = host.checkpoint(&id, false).await;
+        let batch = budget_request(&held);
+        let original = batch.event.unwrap();
+        let request = batch.requests[0].request_id.clone();
+        if background {
+            host.assert_working_background_task(&held).await;
+        }
+        host.send(&id, HELD_QUEUED).await;
+        host.cancel(&id, "a-different-turn", background).await;
+        assert_eq!(
+            budget_request(&host.checkpoint(&id, false).await).requests[0].request_id,
+            request,
+            "a stale explicit turn selector cannot withdraw the held prompt"
+        );
+        if background {
+            host.cancel_unknown_task(&id).await;
+            let checkpoint = host.checkpoint(&id, false).await;
+            assert_eq!(
+                budget_request(&checkpoint).requests[0].request_id,
+                request,
+                "task-targeted cancellation must not become whole-turn budget cancellation"
+            );
+            host.assert_working_background_task(&checkpoint).await;
+        }
+        let before = host.events(&id).await.len();
+        assert_eq!(
+            usage(&host.checkpoint(&id, false).await)
+                .session
+                .input_tokens,
+            10
+        );
+        assert_eq!(model.observation(&id).ordinary, 1);
+        assert_eq!(model.observation(&id).effects, 0);
+        if fault {
+            host.fault_budget_withdrawal(&request);
+        }
+        host.cancel(&id, &original.turn_id, background).await;
+        let events = host.events(&id).await;
+        if fault {
+            assert!(
+                host.store
+                    .log()
+                    .iter()
+                    .any(|entry| entry.faulted && entry.token.as_deref() == Some("default"))
+            );
+            assert_eq!(host.status(&id).await, RunStatus::Failed);
+            assert_eq!(resolutions(&events[before..], &request).count(), 0);
+            assert_eq!(event_count(&events[before..], "turn.cancelled"), 0);
+            assert_eq!(
+                budget_request(&host.checkpoint(&id, false).await).requests[0].request_id,
+                request
+            );
+            assert!(
+                !host
+                    .database
+                    .list_steps(&id)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|step| step.step_name == "settleCancelledTurn"
+                        && step.status == StepStatus::Completed)
+            );
+        } else {
+            let withdrawn: Vec<_> = resolutions(&events[before..], &request).collect();
+            assert_eq!(withdrawn.len(), 1);
+            assert_eq!(withdrawn[0].1["outcome"], "ignored");
+            assert!(withdrawn[0].1["response"].is_null());
+            assert_eq!(withdrawn[0].0["data"]["turnId"], original.turn_id);
+            let resolved = events[before..]
+                .iter()
+                .position(|event| event["type"] == "input.resolved")
+                .unwrap();
+            let cancelled = events[before..]
+                .iter()
+                .position(|event| event["type"] == "turn.cancelled")
+                .unwrap();
+            assert!(resolved < cancelled);
+            assert_eq!(event_count(&events[before..], "turn.cancelled"), 1);
+            assert_eq!(
+                events[before + cancelled]["data"]["turnId"],
+                original.turn_id
+            );
+            let checkpoint = host.cancelled_checkpoint(&id).await;
+            assert!(
+                adam_harness::pending_input_batches::get_pending_input_batches(
+                    checkpoint.session_state()
+                )
+                .iter()
+                .flat_map(|batch| &batch.requests)
+                .all(|entry| entry.request_id != request)
+            );
+            assert!(
+                adam_harness::pending_input_batches::get_deferred_step_input(
+                    &adam_harness::types::HarnessSession {
+                        session_id: checkpoint.session_id.clone(),
+                        state: checkpoint.session().state.clone(),
+                        ..Default::default()
+                    }
+                )
+                .is_none(),
+                "cancelled held text must not survive as runnable deferred work"
+            );
+            assert!(checkpoint.emission_state.turn_id.is_empty());
+            assert_eq!(usage(&checkpoint).session.input_tokens, 10);
+            assert!(
+                usage(&checkpoint).usage_window.is_none(),
+                "cancellation grants no budget window"
+            );
+            host.answer(&id, &request, "alice").await;
+            host.drive(&id).await;
+            assert_eq!(
+                event_count(&host.events(&id).await[before..], "input.requested"),
+                0
+            );
+        }
+        assert_eq!(
+            (
+                model.observation(&id).ordinary,
+                model.observation(&id).effects
+            ),
+            (1, 0)
+        );
+        let events = host.events(&id).await;
+        let status = host.status(&id).await;
+        host.close().await;
+        let host = Host::open(&path).await;
+        if background {
+            host.drive_all().await;
+        } else {
+            host.drive(&id).await;
+        }
+        assert_eq!(host.events(&id).await, events);
+        assert_eq!(host.status(&id).await, status);
+        assert_eq!(
+            (
+                model.observation(&id).ordinary,
+                model.observation(&id).effects
+            ),
+            (1, 0)
+        );
+        host.close().await;
+        directory.close().unwrap();
+    })
 }
 
 #[tokio::test]
@@ -778,5 +1159,14 @@ async fn run_matrix() {
         Scenario::OpeningUnknown,
     ] {
         host::opening_ack(&model, scenario).await;
+    }
+    held_budget_continue(&model, Scenario::HeldTyped).await;
+    held_budget_continue(&model, Scenario::HeldStructured).await;
+    for scenario in [
+        Scenario::HeldCancel,
+        Scenario::HeldCancelFault,
+        Scenario::HeldBackgroundCancel,
+    ] {
+        held_budget_cancel(&model, scenario).await;
     }
 }

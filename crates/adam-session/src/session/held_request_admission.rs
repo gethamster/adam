@@ -261,6 +261,17 @@ pub(crate) fn question_owners_verified(
     owners: &[String],
     native_run_id: &str,
 ) -> bool {
+    request_owners_verified(session, owners, native_run_id)
+}
+
+/// Verifies every selected local request publication against the actual owning Session run.
+/// The caller must first select its exact current request kind and descriptor; these saved cuts
+/// cannot establish a request owner by themselves or repair an unknown publication.
+pub(crate) fn request_owners_verified(
+    session: &HarnessSession,
+    owners: &[String],
+    native_run_id: &str,
+) -> bool {
     if native_run_id.trim().is_empty() || session.session_id != native_run_id || owners.is_empty() {
         return false;
     }

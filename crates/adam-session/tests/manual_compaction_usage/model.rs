@@ -29,6 +29,11 @@ pub enum Scenario {
     OpeningBefore,
     OpeningAfter,
     OpeningUnknown,
+    HeldTyped,
+    HeldStructured,
+    HeldCancel,
+    HeldCancelFault,
+    HeldBackgroundCancel,
 }
 impl Scenario {
     pub fn name(self) -> &'static str {
@@ -48,7 +53,22 @@ impl Scenario {
             Self::OpeningBefore => "opening-before",
             Self::OpeningAfter => "opening-after",
             Self::OpeningUnknown => "opening-unknown",
+            Self::HeldTyped => "held-typed",
+            Self::HeldStructured => "held-structured",
+            Self::HeldCancel => "held-cancel",
+            Self::HeldCancelFault => "held-cancel-fault",
+            Self::HeldBackgroundCancel => "held-background-cancel",
         }
+    }
+    pub fn held_budget(self) -> bool {
+        matches!(
+            self,
+            Self::HeldTyped
+                | Self::HeldStructured
+                | Self::HeldCancel
+                | Self::HeldCancelFault
+                | Self::HeldBackgroundCancel
+        )
     }
     pub fn automatic(self) -> bool {
         matches!(self, Self::AutoSingle | Self::AutoBatch)
@@ -64,6 +84,7 @@ pub struct Observation {
     pub completed_hooks: usize,
     pub later_hooks: usize,
     pub ineligible: usize,
+    pub prompts: Vec<Vec<adam_protocol::ModelMessage>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemoryObservation {
@@ -144,6 +165,7 @@ impl Model {
             }
             Scenario::AutoBatch => usage.window.cost_usd.unwrap_or_default() >= 0.4,
             Scenario::ApprovedRetry => usage.window.input_tokens >= 10,
+            scenario if scenario.held_budget() => usage.window.input_tokens >= 10,
             _ => false,
         })
     }
@@ -185,9 +207,14 @@ impl Model {
                 Scenario::OpeningBefore,
                 Scenario::OpeningAfter,
                 Scenario::OpeningUnknown,
+                Scenario::HeldTyped,
+                Scenario::HeldStructured,
+                Scenario::HeldCancel,
+                Scenario::HeldCancelFault,
+                Scenario::HeldBackgroundCancel,
             ]
             .into_iter()
-            .find(|scenario| input.contains(&format!("CASE:{}", scenario.name())))
+            .find(|scenario| input.contains(&format!("CASE:{} ", scenario.name())))
             .expect("first actual model request must carry the authored case input");
             assert!(
                 !summary,
@@ -201,12 +228,16 @@ impl Model {
                 completed_hooks: 0,
                 later_hooks: 0,
                 ineligible: 0,
+                prompts: Vec::new(),
             }
         });
         if summary {
             entry.summaries += 1;
         } else {
             entry.ordinary += 1;
+            if entry.scenario.held_budget() {
+                entry.prompts.push(request.messages.clone());
+            }
         }
         entry.clone()
     }
@@ -233,14 +264,26 @@ impl LanguageModel for Model {
             .contains(&adam_harness::compaction_prompt::COMPACTION_SYSTEM_PROMPT[..40]);
         let observed = self.admit(&id, &request, summary);
         let mut parts = vec![ModelStreamPart::StreamStart { warnings: vec![] }];
+        let background = observed.scenario == Scenario::HeldBackgroundCancel
+            && !summary
+            && observed.ordinary == 1;
+        let held_effect = observed.scenario.held_budget() && !summary && observed.ordinary == 2;
         let tool = !summary
             && ((observed.scenario == Scenario::AutoBatch && observed.ordinary == 2)
                 || (observed.scenario == Scenario::MemoryAuto
-                    && (2..=3).contains(&observed.ordinary)));
+                    && (2..=3).contains(&observed.ordinary))
+                || background
+                || held_effect);
         if tool {
             parts.push(ModelStreamPart::ToolCall {
-                tool_call_id: format!("paid-batch-effect-{}", observed.ordinary),
-                tool_name: "effect".into(),
+                tool_call_id: if background {
+                    "held-budget-worker".into()
+                } else if held_effect {
+                    "held-budget-effect".into()
+                } else {
+                    format!("paid-batch-effect-{}", observed.ordinary)
+                },
+                tool_name: if background { "worker" } else { "effect" }.into(),
                 input: json!({}),
                 raw_input: "{}".into(),
                 provider_executed: false,
@@ -291,12 +334,16 @@ impl LanguageModel for Model {
             ModelUsage {
                 input_tokens: if observed.scenario == Scenario::ApprovedRetry {
                     10
+                } else if observed.scenario.held_budget() {
+                    if observed.ordinary == 1 { 10 } else { 1 }
                 } else if fills_window {
                     120_000
                 } else {
                     7
                 },
-                output_tokens: if observed.scenario == Scenario::ApprovedRetry {
+                output_tokens: if observed.scenario == Scenario::ApprovedRetry
+                    || observed.scenario.held_budget()
+                {
                     0
                 } else {
                     2

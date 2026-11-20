@@ -221,12 +221,15 @@ pub async fn next_turn_delivery(
                 let durable = crate::durable_session_store::read_durable_session(
                     input.cursor.session_state(),
                 )?;
+                let session = adam_harness::types::HarnessSession {
+                    session_id: input.cursor.session_state().session_id.clone(),
+                    state: durable.state,
+                    ..Default::default()
+                };
+                let cancels_budget =
+                    held_budget_cancellation(&session, &command, input.owner_run_id)?;
                 let held_signin_turn_id = adam_harness::clear_context::held_signin_cancel_turn(
-                    &adam_harness::types::HarnessSession {
-                        session_id: input.cursor.session_state().session_id.clone(),
-                        state: durable.state,
-                        ..Default::default()
-                    },
+                    &session,
                     command.turn_id.as_deref(),
                 )?;
                 let cancels_held_caller = command.task_id.is_none()
@@ -240,7 +243,7 @@ pub async fn next_turn_delivery(
                             .is_none_or(|turn_id| held.contributing_turn_ids.contains(turn_id))
                     });
                 apply_session_cancellation(&command, &mut input).await?;
-                if held_signin_turn_id.is_some() || cancels_held_caller {
+                if cancels_budget || held_signin_turn_id.is_some() || cancels_held_caller {
                     return Ok(NextTurnInstruction::CancelTurn {
                         held_signin_turn_id,
                     });
@@ -250,5 +253,65 @@ pub async fn next_turn_delivery(
             | SessionAdmission::Consumed
             | SessionAdmission::RuntimeActionResult(_) => {}
         }
+    }
+}
+
+/// A budget wait belongs to its exact unfinished turn, not an arbitrary pending public ID.
+/// Controls addressing a task or another turn must not consume this hold.
+fn held_budget_cancellation(
+    session: &adam_harness::types::HarnessSession,
+    command: &adam_protocol::CancelCommand,
+    native_run_id: &str,
+) -> SessionResult<bool> {
+    if command.task_id.is_some() {
+        return Ok(false);
+    }
+    let Some(held) = adam_harness::prompt_selection::current_session_limit_hold(session)? else {
+        return Ok(false);
+    };
+    if !selects_budget_turn(command, &held.turn_id) {
+        return Ok(false);
+    }
+    if !super::held_request_admission::request_owners_verified(session, &held.owners, native_run_id)
+    {
+        return Err(crate::error::SessionError::message(
+            "The held session-limit publication owner is unavailable.",
+        ));
+    }
+    Ok(true)
+}
+
+fn selects_budget_turn(command: &adam_protocol::CancelCommand, turn_id: &str) -> bool {
+    command.task_id.is_none()
+        && !turn_id.is_empty()
+        && command
+            .turn_id
+            .as_deref()
+            .is_none_or(|selected| selected == turn_id)
+}
+
+#[cfg(test)]
+mod budget_cancel_tests {
+    use super::selects_budget_turn;
+    use adam_protocol::CancelCommand;
+
+    #[test]
+    fn budget_cancellation_keeps_exact_turn_and_task_control_boundaries() {
+        assert!(selects_budget_turn(
+            &CancelCommand::default(),
+            "held-budget"
+        ));
+        let selected = CancelCommand {
+            turn_id: Some("held-budget".into()),
+            ..Default::default()
+        };
+        assert!(selects_budget_turn(&selected, "held-budget"));
+        assert!(!selects_budget_turn(&selected, "other-turn"));
+        assert!(!selects_budget_turn(&CancelCommand::default(), ""));
+        let task = CancelCommand {
+            task_id: Some("task-only".into()),
+            ..selected
+        };
+        assert!(!selects_budget_turn(&task, "held-budget"));
     }
 }

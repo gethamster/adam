@@ -1866,23 +1866,27 @@ async fn passes_deferred_input_and_history_to_turn_resolvers_while_a_session_lim
     let model = hello_model();
     let snapshots: StdArc<PlMutex<Vec<Vec<JsonValue>>>> = StdArc::default();
     let log = StdArc::clone(&snapshots);
+    let collector = EventCollector::new();
     let mut config = input_limit_config(
         RunMode::Conversation,
         HarnessToolMap::new(),
         &model,
-        &EventCollector::new(),
+        &collector,
     );
+    let original_emit = config.handle_event.clone().unwrap();
     config.handle_event = Some(Arc::new(move |event, messages| {
         if event.event_type() == "turn.started" {
             log.lock().push(
                 messages
+                    .as_deref()
                     .unwrap_or_default()
                     .iter()
                     .map(|message| serde_json::to_value(message).unwrap())
                     .collect(),
             );
         }
-        Box::pin(async { Ok(()) })
+        let emit = original_emit.clone();
+        Box::pin(async move { emit(event, messages).await })
     }));
     let hidden = ModelMessage::user_text("Hidden history");
     let hidden_projection = hidden.clone();
@@ -1903,6 +1907,8 @@ async fn passes_deferred_input_and_history_to_turn_resolvers_while_a_session_lim
     )
     .await
     .unwrap();
+    let original_turn =
+        crate::emission_state::get_harness_emission_state(first.session.state.as_ref());
     let second = adam_context::scoped(
         test_context(),
         harness.run_step(
@@ -1920,17 +1926,14 @@ async fn passes_deferred_input_and_history_to_turn_resolvers_while_a_session_lim
     .await
     .unwrap();
 
-    let snapshots = snapshots.lock().clone();
-    assert_eq!(snapshots.len(), 2);
-    assert!(snapshots[1].contains(&user_message("Hi again")));
-    assert!(!snapshots[1].contains(&user_message("Hidden history")));
     assert_eq!(
-        snapshots[1][snapshots[1].len() - 3..],
-        [
-            framework_message("context.instruction", "Current page"),
-            framework_message("context.instruction", "Current context"),
-            user_message("Alice has a follow-up question."),
-        ]
+        snapshots.lock().len(),
+        1,
+        "held work cannot re-enter turn resolvers"
+    );
+    assert_eq!(
+        crate::emission_state::get_harness_emission_state(second.session.state.as_ref()),
+        original_turn,
     );
     assert!(
         !history_json(&second.session)
@@ -1939,6 +1942,41 @@ async fn passes_deferred_input_and_history_to_turn_resolvers_while_a_session_lim
     );
     assert!(second.next.is_park(), "{:?}", second.next);
     assert_eq!(model.calls(), 0);
+    let request =
+        crate::pending_input_batches::get_pending_input_batches(second.session.state.as_ref())[0]
+            .requests[0]
+            .request_id
+            .clone();
+    let mut resumed = adam_context::scoped(
+        test_context(),
+        harness.run_step(second.session, Some(respond("continue", &request))),
+    )
+    .await
+    .unwrap();
+    for _ in 0..4 {
+        if !resumed.next.is_continue() {
+            break;
+        }
+        resumed = adam_context::scoped(test_context(), harness.run_step(resumed.session, None))
+            .await
+            .unwrap();
+    }
+    assert!(resumed.next.is_park());
+    assert_eq!(model.calls(), 1);
+    assert_eq!(snapshots.lock().len(), 1, "Continue resumes the same turn");
+    let prompt = prompt_json(&model);
+    assert!(prompt.contains(&user_message("Hi again")));
+    assert!(!prompt.contains(&user_message("Hidden history")));
+    assert_eq!(
+        prompt[prompt.len() - 3..],
+        [
+            framework_message("context.instruction", "Current page"),
+            framework_message("context.instruction", "Current context"),
+            user_message("Alice has a follow-up question."),
+        ]
+    );
+    let completed = serde_json::to_value(collector.find("turn.completed").unwrap()).unwrap();
+    assert_eq!(completed["data"]["turnId"], original_turn.turn_id);
 }
 
 // --- coordination and input batches in one step -----------------------------------------------

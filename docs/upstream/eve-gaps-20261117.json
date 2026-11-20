@@ -5667,7 +5667,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/delivery.ts#L31",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approvals.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/active-turn.ts#L126"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "4644961fff4ac1cba050bf509ab292a0a2adb542",
+        "verification": "1,743 distinct tests pass: Harness1312, Session430 (two ignored) and one actual Session matrix containing20 internal journeys, counted once. Three scoped strict commands, formatting16 Rust files and doc/whitespace pass. Root verified138 artifacts,89 external references,17 exact staged/Git/tar/full-index paths and two reconstructed compiled snapshots in isolated temporary indexes. All eight production files match the actual/Session compiled source; owning Harness includes the two final approved test-module migrations without executable relabelling. A budget park keeps its original emission turn/sequence/step and private publication owner, with no premature epilogue or completed-turn memory callback. Unrelated queued work neither starts another turn nor spends; actual owned typed/structured Continue resolves the original prompt, grants one usage window and processes original/queued work and the inline effect once. Cancellation selects only the actual privately published budget owner before generic working-task handling; one InputResolved Ignored/None precedes TurnCancelled. A refused withdrawal cannot falsely retire/checkpoint. Real fileSQLite exercises cold reopen, raw20/baseline10/index1 paid retry, stale/foreign/anonymous answers, no task-target promotion and actual background child Running/initial Working view/body webhook; worker shutdown joins before close. Qualification fixed two real resume defects: fresh plain Alice text now retains its captured auth/source as an attributed decision before deferred merge, while Bob/anonymous wrappers keep their identities; a response-only obsolete control with only native receipt provenance no longer starts a model. Bare human messages, companion input and idle None invocation preserve their existing semantics. Source-specific allocation pins reduce only two new fixture callsites at default stacks. A background-only native worker corrects serial parent/child ACK driving; terminal-outcome-only task access is not treated as a Working view. Existing Audit/Memory tests now assert a live hold followed by genuine owned Continue/completion, preserving projection/history assertions. Failures, diagnostics and focused subsets are excluded; six failed executables and required raw database evidence remain bounded/preserved, copied disposable originals retired after verification. Protected runtime128/eval12/lock/financial/xtask remain. No inherited usage/auth policy weakening, model default, new public protocol or generic stack change. Component publication is pending separately; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-budget-held-turn-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "callback-hook-purpose-isolation",
@@ -22880,10 +22889,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "fb726541bd3bd74fa58e8455bc537ab87d448147",
-    "implemented_gap_entries": 141,
-    "open_gap_entries": 507,
-    "evidence": "docs/upstream/integration/eve-compaction-memory-identity-20261120.json",
+    "source_commit": "4644961fff4ac1cba050bf509ab292a0a2adb542",
+    "implemented_gap_entries": 142,
+    "open_gap_entries": 506,
+    "evidence": "docs/upstream/integration/eve-budget-held-turn-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23848,6 +23857,14 @@
           "compaction-memory-operation-identity"
         ],
         "evidence": "docs/upstream/integration/eve-compaction-memory-identity-20261120.json"
+      },
+      {
+        "source_commit": "4644961fff4ac1cba050bf509ab292a0a2adb542",
+        "gap_entries": 1,
+        "gap_keys": [
+          "budget-continuation-held-turn"
+        ],
+        "evidence": "docs/upstream/integration/eve-budget-held-turn-20261120.json"
       }
     ],
     "partial_batches": [

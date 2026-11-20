@@ -396,15 +396,112 @@ pub async fn retire_cancelled_questions(
     let Some(held) = crate::prompt_selection::question_scope_for_turn(session, turn_id)? else {
         return Ok(session.clone());
     };
+    retire_cancelled_local_requests(
+        session,
+        turn_id,
+        &held.request_ids,
+        &held.owners,
+        adam_protocol::InputRequestKind::Question,
+        emit,
+    )
+    .await
+}
+
+/// Withdraws only the active turn's captured budget prompt, without granting a window.
+/// Session verifies the selected native publication owners before entering this operation.
+pub async fn retire_cancelled_session_limit(
+    session: &HarnessSession,
+    turn_id: &str,
+    emit: &HarnessEmitFn,
+) -> HarnessResult<HarnessSession> {
+    let Some(held) = crate::prompt_selection::session_limit_scope_for_turn(session, turn_id)?
+    else {
+        return Ok(session.clone());
+    };
+    let retained = cancelled_budget_deferred_input(session, &held.request_ids)?;
+    let retired = retire_cancelled_local_requests(
+        session,
+        turn_id,
+        &held.request_ids,
+        &held.owners,
+        adam_protocol::InputRequestKind::SessionLimit,
+        emit,
+    )
+    .await?;
+    let Some(retained) = retained else {
+        return Ok(retired);
+    };
+    let empty = crate::types::StepInput {
+        text_responses_disabled: retained.text_responses_disabled,
+        ..Default::default()
+    };
+    let retired = retired.without_state_entry(DEFERRED_STEP_INPUT_KEY);
+    Ok(if retained == empty {
+        retired
+    } else {
+        crate::pending_input_batches::queue_deferred_step_input(&retired, &retained)
+    })
+}
+
+fn cancelled_budget_deferred_input(
+    session: &HarnessSession,
+    request_ids: &[String],
+) -> HarnessResult<Option<crate::types::StepInput>> {
+    let Some(value) = session.state_value(DEFERRED_STEP_INPUT_KEY) else {
+        return Ok(None);
+    };
+    let deferred: crate::types::StepInput =
+        serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    // This turn's queued work cannot become runnable merely because cancellation removed its
+    // budget gate. Other request answers and native runtime results retain their own owners.
+    Ok(Some(crate::types::StepInput {
+        message: None,
+        message_auth: None,
+        input_text: None,
+        message_source_delivery_id: None,
+        framework_message_kind: None,
+        context: None,
+        client_context: None,
+        output_schema: None,
+        input_responses: deferred
+            .input_responses
+            .map(|responses| {
+                responses
+                    .into_iter()
+                    .filter(|response| !request_ids.contains(&response.request_id))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|responses| !responses.is_empty()),
+        attributed_input_responses: deferred
+            .attributed_input_responses
+            .map(|responses| {
+                responses
+                    .into_iter()
+                    .filter(|entry| !request_ids.contains(&entry.response.request_id))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|responses| !responses.is_empty()),
+        ..deferred
+    }))
+}
+
+async fn retire_cancelled_local_requests(
+    session: &HarnessSession,
+    turn_id: &str,
+    request_ids: &[String],
+    owners: &[String],
+    kind: adam_protocol::InputRequestKind,
+    emit: &HarnessEmitFn,
+) -> HarnessResult<HarnessSession> {
     let batches = try_get_pending_input_batches(session.state.as_ref())?;
     let selected = crate::prompt_origins::rows(session, &batches)?
         .into_iter()
         .filter(|row| {
             row.source == crate::prompt_origins::Source::Local
-                && row.request.kind == adam_protocol::InputRequestKind::Question
+                && row.request.kind == kind
                 && !row.closed
-                && held.request_ids.contains(&row.request.request_id)
-                && held.owners.contains(&row.owner)
+                && request_ids.contains(&row.request.request_id)
+                && owners.contains(&row.owner)
                 && row
                     .event
                     .as_ref()
@@ -487,7 +584,7 @@ pub async fn retire_cancelled_questions(
         return Err(invalid());
     }
     // Prepare the existing native tombstones before any callback. A failed emitter returns no
-    // retirement transition; no question is treated as answered and no consent is minted.
+    // retirement transition; no request is treated as answered and no consent is minted.
     let mut next = session.clone();
     for event in &events {
         next = crate::prompt_origins::observe(&next, event)?;
@@ -1230,6 +1327,130 @@ mod tests {
             withdraw_interactions(&session.with_state(Some(replaced)), None, 99)
                 .await
                 .is_err()
+        );
+    }
+    fn held_budget() -> HarnessSession {
+        let original = held_local_questions();
+        let mut batches = try_get_pending_input_batches(original.state.as_ref()).unwrap();
+        let budget = batches[1].requests.pop().unwrap();
+        assert_eq!(budget.kind, adam_protocol::InputRequestKind::SessionLimit);
+        let event = batches[1].event.clone();
+        let base = crate::pending_input_batches::set_pending_input_batches(&original, batches);
+        let session = crate::pending_input_batches::append_pending_input_batch(
+            &base,
+            event,
+            None,
+            vec![budget],
+            None,
+            vec![],
+        );
+        crate::held_turn::latest_input(
+            &crate::prompt_selection::record_local_requests(&session).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn budget_withdrawal_discards_only_held_work_and_keeps_other_answers() {
+        let deferred = crate::types::StepInput {
+            message: Some("work cancelled with budget hold".into()),
+            context: Some(vec!["held context".into()]),
+            client_context: Some(vec!["held client context".into()]),
+            output_schema: Some(serde_json::Map::new()),
+            input_responses: Some(vec![
+                adam_protocol::InputResponse {
+                    request_id: "limit".into(),
+                    option_id: Some("continue".into()),
+                    text: None,
+                },
+                adam_protocol::InputResponse {
+                    request_id: "old-question".into(),
+                    option_id: None,
+                    text: Some("unrelated answer".into()),
+                },
+            ]),
+            ..Default::default()
+        };
+        let session =
+            crate::pending_input_batches::queue_deferred_step_input(&held_budget(), &deferred);
+        let before = try_get_pending_input_batches(session.state.as_ref()).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            let recorded = recorded.clone();
+            Box::pin(async move {
+                recorded.lock().unwrap().push(event);
+                Ok(())
+            })
+        });
+        let next = retire_cancelled_session_limit(&session, "owning-turn", &emit)
+            .await
+            .unwrap();
+        let pending = try_get_pending_input_batches(next.state.as_ref()).unwrap();
+        assert_eq!(pending, before[..2]);
+        let queued = crate::pending_input_batches::get_deferred_step_input(&next).unwrap();
+        assert!(
+            queued.message.is_none()
+                && queued.context.is_none()
+                && queued.client_context.is_none()
+                && queued.output_schema.is_none()
+        );
+        assert_eq!(
+            queued.input_responses,
+            Some(vec![deferred.input_responses.unwrap()[1].clone()])
+        );
+        let events = events.lock().unwrap();
+        let [StreamEventBody::InputResolved(resolved)] = events.as_slice() else {
+            panic!("one owned withdrawal")
+        };
+        assert_eq!(
+            (
+                resolved.sequence,
+                resolved.step_index,
+                resolved.turn_id.as_str()
+            ),
+            (17, 4, "owning-turn")
+        );
+        assert_eq!(resolved.resolutions.len(), 1);
+        assert_eq!(resolved.resolutions[0].request_id, "limit");
+        assert_eq!(
+            resolved.resolutions[0].outcome,
+            InputResolutionOutcome::Ignored
+        );
+        assert!(resolved.resolutions[0].response.is_none());
+    }
+
+    #[tokio::test]
+    async fn budget_withdrawal_error_returns_no_retired_transition() {
+        let session = held_budget();
+        let emit: HarnessEmitFn = Arc::new(|_, _| {
+            Box::pin(async { Err(HarnessError::message("actual withdrawal refused")) })
+        });
+        assert!(
+            retire_cancelled_session_limit(&session, "owning-turn", &emit)
+                .await
+                .is_err()
+        );
+        assert!(
+            crate::prompt_selection::current_session_limit_hold(&session)
+                .unwrap()
+                .is_some()
+        );
+        let completed = crate::emission_state::set_harness_emission_state(
+            &session,
+            &crate::emission_state::HarnessEmissionState {
+                session_started: true,
+                sequence: 18,
+                ..Default::default()
+            },
+        );
+        let never: HarnessEmitFn =
+            Arc::new(|_, _| Box::pin(async { panic!("completed turn cannot be withdrawn") }));
+        assert_eq!(
+            retire_cancelled_session_limit(&completed, "owning-turn", &never)
+                .await
+                .unwrap(),
+            completed
         );
     }
 }

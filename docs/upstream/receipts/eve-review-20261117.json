@@ -8808,9 +8808,10 @@
       "source_merge_commit": "f3dbd0c01340bd9d19a092cfff5d35eabe419e8a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native budget enforcement parks and queues behind a continuation request but emits the conversation turn epilogue, ending its identity; it coalesces deferred input before typed-answer resolution and resets steering later. Current Eve holds the original turn, matches the new answer before queue coalescing, and withdraws budget prompts on cancellation. Confirmed remaining behavior: Hold the active turn without its epilogue, match fresh typed Continue before deferred text is merged, queue other messages until grant and cancel the held budget question with the turn.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-budget-held-turn-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-budget-held-turn-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/session_limit_enforcement.rs:194",
           "crates/adam-harness/src/tool_loop.rs:750",
@@ -8819,7 +8820,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approvals.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/active-turn.ts#L126"
         ],
-        "adam_commit": null,
+        "adam_commit": "4644961fff4ac1cba050bf509ab292a0a2adb542",
         "release": null
       }
     },
@@ -13900,8 +13901,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: session-unique-provider-call-identities shipped at 5761276788d5c41182f4816c02fcd61cc0df5822, with focused behavior verification in docs/upstream/integration/eve-provider-call-identities-20261120.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, budget-continuation-held-turn, extension-distribution-version-contract, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: budget-continuation-held-turn shipped at 4644961fff4ac1cba050bf509ab292a0a2adb542, with focused behavior verification in docs/upstream/integration/eve-budget-held-turn-20261120.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, session-delivery-outcomes, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, extension-distribution-version-contract, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-budget-held-turn-20261120.json",
           "docs/upstream/integration/eve-provider-call-identities-20261120.json",
           "docs/upstream/integration/eve-session-usage-policy-20261120.json",
           "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",

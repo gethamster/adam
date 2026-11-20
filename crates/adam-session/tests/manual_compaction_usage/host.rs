@@ -26,6 +26,7 @@ pub struct Host {
     pub store: Arc<observed_store::ObservedStore>,
     pub engine: Arc<Engine>,
     pub runtime: Arc<SessionRuntime>,
+    background_worker: parking_lot::Mutex<Option<adam_workflow::WorkerHandle>>,
 }
 impl Host {
     pub async fn open(path: &Path) -> Self {
@@ -57,9 +58,14 @@ impl Host {
             store,
             engine,
             runtime,
+            background_worker: parking_lot::Mutex::new(None),
         }
     }
     pub async fn drive(&self, id: &str) {
+        if self.background_worker.lock().is_some() {
+            self.drive_all().await;
+            return;
+        }
         tokio::time::timeout(Duration::from_secs(20), self.engine.drive(id))
             .await
             .expect("bounded actual native Session drive")
@@ -81,7 +87,7 @@ impl Host {
             },
             RunMode::Conversation,
         );
-        if scenario == Scenario::ApprovedRetry {
+        if scenario == Scenario::ApprovedRetry || scenario.held_budget() {
             // This journey retains and answers a real human budget prompt across reopen.
             input.capabilities = Some(adam_protocol::SessionCapabilities {
                 request_input: Some(true),
@@ -90,55 +96,203 @@ impl Host {
         let handle = self.runtime.create_session(input).await.unwrap();
         let id = handle.session_id;
         drop(handle.events);
-        self.drive(&id).await;
+        if scenario == Scenario::HeldBackgroundCancel {
+            self.drive_all().await;
+        } else {
+            self.drive(&id).await;
+        }
         id
     }
     pub async fn send(&self, id: &str, text: &str) {
-        self.runtime
-            .dispatch_session(
-                id,
-                SessionCommand::Send(SendCommand {
-                    auth: Some(Some(
-                        serde_json::from_value(json!({"attributes":{},"authenticator":"fixture",
-                "principalId":"alice","principalType":"user"}))
-                        .unwrap(),
-                    )),
-                    payload: DeliverPayload {
-                        message: Some(UserContent::text(text)),
+        self.send_as(id, text, Some("alice")).await;
+    }
+    pub fn send_as<'a>(
+        &'a self,
+        id: &'a str,
+        text: &'a str,
+        principal: Option<&'a str>,
+    ) -> adam_definitions::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.runtime
+                .dispatch_session(
+                    id,
+                    SessionCommand::Send(SendCommand {
+                        auth: Some(principal.map(actor)),
+                        payload: DeliverPayload {
+                            message: Some(UserContent::text(text)),
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-            )
+                    }),
+                )
+                .await
+                .unwrap();
+            self.drive(id).await;
+        })
+    }
+    /// Lets the real worker drive dependent task owners concurrently with their Session.
+    pub fn drive_all(&self) -> adam_definitions::BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.background_worker
+                .lock()
+                .get_or_insert_with(|| self.engine.spawn_worker());
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    // A root may await its child's start ACK inside a native step. Serial
+                    // Engine::drive calls cannot reach that child. Observe the worker's real
+                    // released root lease and drained wakeup instead of inventing a task view.
+                    let runnable_roots: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM runs WHERE workflow_name = ? \
+                         AND status IN ('pending', 'running') \
+                         AND (lease_worker IS NOT NULL OR wake_at IS NOT NULL)",
+                    )
+                    .bind("workflow//eve//workflowEntry")
+                    .fetch_one(self.database.pool())
+                    .await
+                    .unwrap();
+                    if runnable_roots == 0 {
+                        return;
+                    }
+                    tokio::time::sleep(self.engine.config().poll_interval).await;
+                }
+            })
             .await
+            .expect("bounded actual background task and Session drive");
+        })
+    }
+    pub fn assert_working_background_task<'a>(
+        &'a self,
+        state: &'a DurableSessionState,
+    ) -> adam_definitions::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let runs = adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(
+                state.session_state(),
+            )
             .unwrap();
-        self.drive(id).await;
+            let task = runs
+                .iter()
+                .find(|run| run.call_id == "held-budget-worker")
+                .unwrap();
+            let child = self.database.get_run(&task.address.run_id).await.unwrap();
+            assert_eq!(child.status, RunStatus::Running);
+            assert_eq!(child.input["session"]["id"], state.session_id);
+            assert_eq!(child.input["taskId"], task.task.task_id);
+            let initial: adam_protocol::TaskView =
+                serde_json::from_value(child.input["initialView"].clone()).unwrap();
+            assert_eq!(initial.task_id, task.task.task_id);
+            assert!(matches!(
+                initial.state,
+                adam_protocol::TaskViewState::Working
+            ));
+            // A dispatch receipt alone is insufficient: the authored body's actual webhook
+            // proves that this same owner passed ready admission and entered its gated work.
+            tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    let hooks = self.database.list_hooks(&child.run_id).await.unwrap();
+                    if hooks.iter().any(|hook| hook.is_webhook && !hook.disposed) {
+                        return;
+                    }
+                    tokio::time::sleep(self.engine.config().poll_interval).await;
+                }
+            })
+            .await
+            .expect("actual background body creates its owned gate");
+        })
+    }
+    pub fn cancel<'a>(
+        &'a self,
+        id: &'a str,
+        turn_id: &'a str,
+        background: bool,
+    ) -> adam_definitions::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.runtime
+                .dispatch_session(
+                    id,
+                    SessionCommand::Cancel(adam_protocol::CancelCommand {
+                        turn_id: Some(turn_id.into()),
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap();
+            if background {
+                self.drive_all().await;
+            } else {
+                self.drive(id).await;
+            }
+        })
+    }
+    pub fn cancel_unknown_task<'a>(&'a self, id: &'a str) -> adam_definitions::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.runtime
+                .dispatch_session(
+                    id,
+                    SessionCommand::Cancel(adam_protocol::CancelCommand {
+                        task_id: Some("absent-budget-fixture-task".into()),
+                        ..Default::default()
+                    }),
+                )
+                .await
+                .unwrap();
+            self.drive_all().await;
+        })
+    }
+    pub fn fault_budget_withdrawal(&self, request_id: &str) {
+        let request_id = request_id.to_string();
+        self.store.observe_stream_writes_with_fault(
+            "actual budget withdrawal append refused",
+            move |entry| {
+                entry.token.as_deref() == Some("default")
+                    && entry.payload.as_ref().is_some_and(|payload| {
+                        payload.as_array().is_some_and(|chunks| {
+                            chunks.iter().any(|chunk| {
+                                chunk["type"] == "input.resolved"
+                                    && chunk["data"]["resolutions"].as_array().is_some_and(
+                                        |resolutions| {
+                                            resolutions.iter().any(|resolution| {
+                                                resolution["requestId"] == request_id
+                                                    && resolution["outcome"] == "ignored"
+                                            })
+                                        },
+                                    )
+                            })
+                        })
+                    })
+            },
+        );
     }
     /// Sends an exact structured answer through the real Session command ingress. The caller
     /// arms faults only after this native delivery has been accepted, before driving its step.
     pub async fn answer(&self, id: &str, request_id: &str, principal: &str) {
-        self.runtime
-            .dispatch_session(
-                id,
-                SessionCommand::Send(SendCommand {
-                    auth: Some(Some(
-                        serde_json::from_value(json!({"attributes":{},"authenticator":"fixture",
-                "principalId":principal,"principalType":"user"}))
-                        .unwrap(),
-                    )),
-                    payload: DeliverPayload {
-                        input_responses: Some(vec![adam_protocol::InputResponse {
-                            request_id: request_id.into(),
-                            option_id: Some("continue".into()),
-                            text: None,
-                        }]),
+        self.answer_as(id, request_id, Some(principal)).await;
+    }
+    pub fn answer_as<'a>(
+        &'a self,
+        id: &'a str,
+        request_id: &'a str,
+        principal: Option<&'a str>,
+    ) -> adam_definitions::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.runtime
+                .dispatch_session(
+                    id,
+                    SessionCommand::Send(SendCommand {
+                        auth: Some(principal.map(actor)),
+                        payload: DeliverPayload {
+                            input_responses: Some(vec![adam_protocol::InputResponse {
+                                request_id: request_id.into(),
+                                option_id: Some("continue".into()),
+                                text: None,
+                            }]),
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    },
-                    ..Default::default()
-                }),
-            )
-            .await
-            .unwrap();
+                    }),
+                )
+                .await
+                .unwrap();
+        })
     }
     pub fn fault_ordinary_completed(&self) {
         let first = Arc::new(AtomicBool::new(true));
@@ -192,6 +346,28 @@ impl Host {
                 Some(result.fields.session_state)
             })
             .expect("actual completed turnStep checkpoint")
+    }
+    pub fn cancelled_checkpoint<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> adam_definitions::BoxFuture<'a, DurableSessionState> {
+        Box::pin(async move {
+            self.database
+                .list_steps(id)
+                .await
+                .unwrap()
+                .into_iter()
+                .rev()
+                .find_map(|step| {
+                    if step.step_name != "settleCancelledTurn"
+                        || step.status != StepStatus::Completed
+                    {
+                        return None;
+                    }
+                    serde_json::from_value(step.output?.get("sessionState")?.clone()).ok()
+                })
+                .expect("actual committed cancellation checkpoint")
+        })
     }
     pub async fn events(&self, id: &str) -> Vec<Value> {
         self.chunks(id, "default").await
@@ -314,6 +490,12 @@ impl Host {
         self.database.get_run(id).await.unwrap().status
     }
     pub async fn close(self) {
+        let worker = self.background_worker.into_inner();
+        if let Some(worker) = worker {
+            tokio::time::timeout(Duration::from_secs(20), worker.shutdown())
+                .await
+                .expect("background worker reaches its real durable shutdown boundary");
+        }
         drop(self.runtime);
         drop(self.engine);
         drop(self.store);
@@ -546,4 +728,10 @@ pub fn opening_ack(model: &Model, scenario: Scenario) -> adam_definitions::BoxFu
         host.close().await;
         directory.close().unwrap();
     })
+}
+
+fn actor(principal: &str) -> adam_protocol::SessionAuthContext {
+    serde_json::from_value(json!({"attributes":{},"authenticator":"fixture",
+        "principalId":principal,"principalType":"user"}))
+    .unwrap()
 }

@@ -1,0 +1,31 @@
+{
+  "source_commit": "4644961fff4ac1cba050bf509ab292a0a2adb542",
+  "gap_keys": [
+    "budget-continuation-held-turn"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-held-turn-native/native-4644961f/worker-receipt.json",
+  "worker_receipt_sha256": "67163b03f845ab3dd889098c3a3c6237817542a42e75d78b45e0533645bf5e31",
+  "source_manifest_sha256": "7f028059d2e3ab55ea1f1c4b79c4fa801e48e0ce91de7876f450c350e2abf631",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-held-turn-native/native-4644961f/source.patch",
+  "source_patch_sha256": "4fcdf3dc218f0e0da31aff511fc1f41ced5b186f010661fc46c24a43471c8005",
+  "artifact_manifest_sha256": "01f0609736a48dbd68e8e348dc0af7365fc9a51d441e1fe94d4be7b2ed2abf66",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/budget-held-turn-native/root-native-verification-4644961f.json",
+  "root_verification_sha256": "ec4736b39bcac42628df7229782e2e85ff88bf839e537e85a9c94d2beb205dea",
+  "acceptance_and_limits": {
+    "behavior": "A budget wait retains its active turn without epilogue; owned fresh Continue releases queued work once; selected cancellation withdraws its prompt before ending the turn.",
+    "actual": "Twenty real Session/fileSQLite journeys including typed/structured Continue after rejected foreign/anonymous answers, quiet/cold queue, paid retry, stale response, cancellation/withdrawal fault and an actually executing background task with joined worker.",
+    "limits": "No numeric quota restoration, protocol migration, public-event authority, generic stack fix or deployment. Other held workflow/sign-in/relay gaps remain separate."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1,743 distinct tests pass: Harness1312, Session430 (two ignored) and one actual Session matrix containing20 internal journeys, counted once. Three scoped strict commands, formatting16 Rust files and doc/whitespace pass. Root verified138 artifacts,89 external references,17 exact staged/Git/tar/full-index paths and two reconstructed compiled snapshots in isolated temporary indexes. All eight production files match the actual/Session compiled source; owning Harness includes the two final approved test-module migrations without executable relabelling. A budget park keeps its original emission turn/sequence/step and private publication owner, with no premature epilogue or completed-turn memory callback. Unrelated queued work neither starts another turn nor spends; actual owned typed/structured Continue resolves the original prompt, grants one usage window and processes original/queued work and the inline effect once. Cancellation selects only the actual privately published budget owner before generic working-task handling; one InputResolved Ignored/None precedes TurnCancelled. A refused withdrawal cannot falsely retire/checkpoint. Real fileSQLite exercises cold reopen, raw20/baseline10/index1 paid retry, stale/foreign/anonymous answers, no task-target promotion and actual background child Running/initial Working view/body webhook; worker shutdown joins before close. Qualification fixed two real resume defects: fresh plain Alice text now retains its captured auth/source as an attributed decision before deferred merge, while Bob/anonymous wrappers keep their identities; a response-only obsolete control with only native receipt provenance no longer starts a model. Bare human messages, companion input and idle None invocation preserve their existing semantics. Source-specific allocation pins reduce only two new fixture callsites at default stacks. A background-only native worker corrects serial parent/child ACK driving; terminal-outcome-only task access is not treated as a Working view. Existing Audit/Memory tests now assert a live hold followed by genuine owned Continue/completion, preserving projection/history assertions. Failures, diagnostics and focused subsets are excluded; six failed executables and required raw database evidence remain bounded/preserved, copied disposable originals retired after verification. Protected runtime128/eval12/lock/financial/xtask remain. No inherited usage/auth policy weakening, model default, new public protocol or generic stack change. Component publication is pending separately; no Hamster deployment."
+}

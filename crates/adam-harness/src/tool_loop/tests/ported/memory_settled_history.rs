@@ -465,8 +465,8 @@ async fn inline_authorization_interrupt_captures_interrupt_history_including_com
 }
 
 #[tokio::test]
-async fn native_usage_limit_completion_supplies_its_held_history_without_a_model_call() {
-    let model = ScriptedModel::new(|_, _| panic!("limit prompt must precede model invocation"));
+async fn native_usage_limit_holds_history_until_an_owned_continue_completes_the_turn() {
+    let model = hello_model();
     let (mut config, observed, collector) =
         config(RunMode::Conversation, HarnessToolMap::new(), &model);
     config.session_usage_limit = input_limit_config(
@@ -476,18 +476,27 @@ async fn native_usage_limit_completion_supplies_its_held_history_without_a_model
         &collector,
     )
     .session_usage_limit;
-    let result = ToolLoopHarness::new(config)
+    let harness = ToolLoopHarness::new(config);
+    let result = harness
         .run_step(
             create_limit_reached_session(),
             Some(user_input("held limited input")),
         )
         .await
         .unwrap();
-    let captured = assert_completion(&observed, &result);
-    assert!(text_of(&captured).contains("held limited input"));
+    assert!(result.next.is_park());
+    assert!(completions(&observed).is_empty());
+    assert!(text_of(&result.session.history).contains("held limited input"));
     assert_eq!(events_of(&collector, "input.requested").len(), 1);
     assert_eq!(pending_ids(&result.session), ids(&[LIMIT_REQUEST_ID]));
     assert_eq!(model.calls(), 0);
+    let result = harness
+        .run_step(result.session, Some(respond("continue", LIMIT_REQUEST_ID)))
+        .await
+        .unwrap();
+    let captured = assert_completion(&observed, &result);
+    assert!(text_of(&captured).contains("held limited input"));
+    assert_eq!(model.calls(), 1);
 }
 
 #[derive(Default)]

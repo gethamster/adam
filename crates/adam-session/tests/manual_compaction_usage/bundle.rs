@@ -16,7 +16,7 @@ use adam_definitions::memory::{
     MemoryNamespaceDefinition, MemoryProvider, MemoryRecallMessage, MemoryRecallResult,
     MemoryScopeDefinition, MemoryTurnStartedContext,
 };
-use adam_definitions::tool::{ToolDefinition, ToolOutcome};
+use adam_definitions::tool::{ToolDefinition, ToolExecution, ToolOutcome, WebhookOptions};
 use adam_definitions::{BoxError, BoxFuture};
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
@@ -90,6 +90,35 @@ pub async fn install(model: Arc<Model>) {
     input.modules.push(ProgrammaticAgentModule::default_export(
         "tools/effect.ts",
         move || Ok(Export::Tool(effect.clone())),
+    ));
+    let mut worker = ToolDefinition::new(
+        "A real gated background task retained while the budget question waits",
+        json!({"type":"object"}).as_object().unwrap().clone(),
+        Arc::new(|_, _| {
+            Box::pin(async { unreachable!("the worker must execute in its durable task") })
+        }),
+    );
+    worker.execution = ToolExecution::Background {
+        workflow_id: "workflow//held-budget-fixture//worker".into(),
+        execute: Arc::new(|_, ctx| {
+            Box::pin(async move {
+                let gate = ctx.create_webhook(WebhookOptions::default())?;
+                gate.get_conflict().await?;
+                tokio::select! {
+                    response = gate.next() => {
+                        response?;
+                        Ok(ToolOutcome::Value(json!("released")))
+                    }
+                    _ = ctx.abort().cancelled() => Err(adam_definitions::ToolError::Cancelled),
+                }
+            })
+        }),
+    };
+    let worker = Arc::new(worker);
+    adam_session::register_workflow_tools([&worker]);
+    input.modules.push(ProgrammaticAgentModule::default_export(
+        "tools/worker.ts",
+        move || Ok(Export::Tool(worker.clone())),
     ));
     let observed = model.clone();
     let cancel: HookHandler = Arc::new(move |event, ctx| {
