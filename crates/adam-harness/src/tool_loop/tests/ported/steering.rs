@@ -429,16 +429,28 @@ async fn corrected_tool_request_has_a_provider_turn_boundary(followup: Followup)
     config.steering = Some(steering.clone());
     let harness = ToolLoopHarness::new(config);
 
-    let mut session = steering_session();
-    session.history.push(ModelMessage::System {
-        content: "Retained steering system policy".into(),
-        provider_options: Some(object(
-            json!({"anthropic":{"cacheControl":{"type":"ephemeral"}}}),
-        )),
+    let session = steering_session();
+    // Session instructions are retained in their owning context, not one call's history view.
+    let system_context = context_with(|ctx| {
+        ctx.set(
+            &adam_context::keys::SESSION_DYNAMIC_INSTRUCTIONS_KEY,
+            indexmap::IndexMap::from_iter([(
+                "steering-policy".into(),
+                vec![ModelMessage::System {
+                    content: "Retained steering system policy".into(),
+                    provider_options: Some(object(
+                        json!({"anthropic":{"cacheControl":{"type":"ephemeral"}}}),
+                    )),
+                }],
+            )]),
+        );
     });
     let (completed, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(
-            harness.run_step(session, Some(user_input("Save this"))),
+            adam_context::scoped(
+                system_context.clone(),
+                harness.run_step(session, Some(user_input("Save this"))),
+            ),
             async {
                 executing.notified().await;
                 steering.cancel();
@@ -471,10 +483,13 @@ async fn corrected_tool_request_has_a_provider_turn_boundary(followup: Followup)
             ..user_input("Framework-only step note")
         }),
     };
-    let corrected = ToolLoopHarness::new(streaming_config(tools, &model, collector.emit_fn()))
-        .run_step(completed.session, input)
-        .await
-        .unwrap();
+    let corrected = adam_context::scoped(
+        system_context,
+        ToolLoopHarness::new(streaming_config(tools, &model, collector.emit_fn()))
+            .run_step(completed.session, input),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(executions.load(Ordering::SeqCst), 1);
     assert_eq!(model.calls(), 2);
