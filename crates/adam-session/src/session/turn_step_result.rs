@@ -28,6 +28,7 @@ pub fn resolve_session_step_result(
         mode,
         before_step_context,
         None,
+        true,
     )
 }
 
@@ -37,6 +38,7 @@ pub(super) fn resolve_session_step_result_for_turn(
     mode: RunMode,
     before_step_context: &JsonObject,
     opening_turn_id: Option<&str>,
+    allow_question_hold: bool,
 ) -> SessionResult<DurableStepResult> {
     let next_state = create_durable_session_state(&step_result.session);
     if step_result.steered {
@@ -99,6 +101,30 @@ pub(super) fn resolve_session_step_result_for_turn(
         }
         StepNext::Park => {
             let pending = derive_pending_state(&step_result.session);
+            if allow_question_hold
+                && mode == RunMode::Conversation
+                && step_result.settled_turn.is_none()
+                && pending.pending_coordination_call_ids.is_none()
+                && let Some(hold) =
+                    adam_harness::prompt_selection::current_question_hold(&step_result.session)?
+            {
+                return Ok(DurableStepResult {
+                    action: DurableStepAction::HeldQuestion {
+                        turn_id: hold.turn_id,
+                        request_ids: hold.request_ids,
+                        owners: hold.owners,
+                    },
+                    fields: DurableStepResultFields {
+                        workflow_agents: Default::default(),
+                        background_task_context,
+                        background_task_state,
+                        background_tasks,
+                        serialized_context: next_serialized_context,
+                        session_state: next_state,
+                    },
+                });
+            }
+
             // `settled_turn` is the harness's explicit settlement verdict. Pending state may
             // predate this turn, while newly created parks omit the verdict. `usage` carries only
             // this turn's delta: the take marks the totals reported, so a persistent child never
@@ -413,6 +439,139 @@ mod tests {
             })
             .as_object()
             .cloned()
+        );
+    }
+
+    fn fresh_question() -> HarnessSession {
+        let event = adam_harness::pending_input_batches::PendingInputBatchEvent {
+            sequence: 0,
+            step_index: 0,
+            turn_id: "turn_0".into(),
+        };
+        let request = serde_json::from_value(serde_json::json!({
+            "kind":"question", "requestId":"question-fresh", "prompt":"Continue?", "allowFreeform":true,
+            "action":{"kind":"tool-call","callId":"ask-fresh","toolName":"ask_question","input":{}}
+        })).unwrap();
+        let opened = adam_harness::pending_input_batches::append_pending_input_batch(
+            &session(),
+            Some(event),
+            None,
+            vec![request],
+            None,
+            Vec::new(),
+        );
+        let opened = adam_harness::emission_state::set_harness_emission_state(
+            &opened,
+            &adam_harness::emission_state::HarnessEmissionState {
+                session_started: true,
+                sequence: 0,
+                step_index: 1,
+                turn_id: "turn_0".into(),
+                ..Default::default()
+            },
+        );
+        adam_harness::prompt_selection::record_local_requests(&opened).unwrap()
+    }
+
+    #[test]
+    fn fresh_conversation_question_has_a_distinct_hold_not_a_settled_park() {
+        let opened = fresh_question();
+        let expected = adam_harness::prompt_selection::current_question_hold(&opened)
+            .unwrap()
+            .unwrap();
+        let result = resolve_session_step_result(
+            &StepResult::park(opened),
+            JsonObject::new(),
+            RunMode::Conversation,
+            &JsonObject::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            result.action,
+            DurableStepAction::HeldQuestion {
+                turn_id: expected.turn_id,
+                request_ids: expected.request_ids,
+                owners: expected.owners,
+            }
+        );
+        assert_eq!(result.fields.session_state.emission_state.turn_id, "turn_0");
+        assert!(result.settled().is_none());
+    }
+
+    #[test]
+    fn settled_or_historical_questions_are_not_reinterpreted_as_new_holds() {
+        let opened = fresh_question();
+        let settled = StepResult::park(opened.clone()).with_settled_turn(SettledTurn {
+            output: serde_json::json!("already settled"),
+            ..Default::default()
+        });
+        let result = resolve_session_step_result(
+            &settled,
+            JsonObject::new(),
+            RunMode::Conversation,
+            &JsonObject::new(),
+        )
+        .unwrap();
+        assert!(matches!(
+            result.action,
+            DurableStepAction::Park {
+                settled: Some(_),
+                ..
+            }
+        ));
+        let historical = adam_harness::emission_state::set_harness_emission_state(
+            &opened,
+            &adam_harness::emission_state::HarnessEmissionState {
+                session_started: true,
+                sequence: 1,
+                step_index: 0,
+                turn_id: String::new(),
+                ..Default::default()
+            },
+        );
+        let result = resolve_session_step_result(
+            &StepResult::park(historical),
+            JsonObject::new(),
+            RunMode::Conversation,
+            &JsonObject::new(),
+        )
+        .unwrap();
+        assert!(matches!(result.action, DurableStepAction::Park { .. }));
+        let old = serde_json::to_value(result).unwrap();
+        let adopted: DurableStepResult = serde_json::from_value(old).unwrap();
+        assert!(
+            matches!(adopted.action, DurableStepAction::Park { .. }),
+            "old completed outputs adopt their old action, without minting a hold"
+        );
+    }
+
+    #[test]
+    fn task_question_keeps_its_existing_park_contract() {
+        let result = resolve_session_step_result(
+            &StepResult::park(fresh_question()),
+            JsonObject::new(),
+            RunMode::Task,
+            &JsonObject::new(),
+        )
+        .unwrap();
+        assert!(matches!(result.action, DurableStepAction::Park { .. }));
+    }
+
+    #[test]
+    fn explicit_maintenance_cannot_acquire_question_ownership_from_its_snapshot() {
+        let result = resolve_session_step_result_for_turn(
+            &StepResult::park(fresh_question()),
+            JsonObject::new(),
+            RunMode::Conversation,
+            &JsonObject::new(),
+            Some("turn_0"),
+            false,
+        )
+        .unwrap();
+        assert!(matches!(result.action, DurableStepAction::Park { .. }));
+        assert_eq!(
+            result.fields.session_state.emission_state.turn_id, "turn_0",
+            "projection must preserve snapshot state without granting a hold or inventing a boundary"
         );
     }
 }

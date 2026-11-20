@@ -310,3 +310,140 @@ fn authorization_cut_is_bound_to_the_actual_held_attempt_not_an_older_signin() {
         21
     ))));
 }
+
+fn saved_question_owners() -> (HarnessSession, Vec<String>) {
+    let (session, first_event) = pending();
+    let mut request = match &first_event {
+        StreamEventBody::InputRequested(event) => event.requests[0].clone(),
+        _ => unreachable!("pending fixture publishes a question"),
+    };
+    request.request_id = "q2".into();
+    let event = PendingInputBatchEvent {
+        sequence: 1,
+        step_index: 1,
+        turn_id: "turn_1".into(),
+    };
+    let session = append_pending_input_batch(
+        &session,
+        Some(event.clone()),
+        None,
+        vec![request.clone()],
+        None,
+        Vec::new(),
+    );
+    let session = adam_harness::prompt_selection::record_local_requests(&session).unwrap();
+    let second_event = StreamEventBody::InputRequested(InputRequestedData {
+        sequence: event.sequence,
+        step_index: event.step_index,
+        turn_id: event.turn_id,
+        requests: vec![request],
+    });
+    let mut owners =
+        adam_harness::prompt_selection::published_request_owners(&session, &first_event)
+            .expect("first native question owner");
+    owners.extend(
+        adam_harness::prompt_selection::published_request_owners(&session, &second_event)
+            .expect("second native question owner"),
+    );
+    assert_eq!(owners.len(), 2, "two distinct native question owners");
+    let saved = owners
+        .iter()
+        .enumerate()
+        .map(|(index, owner)| {
+            (
+                owner.clone(),
+                Publication {
+                    position: Some(InboxPosition::cut(
+                        "session".into(),
+                        "session".into(),
+                        10 + index as u64,
+                    )),
+                },
+            )
+        })
+        .collect();
+    (
+        write(&session, saved).expect("saved native question cuts"),
+        owners,
+    )
+}
+
+#[test]
+fn selected_question_owners_require_every_saved_cut_from_the_actual_session_run() {
+    let (session, owners) = saved_question_owners();
+    assert!(question_owners_verified(&session, &owners, "session"));
+    assert!(
+        question_owners_verified(&session, &owners[..1], "session"),
+        "unselected saved owners do not grant or block authority for the selected question",
+    );
+    let reopened: HarnessSession =
+        serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
+    assert!(question_owners_verified(&reopened, &owners, "session"));
+
+    let mut saved = read(&session).unwrap();
+    saved.remove(&owners[1]);
+    let missing = write(&session, saved).unwrap();
+    assert!(!question_owners_verified(&missing, &owners, "session"));
+    assert!(question_owners_verified(&missing, &owners[..1], "session"));
+
+    let mut saved = read(&session).unwrap();
+    saved.get_mut(&owners[1]).unwrap().position = None;
+    let unknown = write(&session, saved).unwrap();
+    assert!(!question_owners_verified(&unknown, &owners, "session"));
+    assert!(!question_owners_verified(
+        &session.without_state_entry(KEY),
+        &owners,
+        "session",
+    ));
+}
+
+#[test]
+fn selected_question_owners_refuse_empty_duplicate_malformed_and_foreign_claims() {
+    let (session, owners) = saved_question_owners();
+    for native_run in ["", " ", "another-run"] {
+        assert!(!question_owners_verified(&session, &owners, native_run));
+    }
+    for selected in [
+        Vec::new(),
+        vec![String::new()],
+        vec![" ".into()],
+        vec!["unknown-owner".into()],
+        vec![owners[0].clone(), owners[0].clone()],
+        vec![owners[0].clone(), "unknown-owner".into()],
+    ] {
+        assert!(!question_owners_verified(&session, &selected, "session"));
+    }
+    for malformed in [
+        json!(null),
+        json!([]),
+        json!({"owner": "not a saved publication"}),
+        json!({"owner": {"position": {"sessionId":"session","runId":"session","slot":"bad"}}}),
+        json!({"owner": {"position": {"sessionId":"session","runId":"session","slot":10}, "unknown":true}}),
+    ] {
+        let malformed = session.with_state_entry(KEY, malformed);
+        assert!(
+            read(&malformed).is_err(),
+            "malformed private map must fail decoding"
+        );
+        assert!(!question_owners_verified(&malformed, &owners, "session"));
+    }
+    for (session_id, run_id) in [
+        ("foreign-session", "session"),
+        ("session", "foreign-run"),
+        ("foreign-session", "foreign-run"),
+        ("", "session"),
+        ("session", ""),
+    ] {
+        let mut saved = read(&session).unwrap();
+        saved.get_mut(&owners[1]).unwrap().position =
+            Some(InboxPosition::cut(session_id.into(), run_id.into(), 11));
+        let foreign = write(&session, saved).unwrap();
+        assert!(!question_owners_verified(&foreign, &owners, "session"));
+        assert!(question_owners_verified(&foreign, &owners[..1], "session"));
+    }
+    let foreign = HarnessSession {
+        session_id: "serialized-foreign-session".into(),
+        ..session
+    };
+    assert!(!question_owners_verified(&foreign, &owners, "session"));
+}

@@ -1,15 +1,15 @@
 use super::*;
 use http::StatusCode;
-fn kind<'a>(events: &'a [Value], name: &str) -> Vec<&'a Value> {
+pub(super) fn kind<'a>(events: &'a [Value], name: &str) -> Vec<&'a Value> {
     events.iter().filter(|e| e["type"] == name).collect()
 }
-fn request_id(event: &Value) -> String {
+pub(super) fn request_id(event: &Value) -> String {
     event["data"]["requests"][0]["requestId"]
         .as_str()
         .unwrap()
         .into()
 }
-async fn send(fixture: &runtime::Fixture, parent: &str, body: Value) -> Value {
+pub(super) async fn send(fixture: &runtime::Fixture, parent: &str, body: Value) -> Value {
     let response = fixture.send(parent, body, Some("Bearer owner")).await;
     assert_eq!(
         response.status,
@@ -43,7 +43,11 @@ async fn route_result(fixture: &runtime::Fixture, parent: &str, before: usize) -
     step.output.unwrap()["ok"].clone()
 }
 use runtime::assert_subscribers;
-async fn cancelled(fixture: &runtime::Fixture, parent: &str, after: usize) -> Vec<Value> {
+pub(super) async fn cancelled(
+    fixture: &runtime::Fixture,
+    parent: &str,
+    after: usize,
+) -> Vec<Value> {
     // Bare ctx.ask intentionally waits for the existing native cancellation cleanup deadline.
     let settle = adam_session::tools::workflow::cancel::WORKFLOW_CANCELLATION_SETTLE_MS as u64;
     fixture
@@ -74,13 +78,11 @@ async fn cancelled(fixture: &runtime::Fixture, parent: &str, after: usize) -> Ve
     assert!(kind(&events, "session.failed").is_empty());
     events
 }
-async fn later_input(fixture: &runtime::Fixture, parent: &str, observed: &Observations) {
+pub(super) async fn later_input(fixture: &runtime::Fixture, parent: &str, observed: &Observations) {
     let before = fixture.events(parent).await.len();
     send(fixture, parent, json!({"message":"LATER-HUMAN"})).await;
     fixture.wait_event(parent, "turn.completed", before).await;
-    fixture
-        .wait_event(parent, "session.completed", before)
-        .await;
+    super::fresh::wait_boundary(fixture, parent, before).await;
     let events = fixture.events(parent).await;
     assert!(
         serde_json::to_string(&events[before..])
@@ -97,127 +99,11 @@ async fn later_input(fixture: &runtime::Fixture, parent: &str, observed: &Observ
     );
 }
 
-pub(super) async fn ended_conversation_typed_control(
-    fixture: &runtime::Fixture,
-    observed: &Observations,
-) {
-    let parent = fixture
-        .create_in_mode(
-            "open-direct-typed-control",
-            adam_protocol::RunMode::Conversation,
-        )
-        .await;
-    let requested = fixture.wait_event(&parent, "input.requested", 0).await;
-    fixture.wait_event(&parent, "turn.completed", 0).await;
-    fixture.wait_event(&parent, "session.waiting", 0).await;
-    let before = fixture.events(&parent).await.len();
-    let routed = fixture.routed_count(&parent).await;
-    let effects = observed.resumed.load(Ordering::SeqCst);
-    observed
-        .cancel_answers
-        .lock()
-        .unwrap()
-        .insert(parent.clone());
-    send(fixture, &parent, json!({"deliveryId":"ended-conversation-typed-control", "inputResponses":[{"requestId":request_id(&requested),"optionId":"yes"}]})).await;
-    let result = route_result(fixture, &parent, routed).await;
-    observed.cancel_answers.lock().unwrap().remove(&parent);
-    assert_eq!(result["kind"], "remainder");
-    assert!(
-        result["remainder"].is_null(),
-        "actual structured answer was forwarded, not refused"
-    );
-    tokio::time::timeout(Duration::from_secs(15), async {
-        while observed.resumed.load(Ordering::SeqCst) == effects {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("actual ctx.ask continuation receives its structured answer");
-    assert_eq!(observed.resumed.load(Ordering::SeqCst), effects + 1);
-    settled_producer(fixture, &parent, "question").await;
-    fixture.wait_event(&parent, "turn.completed", before).await;
-    fixture.wait_event(&parent, "session.waiting", before).await;
-    tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let steps = fixture.engine.store().list_steps(&parent).await.unwrap();
-            if steps
-                .iter()
-                .filter(|step| {
-                    step.step_name == "turnStep"
-                        && step.status == adam_workflow::StepStatus::Completed
-                })
-                .count()
-                >= 2
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("typed-only control's real completion checkpoint");
-    eprintln!("CASE_COMPLETED ended-Conversation structured-only control");
-    assert!(
-        !observed
-            .hooks
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|hook| hook["session"] == parent && hook["subscriber"] == "cancel")
-    );
-    assert!(
-        !kind(&fixture.events(&parent).await[before..], "turn.cancelled")
-            .iter()
-            .any(|event| event["data"]["turnId"] == requested["data"]["turnId"]),
-        "completed Conversation T0 is not revived by coordinates"
-    );
-}
-
-pub(super) async fn ended_conversation_plain_control(
-    fixture: &runtime::Fixture,
-    observed: &Observations,
-) {
-    let parent = fixture
-        .create_in_mode(
-            "open-direct-plain-control",
-            adam_protocol::RunMode::Conversation,
-        )
-        .await;
-    fixture.wait_event(&parent, "input.requested", 0).await;
-    fixture.wait_event(&parent, "turn.completed", 0).await;
-    fixture.wait_event(&parent, "session.waiting", 0).await;
-    let before = fixture.events(&parent).await.len();
-    let routed = fixture.routed_count(&parent).await;
-    let effects = observed.resumed.load(Ordering::SeqCst);
-    send(fixture, &parent, json!({"message":"Yes"})).await;
-    let result = route_result(fixture, &parent, routed).await;
-    assert_eq!(
-        result["kind"], "remainder",
-        "same-owner ordinary text must retain established ended-Conversation forwarding"
-    );
-    assert!(result["remainder"].is_null());
-    settled_producer(fixture, &parent, "question").await;
-    fixture.wait_event(&parent, "turn.completed", before).await;
-    fixture.wait_event(&parent, "session.waiting", before).await;
-    assert_eq!(observed.resumed.load(Ordering::SeqCst), effects + 1);
-    let events = fixture.events(&parent).await;
-    assert!(
-        !events[before..]
-            .iter()
-            .any(|event| event["type"] == "message.received" && event["data"]["kind"].is_null()),
-        "no new ordinary MessageReceived may be invented for ended T0"
-    );
-    assert!(
-        !events[before..]
-            .iter()
-            .any(|event| event["type"] == "turn.cancelled")
-    );
-    eprintln!("CASE_COMPLETED ended-Conversation plain-text no-cancel compatibility");
-}
-
 pub(super) async fn direct_and_local(fixture: &runtime::Fixture, observed: &Observations) {
     for command in ["open-direct", "open-local"] {
-        let parent = fixture.create(command).await;
+        let parent = fixture
+            .create_in_mode(command, adam_protocol::RunMode::Conversation)
+            .await;
         let requested = fixture.wait_event(&parent, "input.requested", 0).await;
         let request = request_id(&requested);
         let owner = fixture.assert_held_question(&parent, &request).await;
@@ -280,12 +166,13 @@ pub(super) async fn direct_and_local(fixture: &runtime::Fixture, observed: &Obse
                 .find(|event| request_id(event) == request)
                 .expect("same real question is pending on native child");
             assert!(
-                child_events
+                !child_events
                     .iter()
                     .any(|event| event["type"] == "turn.completed"
                         && event["data"]["turnId"] == question["data"]["turnId"]),
-                "supported local API creates Conversation child; preserve its ended T0 as ineligible"
+                "actual fresh Conversation child retains the same live question T0"
             );
+            fixture.assert_held_question(child, &request).await;
         } else {
             assert!(
                 owner.answer_hook.is_some(),
@@ -367,18 +254,32 @@ pub(super) async fn direct_and_local(fixture: &runtime::Fixture, observed: &Obse
             let child = called.first().unwrap()["data"]["childSessionId"]
                 .as_str()
                 .unwrap();
+            // Parent cancellation may commit before the child's independent cleanup deadline.
+            // Observe the actual child settlement, not merely the parent's public boundary.
+            cancelled(fixture, child, 0).await;
             let child_events = fixture.events(child).await;
             let question = kind(&child_events, "input.requested")
                 .into_iter()
                 .find(|event| request_id(event) == request)
                 .unwrap();
             assert!(
-                !child_events
+                child_events
                     .iter()
                     .any(|event| event["type"] == "turn.cancelled"
                         && event["data"]["turnId"] == question["data"]["turnId"]),
-                "parent cancellation must not revive the ended child's T0"
+                "normal cancellation retires the actual live child question T0"
             );
+            assert!(!kind(&child_events, "input.resolved").is_empty());
+            let runs = fixture
+                .engine
+                .store()
+                .list_runs(adam_workflow::ListRunsParams {
+                    limit: 1000,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert!(!runs.has_more);
             let workflows: Vec<_> = runs
                 .data
                 .iter()
@@ -387,9 +288,9 @@ pub(super) async fn direct_and_local(fixture: &runtime::Fixture, observed: &Obse
                 })
                 .collect();
             assert!(!workflows.is_empty());
-            let retired = workflows.iter().all(|run| run.status.is_terminal());
-            eprintln!(
-                "CASE_SCOPE local child Conversation already ended; workflow_retired={retired}; no child-turn-cancel claim"
+            assert!(
+                workflows.iter().all(|run| run.status.is_terminal()),
+                "actual child workflow retires before parent proceeds"
             );
             let drivers: Vec<_> = runs
                 .data
@@ -405,7 +306,9 @@ pub(super) async fn direct_and_local(fixture: &runtime::Fixture, observed: &Obse
             );
         }
         later_input(fixture, &parent, observed).await;
-        eprintln!("CASE_COMPLETED held Task text {command}: cancellation, retirement, later input");
+        eprintln!(
+            "CASE_COMPLETED held Conversation answer {command}: cancellation, retirement, later input"
+        );
     }
 }
 
@@ -429,10 +332,24 @@ pub(super) async fn remote(fixture: &runtime::Fixture, peer: &peer::Peer, observ
         let interactions: &[&str] = if version == 2 {
             &["question", "approval"]
         } else {
-            &["question", "approval", "control", "control-approval"]
+            &[
+                "question",
+                "approval",
+                "control",
+                "control-approval",
+                "question-conversation",
+                "control-conversation",
+            ]
         };
         for (ordinal, interaction) in interactions.iter().copied().enumerate() {
-            let parent = fixture.create(&format!("open-{name}-{interaction}")).await;
+            let command = format!("open-{name}-{interaction}");
+            let parent = if interaction.ends_with("-conversation") {
+                fixture
+                    .create_in_mode(&command, adam_protocol::RunMode::Conversation)
+                    .await
+            } else {
+                fixture.create(&command).await
+            };
             let create = peer.create(name, ordinal).await;
             assert_eq!(
                 create["body"]["protocolVersion"],
@@ -453,7 +370,10 @@ pub(super) async fn remote(fixture: &runtime::Fixture, peer: &peer::Peer, observ
                         &create,
                         name,
                         &local,
-                        if interaction == "control" {
+                        if matches!(
+                            interaction,
+                            "control" | "control-conversation" | "question-conversation"
+                        ) {
                             "question"
                         } else if interaction == "control-approval" {
                             "approval"
@@ -602,7 +522,7 @@ pub(super) async fn remote(fixture: &runtime::Fixture, peer: &peer::Peer, observ
     }
 }
 
-async fn settled_producer(fixture: &runtime::Fixture, parent: &str, tool: &str) {
+pub(super) async fn settled_producer(fixture: &runtime::Fixture, parent: &str, tool: &str) {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             let runs = fixture
@@ -631,8 +551,16 @@ async fn settled_producer(fixture: &runtime::Fixture, parent: &str, tool: &str) 
 }
 
 pub(super) async fn reports(fixture: &runtime::Fixture, observed: &Observations) {
-    let parent = fixture.create("open-report").await;
-    fixture.wait_event(&parent, "actions.requested", 0).await;
+    let parent = fixture
+        .create_in_mode("open-report", adam_protocol::RunMode::Conversation)
+        .await;
+    let question = fixture.wait_event(&parent, "input.requested", 0).await;
+    let request = request_id(&question);
+    fixture.assert_held_question(&parent, &request).await;
+    let held = fixture
+        .assert_fresh_question(&parent, std::slice::from_ref(&request))
+        .await;
+    assert_eq!(question["data"]["turnId"], held);
     let before = fixture.events(&parent).await.len();
     let models = observed.models.lock().unwrap().len();
     observed
@@ -645,6 +573,14 @@ pub(super) async fn reports(fixture: &runtime::Fixture, observed: &Observations)
     let events = cancelled(fixture, &parent, before).await;
     assert_subscribers(observed, &parent, "action.partial");
     assert_eq!(kind(&events, "action.partial").len(), 1);
+    assert_eq!(kind(&events, "turn.cancelled")[0]["data"]["turnId"], held);
+    assert!(
+        kind(&events[before..], "input.resolved")
+            .iter()
+            .flat_map(|event| event["data"]["resolutions"].as_array().unwrap())
+            .any(|resolution| resolution["requestId"] == request
+                && resolution["outcome"] == "ignored")
+    );
     assert_eq!(observed.report_final.load(Ordering::SeqCst), 0);
     assert_eq!(observed.models.lock().unwrap().len(), models);
     assert!(!kind(&events, "action.result").iter().any(|event| {
@@ -693,7 +629,7 @@ pub(super) async fn reports(fixture: &runtime::Fixture, observed: &Observations)
     );
 
     // A real background producer belongs to the old turn. Its late report has no capability
-    // to cancel a later Conversation question whose turn has already settled.
+    // to cancel the later Conversation question's actual live turn.
     let background = fixture
         .create_in_mode("open-background", adam_protocol::RunMode::Conversation)
         .await;
@@ -707,6 +643,9 @@ pub(super) async fn reports(fixture: &runtime::Fixture, observed: &Observations)
     .await;
     let requested = fixture
         .wait_event(&background, "input.requested", next)
+        .await;
+    fixture
+        .assert_held_question(&background, &request_id(&requested))
         .await;
     let boundary = fixture.events(&background).await.len();
     observed

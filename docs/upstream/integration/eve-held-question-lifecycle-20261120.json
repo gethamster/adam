@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "source_commit": "f079abaefc7cd46f6818f4ae1285d214cfeed8fb",
+  "gap_keys": [],
+  "partial_gap_keys": [
+    "cancellable-relayed-answer-and-report-hooks"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "verified_increment_complete": true,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/held-question-native/native-f079abae/worker-receipt.json",
+  "worker_receipt_sha256": "def935cc6feb18a553df07ea8e59d6b5c3a2de08c11f72cb7b30f672b829222e",
+  "source_manifest_sha256": "7f1976b2049ea2e3aa83173659117320fb9131d7655aafb88140a421639778fd",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/held-question-native/native-f079abae/qualified.patch",
+  "source_patch_sha256": "17fbc3b4600c545fb9ba553b4663b7f7a91b0208144911f4e3be995732929187",
+  "artifact_manifest_sha256": "0ed221d2a013037d46fbd8eb527ce8f4b1f309c7a7c9e1a0fae3244706bc4f2f",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/held-question-native/root-native-verification-f079abae.json",
+  "root_verification_sha256": "282e2bd90a261f2fcbf4cd76b031bcca938e77c53e75ed64e646b89aeb1a1f27",
+  "acceptance_and_limits": {
+    "whole_relay_credit": 0,
+    "status": "Verified further partial Question lifecycle/relay foundation; Root acceptance and ledger only.",
+    "proven": [
+      "Fresh Conversation ctx.ask and provided ask_question same live T0; text cancellation before resolution/provider with actual author/joined delivery IDs; typed-only no-message control.",
+      "Partial text matching preserves prepared sibling scope and paid work; original pending request/cut/fence/auth verified.",
+      "Direct and local live-child Question answer cancellation, original workflow/driver retirement and later input; Current3 actual HTTP question cancellation and uncancelled once with explicit Conversation and existing Task coverage.",
+      "Actual root-owned blocking workflow report action.partial hook cancellation; no later result/provider admission; task-owned background report ineligible.",
+      "Authentic read-only old child history -> own SQLite copy/current validated exact node/body/registration; execute child only/no worker; unchanged public/private/completed outputs and no hold/backfill/model/unrelated advancement.",
+      "Old approval default Withdraw actual native T0 ignored/effect0 then genuine T1 once; configured Join refusal/accepted old cancellation and approved/mixed tail controls at Harness layer.",
+      "Manual+automatic compaction usage preservation retains paid facts/reopen/fault/maintenance controls."
+    ],
+    "unproved_debt": [
+      "Delegated and remote workflow-report cancellation acceptance was not exercised; do not infer impossible or ineligible in every native driver context.",
+      "Current2 v3 interaction shape remains unsupported negative; no new callback role/authority.",
+      "No same-turn-workflow-human-wait3840 closure: sign-in waits, v27 delivery-line facts and nested partial-response contracts remain outside Question-only scope.",
+      "No approval/sign-in4135 or proxy-stack closure; callback sinks remain Ineligible, no wire/mode/model/policy expansion."
+    ],
+    "history_fixture_layer": "Historical multi-question owning unit uses explicit constructed old descriptors/transcripts at a real completed gate T0; it does not claim current fresh Questions emitted ended histories. Authentic SQLite proof is separate.",
+    "stack_claim": "Measured handle_step_result future carriers boxed at two unchanged await sites after ineffective new-message box reverted. Default-stack actual passes; no SQLx/MemoryStore/global stack fix claim."
+  },
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "f079abaefc7cd46f6818f4ae1285d214cfeed8fb",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "verification": "2132 distinct native tests pass: Harness1257, Session432 (2ignored), Subagents405, Session input9/turn26, fresh runtime outer1 (94.35s), authentic legacy outer1 and manual compaction usage outer1. Four strict commands, rustfmt24 and whitespace pass. Root verified180 artifacts/50external references,24 exact Git source paths/full-index patch/tar and captured-source bridges. Final production is exact to compiled b41; four test-only clone-to-from_ref edits and docs-only canonical linearization are explicit. Fresh Question holds preserve original turn/call and verified owner cuts; pre-resolution text publication can cancel before forwarding, direct/local live-child retirement and Current3 HTTP cancellation/control pass. Configured Join older denial parks fresh Question without model admission and retains audit/history; approved/mixed replay preserved. Root-owned blocking report cancellation and task-owned background ineligibility pass. Authentic old completed child remains unchanged/no hold/backfill/model. Further partial relay work only: delegated/remote child-own workflow-report cancellation remains unproved; no whole3840/4135/generic stack closure. No real provider, OS restart or deployment."
+}

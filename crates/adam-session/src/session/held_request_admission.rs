@@ -1,5 +1,5 @@
 //! Native publication/arrival positions for queued text. None of these facts grants consent.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use adam_context::ContextReaderExt;
@@ -250,6 +250,35 @@ fn write(session: &HarnessSession, saved: Publications) -> SessionResult<Harness
 }
 fn unavailable() -> SessionError {
     SessionError::message("The held request admission owner is unavailable.")
+}
+
+/// Verifies selected question publication owners against the actual owning Session run.
+///
+/// The caller selects the current live question and compares its owner claims first. This
+/// read-only check cannot grant authority from a serialized session id or repair unknown cuts.
+pub(crate) fn question_owners_verified(
+    session: &HarnessSession,
+    owners: &[String],
+    native_run_id: &str,
+) -> bool {
+    if native_run_id.trim().is_empty() || session.session_id != native_run_id || owners.is_empty() {
+        return false;
+    }
+    let Ok(saved) = read(session) else {
+        return false;
+    };
+    let mut selected = BTreeSet::new();
+    owners.iter().all(|owner| {
+        if owner.trim().is_empty() || !selected.insert(owner) {
+            return false;
+        }
+        saved
+            .get(owner)
+            .and_then(|publication| publication.position.as_ref())
+            .is_some_and(|position| {
+                position.session_id == native_run_id && position.run_id == native_run_id
+            })
+    })
 }
 
 /// Only an actual later native delivery may use Queue text to answer/steer a live hold.

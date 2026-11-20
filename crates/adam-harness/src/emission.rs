@@ -51,7 +51,7 @@ pub fn session_waiting_event(continuation_token: &str) -> StreamEventBody {
     create_session_waiting_event(continuation_token)
 }
 
-fn service_message_author(auth: &adam_protocol::SessionAuthContext) -> Option<String> {
+pub(crate) fn service_message_author(auth: &adam_protocol::SessionAuthContext) -> Option<String> {
     let namespace = auth.authenticator.strip_suffix("-service")?;
     let actor = auth.attributes.get(&format!("{namespace}_actor_id"))?;
     if auth

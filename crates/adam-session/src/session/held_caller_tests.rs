@@ -79,6 +79,7 @@ fn project(
         RunMode::Conversation,
         &JsonObject::new(),
         Some(opening),
+        true,
     )
     .unwrap()
 }
@@ -347,6 +348,7 @@ fn task_mode_receipt_yield_keeps_usage_unreported_without_a_conversation_caller_
         RunMode::Task,
         &JsonObject::new(),
         Some("later-receipt"),
+        true,
     )
     .unwrap();
     assert_eq!(durable.settled().unwrap().notify_caller, Some(false));

@@ -39,11 +39,24 @@ impl adam_model::resolve::ModelResolver for Model {
 pub(super) struct Owner {
     pub runtime: Arc<SessionRuntime>,
     pub engine: Arc<Engine>,
-    worker: adam_workflow::WorkerHandle,
+    worker: Option<adam_workflow::WorkerHandle>,
 }
 impl Owner {
-    pub async fn start(mut app: adam_test_runtime::TestApp) -> Self {
+    pub async fn start(app: adam_test_runtime::TestApp) -> Self {
         let artifacts = authored::compile(&app);
+        Self::start_inner(app, artifacts, true).await
+    }
+    pub async fn open_legacy(
+        app: adam_test_runtime::TestApp,
+        artifacts: adam_runtime::runtime_session::BundledCompiledArtifacts,
+    ) -> Self {
+        Self::start_inner(app, artifacts, false).await
+    }
+    async fn start_inner(
+        mut app: adam_test_runtime::TestApp,
+        artifacts: adam_runtime::runtime_session::BundledCompiledArtifacts,
+        worker: bool,
+    ) -> Self {
         adam_runtime::runtime_session::install_bundled_compiled_artifacts(artifacts);
         adam_session::install_default_model_resolver(Arc::new(Model(
             app.model_override.take().unwrap(),
@@ -98,7 +111,7 @@ impl Owner {
             .flat_map(|node| node.tool_registry.tools_by_name.values())
             .filter_map(|registered| registered.definition.definition.as_ref());
         adam_session::register_workflow_tools(definitions);
-        let worker = engine.spawn_worker();
+        let worker = worker.then(|| engine.spawn_worker());
         Self {
             runtime,
             engine,
@@ -106,7 +119,9 @@ impl Owner {
         }
     }
     pub async fn shutdown(self) {
-        self.worker.shutdown().await;
+        if let Some(worker) = self.worker {
+            worker.shutdown().await;
+        }
     }
 }
 
@@ -351,8 +366,10 @@ impl Fixture {
         );
         let events = self.events(id).await;
         assert!(
-            !events.iter().any(|event| event["type"] == "turn.completed"),
-            "held Task has not emitted a terminal turn boundary"
+            !events
+                .iter()
+                .any(|event| event["type"] == "turn.completed" && event["data"]["turnId"] == turn),
+            "the actual question turn has not emitted a terminal boundary"
         );
         assert!(
             events
@@ -360,6 +377,74 @@ impl Fixture {
                 .any(|event| event["type"] == "input.requested" && event["data"]["turnId"] == turn)
         );
         route
+    }
+
+    /// Reads actual committed producer state; never constructs a prompt or grants authority.
+    pub async fn assert_fresh_question(&self, id: &str, requests: &[String]) -> String {
+        let turn = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let steps = self.engine.store().list_steps(id).await.unwrap();
+                let latest = steps.iter().rev().find_map(|step| {
+                    let output = step.output.as_ref()?;
+                    output.get("ok").unwrap_or(output).get("sessionState")
+                });
+                if let Some(state) = latest {
+                    let durable: adam_session::durable_session_store::DurableSessionState =
+                        serde_json::from_value(state.clone()).unwrap();
+                    let session = durable.session();
+                    let harness = adam_harness::types::HarnessSession {
+                        session_id: session.session_id.clone(),
+                        state: session.state.clone(),
+                        history: session.history.clone(),
+                        ..Default::default()
+                    };
+                    let Some(hold) =
+                        adam_harness::prompt_selection::current_question_hold(&harness).unwrap()
+                    else {
+                        continue;
+                    };
+                    if !requests.iter().all(|id| hold.request_ids.contains(id)) {
+                        continue;
+                    }
+                    let cuts = session
+                        .state
+                        .as_ref()
+                        .unwrap()
+                        .get("eve.runtime.heldRequestAdmission")
+                        .unwrap();
+                    for owner in &hold.owners {
+                        let position = &cuts[owner]["position"];
+                        assert_eq!(position["sessionId"], id);
+                        assert_eq!(
+                            position["runId"], id,
+                            "saved cuts belong to the actual native Session workflow run"
+                        );
+                        assert!(position["slot"].as_u64().is_some_and(|slot| slot > 0));
+                    }
+                    assert_eq!(hold.turn_id, durable.emission_state.turn_id);
+                    return hold.turn_id;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("fresh native Conversation question and publication cuts commit");
+        let events = self.events(id).await;
+        assert!(!events.iter().any(|event| matches!(
+            event["type"].as_str(),
+            Some("turn.completed" | "turn.cancelled")
+        ) && event["data"]["turnId"] == turn));
+        assert!(
+            !self
+                .engine
+                .store()
+                .get_run(id)
+                .await
+                .unwrap()
+                .status
+                .is_terminal()
+        );
+        turn
     }
 
     pub async fn event_slots(&self) -> BTreeMap<String, u64> {

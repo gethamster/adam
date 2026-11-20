@@ -21,11 +21,54 @@ async fn answering_a_question_finishes_its_tool_work_while_an_old_approval_remai
 async fn multiple_unanswered_questions_survive_an_unrelated_tool_turn_then_answer_independently() {
     let mut f = Fixture::new("multiple-old-questions", false);
     f.gate(&["gateA"]).await;
-    f.calls(&["ask_question"]);
-    f.drive(Some(user_input("Ask a color"))).await;
+    // Construct an old serialized Question precondition at the genuinely completed gate T0.
+    // Current runtime fresh Questions stay live; this unit seam does not mint native cuts.
+    let completed = events_of(&f.collector, "turn.completed");
+    let turn = completed.last().unwrap()["data"]["turnId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (id, prompt, choices) in [
+        (
+            "old-color",
+            "Choose color",
+            [("red", "Red"), ("blue", "Blue")],
+        ),
+        (
+            "old-size",
+            "Choose size",
+            [("small", "Small"), ("large", "Large")],
+        ),
+    ] {
+        let input = json!({"prompt":prompt,"options":choices.map(|(id,label)|json!({"id":id,"label":label}))});
+        let request: InputRequest = serde_json::from_value(json!({
+            "requestId":id,"kind":"question","display":"select","prompt":prompt,
+            "options":input["options"],"action":{"kind":"tool-call","callId":id,"toolName":"ask_question","input":input}
+        })).unwrap();
+        let transcript: Vec<ModelMessage> =
+            serde_json::from_value(json!([{"role":"assistant","content":[
+                {"type":"tool-call","toolCallId":id,"toolName":"ask_question","input":input}
+            ]}]))
+            .unwrap();
+        f.session = crate::pending_input_batches::append_pending_input_batch(
+            &f.session,
+            Some(crate::pending_input_batches::PendingInputBatchEvent {
+                sequence: 0,
+                step_index: 0,
+                turn_id: turn.clone(),
+            }),
+            None,
+            vec![request],
+            None,
+            transcript,
+        );
+    }
+    assert!(
+        crate::prompt_selection::current_question_hold(&f.session)
+            .unwrap()
+            .is_none()
+    );
     let color = f.response("ask_question", "red");
-    f.calls_with_input(vec![("ask_question",json!({"prompt":"Choose size","options":[{"id":"small","label":"Small"},{"id":"large","label":"Large"}]}))]);
-    f.drive(Some(user_input("Ask a size"))).await;
     let size = f.pending().last().unwrap().request_id.clone();
     f.answer("A cancelled");
     f.drive(Some(f.response("gateA", "cancel"))).await;

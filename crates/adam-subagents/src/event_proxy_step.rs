@@ -180,6 +180,19 @@ async fn proxy_event(
                 task_id,
             )?;
             next_state = state;
+            let question_ids: Vec<String> = events
+                .iter()
+                .filter_map(|event| {
+                    if let StreamEventBody::InputRequested(data) = event {
+                        Some(&data.requests)
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+                .filter(|request| request.kind == InputRequestKind::Question)
+                .map(|request| request.request_id.clone())
+                .collect();
             let opened_display = events.iter().any(|event| {
                 matches!(
                     event,
@@ -261,6 +274,15 @@ async fn proxy_event(
                 }
             }
             if mode == RunMode::Conversation
+                && !holds_published_question(
+                    &HarnessSession {
+                        session_id: durable.session_id.clone(),
+                        state: next_state.clone(),
+                        ..Default::default()
+                    },
+                    &emission_state.turn_id,
+                    &question_ids,
+                )?
                 && opened_display
                 && remote_interaction::is_waiting_on_parent_turn(&emission_state, binding)
                 && get_proxy_input_requests(next_state.as_ref())
@@ -415,7 +437,24 @@ async fn proxy_event(
             (sink.handle_event)(create_proxied_input_requested_event(request), None)
                 .await
                 .map_err(|error| error.to_string())?;
-            if mode == RunMode::Conversation {
+            let question_ids: Vec<String> = request
+                .event
+                .requests
+                .iter()
+                .filter(|request| request.kind == InputRequestKind::Question)
+                .map(|request| request.request_id.clone())
+                .collect();
+            if mode == RunMode::Conversation
+                && !holds_published_question(
+                    &HarnessSession {
+                        session_id: durable.session_id.clone(),
+                        state: next_state.clone(),
+                        ..Default::default()
+                    },
+                    &emission_state.turn_id,
+                    &question_ids,
+                )?
+            {
                 let advanced = emit_turn_epilogue(
                     &sink.handle_event,
                     &emission_state,
@@ -625,6 +664,27 @@ pub fn task_input_request_payload(
     })
 }
 
+// A selector only: Session retains the actual ActiveTurn and verifies native publication cuts.
+// A proxy callback remains Ineligible even when its new current Question keeps that turn open.
+fn holds_published_question(
+    session: &HarnessSession,
+    turn_id: &str,
+    published_question_ids: &[String],
+) -> Result<bool, String> {
+    if published_question_ids.is_empty() {
+        return Ok(false);
+    }
+    Ok(
+        adam_harness::prompt_selection::question_hold_for_turn(session, turn_id)
+            .map_err(|error| error.to_string())?
+            .is_some_and(|hold| {
+                hold.request_ids
+                    .iter()
+                    .any(|id| published_question_ids.contains(id))
+            }),
+    )
+}
+
 fn write_emission_state(
     durable: &adam_session::durable_session_store::DurableSession,
     state: &adam_context::emission_state::HarnessEmissionState,
@@ -643,3 +703,60 @@ mod tests;
 
 #[cfg(test)]
 mod receipt_tests;
+
+#[cfg(test)]
+mod held_question_tests {
+    use super::*;
+    use adam_harness::pending_input_batches::{PendingInputBatchEvent, append_pending_input_batch};
+    use serde_json::json;
+
+    fn recorded(kind: InputRequestKind, origin: &str) -> HarnessSession {
+        let mut request: adam_protocol::InputRequest = serde_json::from_value(json!({
+            "kind":"question", "requestId":"q", "prompt":"q", "allowFreeform":true,
+            "action":{"kind":"tool-call","callId":"call","toolName":"ask","input":{}}
+        }))
+        .unwrap();
+        request.kind = kind;
+        let session = set_harness_emission_state(
+            &HarnessSession::default(),
+            &adam_context::emission_state::HarnessEmissionState {
+                turn_id: "turn_0".into(),
+                ..Default::default()
+            },
+        );
+        // The shared selector also accepts native local rows; callback authority is separate.
+        adam_harness::prompt_selection::record_local_requests(&append_pending_input_batch(
+            &session,
+            Some(PendingInputBatchEvent {
+                sequence: 0,
+                step_index: 0,
+                turn_id: origin.into(),
+            }),
+            None,
+            vec![request],
+            None,
+            Vec::new(),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_new_recorded_current_question_suppresses_proxy_epilogue() {
+        let current = recorded(InputRequestKind::Question, "turn_0");
+        assert!(holds_published_question(&current, "turn_0", &["q".into()]).unwrap());
+        assert!(!holds_published_question(&current, "turn_0", &["other".into()]).unwrap());
+        assert!(!holds_published_question(&current, "turn_0", &[]).unwrap());
+        assert!(!holds_published_question(&current, "foreign", &["q".into()]).unwrap());
+        let ended = set_harness_emission_state(&current, &Default::default());
+        assert!(!holds_published_question(&ended, "", &["q".into()]).unwrap());
+        let old = recorded(InputRequestKind::Question, "old");
+        assert!(!holds_published_question(&old, "turn_0", &["q".into()]).unwrap());
+        for kind in [
+            InputRequestKind::ToolApproval,
+            InputRequestKind::SessionLimit,
+        ] {
+            let gate = recorded(kind, "turn_0");
+            assert!(!holds_published_question(&gate, "turn_0", &["q".into()]).unwrap());
+        }
+    }
+}

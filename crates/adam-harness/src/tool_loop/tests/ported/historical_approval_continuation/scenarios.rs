@@ -130,7 +130,11 @@ async fn answers_a_queued_question_after_an_approval_while_its_sibling_waits() {
     assert_eq!(f.model.calls(), 5);
     assert_eq!(events_of(&f.collector, "input.resolved").len(), 2);
     let starts = events_of(&f.collector, "turn.started");
-    assert_eq!(starts.len() - started_before, 1);
+    assert_eq!(
+        starts.len() - started_before,
+        0,
+        "the fresh Question keeps its actual current turn"
+    );
     let owner = &starts.last().unwrap()["data"]["turnId"];
     for answer in ["A approved", "Color answered"] {
         let replies: Vec<_> = events_of(&f.collector, "message.completed")

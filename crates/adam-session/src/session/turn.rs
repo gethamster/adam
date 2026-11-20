@@ -232,6 +232,22 @@ impl SessionExecution {
                     session_state: Some(session_state),
                 })
                 .await?;
+            // A journaled hold carries selectors, not authority. Check the exact live owner and
+            // every native publication cut before admitting/forwarding any queued answer.
+            if let DurableStepAction::HeldQuestion {
+                turn_id,
+                request_ids,
+                owners,
+            } = &result.action
+            {
+                self.verify_question_hold(
+                    turn,
+                    cursor.session_state(),
+                    turn_id,
+                    request_ids,
+                    owners,
+                )?;
+            }
             self.admit_boundary(turn, cursor, queue).await?;
             turn.reset_steering(&self.inbox);
 
@@ -258,6 +274,21 @@ impl SessionExecution {
                         usage: usage.clone(),
                         usage_delta: usage_delta.clone(),
                     });
+                }
+                DurableStepAction::HeldQuestion { .. } => {
+                    if !self
+                        .capabilities
+                        .as_ref()
+                        .is_some_and(SessionCapabilities::can_request_input)
+                        && !has_delegated_caller_context(cursor.serialized_context())
+                    {
+                        return Err(SessionError::message(NO_INPUT_CAPABILITY_ERROR_MESSAGE));
+                    }
+                    let Some(input) = self.wait_for_held_question(turn, cursor, queue).await?
+                    else {
+                        return self.finish_cancelled_turn(cursor).await;
+                    };
+                    next_step_input = Some(input);
                 }
                 DurableStepAction::Park { pending, settled } => {
                     if let Some(pending_call_ids) = pending_call_ids {
@@ -316,6 +347,128 @@ impl SessionExecution {
                     next_step_input = steering;
                 }
                 DurableStepAction::Cancelled => unreachable!("handled above"),
+            }
+        }
+    }
+
+    fn verify_question_hold(
+        &self,
+        turn: &ActiveTurn,
+        state: &crate::durable_session_store::DurableSessionState,
+        turn_id: &str,
+        request_ids: &[String],
+        owners: &[String],
+    ) -> SessionResult<()> {
+        if turn.maintenance || turn.expected_turn_id != turn_id {
+            return Err(SessionError::message(
+                "Question hold does not belong to this active turn.",
+            ));
+        }
+        let durable = read_durable_session(state)?;
+        let session = adam_harness::types::HarnessSession {
+            session_id: durable.session_id,
+            state: durable.state,
+            ..Default::default()
+        };
+        let live = adam_harness::prompt_selection::question_hold_for_turn(&session, turn_id)?
+            .ok_or_else(|| SessionError::message("The held question is no longer live."))?;
+        if live.request_ids != request_ids
+            || live.owners != owners
+            || !super::held_request_admission::question_owners_verified(
+                &session,
+                owners,
+                &self.ctx.run_id(),
+            )
+        {
+            return Err(SessionError::message(
+                "Question hold requires the exact native publication owner.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Questions wait inside their actual owner. The existing queue retains foreign/early text
+    /// and the existing routing path publishes hooks before any descendant answer transport.
+    async fn wait_for_held_question(
+        &self,
+        turn: &ActiveTurn,
+        cursor: &mut SessionStateCursor,
+        queue: &mut SessionInputQueue,
+    ) -> SessionResult<Option<TurnStepPayload>> {
+        loop {
+            if turn.abort.is_cancelled() {
+                return Ok(None);
+            }
+            self.admit_boundary(turn, cursor, queue).await?;
+            self.route_admitted_to_children(turn, cursor, queue).await?;
+            if turn.abort.is_cancelled() {
+                return Ok(None);
+            }
+            if let Some(input) = self.take_steering(turn, cursor, queue).await? {
+                return Ok(Some(input));
+            }
+            // Unlike a coordination wait, a new local answer itself wakes this loop. Do not
+            // wait for a workflow result after admitting a delivery that can answer the hold.
+            let event = turn.runtime_events.lock().pop();
+            let Some(event) = event else {
+                let Some(payload) = self.inbox.next_received().await? else {
+                    return Err(SessionError::message(
+                        "Session inbox closed before the held question settled.",
+                    ));
+                };
+                self.admit(turn, cursor, queue, &payload).await?;
+                continue;
+            };
+            match event {
+                RuntimeEvent::Cancelled => return Ok(None),
+                RuntimeEvent::RuntimeActionResult(incoming) => {
+                    let accepted = self.accept_runtime_results(cursor.session_state(), incoming);
+                    if accepted.is_empty() {
+                        continue;
+                    }
+                    let accepted_at = self.ctx.now().timestamp_millis();
+                    return Ok(Some(TurnStepPayload {
+                        runtime_results: Some(RuntimeActionResultStepInput {
+                            accepted_at_ms_by_call_id: Some(
+                                accepted
+                                    .iter()
+                                    .map(|result| (result.call_id().to_owned(), accepted_at))
+                                    .collect(),
+                            ),
+                            results: accepted,
+                        }),
+                        ..Default::default()
+                    }));
+                }
+                RuntimeEvent::Workflow(message) => {
+                    match self
+                        .handle_active_workflow_message(cursor, &message, turn)
+                        .await?
+                    {
+                        crate::session_workflow_tool_run::WorkflowMessageOutcome::None => {}
+                        crate::session_workflow_tool_run::WorkflowMessageOutcome::TaskSettled(
+                            delivery,
+                        ) => {
+                            queue.enqueue_delivery(delivery);
+                        }
+                        crate::session_workflow_tool_run::WorkflowMessageOutcome::ToolResult(
+                            result,
+                        ) => {
+                            return Ok(Some(TurnStepPayload {
+                                runtime_results: Some(RuntimeActionResultStepInput {
+                                    accepted_at_ms_by_call_id: Some(
+                                        std::collections::BTreeMap::from([(
+                                            result.call_id().to_owned(),
+                                            self.ctx.now().timestamp_millis(),
+                                        )]),
+                                    ),
+                                    results: vec![result],
+                                }),
+                                ..Default::default()
+                            }));
+                        }
+                    }
+                }
             }
         }
     }
@@ -625,6 +778,29 @@ impl SessionExecution {
         })
     }
 
+    fn accept_runtime_results(
+        &self,
+        snapshot: &crate::durable_session_store::DurableSessionState,
+        incoming: Vec<RuntimeActionResult>,
+    ) -> Vec<RuntimeActionResult> {
+        incoming
+            .into_iter()
+            .filter(|result| match result {
+                RuntimeActionResult::ToolResult(tool_result) => {
+                    is_inbox_tool_result_from_recorded_workflow_tool_run(
+                        snapshot.session_state(),
+                        tool_result,
+                    )
+                    .unwrap_or(false)
+                }
+                RuntimeActionResult::SubagentResult(_) => {
+                    self.children.accepts_subagent_result(snapshot, result)
+                }
+                _ => false,
+            })
+            .collect()
+    }
+
     /// Dispatches the coordination batch and waits for every pending call to report.
     async fn dispatch_and_wait(
         &self,
@@ -681,23 +857,7 @@ impl SessionExecution {
             match self.next_runtime_event(turn, cursor, queue).await? {
                 RuntimeEvent::Cancelled => return Ok(None),
                 RuntimeEvent::RuntimeActionResult(incoming) => {
-                    let snapshot = cursor.session_state().clone();
-                    let accepted: Vec<RuntimeActionResult> = incoming
-                        .into_iter()
-                        .filter(|result| match result {
-                            RuntimeActionResult::ToolResult(tool_result) => {
-                                is_inbox_tool_result_from_recorded_workflow_tool_run(
-                                    snapshot.session_state(),
-                                    tool_result,
-                                )
-                                .unwrap_or(false)
-                            }
-                            RuntimeActionResult::SubagentResult(_) => {
-                                self.children.accepts_subagent_result(&snapshot, result)
-                            }
-                            _ => false,
-                        })
-                        .collect();
+                    let accepted = self.accept_runtime_results(cursor.session_state(), incoming);
                     let accepted_at = self.ctx.now().timestamp_millis();
                     for result in &accepted {
                         accepted_at_ms_by_call_id.insert(result.call_id().to_string(), accepted_at);

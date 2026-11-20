@@ -9911,8 +9911,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: native controlled hook cancellation and conditional active Task/Current3 relayed answers/reports verified at ced187d27ed569b2579d90b69d57a9d1c943db2e. Whole cancellable-relayed-answer-and-report-hooks remains open: default Conversation/child question lifetime and stated supported-role limits remain. See docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. Hamster deployment excluded.",
+        "reason": "Further partial native implementation: fresh Question lifecycle/answer cancellation and root-owned blocking-report cancellation verified at f079abaefc7cd46f6818f4ae1285d214cfeed8fb. Delegated/remote child-own workflow-report qualification remains unproved; broader relay gap stays open. See docs/upstream/integration/eve-held-question-lifecycle-20261120.json. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
           "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:265",
@@ -9950,8 +9951,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: native controlled hook cancellation and conditional active Task/Current3 relayed answers/reports verified at ced187d27ed569b2579d90b69d57a9d1c943db2e. Whole cancellable-relayed-answer-and-report-hooks remains open: default Conversation/child question lifetime and stated supported-role limits remain. See docs/upstream/integration/eve-hook-turn-cancellation-20261120.json. Hamster deployment excluded.",
+        "reason": "Further partial native implementation: fresh Question lifecycle/answer cancellation and root-owned blocking-report cancellation verified at f079abaefc7cd46f6818f4ae1285d214cfeed8fb. Delegated/remote child-own workflow-report qualification remains unproved; broader relay gap stays open. See docs/upstream/integration/eve-held-question-lifecycle-20261120.json. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
           "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:265",

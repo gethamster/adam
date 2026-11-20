@@ -804,6 +804,63 @@ async fn dispatch_approved_workflow_calls(
     Ok(None)
 }
 
+/// A held native question receives actual human text before resolution can unblock its call.
+/// Session admission has already checked the current owner/cut; this never creates text for a
+/// structured-only response, and the normal sink stamps the joined accepted delivery IDs.
+async fn publish_held_question_message(
+    config: &ToolLoopHarnessConfig,
+    emit: Option<&HarnessEmitFn>,
+    session: &HarnessSession,
+    input: &StepInput,
+    captured: &crate::prompt_selection::QuestionHold,
+    store: Option<&SharedContext>,
+) -> HarnessResult<Option<adam_protocol::UserContent>> {
+    let Some(emit) = emit else {
+        return Ok(None);
+    };
+    let Some(message) = input.message.as_ref() else {
+        return Ok(None);
+    };
+    if !config.input_text_policy.allows_responses(Some(input))
+        || input
+            .answer_text()
+            .is_none_or(|text| text.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let Some(hold) = crate::prompt_selection::question_scope_for_turn(session, &captured.turn_id)?
+    else {
+        return Ok(None);
+    };
+    if hold != *captured {
+        return Ok(None);
+    }
+    throw_if_turn_aborted(config.abort.as_ref())?;
+    let incoming_auth = input.message_auth.clone().unwrap_or_else(|| {
+        store.and_then(|ctx| {
+            ctx.lock()
+                .get(&adam_context::keys::AUTH_KEY)
+                .cloned()
+                .flatten()
+        })
+    });
+    let current = get_harness_emission_state(session.state.as_ref());
+    let mut event =
+        adam_protocol::create_message_received_event(None, message, current.sequence, hold.turn_id);
+    if let StreamEventBody::MessageReceived(data) = &mut event {
+        data.author_id = incoming_auth
+            .as_ref()
+            .and_then(crate::emission::service_message_author);
+    }
+    crate::applied_session::record(session.clone(), Some(input.clone()));
+    emit(event, None).await?;
+    // Publication consumed this delivery even if its hook rejects the answer. Preserve paid
+    // state, but do not replay the text into the cancelled call or a later turn.
+    crate::applied_session::record(session.clone(), None);
+    throw_if_turn_aborted(config.abort.as_ref())?;
+    Ok(Some(message.clone()))
+}
+
 async fn emit_resolved_inputs(
     config: &ToolLoopHarnessConfig,
     emit: Option<&HarnessEmitFn>,
@@ -1078,6 +1135,19 @@ impl<'a> StepExecution<'a> {
         }
 
         // --- Resolve deferred input, coordination, then HITL input ------------------------
+        // Keep the actual incoming frame before typed promotion strips its presentation.
+        // State preparation below must still retain accepted coordination/paid outcomes first.
+        let incoming_question = if input.as_ref().is_some_and(|input| {
+            input.message.is_some()
+                && input
+                    .answer_text()
+                    .is_some_and(|text| !text.trim().is_empty())
+                && config.input_text_policy.allows_responses(Some(input))
+        }) {
+            crate::prompt_selection::current_question_hold(&session)?.zip(input.clone())
+        } else {
+            None
+        };
         let prefer_current = config.mode != RunMode::Conversation
             && input.is_some()
             && has_pending_approval_batch(&session);
@@ -1574,6 +1644,29 @@ impl<'a> StepExecution<'a> {
         let active_turn_id_for_input = pending_coordination
             .map(|batch| batch.event.turn_id)
             .unwrap_or_else(|| active_turn_id(&emission_state));
+        let published_question_message = match incoming_question.as_ref() {
+            Some((scope, incoming)) => {
+                publish_held_question_message(
+                    config,
+                    emit.as_ref(),
+                    &session,
+                    incoming,
+                    scope,
+                    store.as_ref(),
+                )
+                .await?
+            }
+            None => None,
+        };
+        if let Some(published) = published_question_message.as_ref()
+            && let Some(preamble) = preamble_step_input.as_mut()
+            && preamble.message.as_ref() == Some(published)
+        {
+            // Only suppress the exact publication duplicate; resolution/model history still
+            // receives the original accepted text, parts, auth and native answer evidence.
+            preamble.message = None;
+        }
+
         let mut pending = resolve_pending_input_with_policies(
             config.input_text_policy,
             config.approval_wait_message_policy,
@@ -1595,6 +1688,8 @@ impl<'a> StepExecution<'a> {
             },
         );
         if pending.outcome == ResolutionOutcome::Unresolved {
+            let holds_question =
+                crate::prompt_selection::current_question_hold(&pending.session)?.is_some();
             let mut parked_session =
                 if resolved_coordination.outcome == CoordinationOutcome::Resolved {
                     pending
@@ -1607,6 +1702,7 @@ impl<'a> StepExecution<'a> {
                 };
             if let Some(emit) = &emit
                 && config.mode == RunMode::Conversation
+                && !holds_question
                 && pending.deferred_message
                 && has_step_input(input.as_ref())
             {
@@ -1690,6 +1786,7 @@ impl<'a> StepExecution<'a> {
             if resolved_coordination.outcome == CoordinationOutcome::Resolved {
                 if let Some(emit) = &emit
                     && config.mode == RunMode::Conversation
+                    && !holds_question
                 {
                     emission_state = emit_turn_epilogue_with_history(
                         emit,
@@ -1709,6 +1806,7 @@ impl<'a> StepExecution<'a> {
                 && get_pending_authorization(pending.session.state.as_ref()).is_none()
                 && let Some(emit) = &emit
                 && config.mode == RunMode::Conversation
+                && !holds_question
             {
                 // A refused response settles its delivery, not the original request or turn.
                 emit(
@@ -1721,6 +1819,24 @@ impl<'a> StepExecution<'a> {
         }
 
         emit_resolved_inputs(config, emit.as_ref(), &session.session_id, &pending).await?;
+
+        if config.mode == RunMode::Conversation
+            && let Some(hold) = crate::prompt_selection::current_question_hold(&pending.session)?
+            && !pending.resolved_inputs.is_empty()
+            && pending
+                .resolved_inputs
+                .iter()
+                .all(|batch| batch.event.turn_id != hold.turn_id)
+            && find_approval_resumes(&pending.messages).is_empty()
+        {
+            // Settling an older non-executable response cannot fund a provider call while
+            // this turn still awaits its own Question. Retain the real denial and audit.
+            return Ok(StepResult::park(
+                pending
+                    .session
+                    .with_history(validate_harness_model_messages(pending.messages)?),
+            ));
+        }
 
         // Answers (including native receipt evidence) were consumed above. Only steering data
         // waits for the response that can open with the provider's deferred result.
@@ -2320,7 +2436,7 @@ impl<'a> StepExecution<'a> {
                     return Err(error);
                 }
             };
-            return handle_step_result(HandleStepResultInput {
+            return Box::pin(handle_step_result(HandleStepResultInput {
                 config,
                 emit: emit.as_ref(),
                 emission_state: call.emission_state.clone(),
@@ -2332,7 +2448,7 @@ impl<'a> StepExecution<'a> {
                 session: call.session.clone(),
                 coordination_tools: call.model_call_coordination_tools.clone(),
                 retained_tools: call.approval_replay_tools.clone(),
-            })
+            }))
             .await
             .map(StepResult::without_model_call);
         }
@@ -2486,7 +2602,7 @@ impl<'a> StepExecution<'a> {
                 Some(context) if !context.messages.is_empty() => None,
                 _ => Some(call.model_messages_len),
             };
-            handle_step_result(HandleStepResultInput {
+            Box::pin(handle_step_result(HandleStepResultInput {
                 config,
                 emit: emit.as_ref(),
                 emission_state: emission,
@@ -2501,7 +2617,7 @@ impl<'a> StepExecution<'a> {
                 session: session.clone(),
                 coordination_tools: call.model_call_coordination_tools.clone(),
                 retained_tools: call.approval_replay_tools.clone(),
-            })
+            }))
             .await
         }
         .await;
@@ -4412,6 +4528,11 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
         );
         parked = crate::held_turn::latest_input(&parked)?;
         parked = crate::prompt_selection::record_local_requests(&parked).unwrap_or(parked);
+        // A fresh question belongs to the current unfinished turn, not an older stored prompt.
+        // Publish the same current-owner scope used by native input selection.
+        let scoped = set_harness_emission_state(&parked, &emission_state);
+        let holds_question = crate::prompt_selection::current_question_hold(&scoped)?.is_some();
+        let mut parked = if holds_question { scoped } else { parked };
         crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {
             emit(
@@ -4424,7 +4545,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 None,
             )
             .await?;
-            if config.mode == RunMode::Conversation {
+            if config.mode == RunMode::Conversation && !holds_question {
                 emission_state = emit_turn_epilogue_with_history(
                     emit,
                     &emission_state,
@@ -4436,7 +4557,15 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 parked = set_harness_emission_state(&parked, &emission_state);
             }
         }
-        let next = if has_runnable_deferred_step_input(&parked)? {
+        let parked = if holds_question && config.mode == RunMode::Conversation {
+            set_harness_emission_state(&parked, &advance_step(&emission_state))
+        } else {
+            parked
+        };
+        let next = if holds_question && config.mode == RunMode::Conversation {
+            // Earlier deferred input cannot answer a question that had not been published yet.
+            StepNext::Park
+        } else if has_runnable_deferred_step_input(&parked)? {
             StepNext::Continue
         } else {
             StepNext::Park

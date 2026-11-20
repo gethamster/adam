@@ -150,7 +150,7 @@ pub fn next_prompt_head(
     taken: &BTreeSet<String>,
 ) -> HarnessResult<Option<PromptHead>> {
     let pending = batches(session)?;
-    let rows = crate::prompt_origins::rows(session, &pending)?;
+    let rows = question_scoped_rows(session, crate::prompt_origins::rows(session, &pending)?)?;
     let (mut waiting, candidates) = approval_waiting(session)?;
     waiting.extend(response_ids(deferred(session)?.as_ref()));
     waiting.extend(taken.iter().cloned());
@@ -169,6 +169,93 @@ pub fn next_prompt_head(
         })
         .cloned()
         .map(|row| PromptHead { row }))
+}
+
+/// Selectors for the unfinished turn's live questions. These values are not authority:
+/// Session must reselect them and verify every native publication admission before holding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionHold {
+    pub turn_id: String,
+    pub request_ids: Vec<String>,
+    pub owners: Vec<String>,
+}
+
+/// Selects only questions published by this actual unfinished turn. Historical questions and
+/// public prompt views cannot supply a turn owner or revive an already completed turn.
+pub fn question_scope_for_turn(
+    session: &HarnessSession,
+    turn_id: &str,
+) -> HarnessResult<Option<QuestionHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    if turn_id.is_empty() || emission.turn_id.is_empty() || emission.turn_id != turn_id {
+        return Ok(None);
+    }
+    let rows = crate::prompt_origins::rows(session, &batches(session)?)?;
+    let selected = rows
+        .iter()
+        .filter(|row| {
+            row.request.kind == InputRequestKind::Question
+                && !row.closed
+                && row
+                    .event
+                    .as_ref()
+                    .is_some_and(|event| event.turn_id == turn_id)
+        })
+        .collect::<Vec<_>>();
+    let (mut request_ids, mut owners) = (BTreeSet::new(), BTreeSet::new());
+    for row in selected {
+        request_ids.insert(row.request.request_id.clone());
+        owners.insert(row.owner.clone());
+    }
+    if request_ids.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(QuestionHold {
+        turn_id: turn_id.to_owned(),
+        request_ids: request_ids.into_iter().collect(),
+        owners: owners.into_iter().collect(),
+    }))
+}
+
+/// A human wait needs unanswered work. Its scope still includes prepared sibling answers,
+/// which must not become executable after that same question call is cancelled.
+pub fn question_hold_for_turn(
+    session: &HarnessSession,
+    turn_id: &str,
+) -> HarnessResult<Option<QuestionHold>> {
+    let Some(scope) = question_scope_for_turn(session, turn_id)? else {
+        return Ok(None);
+    };
+    let rows = crate::prompt_origins::rows(session, &batches(session)?)?;
+    if rows.iter().any(|row| {
+        scope.owners.binary_search(&row.owner).is_ok() && !row.closed && row.waiting.is_empty()
+    }) {
+        Ok(Some(scope))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Selects the actual unfinished turn's Question scope independently of older standing prompts.
+/// Native Session admission still verifies every selected owner's saved publication cut.
+pub fn current_question_hold(session: &HarnessSession) -> HarnessResult<Option<QuestionHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    question_hold_for_turn(session, &emission.turn_id)
+}
+
+fn question_scoped_rows(
+    session: &HarnessSession,
+    rows: Vec<crate::prompt_origins::Publication>,
+) -> HarnessResult<Vec<crate::prompt_origins::Publication>> {
+    let hold = current_question_hold(session)?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            hold.as_ref().is_none_or(|hold| {
+                row.waiting.is_empty() && hold.owners.binary_search(&row.owner).is_ok()
+            })
+        })
+        .collect())
 }
 
 /// Read-only native publication identity for the Session admission fence. These keys do not
@@ -292,7 +379,10 @@ fn bind_native_prompt_view(
     context: &adam_context::SharedContext,
     session: &HarnessSession,
 ) -> HarnessResult<()> {
-    let rows = crate::prompt_origins::rows(session, &batches(session)?)?;
+    let rows = question_scoped_rows(
+        session,
+        crate::prompt_origins::rows(session, &batches(session)?)?,
+    )?;
     let (mut waiting, candidates) = approval_waiting(session)?;
     waiting.extend(response_ids(deferred(session)?.as_ref()));
     waiting.extend(
@@ -553,3 +643,180 @@ pub(crate) fn prune(session: &HarnessSession) -> HarnessResult<HarnessSession> {
 #[cfg(test)]
 #[path = "prompt_selection_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod question_hold_tests {
+    use super::*;
+    use crate::emission_state::{HarnessEmissionState, set_harness_emission_state};
+    use crate::pending_input_batches::{PendingInputBatchEvent, append_pending_input_batch};
+    use serde_json::json;
+
+    fn request(id: &str, kind: InputRequestKind) -> InputRequest {
+        let mut request: InputRequest = serde_json::from_value(json!({
+            "kind":"question", "requestId":id, "prompt":id, "allowFreeform":true,
+            "action":{"kind":"tool-call","callId":id,"toolName":"ask","input":{}}
+        }))
+        .unwrap();
+        request.kind = kind;
+        request
+    }
+
+    fn active() -> HarnessSession {
+        set_harness_emission_state(
+            &HarnessSession {
+                session_id: "question-hold".into(),
+                ..Default::default()
+            },
+            &HarnessEmissionState {
+                assistant_output_started: None,
+                session_started: true,
+                sequence: 2,
+                step_index: 3,
+                turn_id: "turn_2".into(),
+            },
+        )
+    }
+
+    fn publish(
+        session: &HarnessSession,
+        turn: &str,
+        id: &str,
+        kind: InputRequestKind,
+    ) -> HarnessSession {
+        record_local_requests(&append_pending_input_batch(
+            session,
+            Some(PendingInputBatchEvent {
+                sequence: 2,
+                step_index: 3,
+                turn_id: turn.into(),
+            }),
+            None,
+            vec![request(id, kind)],
+            None,
+            Vec::new(),
+        ))
+        .unwrap()
+    }
+
+    fn hold(session: &HarnessSession) -> Option<QuestionHold> {
+        current_question_hold(session).unwrap()
+    }
+
+    fn head(session: &HarnessSession) -> Option<String> {
+        next_prompt_head(session, &BTreeSet::new())
+            .unwrap()
+            .map(|head| head.request().request_id.clone())
+    }
+
+    #[test]
+    fn fresh_current_questions_select_sorted_scope_without_changing_state() {
+        let first = publish(&active(), "turn_2", "z", InputRequestKind::Question);
+        let session = publish(&first, "turn_2", "a", InputRequestKind::Question);
+        let before = session.state.clone();
+        let hold = hold(&session).unwrap();
+        assert_eq!(hold.turn_id, "turn_2");
+        assert_eq!(hold.request_ids, vec!["a", "z"]);
+        assert_eq!(hold.owners.len(), 2);
+        assert!(hold.owners.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(
+            question_hold_for_turn(&session, "turn_2").unwrap(),
+            Some(hold)
+        );
+        assert_eq!(session.state, before);
+    }
+
+    #[test]
+    fn finished_foreign_and_unknown_turns_do_not_hold() {
+        let session = publish(&active(), "turn_2", "q", InputRequestKind::Question);
+        assert!(
+            question_hold_for_turn(&session, "turn_1")
+                .unwrap()
+                .is_none()
+        );
+        assert!(question_hold_for_turn(&session, "").unwrap().is_none());
+        let mut emission =
+            crate::emission_state::get_harness_emission_state(session.state.as_ref());
+        emission.turn_id.clear();
+        let finished = set_harness_emission_state(&session, &emission);
+        assert!(hold(&finished).is_none());
+        assert_eq!(head(&finished).as_deref(), Some("q"));
+        assert!(
+            question_hold_for_turn(&finished, "turn_2")
+                .unwrap()
+                .is_none()
+        );
+        assert!(hold(&HarnessSession::default()).is_none());
+        assert!(hold(&active()).is_none());
+    }
+
+    #[test]
+    fn current_question_precedes_another_turns_standing_question() {
+        let old = publish(&active(), "turn_1", "old", InputRequestKind::Question);
+        let session = publish(&old, "turn_2", "current", InputRequestKind::Question);
+        assert!(hold(&old).is_none());
+        assert_eq!(head(&old).as_deref(), Some("old"));
+        assert_eq!(hold(&session).unwrap().request_ids, vec!["current"]);
+        assert_eq!(head(&session).as_deref(), Some("current"));
+    }
+
+    #[test]
+    fn question_native_and_display_head_precede_standing_gates_without_retargeting_them() {
+        for kind in [
+            InputRequestKind::ToolApproval,
+            InputRequestKind::SessionLimit,
+        ] {
+            let old = publish(&active(), "turn_1", "gate", kind);
+            assert!(hold(&old).is_none());
+            assert_eq!(head(&old).as_deref(), Some("gate"));
+            let session = publish(&old, "turn_2", "q", InputRequestKind::Question);
+            assert_eq!(head(&session).as_deref(), Some("q"));
+            let context = adam_context::share(adam_context::ContextContainer::new());
+            publish_prompt_view_in(&context, &session).unwrap();
+            assert_eq!(
+                adam_channel::next_prompt(&*context.lock())
+                    .unwrap()
+                    .unwrap()
+                    .request_id,
+                "q"
+            );
+            assert!(
+                batches(&session)
+                    .unwrap()
+                    .iter()
+                    .flat_map(|batch| &batch.requests)
+                    .any(|request| request.request_id == "gate" && request.kind == kind)
+            );
+            assert_eq!(hold(&session).unwrap().request_ids, vec!["q"]);
+            assert!(
+                next_prompt_head(&session, &BTreeSet::from(["q".to_string()]))
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_current_question_releases_priority_to_the_standing_prompt() {
+        let old = publish(&active(), "turn_1", "gate", InputRequestKind::ToolApproval);
+        let session = publish(&old, "turn_2", "q", InputRequestKind::Question);
+        let resolved = observe_proxy_prompt_event(
+            &session,
+            &serde_json::from_value(json!({
+                "type":"input.resolved", "data":{"sequence":2, "stepIndex":3, "turnId":"turn_2",
+                "resolutions":[{"requestId":"q","kind":"question","outcome":"answered"}]}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(hold(&resolved).is_none());
+        assert_eq!(head(&resolved).as_deref(), Some("gate"));
+    }
+
+    #[test]
+    fn unavailable_native_rows_are_not_an_empty_successful_scope() {
+        let session =
+            active().with_state_entry(PENDING_INPUT_BATCHES_KEY, json!({"invalid":"batches"}));
+        assert!(current_question_hold(&session).is_err());
+        assert!(question_hold_for_turn(&session, "turn_2").is_err());
+    }
+}

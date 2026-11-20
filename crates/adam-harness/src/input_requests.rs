@@ -190,6 +190,8 @@ pub(crate) fn resolve_pending_input_with_policies(
     if (batches.is_empty() || matches!(&route, PendingInputRoute::Approval { .. }))
         && has_tail_approval_response(&base_history)
         && (!batches.is_empty() || has_approved_tail_response(&base_history))
+        && (has_approved_tail_response(&base_history)
+            || crate::prompt_selection::current_question_hold(session)?.is_none())
     {
         return Ok(finish_resolved_input(FinishResolvedInput {
             defer_turn_input: true,
@@ -1246,6 +1248,94 @@ mod tests {
             Some(message_input("Ignore that and say hi instead."))
         );
         assert!(!has_deferred_step_input(&next));
+    }
+
+    #[test]
+    fn held_question_answer_bypasses_only_a_cancelled_old_approval_tail() {
+        for decisions in [vec![false], vec![true], vec![false, true]] {
+            let base = create_harness_session();
+            let standing = append(
+                &base,
+                None,
+                vec![bash_approval("standing", "standing-call", "pwd")],
+                vec![batch_output("standing-call", "bash")],
+            );
+            let session = append(
+                &standing,
+                Some(PendingInputBatchEvent {
+                    sequence: 1,
+                    step_index: 0,
+                    turn_id: "turn_1".into(),
+                }),
+                vec![question_request(
+                    "fresh-q",
+                    "fresh-call",
+                    InputDisplay::Select,
+                    yes_no_options(),
+                )],
+                vec![batch_output("fresh-call", "ask_question")],
+            );
+            let session = crate::emission_state::set_harness_emission_state(
+                &session,
+                &crate::emission_state::HarnessEmissionState {
+                    session_started: true,
+                    sequence: 1,
+                    turn_id: "turn_1".into(),
+                    ..Default::default()
+                },
+            );
+            let session = crate::prompt_selection::record_local_requests(&session).unwrap();
+            assert!(
+                crate::prompt_selection::current_question_hold(&session)
+                    .unwrap()
+                    .is_some()
+            );
+            let mut history = session.history.clone();
+            history.push(tool_message(
+                decisions
+                    .iter()
+                    .enumerate()
+                    .map(|(i, approved)| ToolContentPart::ToolApprovalResponse {
+                        approval_id: format!("settled-{i}"),
+                        approved: *approved,
+                        reason: None,
+                    })
+                    .collect(),
+            ));
+            let session = session.with_history(history.clone());
+            let input = responses_input(vec![response("fresh-q", "approve")]);
+            let result = resolve(&session, Some(&input));
+            if decisions.contains(&true) {
+                assert!(
+                    result.resolved_inputs.is_empty(),
+                    "approved or mixed work retains replay priority"
+                );
+                assert!(
+                    get_pending_input_request_ids(result.session.state.as_ref())
+                        .contains("fresh-q")
+                );
+                assert_eq!(
+                    get_deferred_step_input(&result.session)
+                        .unwrap()
+                        .input_responses,
+                    input.input_responses
+                );
+            } else {
+                assert_eq!(result.resolved_inputs.len(), 1);
+                assert_eq!(
+                    result.resolved_inputs[0].inputs[0].request.request_id,
+                    "fresh-q"
+                );
+                assert_eq!(
+                    get_pending_input_request_ids(result.session.state.as_ref()),
+                    ids(&["standing"])
+                );
+                assert!(
+                    result.messages.starts_with(&history),
+                    "retain actual cancelled approval history"
+                );
+            }
+        }
     }
 
     #[test]

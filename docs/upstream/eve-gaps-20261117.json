@@ -8788,7 +8788,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
-        "verification": "2468 distinct current native tests pass: Harness1236, Session424 (2ignored), Subagents404, Runtime359, actual SQLite/authored-hook outer1, Session input9/turn26, childStep2, Eve6, mounted1. Focused subsets/internal journeys unadded. Eight strict commands, rustfmt38 and whitespace checks pass. Root verified259 artifacts/20external references,38 exact source paths/full patch and six-path test-only compiled bridge. P2 hook command success-only/fanout/late/owner/boundary/start contract accepted. P1 relay remains conditional partial0: real Task/direct, blocking delegated parent, Current3 question/approval/report and ordinary ended-Conversation controls pass; child Conversation workflow may remain live and Current2 v3 callback is negative only. LocalHITL target excluded: candidate and exact canonicalfd414 both default-stack MemoryStore proxy abort; preserved unresolved variant, no regression or identicalSQLite claim. No OSrestart/provider/deployment claim. Original automatic build263d6f80 published signed6822 with new archive79fa6d79; fresh actual Linux CLI version/help passed at12:54:50UTC in930.333354s from commit (15s queue/878s build). Root verified18 artifacts and both saved signatures/trustedkey/exactsource-tree-recipe/archive. No deployment.",
+        "verification": "2468 distinct current native tests pass: Harness1236, Session424 (2ignored), Subagents404, Runtime359, actual SQLite/authored-hook outer1, Session input9/turn26, childStep2, Eve6, mounted1. Focused subsets/internal journeys unadded. Eight strict commands, rustfmt38 and whitespace checks pass. Root verified259 artifacts/20external references,38 exact source paths/full patch and six-path test-only compiled bridge. P2 hook command success-only/fanout/late/owner/boundary/start contract accepted. P1 relay remains conditional partial0: real Task/direct, blocking delegated parent, Current3 question/approval, root-owned blocking report and ordinary ended-Conversation controls pass; child Conversation workflow may remain live and Current2 v3 callback is negative only. LocalHITL target excluded: candidate and exact canonicalfd414 both default-stack MemoryStore proxy abort; preserved unresolved variant, no regression or identicalSQLite claim. No OSrestart/provider/deployment claim. Original automatic build263d6f80 published signed6822 with new archive79fa6d79; fresh actual Linux CLI version/help passed at12:54:50UTC in930.333354s from commit (15s queue/878s build). Root verified18 artifacts and both saved signatures/trustedkey/exactsource-tree-recipe/archive. No deployment.",
         "evidence": "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -22799,10 +22799,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e1a0e5127125e7ac7743e488a27a3e8142070463",
+    "source_commit": "f079abaefc7cd46f6818f4ae1285d214cfeed8fb",
     "implemented_gap_entries": 132,
     "open_gap_entries": 516,
-    "evidence": "docs/upstream/integration/eve-compaction-summary-usage-20261120.json",
+    "evidence": "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23813,6 +23813,16 @@
         "status": "partial_native_verified_publication_qualified",
         "closed_gap_entries": 0,
         "limits": "Default Conversation held question lifetime missing; native child may remain live; Current2 v3 callback unsupported negative only. Separate source work in progress."
+      },
+      {
+        "source_commit": "f079abaefc7cd46f6818f4ae1285d214cfeed8fb",
+        "gap_keys": [
+          "cancellable-relayed-answer-and-report-hooks"
+        ],
+        "evidence": "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
+        "status": "further_partial_native_verified_publication_pending",
+        "closed_gap_entries": 0,
+        "limits": "Fresh Question lifecycle and answer cancellation now verified. Delegated/remote child-own workflow-report qualification remains unproved; ancestor callbacks remain ineligible. No3840/4135/generic stack closure."
       }
     ],
     "git_working_directory_in_progress": {
@@ -24094,7 +24104,13 @@
     },
     "scope_corrections": [
       "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
-      "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json"
+      "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json",
+      {
+        "source_commit": "f079abaefc7cd46f6818f4ae1285d214cfeed8fb",
+        "gap_key": "cancellable-relayed-answer-and-report-hooks",
+        "evidence": "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
+        "correction": "Earlier concise hook-batch verification wording grouped Current3 question/approval/report ambiguously: Current3 coverage was question/approval; report cancellation was a root-owned blocking workflow. No delegated/remote report cancellation claim. Historical immutable evidence is retained."
+      }
     ],
     "native_startup_input_gap": {
       "key": "native-startup-read-append-input-gap",

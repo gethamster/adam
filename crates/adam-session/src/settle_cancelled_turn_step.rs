@@ -80,10 +80,13 @@ pub(crate) async fn settle_cancelled_turn_for_owner_step(
         .step(
             "settleCancelledTurn",
             settlement_input(serialized_context, session_state, held_signin_turn_id),
-            move |_step, input| {
+            move |step, input| {
                 let writable = writable.clone();
                 let completion_log = completion_log.clone();
                 async move {
+                    let writable = step
+                        .bind_writable(&writable)
+                        .map_err(adam_workflow::StepError::from)?;
                     let fatal = |error: String| adam_workflow::StepError::fatal(error);
                     let serialized_context: JsonObject = input
                         .get("serializedContext")
@@ -227,6 +230,7 @@ async fn settle_cancelled_turn_with_log(
         // when a callback needs it; seedless historical contexts without subscribers still settle.
         if [
             "authorization.completed",
+            "input.resolved",
             "turn.cancelled",
             "session.waiting",
         ]
@@ -302,6 +306,12 @@ async fn settle_cancelled_turn_with_log(
                 }
             })
         });
+        session = adam_harness::clear_context::retire_cancelled_questions(
+            &session,
+            &owning_turn_id,
+            &guarded,
+        )
+        .await?;
         for event in cancelled_proxy_question_events(&session, &owning_turn_id)? {
             guarded(event, None).await?;
         }

@@ -385,6 +385,120 @@ pub async fn retire_cancelled_signins(
     )))
 }
 
+/// Retires only this unfinished turn's captured local Question requests after publication.
+/// Native Session admission separately verifies every selected owner's persisted publication cut.
+/// Legacy fallback rows alone are not proof that a question belongs to this cancellation.
+pub async fn retire_cancelled_questions(
+    session: &HarnessSession,
+    turn_id: &str,
+    emit: &HarnessEmitFn,
+) -> HarnessResult<HarnessSession> {
+    let Some(held) = crate::prompt_selection::question_scope_for_turn(session, turn_id)? else {
+        return Ok(session.clone());
+    };
+    let batches = try_get_pending_input_batches(session.state.as_ref())?;
+    let selected = crate::prompt_origins::rows(session, &batches)?
+        .into_iter()
+        .filter(|row| {
+            row.source == crate::prompt_origins::Source::Local
+                && row.request.kind == adam_protocol::InputRequestKind::Question
+                && !row.closed
+                && held.request_ids.contains(&row.request.request_id)
+                && held.owners.contains(&row.owner)
+                && row
+                    .event
+                    .as_ref()
+                    .is_some_and(|event| event.turn_id == turn_id)
+        })
+        .map(|row| (row.request.request_id.clone(), row))
+        .collect::<BTreeMap<_, _>>();
+    if selected.is_empty() {
+        return Ok(session.clone());
+    }
+    // Current native publication records are required. Never retire the synthesized local
+    // ordering fallback of a historical singleton or silently drop an undecodable batch.
+    let raw = session
+        .state_value(crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY)
+        .ok_or_else(invalid)?;
+    let raw_batches = raw.as_array().ok_or_else(invalid)?;
+    if session
+        .state_value(crate::pending_input_batches::LEGACY_PENDING_INPUT_BATCH_KEY)
+        .is_some()
+        || raw_batches.len() != batches.len()
+        || serde_json::from_value::<Vec<crate::pending_input_batches::PendingInputBatch>>(
+            raw.clone(),
+        )
+        .is_err()
+    {
+        return Err(invalid());
+    }
+    let recorded = session
+        .state_value(crate::prompt_origins::KEY)
+        .and_then(|value| value.get("rows"))
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(invalid)?;
+    if selected
+        .values()
+        .any(|row| !recorded.contains_key(&row.owner))
+    {
+        return Err(invalid());
+    }
+
+    let mut remaining = Vec::new();
+    let mut events = Vec::new();
+    let mut found = BTreeSet::new();
+    for mut batch in batches {
+        let mut resolutions = Vec::new();
+        for request in &batch.requests {
+            if let Some(row) = selected.get(&request.request_id) {
+                if row.request != *request || row.event != batch.event {
+                    return Err(invalid());
+                }
+                found.insert(request.request_id.clone());
+                resolutions.push(InputResolution {
+                    request_id: request.request_id.clone(),
+                    kind: request.kind,
+                    outcome: InputResolutionOutcome::Ignored,
+                    response: None,
+                });
+            }
+        }
+        let selected_batch = !resolutions.is_empty();
+        if selected_batch {
+            let event = batch.event.as_ref().ok_or_else(invalid)?;
+            events.push(StreamEventBody::InputResolved(InputResolvedData {
+                resolutions,
+                sequence: event.sequence,
+                step_index: event.step_index,
+                turn_id: event.turn_id.clone(),
+            }));
+            batch
+                .requests
+                .retain(|request| !selected.contains_key(&request.request_id));
+            if let Some(required) = &mut batch.response_auth_required_request_ids {
+                required.retain(|id| !selected.contains_key(id));
+            }
+        }
+        if !selected_batch || !batch.requests.is_empty() {
+            remaining.push(batch);
+        }
+    }
+    if found.len() != selected.len() {
+        return Err(invalid());
+    }
+    // Prepare the existing native tombstones before any callback. A failed emitter returns no
+    // retirement transition; no question is treated as answered and no consent is minted.
+    let mut next = session.clone();
+    for event in &events {
+        next = crate::prompt_origins::observe(&next, event)?;
+    }
+    next = crate::pending_input_batches::set_pending_input_batches(&next, remaining);
+    for event in events {
+        emit(event, None).await?;
+    }
+    Ok(next)
+}
+
 /// Includes malformed private records, which must refuse rather than disappear in a tolerant reader.
 pub fn has_interaction_state(state: Option<&JsonObject>) -> bool {
     state.is_some_and(|state| {
@@ -578,6 +692,344 @@ mod tests {
     };
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+
+    fn held_local_questions() -> HarnessSession {
+        use crate::pending_input_batches::append_pending_input_batch;
+        let request = |id: &str, kind: &str| {
+            serde_json::from_value(json!({
+                "kind":kind,"requestId":id,"prompt":id,"allowFreeform":true,
+                "action":{"kind":"tool-call","callId":id,"toolName":"ask","input":{}}
+            }))
+            .unwrap()
+        };
+        let session = HarnessSession {
+            session_id: "questions".into(),
+            ..Default::default()
+        };
+        let session = append_pending_input_batch(
+            &session,
+            Some(PendingInputBatchEvent {
+                sequence: 1,
+                step_index: 0,
+                turn_id: "old-turn".into(),
+            }),
+            None,
+            vec![request("old-question", "question")],
+            None,
+            Vec::new(),
+        );
+        let session = append_pending_input_batch(
+            &session,
+            Some(PendingInputBatchEvent {
+                sequence: 17,
+                step_index: 4,
+                turn_id: "owning-turn".into(),
+            }),
+            None,
+            vec![
+                request("question", "question"),
+                request("approval", "tool-approval"),
+                request("limit", "session-limit"),
+            ],
+            Some(vec!["question".into(), "approval".into()]),
+            Vec::new(),
+        );
+        let session = crate::emission_state::set_harness_emission_state(
+            &session,
+            &crate::emission_state::HarnessEmissionState {
+                session_started: true,
+                sequence: 17,
+                step_index: 4,
+                turn_id: "owning-turn".into(),
+                ..Default::default()
+            },
+        );
+        crate::prompt_selection::record_local_requests(&session).unwrap()
+    }
+
+    #[tokio::test]
+    async fn cancelled_local_question_preserves_old_questions_approvals_and_limits() {
+        let session = held_local_questions();
+        let before = try_get_pending_input_batches(session.state.as_ref()).unwrap();
+        let owners = crate::prompt_selection::question_hold_for_turn(&session, "owning-turn")
+            .unwrap()
+            .unwrap()
+            .owners;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            let recorded = recorded.clone();
+            Box::pin(async move {
+                recorded.lock().unwrap().push(event);
+                Ok(())
+            })
+        });
+        let next = retire_cancelled_questions(&session, "owning-turn", &emit)
+            .await
+            .unwrap();
+        let remaining = try_get_pending_input_batches(next.state.as_ref()).unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0], before[0], "older question remains unchanged");
+        assert_eq!(remaining[1].requests, before[1].requests[1..]);
+        assert_eq!(
+            remaining[1].response_auth_required_request_ids,
+            Some(vec!["approval".into()])
+        );
+        assert_eq!(remaining[1].event, before[1].event);
+        let recorded = events.lock().unwrap();
+        let [StreamEventBody::InputResolved(event)] = recorded.as_slice() else {
+            panic!("only the cancelled owner's native question resolves")
+        };
+        assert_eq!(
+            (event.sequence, event.step_index, event.turn_id.as_str()),
+            (17, 4, "owning-turn")
+        );
+        assert_eq!(event.resolutions.len(), 1);
+        assert_eq!(event.resolutions[0].request_id, "question");
+        assert_eq!(
+            event.resolutions[0].kind,
+            adam_protocol::InputRequestKind::Question
+        );
+        assert_eq!(
+            event.resolutions[0].outcome,
+            InputResolutionOutcome::Ignored
+        );
+        assert!(
+            event.resolutions[0].response.is_none(),
+            "no answer or approval is fabricated"
+        );
+        for owner in owners {
+            assert_eq!(
+                next.state_value(crate::prompt_origins::KEY).unwrap()["rows"][owner.as_str()]["closed"],
+                true
+            );
+        }
+        assert!(
+            crate::prompt_selection::question_hold_for_turn(&next, "owning-turn")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_retires_waiting_question_sibling_without_losing_accepted_partial() {
+        use crate::pending_input_batches::{append_pending_input_batch, queue_deferred_step_input};
+        let request = |id: &str, kind: &str| {
+            serde_json::from_value(json!({
+                "kind":kind,"requestId":id,"prompt":id,"allowFreeform":true,
+                "action":{"kind":"tool-call","callId":id,"toolName":"ask","input":{}}
+            }))
+            .unwrap()
+        };
+        let session = HarnessSession {
+            session_id: "partial-questions".into(),
+            history: vec![adam_protocol::ModelMessage::user_text(
+                "accepted partial answer",
+            )],
+            ..Default::default()
+        };
+        let session = append_pending_input_batch(
+            &session,
+            Some(PendingInputBatchEvent {
+                sequence: 1,
+                step_index: 0,
+                turn_id: "old-turn".into(),
+            }),
+            None,
+            vec![request("standing-approval", "tool-approval")],
+            None,
+            Vec::new(),
+        );
+        let session = append_pending_input_batch(
+            &session,
+            Some(PendingInputBatchEvent {
+                sequence: 17,
+                step_index: 4,
+                turn_id: "owning-turn".into(),
+            }),
+            None,
+            vec![
+                request("partial", "question"),
+                request("unanswered", "question"),
+            ],
+            None,
+            Vec::new(),
+        );
+        let session = crate::emission_state::set_harness_emission_state(
+            &session,
+            &crate::emission_state::HarnessEmissionState {
+                session_started: true,
+                sequence: 17,
+                step_index: 4,
+                turn_id: "owning-turn".into(),
+                ..Default::default()
+            },
+        );
+        let session = crate::prompt_selection::record_local_requests(&session).unwrap();
+        let accepted = crate::types::StepInput {
+            input_responses: Some(vec![adam_protocol::InputResponse {
+                request_id: "partial".into(),
+                option_id: None,
+                text: Some("accepted partial answer".into()),
+            }]),
+            ..Default::default()
+        };
+        let session = queue_deferred_step_input(&session, &accepted);
+        // Reopened native-row fixture: this exact sibling has an accepted partial still
+        // waiting on the unanswered sibling. The deferred accepted input is kept as evidence.
+        let rows = crate::prompt_origins::rows(
+            &session,
+            &try_get_pending_input_batches(session.state.as_ref()).unwrap(),
+        )
+        .unwrap();
+        let partial_owner = rows
+            .iter()
+            .find(|row| row.request.request_id == "partial")
+            .unwrap()
+            .owner
+            .clone();
+        let mut recorded = session
+            .state_value(crate::prompt_origins::KEY)
+            .unwrap()
+            .clone();
+        recorded["rows"][partial_owner.as_str()]["waiting"] = json!(["accepted-partial"]);
+        let session = session.with_state_entry(crate::prompt_origins::KEY, recorded);
+        let standing = try_get_pending_input_batches(session.state.as_ref()).unwrap()[0].clone();
+        let accepted_before = session
+            .state_value(DEFERRED_STEP_INPUT_KEY)
+            .unwrap()
+            .clone();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            let recorded = recorded.clone();
+            Box::pin(async move {
+                recorded.lock().unwrap().push(event);
+                Ok(())
+            })
+        });
+        let next = retire_cancelled_questions(&session, "owning-turn", &emit)
+            .await
+            .unwrap();
+        assert_eq!(
+            try_get_pending_input_batches(next.state.as_ref()).unwrap(),
+            vec![standing]
+        );
+        assert_eq!(
+            next.state_value(DEFERRED_STEP_INPUT_KEY),
+            Some(&accepted_before)
+        );
+        assert_eq!(
+            next.history, session.history,
+            "accepted history is not rewritten"
+        );
+        assert!(
+            !crate::input_requests::has_runnable_deferred_step_input(&next).unwrap(),
+            "accepted partial cannot execute a cancelled Question remainder"
+        );
+        assert_eq!(
+            next.state_value(crate::prompt_origins::KEY).unwrap()["rows"][partial_owner.as_str()]["closed"],
+            true
+        );
+        let recorded = events.lock().unwrap();
+        let [StreamEventBody::InputResolved(event)] = recorded.as_slice() else {
+            panic!("one exact native batch resolution")
+        };
+        assert_eq!(
+            event
+                .resolutions
+                .iter()
+                .map(|resolution| resolution.request_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["partial", "unanswered"]
+        );
+        assert!(event.resolutions.iter().all(|resolution| resolution.outcome
+            == InputResolutionOutcome::Ignored
+            && resolution.response.is_none()));
+    }
+
+    #[tokio::test]
+    async fn cancelled_question_publication_failure_returns_no_retirement() {
+        let session = held_local_questions();
+        let original = serde_json::to_value(&session).unwrap();
+        let emit: HarnessEmitFn = Arc::new(|_, _| {
+            Box::pin(async { Err(HarnessError::message("question callback or writer failed")) })
+        });
+        assert!(
+            retire_cancelled_questions(&session, "owning-turn", &emit)
+                .await
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(&session).unwrap(), original);
+        assert!(
+            crate::prompt_selection::question_hold_for_turn(&session, "owning-turn")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn completed_or_other_turn_questions_never_get_cancellation_resolution() {
+        let session = held_local_questions();
+        let emit: HarnessEmitFn = Arc::new(|_, _| panic!("no eligible cancellation publication"));
+        let untouched = retire_cancelled_questions(&session, "old-turn", &emit)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&untouched).unwrap(),
+            serde_json::to_value(&session).unwrap()
+        );
+        let completed =
+            crate::emission_state::set_harness_emission_state(&session, &Default::default());
+        let untouched = retire_cancelled_questions(&completed, "owning-turn", &emit)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&untouched).unwrap(),
+            serde_json::to_value(&completed).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_or_malformed_question_origin_refuses_before_publication() {
+        let valid = held_local_questions();
+        let mut unknown = valid
+            .state_value(crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY)
+            .unwrap()
+            .clone();
+        unknown[1]["requests"][0]["kind"] = json!("future-kind");
+        let mut malformed = valid
+            .state_value(crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY)
+            .unwrap()
+            .clone();
+        malformed
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"requests":[]}));
+        let cases = [
+            valid.without_state_entry(crate::prompt_origins::KEY),
+            valid.with_state_entry(crate::prompt_origins::KEY, json!(42)),
+            valid.with_state_entry(
+                crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY,
+                unknown,
+            ),
+            valid.with_state_entry(
+                crate::pending_input_batches::PENDING_INPUT_BATCHES_KEY,
+                malformed,
+            ),
+        ];
+        let emit: HarnessEmitFn =
+            Arc::new(|_, _| panic!("unknown provenance must fail before publication"));
+        for session in cases {
+            let original = serde_json::to_value(&session).unwrap();
+            assert!(
+                retire_cancelled_questions(&session, "owning-turn", &emit)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(serde_json::to_value(&session).unwrap(), original);
+        }
+    }
 
     fn route(child: &str) -> ProxyInputRequest {
         serde_json::from_value(json!({"childContinuationToken":child,"kind":"question","requestOwner":{"callId":"call-original","childSessionId":"child-original","turnId":"child-turn"}})).unwrap()

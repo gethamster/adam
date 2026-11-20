@@ -50,11 +50,31 @@ fn report(observed: Arc<Observations>, background: bool) -> ToolDefinition {
         "Report native progress.",
         json!({"type":"object"}),
         background,
-        Arc::new(move |_, _| {
+        Arc::new(move |_, ctx| {
             let observed = observed.clone();
             Box::pin(async move {
-                let updates =
-                    futures::stream::unfold((0, observed), move |(index, observed)| async move {
+                let question: Option<
+                    adam_definitions::BoxFuture<
+                        'static,
+                        Result<adam_protocol::ToolInputResponse, adam_definitions::tool::ToolError>,
+                    >,
+                > = if background {
+                    None
+                } else {
+                    Some(Box::pin(async move {
+                        ctx.ask(
+                            serde_json::from_value(
+                                json!({"prompt":"Hold report owner?", "allowFreeform":false,
+                            "options":[{"id":"yes","label":"Yes"}]}),
+                            )
+                            .unwrap(),
+                        )
+                        .await
+                    }))
+                };
+                let updates = futures::stream::unfold(
+                    (0, observed, question),
+                    move |(index, observed, mut question)| async move {
                         match index {
                             0 => {
                                 let gate = if background {
@@ -62,14 +82,25 @@ fn report(observed: Arc<Observations>, background: bool) -> ToolDefinition {
                                 } else {
                                     &observed.report_release
                                 };
-                                gate.acquire().await.unwrap().forget();
+                                if let Some(pending) = question.as_mut() {
+                                    tokio::select! {
+                                        answer = pending => {
+                                            assert!(answer.is_ok(), "unexpected report question failure");
+                                            observed.resumed.fetch_add(1, Ordering::SeqCst);
+                                            panic!("report-owner question resumed before cancellation");
+                                        }
+                                        permit = gate.acquire() => { permit.unwrap().forget(); }
+                                    }
+                                } else {
+                                    gate.acquire().await.unwrap().forget();
+                                }
                                 Some((
                                     Ok(json!(if background {
                                         "background-progress"
                                     } else {
                                         "owner-progress"
                                     })),
-                                    (1, observed),
+                                    (1, observed, question),
                                 ))
                             }
                             1 => {
@@ -86,16 +117,33 @@ fn report(observed: Arc<Observations>, background: bool) -> ToolDefinition {
                                     } else {
                                         "FINAL-MUST-NOT-REACH-CANCELLED-OWNER"
                                     })),
-                                    (2, observed),
+                                    (2, observed, question),
                                 ))
                             }
                             _ => None,
                         }
-                    });
+                    },
+                );
                 Ok(ToolOutcome::Stream(Box::pin(updates)))
             })
         }),
     )
+}
+
+fn old_approval(observed: Arc<Observations>) -> ToolDefinition {
+    let mut tool = ToolDefinition::new(
+        "Keep an ordinary standing approval.",
+        json!({"type":"object"}).as_object().unwrap().clone(),
+        Arc::new(move |_, _| {
+            let observed = observed.clone();
+            Box::pin(async move {
+                observed.old_effects.fetch_add(1, Ordering::SeqCst);
+                Ok(ToolOutcome::Value(json!("old action executed")))
+            })
+        }),
+    );
+    tool.approval = Some(adam_definitions::approval::Approval::always());
+    tool
 }
 
 fn delegated_question(target: &str) -> ToolDefinition {
@@ -159,6 +207,57 @@ pub(super) fn app(origin: &str, observed: Arc<Observations>) -> TestApp {
         {
             // Acknowledge this actual background result before its native task-state text.
             return MockModelResponse::from("BACKGROUND-TASK-RESULT-ACKNOWLEDGED");
+        }
+        if request
+            .tool_results
+            .iter()
+            .any(|result| result.name == "ask_question")
+        {
+            return MockModelResponse::from("PROVIDED-ANSWER-ACCEPTED-ONCE");
+        }
+        if last.starts_with("open-provided")
+            || last.starts_with("open-partial")
+            || last.starts_with("FRESH-WHILE-APPROVAL")
+        {
+            let ids: &[&str] = if last.starts_with("open-partial") {
+                &["provided-a", "provided-b"]
+            } else {
+                &["provided-call"]
+            };
+            if ids
+                .iter()
+                .all(|id| request.tool_results.iter().any(|result| result.id == *id))
+            {
+                return MockModelResponse::from("PROVIDED-ANSWER-ACCEPTED-ONCE");
+            }
+            assert!(
+                request.tools.iter().any(|tool| tool.name == "ask_question"),
+                "actual provided ask_question is installed and input-capable"
+            );
+            return MockModelResponse {
+                tool_calls: ids
+                    .iter()
+                    .map(|id| MockModelToolCall {
+                        name: "ask_question".into(),
+                        id: Some((*id).into()),
+                        input: Some(json!({
+                            "prompt":format!("Choose for {id}?"), "allowFreeform":false,
+                            "options":[{"id":"yes","label":"Yes"}]
+                        })),
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+        }
+        if last.starts_with("open-old-approval") {
+            return MockModelResponse {
+                tool_calls: vec![MockModelToolCall {
+                    name: "old_approval".into(),
+                    id: Some("old-approval-call".into()),
+                    input: Some(json!({})),
+                }],
+                ..Default::default()
+            };
         }
         let child = request.tools.iter().any(|t| t.name == "worker")
             && !request.tools.iter().any(|t| t.name == "question");
@@ -238,6 +337,8 @@ pub(super) fn app(origin: &str, observed: Arc<Observations>) -> TestApp {
     let mut app = TestApp::named("cancellable-relay-hooks")
         .with_model(Arc::new(model))
         .with_tool("question", question(observed.clone(), "question"))
+        .with_tool("ask_question", adam_tools::tools::ask_question())
+        .with_tool("old_approval", old_approval(observed.clone()))
         .with_tool("delegate_local", delegated_question("local"))
         .with_tool("delegate_remote2", delegated_question("remote2"))
         .with_tool("delegate_remote3", delegated_question("remote3"))

@@ -26,6 +26,7 @@ mod discarded_usage;
 mod dynamic_model;
 mod early_finish_workflow;
 mod failed_call_recovery;
+mod held_questions;
 mod historical_approval_continuation;
 mod local_history_repair;
 mod logging;
@@ -4593,10 +4594,39 @@ async fn continues_deferred_input_when_approval_resolution_raises_another_reques
         )
         .await
         .unwrap();
-    assert!(first.next.is_continue(), "{:?}", first.next);
+    assert!(first.next.is_park(), "{:?}", first.next);
+    assert!(crate::pending_input_batches::has_deferred_step_input(
+        &first.session
+    ));
+    assert_eq!(
+        model.calls(),
+        1,
+        "prepublication input cannot answer the fresh Question"
+    );
     assert_eq!(pending_ids(&first.session), ids(&["question-1"]));
 
-    let result = harness.run_step(first.session, None).await.unwrap();
+    let mut result = harness
+        .run_step(
+            first.session,
+            Some(StepInput {
+                input_responses: Some(vec![InputResponse {
+                    request_id: "question-1".into(),
+                    option_id: None,
+                    text: Some("Blue".into()),
+                }]),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        if !result.next.is_continue() {
+            break;
+        }
+        result = Box::pin(harness.run_step(result.session, None))
+            .await
+            .unwrap();
+    }
     assert!(result.next.is_park(), "{:?}", result.next);
     assert!(!crate::pending_input_batches::has_deferred_step_input(
         &result.session

@@ -261,7 +261,16 @@ async fn actual_question_park_and_answer_completion_supply_the_owning_history() 
         .run_step(test_session(), Some(user_input("ask a question")))
         .await
         .unwrap();
-    assert_completion(&observed, &parked);
+    assert!(
+        completions(&observed).is_empty(),
+        "a fresh held Question has not settled owning history"
+    );
+    assert!(
+        crate::prompt_selection::current_question_hold(&parked.session)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(events_of(&collector, "input.requested").len(), 1);
     assert_eq!(pending_ids(&parked.session), ids(&["question-call"]));
     observed.lock().clear();
     let resumed = harness

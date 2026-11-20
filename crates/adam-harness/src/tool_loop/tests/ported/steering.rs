@@ -181,6 +181,12 @@ async fn finishes_committing_when_a_correction_arrives_during_publication(bounda
         if boundary == "step.failed" {
             return Err(ModelError::other("Model unavailable"));
         }
+        if boundary == "turn.completed" {
+            return Ok(parts_stream(reply(
+                "Committed ordinary response.",
+                FinishReason::Stop,
+            )));
+        }
         Ok(parts_stream(vec![
             tool_call(
                 "question-1",
@@ -215,8 +221,22 @@ async fn finishes_committing_when_a_correction_arrives_during_publication(bounda
     assert!(!result.steered);
     assert!(result.next.is_park(), "{:?}", result.next);
     assert_eq!(count(&collector, boundary), 1, "{:?}", collector.types());
-    assert_eq!(count(&collector, "session.waiting"), 1);
-    assert_eq!(count(&collector, "message.appended"), 0);
+    assert_eq!(
+        count(&collector, "session.waiting"),
+        usize::from(boundary != "input.requested")
+    );
+    assert_eq!(
+        count(&collector, "message.appended"),
+        usize::from(boundary == "turn.completed")
+    );
+    if boundary == "input.requested" {
+        assert_eq!(count(&collector, "turn.completed"), 0);
+        assert!(
+            crate::prompt_selection::current_question_hold(&result.session)
+                .unwrap()
+                .is_some()
+        );
+    }
 }
 
 #[tokio::test]

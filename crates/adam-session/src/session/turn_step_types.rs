@@ -136,6 +136,13 @@ pub enum DurableStepAction {
     },
     Cancelled,
     Steered,
+    /// A newly opened question keeps its actual turn owner while awaiting human input.
+    /// These selectors must be revalidated against native publication cuts by the owner.
+    HeldQuestion {
+        turn_id: String,
+        request_ids: Vec<String>,
+        owners: Vec<String>,
+    },
     Park {
         #[serde(flatten)]
         pending: PendingTurnState,
