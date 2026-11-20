@@ -1852,11 +1852,14 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/optimistic-message-submissions.ts#L48"
       ],
-      "implementation_progress": {
-        "status": "source_complete_native_qualification_pending",
-        "source_commit": "d38735649dbe9d0ae00710ec21e349e37fd3aed4",
-        "closure_credit": 0,
-        "evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/unread-submission-settlement-source/final-source-d3873564/handoff.json"
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "5b6802b557e1c785e460f1cbe93768152b3147c2",
+        "verification": "323 distinct current cases pass: Client257, Store60, actual native unread failure/cancel/queued-control/Store4 and existing native approval2. Three scoped strict gates, seven Rust paths and exact two Cargo path checks pass. Root verified79 artifacts,9 exact Git paths/full patch, public API compatibility and one authorized chrono dev edge only. Real retained-factory B makes zero additional provider calls and no MessageReceived; actual named terminal retires resolver before close and Store preserves original failed text, later distinct send succeeds. Unchanged ClientSession52 source proof reused unadded. No deployment.",
+        "evidence": "docs/upstream/integration/eve-unread-submission-settlement-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
       }
     },
     {
@@ -22677,15 +22680,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "28dd14a3aeda918f6b8fc811cdd61eab50f024e4",
-    "implemented_gap_entries": 119,
-    "open_gap_entries": 529,
-    "evidence": "docs/upstream/integration/eve-resumed-answer-cancel-20261119.json",
+    "source_commit": "5b6802b557e1c785e460f1cbe93768152b3147c2",
+    "implemented_gap_entries": 120,
+    "open_gap_entries": 528,
+    "evidence": "docs/upstream/integration/eve-unread-submission-settlement-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 6,
+    "in_progress_gap_entries": 5,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23484,6 +23487,14 @@
           "eve-4572-93"
         ],
         "evidence": "docs/upstream/integration/eve-resumed-answer-cancel-20261119.json"
+      },
+      {
+        "source_commit": "5b6802b557e1c785e460f1cbe93768152b3147c2",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-4882-176"
+        ],
+        "evidence": "docs/upstream/integration/eve-unread-submission-settlement-20261119.json"
       }
     ],
     "partial_batches": [

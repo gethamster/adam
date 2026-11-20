@@ -13580,16 +13580,17 @@
       "source_merge_commit": "3e96a14372ca9322657459cb6b24e09f363f3a18",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Complete original diff and all new cancellation/steering tests examined. Adam optimistic submission apply and correlate only settle on MessageReceived, leaving a delivery unread by a cancelled/failed turn pending. Current Eve has replaced the historical event handling with delivery-row reconciliation but still fails settled unread deliveries. Confirmed remaining behavior: Fail and settle unread optimistic submissions when their named delivery is ended by cancelled/failed turns, including events arriving before POST receipt.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-unread-submission-settlement-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-unread-submission-settlement-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-client/src/optimistic_message_submissions.rs:82",
           "crates/adam-client/src/optimistic_message_submissions.rs:121",
           "https://github.com/vercel/eve/commit/3e96a14372ca9322657459cb6b24e09f363f3a18",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/optimistic-message-submissions.ts#L48"
         ],
-        "adam_commit": null,
+        "adam_commit": "5b6802b557e1c785e460f1cbe93768152b3147c2",
         "release": null
       }
     },
