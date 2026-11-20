@@ -19,10 +19,44 @@
     "limits": "Scoped owning eval helper tests compose with shared actual client/route proof, no live EvalSession timeout/server claim. No resource cleanup4511, protocol migration, model default, VM, provider or deployment change."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "b2754b34529a525879144bba5e014341ac1d8e43",
     "product_source": "37766ddf0a8fb171fc3b2da7d00513e72ed6b85b",
+    "build_id": "1bbdb40f8486804aa7fa7222d65dc8e4716e3d717752bb64a456c4c4dfd771b8",
+    "publication_generation": 6900,
+    "artifact": {
+      "bytes": 23178795,
+      "sha256": "2a2fe42a09f2b3feade42bcdb34fa92f000096414841d0f05ebdd65c6fce96fd",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b2754b34529a525879144bba5e014341ac1d8e43/2a2fe42a09f2b3feade42bcdb34fa92f000096414841d0f05ebdd65c6fce96fd/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "937e9e7900f6c12c73423b4d922f853618450eb129ee61f457fc3f46edce6968",
+      "signature_verified": true,
+      "preview_generation": 6900,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "b2754b34529a525879144bba5e014341ac1d8e43",
+        "version": "b2754b34529a525879144bba5e014341ac1d8e43"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "d0a2689ba181859347dc6102aac27b87d085de368d26f1815c782e060dffafd4",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/b2754b34529a525879144bba5e014341ac1d8e43/2a2fe42a09f2b3feade42bcdb34fa92f000096414841d0f05ebdd65c6fce96fd.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-session-end-control/managed-adam-publication-proof.json",
+    "proof_sha256": "8393f5f2571170441694f0244c142cf384547d2787a6ad1fb420f8e247df3805",
+    "artifact_manifest_sha256": "ae4182648717daa6a5b154340cf44571a3f8bddb57fa7760c66491b63af9f286",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-b2754b34.json",
+    "root_verification_sha256": "397954004bb3fca31477e64638245b2ec1215a871a3d813a0c5060778e2115c0",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T17:43:54.454080+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 712.45408,
+    "queue_wait_seconds": 60,
+    "build_execution_seconds": 601,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Fresh actual CLI packaging/new source signatures only; native 1101 separately. New archive with fresh execution/source binding; no deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -30,5 +64,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1,101 distinct current native tests pass: two new authenticated end-control cases, two original default native approval/cancel cases, and focused Protocol 152, Eve 167, Channel 305, Slack 83, Client library/session/store 257/55/60 and eval cleanup/runner/timeout 3/9/6. Two repeated Eve subprocess inspection PASS lines are unadded. Five scoped strict commands cover seven production libraries plus owning and actual targets; formatting 28 Rust files and whitespace pass. Root verified 127 artifacts, three external references, 29 exact Git source paths/full-index patch/tar and the sole test String identity-conversion/rustfmt bridge; the qualified executable remains bound to compiled 09222 rather than relabelled final 37766. POST /eve/v1/session/:id/end and client/channel/Slack end APIs use the existing native Reset retirement; /reset, reset methods, command kind/status and previousSessionId remain compatible. Only optional reason is accepted, with continuation tokens and unknown caller fields rejected. Existing authenticated actual-session owner checks, fixed-ID dispatch, headers/signal/redirect handling, mismatched-result rejection and error propagation remain; no reset/create/new-token fallback. Real HTTP-created Alice metadata is read through the actual Engine/SQLite owner lookup; Bob and anonymous controls refuse before native Reset admission. Pinned A remains inactive after explicit B creation and file-backed same-process reopen; no implicit replacement/model effect, and AgentStore retains its original terminal view/stream. Existing creation/generation guards and eval deadline/root dedup use the new end helper. Owning eval-helper tests compose with the real client/server proof; no live EvalSession timeout-run claim. The test-only optional authored AgentDefinition defaults to None and preserves standard model/limits; explicit fixture Default retention means backend TTL, with no DB owner/retention-row fabrication. Semantic Reset workflow/inbox/program/runtime owners and accepted compaction eight sources are unchanged. The one first lint failure is preserved, corrected without a waiver; production/helper/docs stay author-exact. Protected lock d34/runtime128/financial/eval state and prior proof classes remain, with no cache deletion or profile changes. No 4511 resource cleanup, v27/protocol migration, provider, VM, deployment or generic stack claim. Original automatic CLI publication pending; no Hamster deployment."
+  "verification": "1,101 distinct current native tests pass: two new authenticated end-control cases, two original default native approval/cancel cases, and focused Protocol 152, Eve 167, Channel 305, Slack 83, Client library/session/store 257/55/60 and eval cleanup/runner/timeout 3/9/6. Two repeated Eve subprocess inspection PASS lines are unadded. Five scoped strict commands cover seven production libraries plus owning and actual targets; formatting 28 Rust files and whitespace pass. Root verified 127 artifacts, three external references, 29 exact Git source paths/full-index patch/tar and the sole test String identity-conversion/rustfmt bridge; the qualified executable remains bound to compiled 09222 rather than relabelled final 37766. POST /eve/v1/session/:id/end and client/channel/Slack end APIs use the existing native Reset retirement; /reset, reset methods, command kind/status and previousSessionId remain compatible. Only optional reason is accepted, with continuation tokens and unknown caller fields rejected. Existing authenticated actual-session owner checks, fixed-ID dispatch, headers/signal/redirect handling, mismatched-result rejection and error propagation remain; no reset/create/new-token fallback. Real HTTP-created Alice metadata is read through the actual Engine/SQLite owner lookup; Bob and anonymous controls refuse before native Reset admission. Pinned A remains inactive after explicit B creation and file-backed same-process reopen; no implicit replacement/model effect, and AgentStore retains its original terminal view/stream. Existing creation/generation guards and eval deadline/root dedup use the new end helper. Owning eval-helper tests compose with the real client/server proof; no live EvalSession timeout-run claim. The test-only optional authored AgentDefinition defaults to None and preserves standard model/limits; explicit fixture Default retention means backend TTL, with no DB owner/retention-row fabrication. Semantic Reset workflow/inbox/program/runtime owners and accepted compaction eight sources are unchanged. The one first lint failure is preserved, corrected without a waiver; production/helper/docs stay author-exact. Protected lock d34/runtime128/financial/eval state and prior proof classes remain, with no cache deletion or profile changes. No 4511 resource cleanup, v27/protocol migration, provider, VM, deployment or generic stack claim. Original automatic build 1bbdb40f published signed 6900 and new archive 2a2fe42a; fresh Linux CLI version/help passed at 17:43:54 UTC, 712.454080 seconds from commit (60 seconds queue/601 seconds build). Root verified 18 sealed artifacts and both saved signatures/trusted key/source-tree/recipe/archive. No deployment."
 }
