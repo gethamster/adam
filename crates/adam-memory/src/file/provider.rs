@@ -488,6 +488,7 @@ mod tests {
     fn tools_context() -> MemoryToolsContext {
         let mut context = adam_context::ContextContainer::new();
         context.set(&adam_context::keys::SESSION_ID_KEY, "session-1".into());
+        context.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
         MemoryToolsContext {
             resolve: adam_context::dynamic_resolve_context::build_resolve_context(
                 &context,

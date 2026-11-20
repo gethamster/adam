@@ -48,7 +48,20 @@ fn assert_completion(observed: &Observed, result: &StepResult) -> Vec<ModelMessa
     assert_eq!(
         completed.len(),
         1,
-        "one completion of the actual current turn"
+        "one completion of the actual current turn; continue={} park={} turn={} events={:?}",
+        result.next.is_continue(),
+        result.next.is_park(),
+        crate::emission_state::get_harness_emission_state(result.session.state.as_ref()).turn_id,
+        observed
+            .lock()
+            .iter()
+            .map(|(event, _)| {
+                serde_json::to_value(event).unwrap()["type"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
     );
     assert_eq!(
         completed[0], result.session.history,
@@ -167,53 +180,56 @@ async fn structured_conversation_and_task_persist_json_assistant_before_completi
 
 #[tokio::test]
 async fn actual_approval_request_and_approved_or_declined_work_keep_their_settled_history() {
-    for decision in ["approve", "cancel"] {
-        let effects = StdArc::new(PlMutex::new(0));
-        let mut tool = bash_tool(json!("approved-effect-marker"), &effects);
-        tool.approval = Some(Approval::always());
-        let model = ScriptedModel::new(|_, index| {
-            Ok(if index == 0 {
-                vec![
-                    tool_call("guarded-call", "bash", json!({})),
-                    finish(FinishReason::ToolCalls, usage(1, 1)),
-                ]
-            } else {
-                reply("decision settled marker", FinishReason::Stop)
-            })
-        });
-        let (config, observed, collector) =
-            config(RunMode::Conversation, tool_map(vec![tool]), &model);
-        let harness = ToolLoopHarness::new(config);
-        let parked = harness
-            .run_step(test_session(), Some(user_input("prepare guarded work")))
-            .await
-            .unwrap();
-        let first = assert_completion(&observed, &parked);
-        assert!(text_of(&first).contains("guarded-call"));
-        assert_eq!(events_of(&collector, "input.requested").len(), 1);
-        assert_eq!(*effects.lock(), 0);
-        let request = pending_ids(&parked.session).into_iter().next().unwrap();
-        observed.lock().clear();
-        let next = harness
-            .run_step(parked.session, Some(respond_to(&request, decision)))
-            .await
-            .unwrap();
-        let result = finish_step(&harness, next).await;
-        let history = assert_completion(&observed, &result);
-        assert!(text_of(&history).contains("guarded-call"));
-        assert!(pending_ids(&result.session).is_empty());
-        assert_eq!(*effects.lock(), if decision == "approve" { 1 } else { 0 });
-        if decision == "approve" {
-            assert!(text_of(&history).contains("approved-effect-marker"));
+    adam_context::scoped(test_context(), async {
+        for decision in ["approve", "cancel"] {
+            let effects = StdArc::new(PlMutex::new(0));
+            let mut tool = bash_tool(json!("approved-effect-marker"), &effects);
+            tool.approval = Some(Approval::always());
+            let model = ScriptedModel::new(|_, index| {
+                Ok(if index == 0 {
+                    vec![
+                        tool_call("guarded-call", "bash", json!({})),
+                        finish(FinishReason::ToolCalls, usage(1, 1)),
+                    ]
+                } else {
+                    reply("decision settled marker", FinishReason::Stop)
+                })
+            });
+            let (config, observed, collector) =
+                config(RunMode::Conversation, tool_map(vec![tool]), &model);
+            let harness = ToolLoopHarness::new(config);
+            let parked = harness
+                .run_step(test_session(), Some(user_input("prepare guarded work")))
+                .await
+                .unwrap();
+            let first = assert_completion(&observed, &parked);
+            assert!(text_of(&first).contains("guarded-call"));
+            assert_eq!(events_of(&collector, "input.requested").len(), 1);
+            assert_eq!(*effects.lock(), 0);
+            let request = pending_ids(&parked.session).into_iter().next().unwrap();
+            observed.lock().clear();
+            let next = harness
+                .run_step(parked.session, Some(respond_to(&request, decision)))
+                .await
+                .unwrap();
+            let result = finish_step(&harness, next).await;
+            let history = assert_completion(&observed, &result);
+            assert!(text_of(&history).contains("guarded-call"));
+            assert!(pending_ids(&result.session).is_empty());
+            assert_eq!(*effects.lock(), if decision == "approve" { 1 } else { 0 });
+            if decision == "approve" {
+                assert!(text_of(&history).contains("approved-effect-marker"));
+            }
+            assert!(events_of(&collector, "input.resolved").iter().any(|event| {
+                event["data"]["resolutions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["requestId"] == request)
+            }));
         }
-        assert!(events_of(&collector, "input.resolved").iter().any(|event| {
-            event["data"]["resolutions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|r| r["requestId"] == request)
-        }));
-    }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -262,6 +278,7 @@ async fn actual_question_park_and_answer_completion_supply_the_owning_history() 
 
 #[tokio::test]
 async fn resolved_real_coordination_retains_the_external_result_before_completion() {
+    adam_context::scoped(test_context(), async {
     let effects = StdArc::new(PlMutex::new(0));
     let mut guarded = bash_tool(json!("not approved"), &effects);
     guarded.approval = Some(Approval::always());
@@ -313,10 +330,12 @@ async fn resolved_real_coordination_retains_the_external_result_before_completio
     );
     assert_eq!(*effects.lock(), 0);
     assert_eq!(model.calls(), 1);
+    }).await;
 }
 
 #[tokio::test]
 async fn restricted_followup_preamble_closes_with_held_history_while_input_remains_deferred() {
+    adam_context::scoped(test_context(), async {
     let effects = StdArc::new(PlMutex::new(0));
     let mut guarded = bash_tool(json!("not approved"), &effects);
     guarded.approval = Some(Approval::always());
@@ -364,6 +383,7 @@ async fn restricted_followup_preamble_closes_with_held_history_while_input_remai
     );
     assert_eq!(model.calls(), 1);
     assert_eq!(*effects.lock(), 0);
+    }).await;
 }
 
 #[tokio::test]
