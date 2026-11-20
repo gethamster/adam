@@ -870,7 +870,7 @@ async fn an_idle_timer_does_not_interrupt_an_active_model_turn() {
         }
     });
     let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
-    let harness = harness_with_clock(model, clock.clone(), Some(60_000));
+    let harness = harness_with_clock(model, clock.clone(), Some(1_000));
     let handle = harness
         .runtime
         .create_session(run_input("first"))
@@ -899,7 +899,9 @@ async fn an_idle_timer_does_not_interrupt_an_active_model_turn() {
             r.workflow_name == adam_protocol::stable_workflow_names::session_timeout_workflow_id()
         })
         .unwrap();
-    clock.advance(chrono::Duration::seconds(60));
+    // Exercise the due idle timer without also expiring the active native writer lease.
+    assert!(harness.engine.config().lease_ms > 1_000);
+    clock.advance(chrono::Duration::seconds(1));
     drive(&harness.engine, &timer.run_id).await;
     let types = event_types(&recorded_events(&harness.runtime, &handle.session_id).await);
     assert!(
