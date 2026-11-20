@@ -37,7 +37,23 @@
     "publication": "Original accepted2c1eff watch ongoing independently; no manual retry/marker/track/pipeline/deploy."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_publication",
+    "status": "qualified",
+    "accepted_source": "f9138a29b7c35745a201e13630d7ae1a6e64cbe1",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-tool-result-steering-boundary/managed-adam-publication-proof.json",
+    "proof_sha256": "359c93841f3fa3ce381ea50a29219141b78412f631a08d61d67523308abf5659",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-f9138a29.json",
+    "root_verification_sha256": "0ddf5823b7af14496f8f6302e40c9f27812cd347327121946c68742bf1d8ac27",
+    "evidence_manifest_sha256": "d3aac37203a6786614e6e9340e634da7f89c385e59aa0f3e9d040f61719cff9c",
+    "build_id": "5cd8da4032a5ff4a131b4f33c74cb113770618be01ad63b5dc02aec3e712afc4",
+    "publication_generation": 6816,
+    "artifact_sha256": "22aecd7667694f231445c660df801a648aac2011795fa93e5e9acf9bec7308fd",
+    "artifact_bytes": 23175382,
+    "same_cli_archive_as_prior": true,
+    "fresh_cli_executed": true,
+    "fresh_cli_smoke_at": "2026-11-20T10:01:18.949033+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 239.949033,
+    "queue_wait_seconds": 23,
+    "build_execution_seconds": 184,
     "runtime_sdk_deployed": false,
     "hamster_deployment": "excluded_by_user"
   },
@@ -47,5 +63,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1221 distinct full Harness tests pass. Exact named-PASS set is prior1218 union three new functions; focused12/five actual journeys included, not added. Production and owning --lib --tests strict-Dwarnings, rustfmt3/diff pass. Root verified51 artifacts,three external references,three exact Git/file/tar source paths/full patch, preserved3893 terminal correction and fixture-only instruction setup bridge. Actual counted local tool result survives; captured SECOND ModelRequest passes through production AnthropicModel.build_body and separates tool_result plus optional framework state, assistant ellipsis and fresh human user into different provider turns. Exact canonical merged base+policy text and explicitly configured ephemeral cache options survive request/body. Actual effect1/raw action.result unchanged, one real visible reply/no marker emission, and refusal-index/digest removal targets fresh input rather than separator. Continuation/blank/framework-only/noTool/Assistant/System guards and full pending/caller/approval/noemit/quietStop controls pass. Separator is intentionally persisted internal model history; no new public event, metadata kind, action, usage receipt, model/default, provider adapter or authority policy. Two9PASS2FAIL fixture runs and zero-match filter are excluded, not product failures or new counts. Original automatic CLI publication pending; native SDK behavior and CLI packaging separate. No live-provider effectiveness/HTTP/SDKconsumer/Hamster deployment claim."
+  "verification": "1221 distinct full Harness tests pass. Exact named-PASS set is prior1218 union three new functions; focused12/five actual journeys included, not added. Production and owning --lib --tests strict-Dwarnings, rustfmt3/diff pass. Root verified51 artifacts,three external references,three exact Git/file/tar source paths/full patch, preserved3893 terminal correction and fixture-only instruction setup bridge. Actual counted local tool result survives; captured SECOND ModelRequest passes through production AnthropicModel.build_body and separates tool_result plus optional framework state, assistant ellipsis and fresh human user into different provider turns. Exact canonical merged base+policy text and explicitly configured ephemeral cache options survive request/body. Actual effect1/raw action.result unchanged, one real visible reply/no marker emission, and refusal-index/digest removal targets fresh input rather than separator. Continuation/blank/framework-only/noTool/Assistant/System guards and full pending/caller/approval/noemit/quietStop controls pass. Separator is intentionally persisted internal model history; no new public event, metadata kind, action, usage receipt, model/default, provider adapter or authority policy. Two9PASS2FAIL fixture runs and zero-match filter are excluded, not product failures or new counts. Original automatic CLI publication is qualified through signed6816 and fresh Linux CLI in239.949033s (queue23s/build184s). Root verified18 artifacts and both saved signatures/trustedkey/source-tree-recipe/archive. Same prior CLI bytes have fresh actual execution and a new signed source binding; native SDK behavior and CLI packaging remain separate. No live-provider effectiveness/HTTP/SDKconsumer/Hamster deployment claim."
 }
