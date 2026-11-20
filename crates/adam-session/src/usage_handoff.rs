@@ -368,8 +368,8 @@ impl UsageHandoff {
                 previous = Some(model.ordinal);
             }
         }
-        if let Some(projected) = &record.projected_models {
-            if projected.len() > MAX_CONTRIBUTIONS * MAX_ATTEMPTS as usize
+        if let Some(projected) = &record.projected_models
+            && (projected.len() > MAX_CONTRIBUTIONS * MAX_ATTEMPTS as usize
                 || projected
                     .iter()
                     .any(|id| id.len() != 71 || !id.starts_with("native:"))
@@ -377,10 +377,9 @@ impl UsageHandoff {
                     .iter()
                     .collect::<std::collections::BTreeSet<_>>()
                     .len()
-                    != projected.len()
-            {
-                return Err(invalid());
-            }
+                    != projected.len())
+        {
+            return Err(invalid());
         }
         let mut previous = None;
         for value in &record.observations {
