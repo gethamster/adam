@@ -1,4 +1,5 @@
 //! Actual native SQLite checkpoints: open first, delete a persisted target later, then reopen.
+//! Done, Reset and TaskError all complete the workflow; no RunFailed finalizer claim is made.
 //! Uses an in-process recording-only backend; no OS-process or provider/compute proof is claimed.
 #![allow(clippy::disallowed_methods)]
 
@@ -88,21 +89,7 @@ async fn install(calls: Arc<Calls>) {
         let failed = request
             .user_messages
             .iter()
-            .any(|message| message == "failed");
-        if name == "finish" {
-            eprintln!(
-                "native fixture finish flags: selected_fail={failed}, authored_users={}, any_exact_failed={}, any_failed_line={}",
-                request.user_messages.len(),
-                request
-                    .messages
-                    .iter()
-                    .any(|message| message.text == "failed"),
-                request
-                    .messages
-                    .iter()
-                    .any(|message| message.text.lines().any(|line| line == "failed"))
-            );
-        }
+            .any(|message| message == "task-error");
         MockModelResponse {
             tool_calls: vec![MockModelToolCall {
                 name: name.into(),
@@ -157,8 +144,7 @@ async fn install(calls: Arc<Calls>) {
                                 .await?;
                         }
                         "finish" if input["fail"] == true => {
-                            eprintln!("native fixture trusted finish failure branch entered");
-                            // Existing trusted native boundary path, not an invented terminal event.
+                            // A trusted tool boundary fails the task result, not its workflow.
                             return Err(ToolError::other(
                                 adam_harness::HarnessError::boundary_hook(
                                     adam_harness::HarnessError::message(
@@ -335,8 +321,14 @@ impl Host {
 async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_target() {
     let calls = Arc::new(Calls::default());
     install(calls.clone()).await;
-    for case in ["done", "reset", "failed"] {
-        let directory = tempfile::tempdir().unwrap();
+    for case in ["done", "reset", "task-error"] {
+        let mut directory = tempfile::tempdir().unwrap();
+        // Retain the real journal on a failed assertion; successful journeys remove it below.
+        directory.disable_cleanup(true);
+        eprintln!(
+            "sandbox checkpoint {case} journal: {}",
+            directory.path().display()
+        );
         let database = directory.path().join("session.sqlite");
         let host = Host::open(&database).await;
         let id = host.start(case).await;
@@ -417,7 +409,7 @@ async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_t
             .unwrap();
         assert_eq!(
             pending_finish.action.input["fail"],
-            json!(case == "failed"),
+            json!(case == "task-error"),
             "actual captured finish input must select the intended native terminal journey"
         );
         if case == "reset" {
@@ -429,18 +421,11 @@ async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_t
             host.approve(&id, request).await;
         }
         let status = host.terminal(&id).await;
-        assert_eq!(
-            status,
-            if case == "failed" {
-                RunStatus::Failed
-            } else {
-                RunStatus::Completed
-            }
-        );
+        assert_eq!(status, RunStatus::Completed);
         assert_eq!(
             calls.events(),
             before_terminal,
-            "Done/Reset-terminal/Failed must perform no sandbox cleanup, acknowledge, create, start, prewarm or setup after the proven None checkpoint"
+            "Done/Reset-terminal/TaskError must perform no sandbox cleanup, acknowledge, create, start, prewarm or setup after the proven None checkpoint"
         );
         let steps = host.store.list_steps(&id).await.unwrap();
         let cleanup = steps
@@ -481,14 +466,19 @@ async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_t
                 );
                 assert_ne!(result.is_error, Some(true));
             }
-            (EventData::RunFailed { error, .. }, "failed") => {
-                assert_eq!(
-                    error.message,
-                    adam_session::session::finalization::safe_outer_workflow_error().to_string()
-                );
+            (
+                EventData::RunCompleted {
+                    output: Some(output),
+                },
+                "task-error",
+            ) => {
+                let result: WorkflowEntryResult = serde_json::from_value(output.clone()).unwrap();
+                assert_eq!(result.is_error, Some(true));
+                assert_eq!(result.output, json!("fixture terminal boundary failure"));
             }
             (event, _) => panic!("unexpected terminal outcome for {case}: {event:?}"),
         }
         host.close().await;
+        directory.close().unwrap();
     }
 }
