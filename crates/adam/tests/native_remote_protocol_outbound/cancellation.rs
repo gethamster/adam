@@ -1,4 +1,5 @@
-//! Public cancellation must retire A before a late child publication can be released.
+//! Public task-owner cancellation retires an independent background child before late publication.
+//! A completed parent turn does not acquire authority to cancel independent background tasks.
 use super::*;
 use adam_harness::proxy_input_requests::get_proxy_input_requests;
 use adam_session::durable_session_store::DurableSessionState;
@@ -59,7 +60,7 @@ pub(super) async fn run(root: &Path, peer: &peer::Peer) {
         "actual admitted B is still unread before cancellation"
     );
 
-    let cancelled = fixture.cancel(&parent, turn).await;
+    let cancelled = fixture.cancel_tasks(&parent).await;
     let cancellation: Value = serde_json::from_slice(&cancelled.body_bytes()).unwrap();
     if cancellation["status"] == "no_active_turn" {
         fixture.close().await;
@@ -74,7 +75,29 @@ pub(super) async fn run(root: &Path, peer: &peer::Peer) {
     );
     assert_eq!(cancellation["status"], "accepted");
     fixture.resume_worker();
-    let retired = wait_retirement(&fixture, &parent, &request_id, turn).await;
+    let task_id = fixture
+        .events(&parent)
+        .await
+        .into_iter()
+        .find_map(|event| {
+            (event["type"] == "action.result"
+                && event["data"]["result"]["callId"] == "open-static-call")
+                .then(|| {
+                    event["data"]["result"]["output"]["taskId"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+        })
+        .expect("native background receipt names its owning task");
+    let retired = wait_retirement(
+        &fixture,
+        &parent,
+        &request_id,
+        &task_id,
+        create["body"]["callback"]["token"].as_str().unwrap(),
+    )
+    .await;
     assert!(!retired.has_proxy_input_requests);
 
     // Native already-epilogued proxy waits may intentionally avoid a duplicate turn.cancelled.
@@ -179,45 +202,33 @@ async fn wait_retirement(
     fixture: &runtime::Fixture,
     parent: &str,
     request_id: &str,
-    turn: &str,
+    task_id: &str,
+    callback_token: &str,
 ) -> DurableSessionState {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             for step in fixture.engine.store().list_steps(parent).await.unwrap() {
-                if step.step_name != "settleCancelledTurn"
-                    || step.status != adam_workflow::StepStatus::Completed
-                {
-                    continue;
-                }
-                let Some(input) = step.input.get("sessionState") else {
-                    continue;
-                };
-                let before: DurableSessionState = serde_json::from_value(input.clone()).unwrap();
-                let routes = get_proxy_input_requests(before.session_state());
-                let Some(route) = routes.get(request_id) else {
-                    continue;
-                };
-                assert_eq!(
-                    route
-                        .remote_interaction
-                        .as_ref()
-                        .unwrap()
-                        .parent_position
-                        .turn_id,
-                    turn
-                );
-                let after: DurableSessionState =
-                    serde_json::from_value(step.output.unwrap()["sessionState"].clone()).unwrap();
-                assert!(!get_proxy_input_requests(after.session_state()).contains_key(request_id));
+                if step.status != adam_workflow::StepStatus::Completed { continue; }
+                let Some(output) = step.output else { continue; };
+                let transition = output.get("ok").unwrap_or(&output);
+                let Some(after) = transition.get("sessionState").filter(|value| !value.is_null()) else { continue; };
+                let after: DurableSessionState = serde_json::from_value(after.clone()).unwrap();
+                if get_proxy_input_requests(after.session_state()).contains_key(request_id) { continue; }
+                let tasks = adam_tasks::workflow_tool_runs::get_background_workflow_tool_runs(after.session_state()).unwrap();
+                let Some(task) = tasks.iter().find(|task| task.task.task_id == task_id) else { continue; };
+                let Some(view) = adam_tasks::workflow_tool_runs::read_workflow_task_view(&task.task).unwrap() else { continue; };
+                if view.status() != adam_protocol::TaskStatus::Cancelled { continue; }
+                let hooks = fixture.engine.store().list_hooks(&task.address.run_id).await.unwrap();
+                if !hooks.iter().any(|hook| hook.token == callback_token && hook.disposed) { continue; }
+                assert!(adam_harness::handles::query::read_agent_handles(after.session_state()).iter().all(|handle| {
+                    !matches!(handle, adam_harness::handles::store::AgentHandle::Claimed { owner_id, .. }
+                        | adam_harness::handles::store::AgentHandle::Reserved { owner_id, .. } if owner_id == task_id)
+                }), "the cancelled task releases its actual child owner");
                 return after;
             }
             tokio::task::yield_now().await;
         }
-    })
-    .await
-    .expect(
-        "Accepted is insufficient: exact owning cancellation must commit actual route retirement",
-    )
+    }).await.expect("accepted task cancel must commit native task/route retirement and dispose its reply capability")
 }
 
 async fn wait_b(fixture: &runtime::Fixture, parent: &str) -> Value {

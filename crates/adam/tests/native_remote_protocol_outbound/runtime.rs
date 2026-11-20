@@ -209,7 +209,7 @@ impl Fixture {
         .await
     }
 
-    pub async fn cancel(&self, parent: &str, turn: &str) -> ChannelResponse {
+    pub async fn cancel_tasks(&self, parent: &str) -> ChannelResponse {
         self.route(
             adam_protocol::routes::EVE_SESSION_CANCEL_ROUTE_PATTERN,
             ChannelRequest::new(
@@ -219,7 +219,7 @@ impl Fixture {
                     .unwrap(),
             )
             .with_header("authorization", "Bearer owner")
-            .with_json_body(&json!({"turnId":turn})),
+            .with_json_body(&json!({"tasks":true})),
             BTreeMap::from([("sessionId".into(), parent.into())]),
         )
         .await
