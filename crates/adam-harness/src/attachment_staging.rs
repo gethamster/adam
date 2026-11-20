@@ -312,15 +312,28 @@ async fn transform_tool_output(
     };
     let mut transformed = Vec::with_capacity(value.len());
     for part in std::mem::take(value) {
-        let ToolResultContentPart::File {
-            data,
-            filename,
-            media_type,
-            provider_options,
-        } = part
-        else {
-            transformed.push(part);
-            continue;
+        let (data, filename, media_type, provider_options) = match part {
+            ToolResultContentPart::File {
+                data,
+                filename,
+                media_type,
+                provider_options,
+            } => (data, filename, media_type, provider_options),
+            // Authored ToolModelOutput inline files normalize to this base64 variant.
+            ToolResultContentPart::FileData {
+                data,
+                filename,
+                media_type,
+                provider_options,
+            } if matches!(operation, FileOperation::Stage)
+                && decode_string_data(&data).is_some() =>
+            {
+                (FileData::Text(data), filename, media_type, provider_options)
+            }
+            other => {
+                transformed.push(other);
+                continue;
+            }
         };
         let file = UserContentPart::File {
             data,
@@ -407,8 +420,11 @@ fn is_inline_file(data: &FileData) -> bool {
 }
 
 fn output_has_inline_file(output: &ToolResultOutput) -> bool {
-    matches!(output, ToolResultOutput::Content { value } if value.iter().any(|part|
-        matches!(part, ToolResultContentPart::File { data, .. } if is_inline_file(data))))
+    matches!(output, ToolResultOutput::Content { value } if value.iter().any(|part| match part {
+        ToolResultContentPart::File { data, .. } => is_inline_file(data),
+        ToolResultContentPart::FileData { data, .. } => decode_string_data(data).is_some(),
+        _ => false,
+    }))
 }
 
 fn output_has_sandbox_ref(output: &ToolResultOutput) -> bool {
