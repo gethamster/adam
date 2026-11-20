@@ -66,9 +66,11 @@ pub fn workflow_tool_run_input_requests(
         WorkflowToolRequest::Agent(_) => Err(SessionError::message(
             "A workflow agent request cannot be normalized as human input.",
         )),
-        WorkflowToolRequest::Authorization { .. } => Err(SessionError::message(
-            "A workflow authorization event cannot be normalized as human input.",
-        )),
+        WorkflowToolRequest::Interaction { .. } | WorkflowToolRequest::Authorization { .. } => {
+            Err(SessionError::message(
+                "A workflow authorization event cannot be normalized as human input.",
+            ))
+        }
     }
 }
 

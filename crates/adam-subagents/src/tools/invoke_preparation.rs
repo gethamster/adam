@@ -502,6 +502,8 @@ mod tests {
             RuntimeRegisteredSubagent {
                 definition: ResolvedRuntimeDelegationNode::Remote(
                     adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
+                        remote_protocol:
+                            adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                         name: "remote".into(),
                         node_id: "subagents/remote".into(),
                         description: "Remote".into(),

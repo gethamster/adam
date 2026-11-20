@@ -724,6 +724,7 @@ fn fails_fast_on_discovery_errors_after_writing_inspectable_artifacts() {
 fn remote(description: &str, url: adam_definitions::subagent::RemoteAgentUrl) -> Export {
     Export::Subagent(adam_definitions::subagent::SubagentExport::Remote(
         Arc::new(adam_definitions::subagent::RemoteAgentDefinition {
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
             auth: None,
             description: description.into(),
             forward_principal: None,
@@ -1436,4 +1437,36 @@ fn classifies_static_dynamic_direct_model_and_remote_subagent_configs() {
         remote["binding"]["usage"],
         json!({ "compile": true, "runtimeEntry": true }),
     );
+}
+
+#[test]
+fn compiles_current_remote_protocol_without_changing_absent_native_schema() {
+    let current = adam_definitions::subagent::define_remote_agent(
+        adam_definitions::subagent::RemoteAgentInput {
+            description: "Current remote child".into(),
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::Current,
+            url: Some("https://remote.example".into()),
+            ..Default::default()
+        },
+    );
+    let app = researcher_app("current-remote-protocol", &[("subagents/current.ts", "")])
+        .export("subagents/current.ts", current.into());
+    let manifest = json(&app.compiled().manifest);
+    let current = &manifest["remoteAgents"][0];
+    assert_eq!(current["remoteProtocol"], "current");
+    let decoded: adam_compiler::manifest::CompiledRemoteAgentNode =
+        serde_json::from_value(current.clone()).unwrap();
+    assert_eq!(
+        decoded.remote_protocol,
+        adam_definitions::subagent::RemoteAgentProtocol::Current
+    );
+    let mut old_wire = current.clone();
+    old_wire.as_object_mut().unwrap().remove("remoteProtocol");
+    let legacy: adam_compiler::manifest::CompiledRemoteAgentNode =
+        serde_json::from_value(old_wire.clone()).unwrap();
+    assert_eq!(
+        legacy.remote_protocol,
+        adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned
+    );
+    assert_eq!(serde_json::to_value(legacy).unwrap(), old_wire);
 }

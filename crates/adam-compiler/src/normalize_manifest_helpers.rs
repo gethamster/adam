@@ -192,6 +192,7 @@ pub fn create_compiled_remote_agent(
         node_id: input.node_id.to_string(),
         owner: input.owner.clone(),
         parent_node_id: input.parent_node_id.to_string(),
+        remote_protocol: input.definition.remote_protocol,
         path: input.definition.path.clone(),
         root_path: input.source.root_path.clone(),
         source_id: input.source.source_id.clone(),

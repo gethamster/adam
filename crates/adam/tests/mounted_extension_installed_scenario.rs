@@ -632,6 +632,7 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
     .app_export(
         "node_modules/@acme/installed-crm/dist/subagents/weather.mjs",
         Export::Subagent(SubagentExport::Remote(Arc::new(RemoteAgentDefinition {
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
             auth: None,
             description: "Answer weather questions.".into(),
             forward_principal: None,

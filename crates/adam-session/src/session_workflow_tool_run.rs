@@ -611,6 +611,22 @@ async fn handle_workflow_tool_run_request(
             cursor.apply(&transition).await?;
             Ok(())
         }
+        WorkflowToolRequest::Interaction { payload } => {
+            if recorded_request_run(cursor.session_state(), message)?.is_none() {
+                return Ok(());
+            }
+            let transition = children
+                .proxy_subagent_interaction(
+                    cursor.serialized_context(),
+                    cursor.session_state(),
+                    payload,
+                    None,
+                    message.from.task_id.as_deref(),
+                )
+                .await?;
+            cursor.apply(&transition).await?;
+            Ok(())
+        }
         WorkflowToolRequest::Authorization { event } => {
             // `deliverWorkflowAuthorization`: the run's own sign-in events are re-emitted on the
             // session stream exactly as a delegated child's would be, then acknowledged so the

@@ -91,6 +91,31 @@ pub async fn admit_session_inbox_payload(
             input.queue.enqueue_authorization(&payload.payloads);
             return Ok(SessionAdmission::Consumed);
         }
+        "subagent-interaction" => {
+            let payload: adam_protocol::SubagentInteractionHookPayload =
+                serde_json::from_value(value.clone())?;
+            if payload.is_valid()
+                && input.children.accepts_proxy_payload(
+                    input.cursor.session_state(),
+                    &payload.call_id,
+                    &payload.subagent_name,
+                    &payload.child_session_id,
+                )
+            {
+                let transition = input
+                    .children
+                    .proxy_subagent_interaction(
+                        input.cursor.serialized_context(),
+                        input.cursor.session_state(),
+                        &payload,
+                        None,
+                        None,
+                    )
+                    .await?;
+                input.cursor.apply(&transition).await?;
+            }
+            return Ok(SessionAdmission::Consumed);
+        }
         "subagent-input-request" => {
             let payload: SubagentInputRequestHookPayload = serde_json::from_value(value.clone())?;
             if input.children.accepts_proxy_payload(

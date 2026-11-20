@@ -127,6 +127,24 @@ impl RemoteAgentUrl {
     }
 }
 
+/// The authored outbound contract selected before opening a remote child.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RemoteAgentProtocol {
+    /// Existing native Adam requests without an Eve protocol-version negotiation.
+    #[default]
+    NativeUnversioned,
+    /// Current Eve protocol-3 interactions, with supported protocol-2 result negotiation.
+    Current,
+}
+
+impl RemoteAgentProtocol {
+    /// Omits the existing default from durable descriptors and captures.
+    pub fn is_native_unversioned(&self) -> bool {
+        matches!(self, Self::NativeUnversioned)
+    }
+}
+
 /// Public definition for a remote agent, lowered by the compiler to a subagent tool.
 #[derive(Clone)]
 pub struct RemoteAgentDefinition {
@@ -137,6 +155,8 @@ pub struct RemoteAgentDefinition {
     pub forward_principal: Option<bool>,
     pub headers: Option<HeadersValue>,
     pub output_schema: Option<JsonObject>,
+    /// Selects the remote contract before any request; never inferred from the destination.
+    pub remote_protocol: RemoteAgentProtocol,
     /// Route appended to `url` for the create-session request (default `/eve/v1/session`).
     pub path: String,
     /// Whether the remote agent is exposed to the parent model as a tool. Defaults to `true`.
@@ -150,6 +170,7 @@ impl std::fmt::Debug for RemoteAgentDefinition {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RemoteAgentDefinition")
             .field("description", &self.description)
+            .field("remote_protocol", &self.remote_protocol)
             .field("path", &self.path)
             .field("url", &self.url.static_url())
             .field("workspace_name", &self.workspace_name)
@@ -165,6 +186,7 @@ pub struct RemoteAgentInput {
     pub forward_principal: Option<bool>,
     pub headers: Option<HeadersValue>,
     pub output_schema: Option<JsonObject>,
+    pub remote_protocol: RemoteAgentProtocol,
     pub path: Option<String>,
     pub tool: Option<bool>,
     pub url: Option<RemoteAgentUrl>,
@@ -178,6 +200,7 @@ pub fn define_remote_agent(input: RemoteAgentInput) -> RemoteAgentDefinition {
         forward_principal: input.forward_principal,
         headers: input.headers,
         output_schema: input.output_schema,
+        remote_protocol: input.remote_protocol,
         path: input
             .path
             .unwrap_or_else(|| EVE_SESSION_ROUTE_PATH.to_string()),
@@ -263,6 +286,7 @@ pub fn define_workspace_agent(definition: WorkspaceAgentDefinition) -> RemoteAge
         forward_principal: definition.forward_principal,
         headers: transport.headers,
         output_schema: definition.output_schema,
+        remote_protocol: RemoteAgentProtocol::NativeUnversioned,
         path: None,
         tool: definition.tool,
         url: Some(transport.url),
@@ -317,6 +341,11 @@ pub struct RemoteAgentDescriptor {
     pub has_headers: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,
+    #[serde(
+        default,
+        skip_serializing_if = "RemoteAgentProtocol::is_native_unversioned"
+    )]
+    pub remote_protocol: RemoteAgentProtocol,
     pub path: String,
     pub tool: bool,
     /// Present when the URL is static; dynamic URLs resolve at runtime.
@@ -334,6 +363,7 @@ impl RemoteAgentDefinition {
             has_auth: self.auth.is_some(),
             has_headers: self.headers.is_some(),
             output_schema: self.output_schema.clone(),
+            remote_protocol: self.remote_protocol,
             path: self.path.clone(),
             tool: self.tool.unwrap_or(true),
             url: self.url.static_url().map(str::to_string),
@@ -345,3 +375,35 @@ impl RemoteAgentDefinition {
 #[cfg(test)]
 #[path = "workspace_agent_eve_tests.rs"]
 mod workspace_agent_eve_tests;
+
+#[cfg(test)]
+mod remote_protocol_tests {
+    use super::*;
+
+    #[test]
+    fn remote_protocol_requires_authored_opt_in_and_preserves_absent_native_descriptors() {
+        let native = define_remote_agent(RemoteAgentInput::default());
+        assert_eq!(
+            native.remote_protocol,
+            RemoteAgentProtocol::NativeUnversioned
+        );
+        let native_wire = serde_json::to_value(native.describe()).unwrap();
+        assert!(native_wire.get("remoteProtocol").is_none());
+        let decoded: RemoteAgentDescriptor = serde_json::from_value(native_wire.clone()).unwrap();
+        assert_eq!(
+            decoded.remote_protocol,
+            RemoteAgentProtocol::NativeUnversioned
+        );
+        assert_eq!(serde_json::to_value(decoded).unwrap(), native_wire);
+
+        let current = define_remote_agent(RemoteAgentInput {
+            remote_protocol: RemoteAgentProtocol::Current,
+            ..Default::default()
+        });
+        let current_wire = serde_json::to_value(current.describe()).unwrap();
+        assert_eq!(current_wire["remoteProtocol"], "current");
+        let decoded: RemoteAgentDescriptor = serde_json::from_value(current_wire).unwrap();
+        assert_eq!(decoded.remote_protocol, RemoteAgentProtocol::Current);
+        assert!(serde_json::from_value::<RemoteAgentProtocol>(serde_json::json!("auto")).is_err());
+    }
+}

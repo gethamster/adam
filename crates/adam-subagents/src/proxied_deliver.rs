@@ -41,6 +41,9 @@ use sha2::{Digest, Sha256};
 
 use crate::hitl_proxy::{RoutedParentAction, route_deliver_payload};
 
+mod remote_interaction;
+pub use remote_interaction::RemoteInteractionAnswer;
+
 /// Whether a task controller took an answer (`sendTaskInboundPayload`'s result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskAnswerDelivery {
@@ -85,6 +88,18 @@ pub trait ProxiedDeliverTransport: Send + Sync {
         child_session_inbox: Option<&'a SessionInboxAddress>,
         delivery: DeliverHookPayload,
     ) -> BoxFuture<'a, SessionResult<Option<adam_protocol::AcceptedDeliveryReceipt>>>;
+
+    /// Posts current answers using the retained child and original accepted source auth.
+    fn post_remote_interaction_answers<'a>(
+        &'a self,
+        _input: RemoteInteractionAnswer,
+    ) -> BoxFuture<'a, SessionResult<Option<String>>> {
+        Box::pin(async {
+            Err(SessionError::message(
+                "Current remote answers require their owning runtime transport.",
+            ))
+        })
+    }
 
     /// Posts answers to a remote child's parent-derived capability URL.
     fn post_remote_answers<'a>(
@@ -257,8 +272,18 @@ fn child_delivery_identity(
     let session_ids: BTreeSet<&str> = routes
         .values()
         .filter(|route| route.child_continuation_token == child_token)
-        .filter_map(|route| route.request_owner.as_ref())
-        .map(|owner| owner.child_session_id.as_str())
+        .filter_map(|route| {
+            route
+                .request_owner
+                .as_ref()
+                .map(|owner| owner.child_session_id.as_str())
+                .or_else(|| {
+                    route
+                        .remote_interaction
+                        .as_ref()
+                        .map(|owner| owner.child_session_id.as_str())
+                })
+        })
         .collect();
     if session_ids.len() == 1 {
         return format!("session:{}", session_ids.first().expect("one session"));
@@ -425,12 +450,36 @@ pub async fn route_proxied_deliver(
             head.as_ref(),
         );
         if let Some(head) = head.as_ref().filter(|h| h.is_proxy()) {
-            for response in routed
+            let mut responses = routed
                 .for_children
                 .iter()
-                .flat_map(|child| &child.payload)
-                .filter(|r| r.request_id == head.request().request_id)
+                .flat_map(|child| child.payload.iter())
+                .filter(|response| response.request_id == head.request().request_id)
+                .cloned()
+                .collect::<Vec<_>>();
+            if let Some(route) = proxy_routes
+                .get(&head.request().request_id)
+                .filter(|route| route.remote_interaction.is_some())
             {
+                for child in &routed.for_children {
+                    if !child
+                        .answered_request_ids
+                        .contains(&head.request().request_id)
+                    {
+                        continue;
+                    }
+                    for response in &child.payload {
+                        if route.child_request_id.as_deref() == Some(response.request_id.as_str()) {
+                            let mut parent_response = response.clone();
+                            parent_response.request_id = head.request().request_id.clone();
+                            if !responses.contains(&parent_response) {
+                                responses.push(parent_response);
+                            }
+                        }
+                    }
+                }
+            }
+            for response in &responses {
                 answer_evidence.extend(
                     adam_session::session::delivery_receipts::bind_typed_proxy_response(
                         receipt_evidence,
@@ -538,6 +587,37 @@ pub async fn route_proxied_deliver(
                 .expect("native forwarding data serializes")
             ))
         );
+        // Current remote answers keep their authenticated Session route even for a
+        // background-owned invoking run; task ownership only governs lifecycle cleanup.
+        if let Some(target) =
+            remote_interaction::target(serialized_context, &session, &child, &proxy_routes).await?
+        {
+            let responses = coalesce_deliver_payloads(&child.payloads)
+                .input_responses
+                .unwrap_or_default();
+            let remote_delivery_id = transport
+                .post_remote_interaction_answers(RemoteInteractionAnswer {
+                    target,
+                    responses,
+                    auth: remote_interaction::source_auth(
+                        &delivery,
+                        &child.source_payload_indexes,
+                    )?,
+                    idempotency_key: forwarding_id.clone(),
+                })
+                .await?;
+            for (scope, sources) in &answer_scopes {
+                session.state = crate::answer_receipts::acknowledge_remote_answer(
+                    session.state.as_ref(),
+                    scope,
+                    remote_delivery_id.as_deref(),
+                    sources,
+                );
+            }
+            forwarded_payload_indexes.extend(child.source_payload_indexes.iter().copied());
+            retired = true;
+            continue;
+        }
         // A task-owned executor is addressed through its task controller. The controller
         // forwards the answer and clears `input_required` as one durable decision, so its view
         // cannot claim the child resumed first.

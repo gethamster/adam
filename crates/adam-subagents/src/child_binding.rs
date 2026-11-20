@@ -60,6 +60,11 @@ struct StaticOpening {
     url: String,
     path: String,
     callback_base_url: String,
+    #[serde(
+        default,
+        skip_serializing_if = "adam_definitions::subagent::RemoteAgentProtocol::is_native_unversioned"
+    )]
+    remote_protocol: adam_definitions::subagent::RemoteAgentProtocol,
 }
 
 /// A peer named a child, but its accepted contract never became a usable native address.
@@ -96,6 +101,7 @@ impl NamedUnconfirmedStart {
                 RemoteCreateUnconfirmedReason::UnimplementedContract => matches!(
                     self.reported_contract,
                     RemoteCreateReportedContract::Version { .. }
+                        | RemoteCreateReportedContract::Absent
                 ),
                 _ => false,
             }
@@ -113,6 +119,33 @@ enum Record {
     },
     StartRequested {
         operation_id: String,
+    },
+    VersionedStartRequested {
+        operation_id: String,
+        version: u8,
+        parent_position: Option<adam_protocol::RequestCoordinates>,
+        forward_principal: bool,
+    },
+    RefusedBeforeAdmission {
+        operation_id: String,
+        requested_version: u8,
+        receiver_version: u8,
+    },
+    VersionedStarted {
+        operation_id: String,
+        child_session_id: String,
+        protocol_version: Option<u8>,
+    },
+    CurrentContinuationRequested {
+        operation_id: String,
+        continuation_id: String,
+        call_id: String,
+        parent_position: adam_protocol::RequestCoordinates,
+        reply: bool,
+    },
+    CurrentContinuationConfirmed {
+        operation_id: String,
+        continuation_id: String,
     },
     StartUnconfirmed {
         operation_id: String,
@@ -139,6 +172,14 @@ struct Entry {
 struct Attempt {
     requested: bool,
     requested_index: Option<u64>,
+    second_requested_index: Option<u64>,
+    requested_version: Option<u8>,
+    refused_before_admission: bool,
+    accepted_version: Option<u8>,
+    parent_position: Option<adam_protocol::RequestCoordinates>,
+    forward_principal: bool,
+    call_positions: BTreeMap<String, adam_protocol::RequestCoordinates>,
+    continuations: BTreeMap<String, continuation::ContinuationAttempt>,
     child_session_id: Option<String>,
     unconfirmed: Option<NamedUnconfirmedStart>,
 }
@@ -148,6 +189,9 @@ impl Attempt {
         match (&self.unconfirmed, &self.child_session_id) {
             (Some(outcome), _) => StartState::Unconfirmed(outcome.clone()),
             (_, Some(child)) => StartState::Started(child.clone()),
+            _ if self.refused_before_admission && self.second_requested_index.is_none() => {
+                StartState::RefusedBeforeAdmission
+            }
             _ if self.requested => StartState::Requested,
             _ => StartState::Prepared,
         }
@@ -267,10 +311,22 @@ impl Entries {
                 }
             }
             Record::StartRequested { operation_id } => {
+                if self.remote_protocol(&operation_id)?
+                    != adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned
+                {
+                    return Err(invalid());
+                }
                 let index = self.records;
                 let attempt = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
                 attempt.requested = true;
                 attempt.requested_index.get_or_insert(index);
+            }
+            record @ (Record::VersionedStartRequested { .. }
+            | Record::RefusedBeforeAdmission { .. }
+            | Record::VersionedStarted { .. }) => self.apply_versioned(record)?,
+            record @ (Record::CurrentContinuationRequested { .. }
+            | Record::CurrentContinuationConfirmed { .. }) => {
+                self.apply_continuation(parent, record)?
             }
             Record::StartUnconfirmed {
                 operation_id,
@@ -334,6 +390,7 @@ impl Entries {
 pub(crate) enum StartState {
     Prepared,
     Requested,
+    RefusedBeforeAdmission,
     Unconfirmed(NamedUnconfirmedStart),
     Started(String),
 }
@@ -502,6 +559,7 @@ impl ChildBindingLog {
             url: remote.url.clone(),
             path: remote.path.clone(),
             callback_base_url: callback_base_url.into(),
+            remote_protocol: remote.remote_protocol,
         })
     }
 
@@ -727,3 +785,11 @@ impl ChildBindingLog {
         Ok(Some(entry.opening.binding.clone()))
     }
 }
+
+#[path = "child_binding/versioned.rs"]
+mod versioned;
+pub(crate) use versioned::RemoteStartBinding;
+
+#[path = "child_binding/continuation.rs"]
+mod continuation;
+pub(crate) use continuation::CurrentContinuationRequest;

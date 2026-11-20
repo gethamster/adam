@@ -54,7 +54,7 @@ pub fn parse_agent_invocation_reply(value: &JsonValue) -> Option<AgentInvocation
         "runtime-action-result" => serde_json::from_value(value.clone())
             .ok()
             .map(AgentInvocationReply::RuntimeActionResult),
-        "subagent-input-request" | "subagent-authorization-event" => {
+        "subagent-input-request" | "subagent-authorization-event" | "subagent-interaction" => {
             serde_json::from_value(value.clone())
                 .ok()
                 .map(AgentInvocationReply::Event)
@@ -212,6 +212,20 @@ async fn run_invocation(
                         child_session_id: payload.child_session_id.clone(),
                         turn_id: payload.event.turn_id.clone(),
                     }),
+                )
+                .await?;
+            }
+            AgentInvocationReply::Event(HookPayload::SubagentInteraction(payload))
+                if payload.call_id == invocation_id && payload.subagent_name == input.target =>
+            {
+                send_request(
+                    ctx,
+                    call.owner_inbox,
+                    call.from,
+                    replies.token(),
+                    WorkflowToolRequest::Interaction { payload },
+                    None,
+                    None,
                 )
                 .await?;
             }

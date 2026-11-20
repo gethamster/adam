@@ -274,6 +274,15 @@ pub(crate) fn rows(
         {
             return Err(unavailable());
         }
+        // A current link/callback-only sign-in is displayed by authorization.required.
+        // Its retained publication prevents resurrection but cannot claim ordinary typed text.
+        if routes[id].remote_interaction.as_ref().is_some_and(|owner| {
+            owner.request.kind == "sign-in"
+                && owner.request.options.as_ref().is_none_or(Vec::is_empty)
+                && owner.request.allow_freeform != Some(true)
+        }) {
+            continue;
+        }
         result.push(row.clone());
     }
     let mut ids = BTreeSet::new();
@@ -435,6 +444,14 @@ pub(crate) fn retire_proxy_rows(session: &HarnessSession, ids: &[String]) -> Har
         }
     }
     write(session, data).unwrap_or_else(|_| session.clone())
+}
+
+/// Namespaced remote ids cannot be reopened after an authoritative child settlement.
+pub(crate) fn is_proxy_request_retired(session: &HarnessSession, id: &str) -> HarnessResult<bool> {
+    Ok(saved(session)?
+        .rows
+        .values()
+        .any(|row| row.source == Source::Proxy && row.closed && row.request.request_id == id))
 }
 
 /// Only the verified native child event path calls this, before authored observation.

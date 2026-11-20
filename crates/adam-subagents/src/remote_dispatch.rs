@@ -45,14 +45,12 @@ use crate::tool::{read_dispatch_action, read_subagent_message};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteAgentSessionCoordinates {
     pub session_id: String,
+    pub protocol_version: Option<u8>,
 }
 
-/// The actual contract this native create sent; no version is advertised.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum RemoteCreateRequestContract {
-    NativeUnversioned,
-}
+#[path = "remote_dispatch/negotiation.rs"]
+mod negotiation;
+pub use negotiation::{RemoteCreateRequestContract, RemoteStartDispatch};
 
 /// Bounded classification of a reported contract, never the peer's raw JSON value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +171,7 @@ fn unconfirmed_start(
     remote_session_id: Option<&str>,
     reported_contract: RemoteCreateReportedContract,
     reason: RemoteCreateUnconfirmedReason,
+    requested_contract: RemoteCreateRequestContract,
 ) -> RemoteDispatchError {
     let remote_session_id = remote_session_id
         .filter(|id| is_safe_known_remote_session_id(id))
@@ -180,7 +179,7 @@ fn unconfirmed_start(
     RemoteAgentStartRequestError {
         message: format!("{message} The request may have completed on the remote agent. Do not retry automatically; reconcile the remote outcome first."),
         remote_session_id,
-        requested_contract: RemoteCreateRequestContract::NativeUnversioned,
+        requested_contract,
         reported_contract,
         reason,
     }.into()
@@ -254,6 +253,8 @@ pub struct RemoteAgentCallback {
 #[serde(rename_all = "camelCase")]
 struct CreateRemoteSessionBody<'a> {
     capabilities: JsonObject,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protocol_version: Option<u8>,
     callback: &'a RemoteAgentCallback,
     #[serde(skip_serializing_if = "Option::is_none")]
     activity_observer: Option<&'a ActivityObserverConfig>,
@@ -269,7 +270,7 @@ struct CreateRemoteSessionBody<'a> {
 
 /// Invocation-local acknowledgement immediately before a remote create request is sent.
 pub type BeforeRemoteStart =
-    Arc<dyn Fn() -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
+    Arc<dyn Fn(RemoteStartDispatch) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
 
 /// Input to [`start_remote_agent_session`].
 pub struct StartRemoteAgentSession<'a> {
@@ -298,6 +299,22 @@ pub async fn start_remote_agent_session(
     http: &dyn RemoteHttp,
     input: StartRemoteAgentSession<'_>,
 ) -> RemoteDispatchResult<RemoteAgentSessionCoordinates> {
+    let contract = match input.remote.remote_protocol {
+        adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned => {
+            RemoteCreateRequestContract::NativeUnversioned
+        }
+        adam_definitions::subagent::RemoteAgentProtocol::Current => {
+            RemoteCreateRequestContract::Protocol3
+        }
+    };
+    start_remote_agent_session_with_contract(http, input, contract).await
+}
+
+pub(crate) async fn start_remote_agent_session_with_contract(
+    http: &dyn RemoteHttp,
+    input: StartRemoteAgentSession<'_>,
+    initial_contract: RemoteCreateRequestContract,
+) -> RemoteDispatchResult<RemoteAgentSessionCoordinates> {
     let callback_token = input
         .parent
         .and_then(|parent| parent.continuation_token.clone())
@@ -316,158 +333,258 @@ pub async fn start_remote_agent_session(
     let (call_id, _, remote_agent_name, action_input) = read_dispatch_action(input.action);
     let forwarded_principal =
         build_forwarded_principal_field(input.remote, input.auth, input.initiator_auth);
-    let callback = RemoteAgentCallback {
+    let mut callback = RemoteAgentCallback {
         call_id: call_id.to_string(),
         subagent_name: remote_agent_name.to_string(),
-        task_id: input.task_id.clone().or_else(|| {
-            adam_tasks::inbox_token::read_task_id_from_inbox_token(&callback_token)
-                .map(str::to_string)
-        }),
+        // Versioned peers accept exactly four callback fields; native task metadata
+        // remains on its explicitly authored native contract only.
+        task_id: if initial_contract == RemoteCreateRequestContract::NativeUnversioned {
+            input.task_id.clone().or_else(|| {
+                adam_tasks::inbox_token::read_task_id_from_inbox_token(&callback_token)
+                    .map(str::to_string)
+            })
+        } else {
+            None
+        },
         token: callback_token.clone(),
         url: create_workflow_callback_url(
             callback_base_url,
             &create_eve_callback_route_path(&callback_token),
         ),
     };
-    let body = CreateRemoteSessionBody {
-        capabilities: JsonObject::new(),
-        callback: &callback,
-        activity_observer: input.activity_observer,
-        forwarded_principal: forwarded_principal.as_ref().map(forwarded_principal_json),
-        message: format_subagent_input(
-            SubagentInputFormatKind::Remote,
-            remote_agent_name,
-            Some(&input.remote.description),
-            read_subagent_message(action_input),
-        ),
-        mode: "conversation",
-        operation_id: input.operation_id,
-        output_schema: normalize_requested_output_schema(action_input.get("outputSchema"))
-            .or_else(|| input.remote.output_schema.clone()),
-    };
+    let mut contract = initial_contract;
+    loop {
+        if let Some(version) = contract.version() {
+            callback.url = negotiation::callback_url(&callback.url, version)
+                .map_err(RemoteDispatchError::message)?;
+        }
+        let requested_contract = contract;
+        let body = CreateRemoteSessionBody {
+            protocol_version: contract.version(),
+            capabilities: JsonObject::new(),
+            callback: &callback,
+            activity_observer: input.activity_observer,
+            forwarded_principal: forwarded_principal.as_ref().map(forwarded_principal_json),
+            message: format_subagent_input(
+                SubagentInputFormatKind::Remote,
+                remote_agent_name,
+                Some(&input.remote.description),
+                read_subagent_message(action_input),
+            ),
+            mode: "conversation",
+            operation_id: input.operation_id,
+            output_schema: normalize_requested_output_schema(action_input.get("outputSchema"))
+                .or_else(|| input.remote.output_schema.clone()),
+        };
 
-    let mut headers = resolve_remote_agent_request_headers(
-        input.remote.headers.as_ref(),
-        input.remote.auth.as_ref(),
-    )
-    .await?;
-    let traceparent = input
-        .parent
-        .and_then(|parent| parent.trace_context.as_ref())
-        .and_then(|trace| format_traceparent(Some(&to_traceparent_context(trace))));
-    if let Some(traceparent) = &traceparent {
-        set_header(&mut headers, "traceparent", Some(traceparent.clone()));
-    }
-    let tracestate = write_agent_dispatch_tracestate(
-        read_header(&headers, "tracestate").as_deref(),
-        input
+        let mut headers = resolve_remote_agent_request_headers(
+            input.remote.headers.as_ref(),
+            input.remote.auth.as_ref(),
+        )
+        .await?;
+        let traceparent = input
             .parent
             .and_then(|parent| parent.trace_context.as_ref())
-            .map(to_traceparent_context)
-            .as_ref(),
-    );
-    set_header(&mut headers, "tracestate", tracestate);
-    // Oversized baggage rejects the dispatch before anything is sent (eve's `replaceBaggageMember`
-    // throws "Cannot forward baggage: header exceeds 8192 bytes").
-    let baggage = write_forwarded_audience_baggage(
-        read_header(&headers, "baggage").as_deref(),
-        build_forwarded_trace_assertion(
-            forwarded_principal.as_ref(),
-            input.origin_audience,
+            .and_then(|trace| format_traceparent(Some(&to_traceparent_context(trace))));
+        if let Some(traceparent) = &traceparent {
+            set_header(&mut headers, "traceparent", Some(traceparent.clone()));
+        }
+        let tracestate = write_agent_dispatch_tracestate(
+            read_header(&headers, "tracestate").as_deref(),
             input
                 .parent
-                .and_then(|parent| parent.trace_context.as_ref()),
-            traceparent.as_deref(),
-        )
-        .as_ref(),
-    )
-    .map_err(RemoteDispatchError::message)?;
-    let conversation_baggage = write_dispatch_conversation_baggage(
-        baggage.as_deref(),
-        input
-            .parent
-            .and_then(|parent| parent.conversation_id.as_deref()),
-    )?;
-    let with_parent = write_forwarded_parent_session_baggage(
-        conversation_baggage.as_deref(),
-        input.parent.and_then(|parent| parent.lineage.as_ref()),
-    )
-    .map_err(RemoteDispatchError::message)?;
-    set_header(&mut headers, "baggage", with_parent);
-
-    let url = create_remote_agent_route_url(&input.remote.url, &input.remote.path)
-        .map_err(RemoteDispatchError::message)?;
-    let request = HttpRequest::post(url)
-        .refusing_redirects()
-        .with_json_body(&body)?
-        .with_headers(headers);
-    if let Some(before_dispatch) = input.before_dispatch {
-        before_dispatch().await.map_err(|_| {
-            RemoteDispatchError::message(
-                "The remote child start dispatch could not be durably acknowledged.",
+                .and_then(|parent| parent.trace_context.as_ref())
+                .map(to_traceparent_context)
+                .as_ref(),
+        );
+        set_header(&mut headers, "tracestate", tracestate);
+        // Oversized baggage rejects the dispatch before anything is sent (eve's `replaceBaggageMember`
+        // throws "Cannot forward baggage: header exceeds 8192 bytes").
+        let baggage = write_forwarded_audience_baggage(
+            read_header(&headers, "baggage").as_deref(),
+            build_forwarded_trace_assertion(
+                forwarded_principal.as_ref(),
+                input.origin_audience,
+                input
+                    .parent
+                    .and_then(|parent| parent.trace_context.as_ref()),
+                traceparent.as_deref(),
             )
-        })?;
-    }
-    let response = http.send(request).await.map_err(|_| unconfirmed_start(
-        format!("Remote agent \"{remote_agent_name}\" create-session response could not be confirmed."),
-        None, RemoteCreateReportedContract::Unavailable, RemoteCreateUnconfirmedReason::Transport,
-    ))?;
-    if !response.ok() {
-        return Err(unconfirmed_start(
-            format!(
-                "Remote agent \"{remote_agent_name}\" create-session request failed with HTTP {}.",
-                response.status,
-            ),
-            None,
-            RemoteCreateReportedContract::Unavailable,
-            RemoteCreateUnconfirmedReason::Http,
-        ));
-    }
-    let Some(body) = response.json() else {
-        return Err(unconfirmed_start(
-            format!(
-                "Remote agent \"{remote_agent_name}\" create-session response was not valid JSON."
-            ),
-            None,
-            RemoteCreateReportedContract::Unavailable,
-            RemoteCreateUnconfirmedReason::InvalidJson,
-        ));
-    };
-    let session_id = body
-        .get("sessionId")
-        .and_then(JsonValue::as_str)
-        .filter(|value| !value.is_empty());
-    let reported = RemoteCreateReportedContract::read(&body);
-    let accepted = body.get("ok") == Some(&JsonValue::Bool(true))
-        && (body.get("status").and_then(JsonValue::as_str) == Some("accepted")
-            || delivery_receipt_session_id(&body).is_some());
-    let Some(accepted_session_id) = session_id.filter(|_| accepted) else {
-        return Err(unconfirmed_start(
-            format!("Remote agent \"{remote_agent_name}\" create-session response was invalid."),
-            session_id,
-            reported,
-            RemoteCreateUnconfirmedReason::InvalidResponse,
-        ));
-    };
-    // This sender still advertises no version. Parsing a modern number does not implement its
-    // callbacks, answers or stream. Preserve the accepted native absent-version contract only.
-    let reason = match reported {
-        RemoteCreateReportedContract::Absent => {
-            return Ok(RemoteAgentSessionCoordinates {
-                session_id: accepted_session_id.to_string(),
-            });
+            .as_ref(),
+        )
+        .map_err(RemoteDispatchError::message)?;
+        let conversation_baggage = write_dispatch_conversation_baggage(
+            baggage.as_deref(),
+            input
+                .parent
+                .and_then(|parent| parent.conversation_id.as_deref()),
+        )?;
+        let with_parent = write_forwarded_parent_session_baggage(
+            conversation_baggage.as_deref(),
+            input.parent.and_then(|parent| parent.lineage.as_ref()),
+        )
+        .map_err(RemoteDispatchError::message)?;
+        set_header(&mut headers, "baggage", with_parent);
+
+        let url = create_remote_agent_route_url(&input.remote.url, &input.remote.path)
+            .map_err(RemoteDispatchError::message)?;
+        let request = HttpRequest::post(url)
+            .refusing_redirects()
+            .with_json_body(&body)?
+            .with_headers(headers);
+        if let Some(before_dispatch) = input.before_dispatch {
+            before_dispatch(match contract.version() {
+                Some(version) => RemoteStartDispatch::Requested { version },
+                None => RemoteStartDispatch::NativeRequested,
+            })
+            .await
+            .map_err(|_| {
+                RemoteDispatchError::message(
+                    "The remote child start dispatch could not be durably acknowledged.",
+                )
+            })?;
         }
-        RemoteCreateReportedContract::Malformed => RemoteCreateUnconfirmedReason::MalformedContract,
-        _ => RemoteCreateUnconfirmedReason::UnimplementedContract,
-    };
-    Err(unconfirmed_start(
-        format!(
-            "Remote agent \"{remote_agent_name}\" create-session response reported an unusable contract."
-        ),
-        session_id,
-        reported,
-        reason,
-    ))
+        let response = http.send(request).await.map_err(|_| unconfirmed_start(
+        format!("Remote agent \"{remote_agent_name}\" create-session response could not be confirmed."),
+        None, RemoteCreateReportedContract::Unavailable, RemoteCreateUnconfirmedReason::Transport, requested_contract,
+    ))?;
+        if !response.ok() {
+            if contract == RemoteCreateRequestContract::Protocol3
+                && response.json().as_ref().is_some_and(|body| {
+                    negotiation::refused_before_admission(response.status, body)
+                })
+            {
+                // Only the owning acknowledged refusal can authorize physical attempt two.
+                let Some(before_dispatch) = input.before_dispatch.as_ref() else {
+                    return Err(RemoteDispatchError::message(
+                        "Remote protocol mismatch refused before admission; negotiation requires its durable owner.",
+                    ));
+                };
+                before_dispatch(RemoteStartDispatch::RefusedBeforeAdmission {
+                    requested_version: 3,
+                    receiver_version: 2,
+                })
+                .await
+                .map_err(|_| {
+                    RemoteDispatchError::message(
+                        "The remote pre-admission refusal could not be durably acknowledged.",
+                    )
+                })?;
+                contract = RemoteCreateRequestContract::Protocol2;
+                continue;
+            }
+            if response.status == 409
+                && response.json().as_ref().is_some_and(|body| {
+                    body.get("code").and_then(JsonValue::as_str)
+                        == Some("REMOTE_AGENT_PROTOCOL_MISMATCH")
+                        && body.get("ok") == Some(&JsonValue::Bool(false))
+                        && body.get("sessionId").is_none()
+                })
+            {
+                return Err(RemoteDispatchError::message(
+                    "Remote protocol mismatch refused before admission. No remote session was accepted.",
+                ));
+            }
+            return Err(unconfirmed_start(
+                format!(
+                    "Remote agent \"{remote_agent_name}\" create-session request failed with HTTP {}.",
+                    response.status,
+                ),
+                None,
+                RemoteCreateReportedContract::Unavailable,
+                RemoteCreateUnconfirmedReason::Http,
+                requested_contract,
+            ));
+        }
+        let Some(body) = response.json() else {
+            return Err(unconfirmed_start(
+                format!(
+                    "Remote agent \"{remote_agent_name}\" create-session response was not valid JSON."
+                ),
+                None,
+                RemoteCreateReportedContract::Unavailable,
+                RemoteCreateUnconfirmedReason::InvalidJson,
+                requested_contract,
+            ));
+        };
+        let session_id = body
+            .get("sessionId")
+            .and_then(JsonValue::as_str)
+            .filter(|value| !value.is_empty());
+        let reported = RemoteCreateReportedContract::read(&body);
+        let accepted = body.get("ok") == Some(&JsonValue::Bool(true))
+            && (body.get("status").and_then(JsonValue::as_str) == Some("accepted")
+                || delivery_receipt_session_id(&body).is_some());
+        let Some(accepted_session_id) = session_id.filter(|_| accepted) else {
+            return Err(unconfirmed_start(
+                format!(
+                    "Remote agent \"{remote_agent_name}\" create-session response was invalid."
+                ),
+                session_id,
+                reported,
+                RemoteCreateUnconfirmedReason::InvalidResponse,
+                requested_contract,
+            ));
+        };
+        let protocol_version = match (initial_contract, reported) {
+            (
+                RemoteCreateRequestContract::NativeUnversioned,
+                RemoteCreateReportedContract::Absent,
+            ) => None,
+            (RemoteCreateRequestContract::NativeUnversioned, _) => {
+                let reason = if reported == RemoteCreateReportedContract::Malformed {
+                    RemoteCreateUnconfirmedReason::MalformedContract
+                } else {
+                    RemoteCreateUnconfirmedReason::UnimplementedContract
+                };
+                return Err(unconfirmed_start(
+                    format!(
+                        "Remote agent \"{remote_agent_name}\" reported a contract different from its authored native profile."
+                    ),
+                    session_id,
+                    reported,
+                    reason,
+                    requested_contract,
+                ));
+            }
+
+            // A successful unversioned response to a versioned request may have created a
+            // child, but does not prove any usable contract. Never infer peer identity here.
+            (_, RemoteCreateReportedContract::Absent) => {
+                return Err(unconfirmed_start(
+                    format!(
+                        "Remote agent \"{remote_agent_name}\" accepted a create without its requested protocol contract."
+                    ),
+                    session_id,
+                    reported,
+                    RemoteCreateUnconfirmedReason::UnimplementedContract,
+                    requested_contract,
+                ));
+            }
+            (_, RemoteCreateReportedContract::Version { version: 2 }) => Some(2),
+            (_, RemoteCreateReportedContract::Version { version: 3 }) => Some(3),
+            _ => {
+                let reason = if reported == RemoteCreateReportedContract::Malformed {
+                    RemoteCreateUnconfirmedReason::MalformedContract
+                } else {
+                    RemoteCreateUnconfirmedReason::UnimplementedContract
+                };
+                return Err(unconfirmed_start(
+                    format!(
+                        "Remote agent \"{remote_agent_name}\" create-session response reported an unusable contract."
+                    ),
+                    session_id,
+                    reported,
+                    reason,
+                    requested_contract,
+                ));
+            }
+        };
+        return Ok(RemoteAgentSessionCoordinates {
+            session_id: accepted_session_id.to_string(),
+            protocol_version,
+        });
+    }
 }
 
 /// eve's `writeConversationBaggage` on the dispatch path: an overflow propagates (eve's
@@ -535,6 +652,8 @@ struct ContinueRemoteSessionBody<'a> {
     callback: Option<&'a RemoteAgentCallback>,
     #[serde(skip_serializing_if = "Option::is_none")]
     forwarded_principal: Option<JsonValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    idempotency_key: Option<&'a str>,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_schema: Option<JsonObject>,
@@ -573,10 +692,53 @@ pub async fn continue_remote_agent_session(
     http: &dyn RemoteHttp,
     input: ContinueRemoteAgentSession<'_>,
 ) -> RemoteDispatchResult<()> {
+    if input.remote.remote_protocol == adam_definitions::subagent::RemoteAgentProtocol::Current {
+        return Err(RemoteDispatchError::message(
+            "Current remote continuation requires its retained accepted contract and physical owner.",
+        ));
+    }
+    continue_remote_agent_session_inner(http, input, None).await
+}
+
+pub(crate) async fn continue_remote_agent_session_current(
+    http: &dyn RemoteHttp,
+    input: ContinueRemoteAgentSession<'_>,
+    protocol_version: u8,
+    idempotency_key: &str,
+) -> RemoteDispatchResult<()> {
+    if input.remote.remote_protocol != adam_definitions::subagent::RemoteAgentProtocol::Current
+        || !matches!(protocol_version, 2 | 3)
+    {
+        return Err(RemoteDispatchError::message(
+            "The remote continuation contract is not usable.",
+        ));
+    }
+    continue_remote_agent_session_inner(http, input, Some((protocol_version, idempotency_key)))
+        .await
+}
+
+async fn continue_remote_agent_session_inner(
+    http: &dyn RemoteHttp,
+    input: ContinueRemoteAgentSession<'_>,
+    current: Option<(u8, &str)>,
+) -> RemoteDispatchResult<()> {
+    let mut callback = input.callback.cloned();
+    if let Some((version, key)) = current {
+        adam_protocol::validate_delivery_idempotency_key(Some(key))
+            .map_err(RemoteDispatchError::message)?;
+        if let Some(callback) = callback.as_mut() {
+            callback.task_id = None;
+            callback.url = negotiation::callback_url(&callback.url, version)
+                .map_err(RemoteDispatchError::message)?;
+        }
+    }
     let forwarded_principal = build_forwarded_principal_field(input.remote, input.auth, None);
     let body = ContinueRemoteSessionBody {
         activity_observer: input.activity_observer,
-        callback: input.callback,
+        callback: callback.as_ref(),
+        idempotency_key: current
+            .filter(|(version, _)| *version == 3)
+            .map(|(_, key)| key),
         forwarded_principal: forwarded_principal.as_ref().map(forwarded_principal_json),
         message: input.message,
         output_schema: input.output_schema,
@@ -600,6 +762,17 @@ pub async fn continue_remote_agent_session(
         )
         .await?;
     if response.ok() {
+        if current.is_some_and(|(version, _)| version == 3)
+            && !response
+                .json()
+                .as_ref()
+                .is_some_and(|body| delivery_receipt_session_id(body) == Some(input.session_id))
+        {
+            return Err(RemoteAgentContinueRequestError {
+                message: "The current remote continuation may have been accepted, but its response could not be confirmed. Do not resend automatically.".into(),
+                delivery_ambiguous: true, retryable: false,
+            }.into());
+        }
         return Ok(());
     }
     let response_code = read_remote_agent_error_code(&response);
@@ -934,6 +1107,7 @@ mod tests {
 
     fn remote(url: &str) -> ResolvedRuntimeRemoteAgentNode {
         ResolvedRuntimeRemoteAgentNode {
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
             name: "researcher".into(),
             node_id: "node-1".into(),
             description: "researches".into(),

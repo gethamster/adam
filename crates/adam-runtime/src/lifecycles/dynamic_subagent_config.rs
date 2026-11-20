@@ -139,6 +139,7 @@ pub async fn normalize_dynamic_remote_agent_config(
         definition.path.clone()
     };
     Ok(DynamicRemoteAgentConfig {
+        remote_protocol: definition.remote_protocol,
         description: definition.description.clone(),
         forward_principal: definition.forward_principal,
         output_schema: definition.output_schema.clone(),
@@ -156,4 +157,39 @@ pub fn is_remote_agent_definition(
         result,
         adam_definitions::subagent::DynamicSubagentResult::Remote(_)
     )
+}
+
+#[cfg(test)]
+mod remote_protocol_tests {
+    use super::*;
+    use adam_definitions::subagent::{RemoteAgentInput, RemoteAgentProtocol, define_remote_agent};
+
+    #[tokio::test]
+    async fn dynamic_remote_profile_roundtrips_and_absent_legacy_profile_stays_native() {
+        let native = define_remote_agent(RemoteAgentInput {
+            url: Some("https://remote.example".into()),
+            ..Default::default()
+        });
+        let config = normalize_dynamic_remote_agent_config("remote", &native)
+            .await
+            .unwrap();
+        let native_wire = serde_json::to_value(&config).unwrap();
+        assert!(native_wire.get("remoteProtocol").is_none());
+        let old: DynamicRemoteAgentConfig = serde_json::from_value(native_wire.clone()).unwrap();
+        assert_eq!(old.remote_protocol, RemoteAgentProtocol::NativeUnversioned);
+        assert_eq!(serde_json::to_value(old).unwrap(), native_wire);
+        let current = define_remote_agent(RemoteAgentInput {
+            url: Some("https://remote.example".into()),
+            remote_protocol: RemoteAgentProtocol::Current,
+            ..Default::default()
+        });
+        let config = normalize_dynamic_remote_agent_config("remote", &current)
+            .await
+            .unwrap();
+        assert_eq!(config.remote_protocol, RemoteAgentProtocol::Current);
+        assert_eq!(
+            serde_json::to_value(&config).unwrap()["remoteProtocol"],
+            "current"
+        );
+    }
 }

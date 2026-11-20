@@ -302,6 +302,7 @@ pub fn expand_subagent_remote(input: TokenStream) -> syn::Result<TokenStream> {
             "headers",
             "output_schema",
             "path",
+            "remote_protocol",
             "tool",
             "url",
         ],
@@ -313,6 +314,13 @@ pub fn expand_subagent_remote(input: TokenStream) -> syn::Result<TokenStream> {
     let forward_principal = option_verbatim(config.get("forward_principal"))?;
     let headers = headers_expr(config.get("headers"))?;
     let output_schema = option_into(config.get("output_schema"))?;
+    let remote_protocol = match config.get("remote_protocol") {
+        Some(value) => {
+            let value = value.expr()?;
+            quote!(#value)
+        }
+        None => quote!(::adam::RemoteAgentProtocol::default()),
+    };
     let path = option_into(config.get("path"))?;
     let tool = option_verbatim(config.get("tool"))?;
     Ok(default_fn(quote! {
@@ -323,6 +331,7 @@ pub fn expand_subagent_remote(input: TokenStream) -> syn::Result<TokenStream> {
                 forward_principal: #forward_principal,
                 headers: #headers,
                 output_schema: #output_schema,
+                remote_protocol: #remote_protocol,
                 path: #path,
                 tool: #tool,
                 url: ::std::option::Option::Some(::adam::RemoteAgentUrl::from(#url)),
@@ -435,6 +444,28 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("have no `name`"), "{error}");
+    }
+
+    #[test]
+    fn remote_subagent_protocol_is_explicit_and_defaults_native() {
+        let native =
+            expand_subagent_remote(quote!(url: "https://remote.example", description: "Remote"))
+                .unwrap()
+                .to_string();
+        assert!(
+            native.contains("RemoteAgentProtocol :: default"),
+            "{native}"
+        );
+        let current = expand_subagent_remote(quote!(
+            url: "https://remote.example", description: "Remote",
+            remote_protocol: ::adam::RemoteAgentProtocol::Current
+        ))
+        .unwrap()
+        .to_string();
+        assert!(
+            current.contains("remote_protocol : :: adam :: RemoteAgentProtocol :: Current"),
+            "{current}"
+        );
     }
 
     #[test]

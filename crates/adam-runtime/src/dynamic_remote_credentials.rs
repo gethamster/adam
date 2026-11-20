@@ -11,7 +11,9 @@ use crate::types::ResolvedRuntimeRemoteAgentNode;
 use adam_context::keys::DynamicRemoteAgentConfig;
 use adam_context::{ContextContainer, ContextReaderExt, SharedContext};
 use adam_definitions::source_ref::ModuleSourceRef;
-use adam_definitions::subagent::{DynamicSubagentResult, RemoteAgentDefinition};
+use adam_definitions::subagent::{
+    DynamicSubagentResult, RemoteAgentDefinition, RemoteAgentProtocol,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -23,6 +25,12 @@ pub struct DynamicRemoteOpeningBinding {
     node_id: String,
     name: String,
     url: String,
+    #[serde(
+        default,
+        rename = "remoteProtocol",
+        skip_serializing_if = "RemoteAgentProtocol::is_native_unversioned"
+    )]
+    remote_protocol: RemoteAgentProtocol,
     capture: DynamicEvaluationCapture,
 }
 impl DynamicRemoteOpeningBinding {
@@ -40,6 +48,9 @@ impl DynamicRemoteOpeningBinding {
     }
     pub fn destination_url(&self) -> &str {
         &self.url
+    }
+    pub fn remote_protocol(&self) -> RemoteAgentProtocol {
+        self.remote_protocol
     }
     pub fn parent_session_id(&self) -> &str {
         &self.capture.frame().session.id
@@ -65,6 +76,7 @@ fn remote(
         forward_principal: config.forward_principal.unwrap_or(false),
         headers: raw.headers.clone(),
         output_schema: config.output_schema.clone(),
+        remote_protocol: config.remote_protocol,
         path: config.path.clone(),
         tool: config.tool,
         url: config.url.clone(),
@@ -111,6 +123,7 @@ pub fn capture_dynamic_remote_opening(
         node_id: node_id.into(),
         name: resolver.name.clone(),
         url: config.url,
+        remote_protocol: config.remote_protocol,
         capture,
     })
 }
@@ -161,8 +174,14 @@ pub async fn restore_dynamic_remote_opening(
     )
     .await?;
     let DynamicSubagentResult::Remote(raw) = result else {
-        return Err("Remote child now resolves to another destination. Open a new child.".into());
+        return Err(
+            "Remote child now resolves to another destination or protocol. Open a new child."
+                .into(),
+        );
     };
+    if raw.remote_protocol != binding.remote_protocol {
+        return Err("Remote child now resolves to another protocol. Open a new child.".into());
+    }
     let scope =
         crate::lifecycles::resolve_context::restoration_scope(&context, binding.capture.frame());
     let config = adam_context::scoped(
@@ -173,8 +192,11 @@ pub async fn restore_dynamic_remote_opening(
         ),
     )
     .await?;
-    if config.url != binding.url {
-        return Err("Remote child now resolves to another destination. Open a new child.".into());
+    if config.url != binding.url || config.remote_protocol != binding.remote_protocol {
+        return Err(
+            "Remote child now resolves to another destination or protocol. Open a new child."
+                .into(),
+        );
     }
     Ok(scoped_callbacks(remote(&resolver, &raw, &config), scope))
 }
@@ -238,6 +260,15 @@ mod tests {
     }
     #[tokio::test]
     async fn url_and_credential_resolvers_use_the_opening_ambient_scope() {
+        for protocol in [
+            RemoteAgentProtocol::NativeUnversioned,
+            RemoteAgentProtocol::Current,
+        ] {
+            opening_scope_case(protocol).await;
+        }
+    }
+
+    async fn opening_scope_case(protocol: RemoteAgentProtocol) {
         let auth_calls = Arc::new(AtomicUsize::new(0));
         let seen = auth_calls.clone();
         let definition = Arc::new(DynamicDefinition::new(Arc::new(move |_ctx| {
@@ -246,6 +277,7 @@ mod tests {
                 Ok(DynamicSubagentResult::Remote(
                     adam_definitions::subagent::define_remote_agent(RemoteAgentInput {
                         description: "Opening-bound remote".into(),
+                        remote_protocol: protocol,
                         url: Some(RemoteAgentUrl::Resolver(Arc::new(|| {
                             Box::pin(async { Ok(format!("https://{}.example", principal())) })
                         }))),
@@ -331,6 +363,40 @@ mod tests {
         let binding = capture_dynamic_remote_opening(&context.lock(), "remote-node").unwrap();
         assert_eq!(binding.destination_url(), "https://opening.example");
         assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(binding.remote_protocol(), protocol);
+        let mut legacy_wire = serde_json::to_value(&binding).unwrap();
+        if protocol == RemoteAgentProtocol::Current {
+            assert_eq!(legacy_wire["remoteProtocol"], "current");
+        } else {
+            assert!(legacy_wire.get("remoteProtocol").is_none());
+        }
+        legacy_wire
+            .as_object_mut()
+            .unwrap()
+            .remove("remoteProtocol");
+        let legacy: DynamicRemoteOpeningBinding = serde_json::from_value(legacy_wire).unwrap();
+        assert_eq!(
+            legacy.remote_protocol(),
+            RemoteAgentProtocol::NativeUnversioned
+        );
+        let legacy_restore = adam_context::scoped(
+            context.clone(),
+            restore_dynamic_remote_opening(&bundle, &legacy),
+        )
+        .await;
+        if protocol == RemoteAgentProtocol::NativeUnversioned {
+            assert_eq!(
+                legacy_restore.unwrap().remote_protocol,
+                RemoteAgentProtocol::NativeUnversioned
+            );
+        } else {
+            assert!(
+                legacy_restore.is_err(),
+                "an unchanged URL cannot upgrade an old native opening to current"
+            );
+        }
+        assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
+
         context
             .lock()
             .set(&adam_context::keys::AUTH_KEY, Some(auth("receiving")));
@@ -341,6 +407,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(restored.url, "https://opening.example");
+        assert_eq!(restored.remote_protocol, protocol);
         assert_eq!(auth_calls.load(Ordering::SeqCst), 0);
         let headers = adam_context::scoped(context, restored.auth.unwrap()())
             .await

@@ -24,6 +24,17 @@ pub mod weather_remote_subagent {
     }
 }
 
+/// An explicitly selected current Eve outbound contract.
+pub mod current_eve_remote_subagent {
+    use adam::RemoteAgentProtocol;
+
+    adam::subagent_remote! {
+        url: "https://research.example.com",
+        description: "Researches the requested topic.",
+        remote_protocol: RemoteAgentProtocol::Current,
+    }
+}
+
 /// A runtime URL: eve reads `process.env` inside the `url` function; adam does the same, but the
 /// value must be a [`RemoteAgentUrl`] expression (there is no `From<closure>` for it, so wrap the
 /// resolver explicitly — the blanket `From<T> for T` lets the macro accept it unchanged).

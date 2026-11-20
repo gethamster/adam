@@ -17,9 +17,7 @@ use crate::agent_handle_errors::REMOTE_AGENT_START_FAILED;
 use crate::handle_dispatch::{DispatchOutcome, create_agent_error_result};
 use crate::http::RemoteHttp;
 use crate::invocation::SubagentParentContext;
-use crate::remote_dispatch::{
-    StartRemoteAgentSession, resolve_remote_agent_for_action, start_remote_agent_session,
-};
+use crate::remote_dispatch::{StartRemoteAgentSession, resolve_remote_agent_for_action};
 use crate::tool::{dispatch_action_name, read_dispatch_action};
 use crate::tools::receipt_identity::{StartOperationMint, mint_start_operation};
 
@@ -96,7 +94,9 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             &parent_turn_id,
         )
     });
+    let parent_position = remote_parent_position(&input, &operation);
     let mut known_child = None;
+    let mut resumed_lower_contract = false;
     let (resolved_remote, bindings) = if input.dynamic_remote_agent.is_some() {
         let binding = match input.opening {
             Some(binding) => binding,
@@ -159,6 +159,7 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
         };
         match bindings.start_state(operation.operation_id()).await {
             Ok(StartState::Prepared) => {}
+            Ok(StartState::RefusedBeforeAdmission) => resumed_lower_contract = true,
             Ok(StartState::Started(child)) => known_child = Some(child),
             _ => {
                 return ambiguous_start_failure(
@@ -254,6 +255,7 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             .await
         {
             Ok(StartState::Prepared) => {}
+            Ok(StartState::RefusedBeforeAdmission) => resumed_lower_contract = true,
             Ok(StartState::Started(child)) => known_child = Some(child),
             _ => {
                 return ambiguous_start_failure(
@@ -288,18 +290,55 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             tool_name: remote_agent_name.to_string(),
         };
     }
+    let request_contract = if resumed_lower_contract {
+        crate::remote_dispatch::RemoteCreateRequestContract::Protocol2
+    } else {
+        match resolved_remote.remote_protocol {
+            adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned => {
+                crate::remote_dispatch::RemoteCreateRequestContract::NativeUnversioned
+            }
+            adam_definitions::subagent::RemoteAgentProtocol::Current => {
+                crate::remote_dispatch::RemoteCreateRequestContract::Protocol3
+            }
+        }
+    };
+    if resolved_remote.remote_protocol == adam_definitions::subagent::RemoteAgentProtocol::Current
+        && !resumed_lower_contract
+        && parent_position.is_none()
+    {
+        return remote_start_failure(
+            input.action,
+            input.current_session,
+            "Current remote dispatch requires its actual native parent opening coordinates.",
+            remote_agent_name,
+            node_id,
+            call_id,
+        );
+    }
+    let forward_principal = resolved_remote.forward_principal;
     let before_dispatch: Option<crate::remote_dispatch::BeforeRemoteStart> =
         bindings.as_ref().map(|bindings| {
             let bindings = bindings.clone();
             let operation_id = operation.operation_id().to_string();
-            std::sync::Arc::new(move || {
+            let parent_position = parent_position.clone();
+            std::sync::Arc::new(move |event| {
                 let bindings = bindings.clone();
                 let operation_id = operation_id.clone();
-                Box::pin(async move { bindings.request_start(&operation_id).await })
+                let parent_position = parent_position.clone();
+                Box::pin(async move {
+                    bindings
+                        .dispatch_versioned_start(
+                            &operation_id,
+                            event,
+                            parent_position,
+                            forward_principal,
+                        )
+                        .await
+                })
                     as adam_definitions::BoxFuture<'static, Result<(), adam_definitions::BoxError>>
             }) as crate::remote_dispatch::BeforeRemoteStart
         });
-    match start_remote_agent_session(
+    match crate::remote_dispatch::start_remote_agent_session_with_contract(
         input.http,
         StartRemoteAgentSession {
             before_dispatch,
@@ -315,13 +354,18 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             session: input.session,
             task_id: input.task_id.clone(),
         },
+        request_contract,
     )
     .await
     {
         Ok(child) => {
             if let Some(bindings) = &bindings
                 && bindings
-                    .started(operation.operation_id(), &child.session_id)
+                    .started_versioned(
+                        operation.operation_id(),
+                        &child.session_id,
+                        child.protocol_version,
+                    )
                     .await
                     .is_err()
             {
@@ -477,6 +521,8 @@ mod tests {
             "remoteAgents/research".into(),
             RuntimeRegisteredSubagent {
                 definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
+                    remote_protocol:
+                        adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                     name: "research".into(),
                     node_id: "remoteAgents/research".into(),
                     description: "Research remotely".into(),
@@ -633,4 +679,32 @@ mod tests {
         assert_eq!(work["rootTurnId"], json!("root-turn"));
         assert_eq!(body["callback"]["taskId"], json!("task-1"));
     }
+}
+
+/// A mirror uses an actual native parent position, never a child's subject as a turn id.
+fn remote_parent_position(
+    input: &StartRemoteSubagent<'_>,
+    operation: &StartOperationMint,
+) -> Option<adam_protocol::RequestCoordinates> {
+    let parent = input.parent.lineage.as_ref()?;
+    let owner =
+        adam_harness::handles::query::read_agent_handles(input.current_session.state.as_ref())
+            .into_iter()
+            .find_map(|handle| match handle {
+                adam_harness::handles::store::AgentHandle::Reserved {
+                    operation_id,
+                    owner_id,
+                    identity,
+                    ..
+                } if operation_id == operation.operation_id() && identity == operation.identity => {
+                    Some(owner_id)
+                }
+                _ => None,
+            });
+    crate::invocation::native_parent_position(
+        &input.current_session,
+        owner.as_deref(),
+        &parent.turn.id,
+        parent.turn.sequence,
+    )
 }

@@ -299,6 +299,22 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
         })
     }
 
+    fn post_remote_interaction_answers<'a>(
+        &'a self,
+        input: crate::proxied_deliver::RemoteInteractionAnswer,
+    ) -> BoxFuture<'a, SessionResult<Option<String>>> {
+        Box::pin(async move {
+            crate::workflow_answer::post_current_answers(
+                self.http(),
+                &self.config.compiled_artifacts_source,
+                self.engine(),
+                input,
+            )
+            .await
+            .map_err(SessionError::message)
+        })
+    }
+
     fn post_remote_answers<'a>(
         &'a self,
         url: &'a str,
@@ -654,6 +670,26 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 HookPayload::SubagentInputRequest(payload.clone()),
                 answer_hook,
                 None,
+            )
+            .await
+        })
+    }
+
+    fn proxy_subagent_interaction<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        payload: &'a adam_protocol::SubagentInteractionHookPayload,
+        answer_hook: Option<&'a AnswerHookRoute>,
+        parent_task_id: Option<&'a str>,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async move {
+            self.proxy_event(
+                serialized_context,
+                session_state,
+                HookPayload::SubagentInteraction(payload.clone()),
+                answer_hook,
+                parent_task_id,
             )
             .await
         })
@@ -1089,6 +1125,46 @@ impl SubagentChildRuntime {
         answer_hook: Option<&AnswerHookRoute>,
         task_id: Option<&str>,
     ) -> SessionResult<SessionStateTransition> {
+        let current_owner = if let HookPayload::SubagentInteraction(current) = &payload {
+            let mut owners = Self::handles(session_state)
+                .into_iter()
+                .filter_map(|handle| match handle {
+                    AgentHandle::Running {
+                        identity,
+                        operation,
+                        address,
+                    } if operation.call_id() == current.call_id
+                        && identity.name == current.subagent_name
+                        && address.session_id() == current.child_session_id =>
+                    {
+                        Some(None)
+                    }
+                    AgentHandle::Claimed {
+                        identity,
+                        owner_id,
+                        call_id: Some(call),
+                        address,
+                        ..
+                    } if call == current.call_id
+                        && identity.name == current.subagent_name
+                        && address.session_id() == current.child_session_id =>
+                    {
+                        Some(Some(owner_id))
+                    }
+                    _ => None,
+                });
+            let Some(owner) = owners.next() else {
+                return Ok(SessionStateTransition::default());
+            };
+            if owners.next().is_some() {
+                return Err(SessionError::message(
+                    "Remote interaction has ambiguous native ownership.",
+                ));
+            }
+            owner
+        } else {
+            None
+        };
         let container = deserialize_context(serialized_context.clone())
             .await
             .map_err(SessionError::from)?;
@@ -1096,6 +1172,52 @@ impl SubagentChildRuntime {
         let container = hydrate_event_context(container, durable.state.as_ref())?;
         let session_id = context_session_id(serialized_context);
         let writable = self.engine().writable(&session_id, None);
+        if let HookPayload::SubagentInteraction(current) = &payload {
+            let bindings =
+                crate::child_binding::ChildBindingLog::for_parent(self.engine(), &session_id)
+                    .map_err(|_| {
+                        SessionError::message("Remote interaction binding is unavailable.")
+                    })?;
+            let Some(binding) = bindings
+                .remote_start(&current.child_session_id, &current.call_id)
+                .await
+                .map_err(|_| {
+                    SessionError::message("Remote interaction binding could not be verified.")
+                })?
+            else {
+                return Ok(SessionStateTransition::default());
+            };
+            if binding.protocol_version != Some(3) || binding.name != current.subagent_name {
+                return Ok(SessionStateTransition::default());
+            }
+            let native = session_from_durable(session_state)?;
+            let recorded_task = if let Some(owner) = current_owner.as_deref() {
+                adam_tasks::workflow_tool_runs::find_background_workflow_tool_run(
+                    native.state.as_ref(),
+                    owner,
+                )
+                .map_err(|error| SessionError::message(error.to_string()))?
+            } else {
+                None
+            };
+            let actual_parent_task = recorded_task
+                .as_ref()
+                .map(|entry| entry.task.task_id.as_str());
+            if task_id.is_some_and(|provided| Some(provided) != actual_parent_task) {
+                return Ok(SessionStateTransition::default());
+            }
+            return crate::event_proxy_step::proxy_remote_interaction(
+                container,
+                session_state,
+                writable,
+                current,
+                &binding,
+                answer_hook,
+                actual_parent_task,
+            )
+            .await
+            .map_err(SessionError::message);
+        }
         proxy_subagent_event(
             container,
             session_state,

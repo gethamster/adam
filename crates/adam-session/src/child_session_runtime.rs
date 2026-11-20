@@ -243,6 +243,18 @@ pub trait ChildSessionRuntime: Send + Sync {
         Box::pin(async { Ok(SessionStateTransition::default()) })
     }
 
+    /// Proxies current remote interaction facts after the subagent owner verifies its binding.
+    fn proxy_subagent_interaction<'a>(
+        &'a self,
+        _serialized_context: &'a JsonObject,
+        _session_state: &'a DurableSessionState,
+        _payload: &'a adam_protocol::SubagentInteractionHookPayload,
+        _answer_hook: Option<&'a AnswerHookRoute>,
+        _parent_task_id: Option<&'a str>,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        Box::pin(async { Ok(SessionStateTransition::default()) })
+    }
+
     /// Answers an owner-funded local child's top-up request (`crate::allowance_top_up`): grants
     /// from the claimed handle for the call when it addresses the requesting session. An
     /// implementation that funds children always answers that session. A session with no

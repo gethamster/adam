@@ -196,6 +196,7 @@ pub struct ResolvedRuntimeRemoteAgentNode {
     pub forward_principal: bool,
     pub headers: Option<HeadersValue>,
     pub output_schema: Option<JsonObject>,
+    pub remote_protocol: adam_definitions::subagent::RemoteAgentProtocol,
     pub path: String,
     pub tool: Option<bool>,
     pub url: String,

@@ -91,6 +91,8 @@ pub struct DispatchToClaimedAgentAddress<'a> {
     pub child_bindings: Option<&'a crate::ChildBindingLog>,
     pub bundle: Option<&'a adam_runtime::compiled_agent_cache::CompiledRuntimeAgentBundle>,
     pub current_session: HarnessSession,
+    /// Actual native caller position; required before a versioned remote continuation.
+    pub parent_position: Option<adam_protocol::RequestCoordinates>,
     /// The claimed handle (`phase: "claimed"`).
     pub handle: &'a AgentHandle,
     pub reply: AgentReplyTarget,
@@ -255,7 +257,35 @@ async fn deliver_to_agent_address(
                 });
             }
         };
-        if crate::child_binding::is_dynamic_resolver(resolver_id) {
+        let current = if resolved_remote.remote_protocol
+            == adam_definitions::subagent::RemoteAgentProtocol::Current
+        {
+            let bindings = input.child_bindings.ok_or_else(|| DeliveryFailure {
+                cause: "Current continuation requires its retained opening.".into(),
+                delivery_ambiguous: false,
+                permanent: false,
+            })?;
+            let position = input
+                .parent_position
+                .clone()
+                .ok_or_else(|| DeliveryFailure {
+                    cause: "Current continuation requires its actual native parent position."
+                        .into(),
+                    delivery_ambiguous: false,
+                    permanent: false,
+                })?;
+            let current = bindings.request_current_continuation(crate::child_binding::CurrentContinuationRequest {
+                child: session_id, name: &identity.name, url, resolver: resolver_id.ok_or_else(|| DeliveryFailure { cause: "Current continuation has no retained credential resolver.".into(), delivery_ambiguous: false, permanent: false })?,
+                call: call_id, parent_position: position, reply: matches!(input.reply, AgentReplyTarget::Reply { .. }),
+            }).await.map_err(|_| DeliveryFailure { cause: "The current continuation may already have been delivered; the existing child was retained without another POST.".into(), delivery_ambiguous: true, permanent: false })?;
+            if current.confirmed {
+                return Ok(());
+            }
+            Some((bindings, current))
+        } else {
+            None
+        };
+        if current.is_none() && crate::child_binding::is_dynamic_resolver(resolver_id) {
             // The exact claimed continuation association is durable before credentials or HTTP.
             let bindings = input.child_bindings.ok_or_else(|| DeliveryFailure {
                 cause: "The private child opening store is unavailable.".into(),
@@ -282,20 +312,33 @@ async fn deliver_to_agent_address(
                 ),
             }),
         };
-        return continue_remote_agent_session(
-            input.http,
-            ContinueRemoteAgentSession {
-                activity_observer: input.activity_observer.as_ref(),
-                auth: input.auth.as_ref(),
-                callback: callback.as_ref(),
-                message: read_subagent_message(action_input).to_string(),
-                output_schema: normalize_requested_output_schema(action_input.get("outputSchema")),
-                remote: &resolved_remote,
-                session_id,
-            },
-        )
-        .await
-        .map_err(|error| DeliveryFailure {
+        let continuation = ContinueRemoteAgentSession {
+            activity_observer: input.activity_observer.as_ref(),
+            auth: input.auth.as_ref(),
+            callback: callback.as_ref(),
+            message: read_subagent_message(action_input).to_string(),
+            output_schema: normalize_requested_output_schema(action_input.get("outputSchema")),
+            remote: &resolved_remote,
+            session_id,
+        };
+        let result = match &current {
+            Some((_, current)) => {
+                crate::remote_dispatch::continue_remote_agent_session_current(
+                    input.http,
+                    continuation,
+                    current.protocol_version,
+                    &current.continuation_id,
+                )
+                .await
+            }
+            None => continue_remote_agent_session(input.http, continuation).await,
+        };
+        if result.is_ok()
+            && let Some((bindings, current)) = &current
+        {
+            bindings.confirm_current_continuation(current).await.map_err(|_| DeliveryFailure { cause: "The current continuation was accepted but its confirmation is unknown; do not resend automatically.".into(), delivery_ambiguous: true, permanent: false })?;
+        }
+        return result.map_err(|error| DeliveryFailure {
             delivery_ambiguous: is_ambiguous_remote_agent_continue_error(&error),
             permanent: !is_retryable_remote_agent_continue_error(&error),
             cause: if crate::child_binding::is_dynamic_resolver(resolver_id) {
@@ -505,6 +548,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, "");
 
         let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            parent_position: None,
             activity_observer: None,
             action: &action,
             auth: None,
@@ -552,6 +596,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, "");
 
         dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            parent_position: None,
             activity_observer: None,
             action: &action,
             auth: None,
@@ -606,6 +651,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, "");
 
         let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            parent_position: None,
             activity_observer: None,
             action: &action,
             auth: None,
@@ -656,6 +702,8 @@ mod tests {
             RuntimeRegisteredSubagent {
                 definition: ResolvedRuntimeDelegationNode::Remote(
                     adam_runtime::types::ResolvedRuntimeRemoteAgentNode {
+                        remote_protocol:
+                            adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                         name: "research".into(),
                         node_id: "subagents/research".into(),
                         description: "Research".into(),
@@ -679,6 +727,7 @@ mod tests {
         let http = FakeRemoteHttp::constant(200, r#"{"ok":true}"#);
 
         let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+            parent_position: None,
             activity_observer: None,
             action: &action,
             auth: None,

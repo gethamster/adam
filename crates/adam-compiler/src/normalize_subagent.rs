@@ -2,7 +2,7 @@
 
 use adam_definitions::Export;
 use adam_definitions::agent::{AgentDefinition, BuildConfig};
-use adam_definitions::subagent::SubagentExport;
+use adam_definitions::subagent::{RemoteAgentProtocol, SubagentExport};
 use adam_discover::manifest::LocalSubagentSourceRef;
 use adam_protocol::JsonObject;
 
@@ -11,6 +11,7 @@ use crate::normalize_helpers::serialize_schema;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NormalizedRemoteSubagent {
+    pub remote_protocol: RemoteAgentProtocol,
     pub description: String,
     pub output_schema: Option<JsonObject>,
     pub path: String,
@@ -38,6 +39,7 @@ pub fn normalize_subagent_config(
         }
         Some(Export::Subagent(SubagentExport::Remote(remote))) => {
             Ok(NormalizedSubagentConfig::Remote(NormalizedRemoteSubagent {
+                remote_protocol: remote.remote_protocol,
                 description: remote.description.clone(),
                 output_schema: remote.output_schema.as_ref().map(serialize_schema),
                 path: remote.path.clone(),

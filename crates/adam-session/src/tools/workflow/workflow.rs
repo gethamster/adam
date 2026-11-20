@@ -657,6 +657,16 @@ impl BackgroundOwner {
                 })
                 .await
             }
+            WorkflowToolRequest::Interaction { .. } => {
+                if self.view.status().is_terminal() {
+                    return Ok(());
+                }
+                self.notify_parent(TaskParentNotification::Request {
+                    task_id,
+                    request: message,
+                })
+                .await
+            }
             WorkflowToolRequest::Authorization { event } => {
                 if let adam_protocol::SubagentAuthorizationEvent::ApprovalSettled(settled) =
                     &event.event

@@ -517,6 +517,49 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         ))
     }
 
+    fn proxy_subagent_interaction<'a>(
+        &'a self,
+        serialized_context: &'a JsonObject,
+        session_state: &'a DurableSessionState,
+        payload: &'a adam_protocol::SubagentInteractionHookPayload,
+        answer_hook: Option<&'a AnswerHookRoute>,
+        parent_task_id: Option<&'a str>,
+    ) -> BoxFuture<'a, SessionResult<SessionStateTransition>> {
+        let (context, state, payload, answer_hook) = (
+            serialized_context.clone(),
+            session_state.clone(),
+            payload.clone(),
+            answer_hook.cloned(),
+        );
+        let parent_task_id = parent_task_id.map(str::to_owned);
+        let input = serde_json::json!({ "hookPayload": to_json(&payload), "answerHook": to_json(&answer_hook), "parentTaskId": parent_task_id });
+        Box::pin(self.publication_step(
+            "runProxyRemoteInteraction",
+            input,
+            state.session_id.clone(),
+            move |inner| {
+                let (context, state, payload, answer_hook) = (
+                    context.clone(),
+                    state.clone(),
+                    payload.clone(),
+                    answer_hook.clone(),
+                );
+                let parent_task_id = parent_task_id.clone();
+                async move {
+                    inner
+                        .proxy_subagent_interaction(
+                            &context,
+                            &state,
+                            &payload,
+                            answer_hook.as_ref(),
+                            parent_task_id.as_deref(),
+                        )
+                        .await
+                }
+            },
+        ))
+    }
+
     fn answer_allowance_top_up<'a>(
         &'a self,
         session_state: &'a DurableSessionState,

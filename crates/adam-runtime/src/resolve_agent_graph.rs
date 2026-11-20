@@ -352,6 +352,13 @@ async fn resolve_runtime_remote_agent(
             ));
         }
     };
+    if definition.remote_protocol != source_ref.remote_protocol {
+        return Err(ResolveAgentError::at(
+            "Remote agent protocol does not match its compiled definition.",
+            &source_ref.logical_path,
+            &source_ref.source_id,
+        ));
+    }
     let url = resolve_remote_agent_url(
         source_ref.url.as_deref(),
         &source_ref.logical_path,
@@ -366,6 +373,7 @@ async fn resolve_runtime_remote_agent(
         forward_principal: definition.forward_principal.unwrap_or(false),
         headers: definition.headers.clone(),
         output_schema: source_ref.output_schema.clone(),
+        remote_protocol: source_ref.remote_protocol,
         path: source_ref.path.clone(),
         tool: source_ref.tool,
         url,

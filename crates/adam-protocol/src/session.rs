@@ -20,6 +20,17 @@ use crate::task::{
 };
 use crate::user_content::UserContent;
 
+#[path = "session_remote_interaction.rs"]
+mod remote_interaction;
+pub use remote_interaction::{
+    RemoteInteractionAudience, RemoteInteractionCall, RemoteInteractionLink,
+    RemoteInteractionOpened, RemoteInteractionOption, RemoteInteractionOrigin,
+    RemoteInteractionOwner, RemoteInteractionRequest, RemoteInteractionSettled,
+    RemoteInteractionSubject, RemoteResponseAdmitted, RemoteResponseSettled, RemoteSignInChallenge,
+    RemoteSignInPrincipal, SubagentInteractionEvent, SubagentInteractionHookPayload,
+    SubagentInteractionKind, SubagentInteractionRemote, SubagentInteractionRoute,
+};
+
 // ---------------------------------------------------------------------------------------------
 // Serde helpers
 // ---------------------------------------------------------------------------------------------
@@ -852,6 +863,7 @@ pub enum HookPayload {
     SessionTimeout(SessionTimeoutHookPayload),
     SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload),
     SubagentInputRequest(SubagentInputRequestHookPayload),
+    SubagentInteraction(SubagentInteractionHookPayload),
 }
 
 impl HookPayload {
@@ -864,6 +876,7 @@ impl HookPayload {
             HookPayload::SessionTimeout(_) => "session-timeout",
             HookPayload::SubagentAuthorizationEvent(_) => "subagent-authorization-event",
             HookPayload::SubagentInputRequest(_) => "subagent-input-request",
+            HookPayload::SubagentInteraction(_) => "subagent-interaction",
         }
     }
 }
@@ -878,6 +891,7 @@ impl Serialize for HookPayload {
             HookPayload::SessionTimeout(p) => p.serialize(s),
             HookPayload::SubagentAuthorizationEvent(p) => p.serialize(s),
             HookPayload::SubagentInputRequest(p) => p.serialize(s),
+            HookPayload::SubagentInteraction(p) => p.serialize(s),
         }
     }
 }
@@ -910,6 +924,9 @@ impl<'de> Deserialize<'de> for HookPayload {
             "subagent-input-request" => SubagentInputRequestHookPayload::deserialize(value)
                 .map(HookPayload::SubagentInputRequest)
                 .map_err(D::Error::custom),
+            "subagent-interaction" => SubagentInteractionHookPayload::deserialize(value)
+                .map(HookPayload::SubagentInteraction)
+                .map_err(D::Error::custom),
             other => Err(D::Error::unknown_variant(
                 other,
                 &[
@@ -920,6 +937,7 @@ impl<'de> Deserialize<'de> for HookPayload {
                     "session-timeout",
                     "subagent-authorization-event",
                     "subagent-input-request",
+                    "subagent-interaction",
                 ],
             )),
         }

@@ -143,6 +143,7 @@ pub fn record_task_input_request(
         entries.push((
             parent_request_id.clone(),
             ProxyInputRequest {
+                remote_interaction: None,
                 request_owner: request.request_owner.clone(),
                 answer_hook: None,
                 batch: None,

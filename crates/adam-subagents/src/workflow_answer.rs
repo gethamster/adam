@@ -240,6 +240,8 @@ mod owner_tests {
             reserved_tool_names: &[],
             subagents: vec![ResolvedRuntimeDelegationNode::Remote(
                 ResolvedRuntimeRemoteAgentNode {
+                    remote_protocol:
+                        adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                     name: "shared".into(),
                     node_id: "shared-remote".into(),
                     description: "Reused authored remote".into(),
@@ -342,3 +344,6 @@ mod owner_tests {
         assert_eq!(child_calls.load(Ordering::SeqCst), 1);
     }
 }
+
+mod current;
+pub(crate) use current::post_current_answers;

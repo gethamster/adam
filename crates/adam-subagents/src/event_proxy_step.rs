@@ -28,6 +28,8 @@ use parking_lot::Mutex;
 
 use crate::hitl_proxy::{create_proxied_input_requested_event, proxied_input_request_entries};
 
+mod remote_interaction;
+
 /// Emits one proxied child event on the parent's stream and records the routes its answer will
 /// take back down.
 pub async fn proxy_subagent_event(
@@ -38,6 +40,52 @@ pub async fn proxy_subagent_event(
     answer_hook: Option<&AnswerHookRoute>,
     task_id: Option<&str>,
     record_proxy_input_requests: bool,
+) -> Result<SessionStateTransition, String> {
+    proxy_event(
+        container,
+        session_state,
+        session_writable,
+        payload,
+        answer_hook,
+        task_id,
+        record_proxy_input_requests,
+        None,
+    )
+    .await
+}
+
+/// Emits current remote callback facts using the retained invocation's native mirror position.
+pub(crate) async fn proxy_remote_interaction(
+    container: ContextContainer,
+    session_state: &DurableSessionState,
+    session_writable: RunWritable,
+    payload: &adam_protocol::SubagentInteractionHookPayload,
+    binding: &crate::child_binding::RemoteStartBinding,
+    answer_hook: Option<&AnswerHookRoute>,
+    parent_task_id: Option<&str>,
+) -> Result<SessionStateTransition, String> {
+    proxy_event(
+        container,
+        session_state,
+        session_writable,
+        &HookPayload::SubagentInteraction(payload.clone()),
+        answer_hook,
+        parent_task_id,
+        true,
+        Some(binding),
+    )
+    .await
+}
+
+async fn proxy_event(
+    container: ContextContainer,
+    session_state: &DurableSessionState,
+    session_writable: RunWritable,
+    payload: &HookPayload,
+    answer_hook: Option<&AnswerHookRoute>,
+    task_id: Option<&str>,
+    record_proxy_input_requests: bool,
+    remote_binding: Option<&crate::child_binding::RemoteStartBinding>,
 ) -> Result<SessionStateTransition, String> {
     let mut durable = read_durable_session(session_state).map_err(|error| error.to_string())?;
     let native = HarnessSession {
@@ -101,6 +149,125 @@ pub async fn proxy_subagent_event(
     let mut next_state = durable.state.clone();
 
     match payload {
+        HookPayload::SubagentInteraction(payload) => {
+            let binding = remote_binding
+                .ok_or("Current remote interactions require a retained opening binding.")?;
+            let (state, events) = remote_interaction::project(
+                &HarnessSession {
+                    session_id: durable.session_id.clone(),
+                    state: next_state.clone(),
+                    ..Default::default()
+                },
+                payload,
+                binding,
+                answer_hook,
+                task_id,
+            )?;
+            next_state = state;
+            let opened_display = events.iter().any(|event| {
+                matches!(
+                    event,
+                    StreamEventBody::InputRequested(_) | StreamEventBody::AuthorizationRequired(_)
+                )
+            });
+            for event in events {
+                let native = adam_harness::prompt_selection::observe_proxy_prompt_event(
+                    &HarnessSession {
+                        session_id: durable.session_id.clone(),
+                        state: next_state,
+                        ..Default::default()
+                    },
+                    &event,
+                )
+                .map_err(|e| e.to_string())?;
+                next_state = native.state.clone();
+                adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &native)
+                    .map_err(|e| e.to_string())?;
+                // Only an actual child settlement can credit an exact acknowledged answer.
+                let settlement = match &event {
+                    StreamEventBody::InputResolved(resolved) => {
+                        resolved.resolutions.first().and_then(|resolution| {
+                            let routes = get_proxy_input_requests(durable.state.as_ref());
+                            let route = routes.get(&resolution.request_id)?;
+                            let owner = route.remote_interaction.as_ref()?;
+                            let settled = payload.events.iter().find_map(|event| match event {
+                                adam_protocol::SubagentInteractionEvent::Settled(settled)
+                                    if settled.interaction_id == owner.interaction_id =>
+                                {
+                                    Some(settled)
+                                }
+                                _ => None,
+                            })?;
+                            let scope = crate::answer_receipts::ApprovalInteraction::for_route(
+                                &durable.session_id,
+                                &resolution.request_id,
+                                route,
+                            )?;
+                            let credit = if matches!(
+                                settled.outcome.as_str(),
+                                "accepted" | "declined" | "invalid"
+                            ) {
+                                crate::answer_receipts::deciding_remote_answer_credit(
+                                    durable.state.as_ref(),
+                                    &scope,
+                                    settled.cause.as_ref(),
+                                )
+                            } else {
+                                crate::answer_receipts::AnswerCredit::default()
+                            };
+                            Some((scope, credit))
+                        })
+                    }
+                    _ => None,
+                };
+                let delivery_ids = settlement
+                    .as_ref()
+                    .map(|(_, credit)| credit.delivery_ids.clone())
+                    .unwrap_or_default();
+                let previous = ctx
+                    .lock()
+                    .get(&adam_context::keys::TURN_DELIVERY_IDS_KEY)
+                    .cloned();
+                ctx.lock()
+                    .set(&adam_context::keys::TURN_DELIVERY_IDS_KEY, delivery_ids);
+                let emitted = (sink.handle_event)(event, None).await;
+                if let Some(previous) = previous {
+                    ctx.lock()
+                        .set(&adam_context::keys::TURN_DELIVERY_IDS_KEY, previous);
+                } else {
+                    ctx.lock()
+                        .delete(&adam_context::keys::TURN_DELIVERY_IDS_KEY);
+                }
+                emitted.map_err(|e| e.to_string())?;
+                if let Some((scope, _)) = settlement {
+                    next_state =
+                        crate::answer_receipts::retire_interaction(next_state.as_ref(), &scope);
+                }
+            }
+            if mode == RunMode::Conversation
+                && opened_display
+                && remote_interaction::is_waiting_on_parent_turn(&emission_state, binding)
+                && get_proxy_input_requests(next_state.as_ref())
+                    .values()
+                    .any(|route| {
+                        route.remote_interaction.as_ref().is_some_and(|owner| {
+                            owner.call_id == payload.call_id
+                                && owner.child_session_id == payload.child_session_id
+                        })
+                    })
+            {
+                let advanced = emit_turn_epilogue(
+                    &sink.handle_event,
+                    &emission_state,
+                    mode,
+                    &continuation_token,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                durable.state = next_state.clone();
+                next_state = write_emission_state(&durable, &advanced);
+            }
+        }
         HookPayload::SubagentAuthorizationEvent(event) => {
             if !approval_event_owns_route(&durable, event, task_id) {
                 return Ok(SessionStateTransition::default());

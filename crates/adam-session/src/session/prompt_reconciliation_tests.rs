@@ -46,6 +46,7 @@ fn old_pending() -> HarnessSession {
     // Deliberately reverse map order and child counters relative to parent stream order.
     for (id, sequence) in [("proxy-a", 1), ("proxy-b", 9)] {
         let route = ProxyInputRequest {
+            remote_interaction: None,
             request_owner: Some(SubagentInputRequestOwner {
                 call_id: format!("parent-subagent-{id}"),
                 child_session_id: format!("child-{id}"),

@@ -32,6 +32,7 @@ pub(super) fn bundle(base_url: &str, resolutions: Arc<AtomicUsize>) -> BundledCo
     };
     let remote_binding = binding("subagents/child.rs", true);
     let remote = CompiledRemoteAgentNode {
+        remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
         backing: ResourceBacking {
             kind: ResourceBackingKind,
             source_path: "subagents/child.rs".into(),

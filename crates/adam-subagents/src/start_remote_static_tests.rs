@@ -39,6 +39,7 @@ fn engine(store: Arc<dyn WorldStore>) -> Arc<Engine> {
 
 async fn bundle(credentials: Arc<AtomicUsize>) -> CompiledBundle {
     let remote = ResolvedRuntimeRemoteAgentNode {
+        remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
         name: "research".into(),
         node_id: "subagents/research".into(),
         description: "Authored remote disposition fixture".into(),

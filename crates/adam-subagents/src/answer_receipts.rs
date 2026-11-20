@@ -27,6 +27,30 @@ impl ApprovalInteraction {
         parent_request_id: &str,
         route: &ProxyInputRequest,
     ) -> Option<Self> {
+        if let Some(owner) = route.remote_interaction.as_ref() {
+            if parent_request_id.is_empty()
+                || owner.call_id.is_empty()
+                || owner.interaction_id.is_empty()
+                || !adam_protocol::is_receipt_identifier(parent_session_id)
+                || !adam_protocol::is_receipt_identifier(&owner.child_session_id)
+            {
+                return None;
+            }
+            let binding = serde_json::json!([
+                "eve.remote-answer-receipts",
+                parent_session_id,
+                parent_request_id,
+                owner
+            ]);
+            return Some(Self {
+                key: hex::encode(Sha256::digest(
+                    serde_json::to_vec(&binding).expect("private route lookup serializes"),
+                )),
+                parent_session_id: parent_session_id.into(),
+                child_session_id: owner.child_session_id.clone(),
+                task_id: route.task_id.clone(),
+            });
+        }
         let owner = route.request_owner.as_ref()?;
         if route.kind != InputRequestKind::ToolApproval
             || parent_request_id.is_empty()
@@ -673,3 +697,7 @@ mod tests {
         );
     }
 }
+
+#[path = "answer_receipts/remote.rs"]
+mod remote;
+pub(crate) use remote::{acknowledge_remote_answer, deciding_remote_answer_credit};

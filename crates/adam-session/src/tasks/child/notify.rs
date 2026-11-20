@@ -69,6 +69,26 @@ pub async fn notify_task_parent(
     token: &str,
     input: TaskParentNotification,
 ) -> SessionResult<()> {
+    if let TaskParentNotification::Request { request, .. } = &input
+        && matches!(request.request, WorkflowToolRequest::Interaction { .. })
+    {
+        // Preserve the run/task envelope for the owner's existing private workflow admission.
+        // Legacy task input batches cannot express a current child's original subject.
+        let payload = serde_json::to_value(adam_protocol::WorkflowToolRunMessage::Request(
+            request.clone(),
+        ))?;
+        return match resume_session_inbox(
+            engine,
+            &SessionAddress::Token(token.to_string()),
+            payload,
+        )
+        .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if error.is_inactive_command_target() => Ok(()),
+            Err(error) => Err(error),
+        };
+    }
     let command = task_notification_command(&input);
     let delivery_id = command.task_delivery_id.clone();
     let command_value = serde_json::to_value(&command)?;

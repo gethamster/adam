@@ -147,3 +147,43 @@ mod tests {
         );
     }
 }
+
+/// Uses the active native turn or the admitted workflow owner's original native step.
+pub(crate) fn native_parent_position(
+    session: &adam_harness::types::HarnessSession,
+    owner_id: Option<&str>,
+    turn_id: &str,
+    sequence: u64,
+) -> Option<adam_protocol::RequestCoordinates> {
+    if turn_id.is_empty() {
+        return None;
+    }
+    let emission = adam_context::emission_state::get_harness_emission_state(session.state.as_ref());
+    if emission.turn_id == turn_id && emission.sequence == sequence {
+        return Some(adam_protocol::RequestCoordinates {
+            sequence,
+            step_index: emission.step_index,
+            turn_id: emission.turn_id,
+        });
+    }
+    let owner_id = owner_id?;
+    let runs =
+        adam_tasks::workflow_tool_runs::get_workflow_tool_runs(session.state.as_ref()).ok()?;
+    let mut positions = runs.into_iter().filter_map(|run| {
+        let owns = match &run {
+            adam_tasks::workflow_tool_runs::WorkflowToolRun::Blocking(run) => {
+                run.address.run_id == owner_id
+            }
+            adam_tasks::workflow_tool_runs::WorkflowToolRun::Background(run) => {
+                run.task.task_id == owner_id
+            }
+        };
+        (owns && run.origin().turn_id == turn_id).then(|| adam_protocol::RequestCoordinates {
+            sequence,
+            step_index: run.origin().step_index,
+            turn_id: run.origin().turn_id.clone(),
+        })
+    });
+    let position = positions.next()?;
+    positions.next().is_none().then_some(position)
+}

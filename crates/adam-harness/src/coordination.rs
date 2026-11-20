@@ -339,6 +339,18 @@ pub async fn resolve_pending_coordination(
             continue;
         };
         if child.outcome.is_terminal()
+            || matches!(
+                child.outcome.result(),
+                adam_protocol::AgentTurnResult::Cancelled
+            )
+        {
+            next_session = crate::proxy_input_requests::clear_remote_interaction_requests_for_call(
+                &next_session,
+                address.session_id(),
+                &child.call_id,
+            );
+        }
+        if child.outcome.is_terminal()
             && let Some(continuation_token) = address.continuation_token()
         {
             next_session = clear_proxy_input_requests_for_child(&next_session, continuation_token);
@@ -1225,6 +1237,7 @@ mod tests {
             &[(
                 "request-1".to_string(),
                 ProxyInputRequest {
+                    remote_interaction: None,
                     request_owner: None,
                     answer_hook: None,
                     batch: None,
@@ -1316,6 +1329,7 @@ mod tests {
             &[(
                 answer_token.to_string(),
                 ProxyInputRequest {
+                    remote_interaction: None,
                     request_owner: None,
                     answer_hook: Some(crate::proxy_input_requests::AnswerHookRoute {
                         run_id: "run-1".into(),
@@ -1338,6 +1352,7 @@ mod tests {
             &[(
                 "other-request".to_string(),
                 ProxyInputRequest {
+                    remote_interaction: None,
                     request_owner: None,
                     answer_hook: None,
                     batch: None,

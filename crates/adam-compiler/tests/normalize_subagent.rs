@@ -67,3 +67,24 @@ fn rejects_non_subagent_exports() {
         "Invalid subagent."
     );
 }
+
+#[test]
+fn normalizes_only_the_explicit_current_remote_protocol() {
+    let remote = define_remote_agent(RemoteAgentInput {
+        description: "Current remote".into(),
+        remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::Current,
+        ..Default::default()
+    });
+    let normalized = normalize_subagent_config(
+        Some(&Export::Subagent(SubagentExport::Remote(Arc::new(remote)))),
+        "Invalid subagent.",
+    )
+    .unwrap();
+    let NormalizedSubagentConfig::Remote(remote) = normalized else {
+        panic!("remote definition");
+    };
+    assert_eq!(
+        remote.remote_protocol,
+        adam_definitions::subagent::RemoteAgentProtocol::Current
+    );
+}

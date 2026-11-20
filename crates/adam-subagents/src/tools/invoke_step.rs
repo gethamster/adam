@@ -415,6 +415,12 @@ pub async fn dispatch_agent_invocation(
                 }
             };
             let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+                parent_position: crate::invocation::native_parent_position(
+                    &session,
+                    Some(owner_id),
+                    turn_id,
+                    sequence,
+                ),
                 activity_observer: task_activity_observer.clone(),
                 action: &action,
                 auth: {
@@ -767,6 +773,14 @@ pub fn settle_task_agent_invocation(
         Err(_) => session.clone(),
     };
 
+    if result.outcome.is_terminal() || matches!(result.outcome.result(), AgentTurnResult::Cancelled)
+    {
+        next = adam_harness::proxy_input_requests::clear_remote_interaction_requests_for_call(
+            &next,
+            address.session_id(),
+            &result.call_id,
+        );
+    }
     if result.outcome.is_terminal() {
         next = match task_id {
             None => match address.continuation_token() {

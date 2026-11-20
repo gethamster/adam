@@ -106,6 +106,7 @@ pub async fn terminate_child_handles(
 /// A remote child addressed only by its name and creation-time URL.
 fn bare_remote(name: &str, node_id: &str, url: &str) -> ResolvedRuntimeRemoteAgentNode {
     ResolvedRuntimeRemoteAgentNode {
+        remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
         name: name.to_string(),
         node_id: node_id.to_string(),
         description: String::new(),
@@ -284,6 +285,7 @@ mod tests {
             adam_definitions::subagent::TokenValue::Static("fresh".into()),
         );
         ResolvedRuntimeRemoteAgentNode {
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
             name: "research".into(),
             node_id: "subagents/research".into(),
             description: "Research remotely".into(),

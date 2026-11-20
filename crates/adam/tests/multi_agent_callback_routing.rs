@@ -209,6 +209,7 @@ impl Deployment {
             remote_agent_name: "research".into(),
         };
         let remote = ResolvedRuntimeRemoteAgentNode {
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
             name: "research".into(),
             node_id: "agent/agents/research.ts".into(),
             description: "remote research agent".into(),
@@ -237,6 +238,7 @@ impl Deployment {
         let remote_session = start_remote_agent_session(
             &self.http,
             StartRemoteAgentSession {
+                before_dispatch: None,
                 action: &action,
                 auth: None,
                 callback_base_url: Some(&callback_base_url),

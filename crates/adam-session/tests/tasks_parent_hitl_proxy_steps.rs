@@ -424,6 +424,7 @@ mod terminal_task_views {
             &[(
                 "task-1:question".to_string(),
                 ProxyInputRequest {
+                    remote_interaction: None,
                     request_owner: None,
                     answer_hook: None,
                     batch: None,

@@ -394,6 +394,11 @@ pub struct DynamicRemoteAgentConfig {
     pub forward_principal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,
+    #[serde(
+        default,
+        skip_serializing_if = "adam_definitions::subagent::RemoteAgentProtocol::is_native_unversioned"
+    )]
+    pub remote_protocol: adam_definitions::subagent::RemoteAgentProtocol,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<bool>,

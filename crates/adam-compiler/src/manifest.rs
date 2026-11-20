@@ -708,6 +708,11 @@ pub struct CompiledRemoteAgentNode {
     pub node_id: String,
     pub owner: AgentSourceOwner,
     pub parent_node_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "adam_definitions::subagent::RemoteAgentProtocol::is_native_unversioned"
+    )]
+    pub remote_protocol: adam_definitions::subagent::RemoteAgentProtocol,
     pub path: String,
     pub root_path: String,
     pub source_id: String,

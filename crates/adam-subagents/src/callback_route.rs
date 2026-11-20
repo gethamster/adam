@@ -1,8 +1,8 @@
 //! The child→parent callback route, `POST /eve/v1/callback/:token` (`subagents/callback-route.ts`).
 //!
-//! Possession of the callback token is the authorization to settle; results bind to the pending
-//! call by `callId`. `sessionId` is informational (tracing and diagnostics) and never verified —
-//! new senders emit it, older eve deployments may omit it.
+//! The callback token addresses its persisted invocation-reply hook. Terminal results bind by
+//! `callId`; their optional `sessionId` remains informational. Current interaction callbacks
+//! retain exact child/call/source coordinates for the owning runtime to verify before projection.
 
 use std::sync::Arc;
 
@@ -73,6 +73,9 @@ pub fn project_session_callback(
     }
     let kind = body.get("kind").and_then(JsonValue::as_str).unwrap_or("");
 
+    if kind == "subagent-interaction" {
+        return project_interaction_callback(body).map(SessionCallbackEffect::ResumeHook);
+    }
     if kind == "task.input-requested" || kind == "task.authorization" {
         return project_task_event(token, kind, body).map(SessionCallbackEffect::ResumeHook);
     }
@@ -90,6 +93,16 @@ pub fn project_session_callback(
             },
         ))
     })
+}
+
+fn project_interaction_callback(body: &JsonValue) -> Result<HookPayload, SessionCallbackRejection> {
+    let invalid = SessionCallbackRejection::new(400, "Invalid session interaction callback.");
+    let payload: adam_protocol::SubagentInteractionHookPayload =
+        serde_json::from_value(body.clone()).map_err(|_| invalid.clone())?;
+    if !payload.is_valid() {
+        return Err(invalid);
+    }
+    Ok(HookPayload::SubagentInteraction(payload))
 }
 
 fn project_task_event(
@@ -490,6 +503,44 @@ mod tests {
         assert_eq!(
             engine.get_run(&run_id).return_value().await.unwrap(),
             payload
+        );
+    }
+
+    #[test]
+    fn current_interactions_parse_without_legacy_coordinates_and_drop_child_sign_in_grants() {
+        let body = json!({
+            "kind":"subagent-interaction", "callId":"call", "childSessionId":"child", "subagentName":"remote",
+            "events":[{"type":"interaction.opened", "data":{
+                "interactionId":"sign-in", "subject":{"taskId":"child-task"},
+                "request":{"kind":"sign-in", "prompt":"Connect", "signIn":{
+                    "name":"connection", "grant":"parent-grant", "waitsOn":"parent-attempt"
+                }}
+            }}]
+        });
+        let SessionCallbackEffect::ResumeHook(HookPayload::SubagentInteraction(payload)) =
+            project_session_callback("opaque-remote-reply", &body).unwrap()
+        else {
+            panic!("wrong callback effect")
+        };
+        assert_eq!(payload.events.len(), 1);
+        let saved = serde_json::to_value(payload).unwrap();
+        assert!(
+            saved["events"][0]["data"]["request"]["signIn"]
+                .get("grant")
+                .is_none()
+        );
+        assert!(
+            saved["events"][0]["data"]["request"]["signIn"]
+                .get("waitsOn")
+                .is_none()
+        );
+        let mut wrong = body;
+        wrong["callId"] = json!("");
+        assert_eq!(
+            project_session_callback("opaque-remote-reply", &wrong)
+                .unwrap_err()
+                .status,
+            400
         );
     }
 

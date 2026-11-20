@@ -150,6 +150,7 @@ pub fn route_deliver_payload(
         }
 
         if route.kind == InputRequestKind::SessionLimit
+            && route.remote_interaction.is_none()
             && response.option_id.as_deref() == Some(SESSION_LIMIT_STOP_OPTION_ID)
         {
             parent_action = Some(RoutedParentAction::CancelTurn);
@@ -213,9 +214,10 @@ pub fn route_deliver_payload(
             let mut retire_request_ids: Vec<String> = response_ids
                 .iter()
                 .filter(|request_id| {
-                    entries
-                        .get(*request_id)
-                        .is_some_and(|route| route.kind != InputRequestKind::ToolApproval)
+                    entries.get(*request_id).is_some_and(|route| {
+                        route.kind != InputRequestKind::ToolApproval
+                            && route.remote_interaction.is_none()
+                    })
                 })
                 .cloned()
                 .collect();
@@ -229,6 +231,7 @@ pub fn route_deliver_payload(
             // Approval routes are retired by the child's approval.settled event.
             for route in &bucket.routes {
                 if route.kind != InputRequestKind::ToolApproval
+                    && route.remote_interaction.is_none()
                     && let Some(batch) = &route.batch
                     && batch_resolves(
                         batch,
@@ -238,10 +241,10 @@ pub fn route_deliver_payload(
                     )
                 {
                     for request_id in &batch.request_ids {
-                        if entries
-                            .get(request_id)
-                            .is_some_and(|route| route.kind != InputRequestKind::ToolApproval)
-                            && !retire_request_ids.contains(request_id)
+                        if entries.get(request_id).is_some_and(|route| {
+                            route.kind != InputRequestKind::ToolApproval
+                                && route.remote_interaction.is_none()
+                        }) && !retire_request_ids.contains(request_id)
                         {
                             retire_request_ids.push(request_id.clone());
                         }

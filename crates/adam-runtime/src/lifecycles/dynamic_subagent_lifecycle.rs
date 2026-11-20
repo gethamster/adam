@@ -292,6 +292,7 @@ mod tests {
 
     fn remote_agent(description: &str) -> DynamicSubagentResult {
         DynamicSubagentResult::Remote(RemoteAgentDefinition {
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
             auth: None,
             description: description.to_string(),
             forward_principal: None,

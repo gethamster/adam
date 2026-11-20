@@ -305,6 +305,7 @@ async fn remote_proxy_binds_credentials_to_the_retained_parent_runtime_node() {
         &[(
             "question-1".into(),
             ProxyInputRequest {
+                remote_interaction: None,
                 request_owner: Some(SubagentInputRequestOwner {
                     call_id: "call-child".into(),
                     child_session_id: "remote-child".into(),

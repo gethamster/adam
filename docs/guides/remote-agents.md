@@ -31,6 +31,39 @@ adam::subagent_remote! {
 There is no `name` field — the tool name is derived from the file path, same as a local subagent.
 `auth` is optional; omit it for an intentionally public or trusted-network target.
 
+## Select the remote contract
+
+Existing definitions default to `RemoteAgentProtocol::NativeUnversioned`, which preserves the
+native Adam create, callback, and answer contract. Select the current Eve outbound contract
+explicitly for an Eve deployment:
+
+```rust title="agent/subagents/research.rs"
+use adam::RemoteAgentProtocol;
+
+adam::subagent_remote! {
+    url: "https://research.example.com",
+    description: "Researches the requested topic.",
+    remote_protocol: RemoteAgentProtocol::Current,
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/remote_agents.rs`, module
+`current_eve_remote_subagent`.)
+
+`Current` requests remote protocol 3 and supports its question, approval, sign-in, and budget
+callbacks with child-owned settlement. It accepts the earlier protocol-2 result contract and
+negotiates once only after an explicit pre-admission refusal. A successful response with a
+missing, malformed, or unknown version may have created a child; it never selects native mode
+or authorizes another create. The selected profile, accepted version, and each invocation's
+parent coordinates remain bound to that opening across retries and reloads. Changing the
+profile does not upgrade an existing child handle.
+
+Answers use the retained remote definition's fresh credentials. When `forward_principal` is
+set, an answer forwards its own accepted caller identity rather than the original run's identity.
+HTTP admission alone does not approve a request; the child must settle the matching interaction.
+The public native Session stream remains version 25. This outbound contract does not migrate
+native clients to the current Eve stream format or change inbound remote protocol admission.
+
 ## Resolve the URL at runtime
 
 Read an environment variable (or any other runtime source) for the target URL by passing a

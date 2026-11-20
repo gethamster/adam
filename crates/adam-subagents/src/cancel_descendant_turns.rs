@@ -499,6 +499,8 @@ mod tests {
             "subagents/remote.ts".into(),
             RuntimeRegisteredSubagent {
                 definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
+                    remote_protocol:
+                        adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                     name: "remote".into(),
                     node_id: "subagents/remote.ts".into(),
                     description: "Remote".into(),
@@ -737,6 +739,7 @@ mod tests {
         let context = context_with_registry(
             remote_registry(),
             Some(DynamicRemoteAgentConfig {
+                remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                 description: "Selected remote.".into(),
                 forward_principal: None,
                 output_schema: None,

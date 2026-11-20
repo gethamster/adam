@@ -50,7 +50,15 @@ pub async fn steer_background_agent(
         (action, auth, bundle)
     };
 
+    let emission = adam_context::emission_state::get_harness_emission_state(session.state.as_ref());
     let outcome = dispatch_to_claimed_agent_address(DispatchToClaimedAgentAddress {
+        parent_position: (!emission.turn_id.is_empty()).then_some(
+            adam_protocol::RequestCoordinates {
+                sequence: emission.sequence,
+                step_index: emission.step_index,
+                turn_id: emission.turn_id,
+            },
+        ),
         activity_observer: None,
         action: &action,
         auth,

@@ -43,6 +43,9 @@ pub struct ProxyInputRequestBatch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyInputRequest {
+    /// Original current-remote interaction, separate from the native parent mirror position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_interaction: Option<adam_protocol::RemoteInteractionOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,6 +73,21 @@ pub struct ProxyInputRequest {
 /// Parent-visible id for one task-owned child-local input request.
 pub fn create_task_input_request_id(task_id: &str, child_request_id: &str) -> String {
     format!("{task_id}:{child_request_id}")
+}
+
+/// Parent namespace for a current child's original interaction; separators cannot collide.
+pub fn create_remote_input_request_id(
+    call_id: &str,
+    child_session_id: &str,
+    interaction_id: &str,
+) -> String {
+    serde_json::to_string(&[
+        "remote-interaction",
+        call_id,
+        child_session_id,
+        interaction_id,
+    ])
+    .expect("string coordinates serialize")
 }
 
 /// The proxy-routing map as a fresh map.
@@ -256,6 +274,7 @@ pub fn to_proxy_input_request_entries(
             (
                 request.request_id.clone(),
                 ProxyInputRequest {
+                    remote_interaction: None,
                     request_owner: Some(adam_protocol::SubagentInputRequestOwner {
                         call_id: payload.call_id.clone(),
                         child_session_id: payload.child_session_id.clone(),
@@ -350,7 +369,44 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
         Some(JsonValue::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => return None,
     };
-    if task_id.is_some() != child_request_id.is_some() {
+    let remote_interaction = match object.get("remoteInteraction") {
+        None | Some(JsonValue::Null) => None,
+        Some(value) => {
+            let owner: adam_protocol::RemoteInteractionOwner =
+                serde_json::from_value(value.clone()).ok()?;
+            if owner
+                .child_continuation_token
+                .as_ref()
+                .is_some_and(String::is_empty)
+                || owner.call_id.is_empty()
+                || owner.child_session_id.is_empty()
+                || owner.subagent_name.is_empty()
+                || owner.interaction_id.is_empty()
+                || owner.parent_position.turn_id.is_empty()
+                || owner.request.kind.is_empty()
+                || match owner.request.kind.as_str() {
+                    "approval" => kind != InputRequestKind::ToolApproval,
+                    "budget" => kind != InputRequestKind::SessionLimit,
+                    _ => kind != InputRequestKind::Question,
+                }
+                || !owner.subject.is_valid()
+                || owner.input_source.as_ref().is_some_and(String::is_empty)
+                || child_request_id.as_deref() != Some(owner.interaction_id.as_str())
+                || request_owner.is_some()
+                || child_continuation_token != owner.child_session_id
+                || request_id
+                    != create_remote_input_request_id(
+                        &owner.call_id,
+                        &owner.child_session_id,
+                        &owner.interaction_id,
+                    )
+            {
+                return None;
+            }
+            Some(owner)
+        }
+    };
+    if remote_interaction.is_none() && task_id.is_some() != child_request_id.is_some() {
         return None;
     }
     let child_response_url = match object.get("childResponseUrl") {
@@ -378,7 +434,13 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
             serde_json::from_value(value.clone()).ok()
         }
     };
+    if remote_interaction.is_some()
+        && (child_response_url.is_some() || child_session_inbox.is_some())
+    {
+        return None;
+    }
     Some(ProxyInputRequest {
+        remote_interaction,
         request_owner,
         answer_hook,
         batch: batch.filter(|batch| batch.request_ids.iter().any(|id| id == request_id)),
@@ -575,6 +637,7 @@ mod tests {
 
     fn route(child_continuation_token: &str, kind: InputRequestKind) -> ProxyInputRequest {
         ProxyInputRequest {
+            remote_interaction: None,
             request_owner: None,
             answer_hook: None,
             batch: None,
@@ -789,6 +852,7 @@ mod tests {
                 (
                     "question-1".to_string(),
                     ProxyInputRequest {
+                        remote_interaction: None,
                         request_owner: Some(adam_protocol::SubagentInputRequestOwner {
                             call_id: "call-1".into(),
                             child_session_id: "child-session".into(),
@@ -801,6 +865,7 @@ mod tests {
                 (
                     "approval-1".to_string(),
                     ProxyInputRequest {
+                        remote_interaction: None,
                         request_owner: Some(adam_protocol::SubagentInputRequestOwner {
                             call_id: "call-1".into(),
                             child_session_id: "child-session".into(),
@@ -972,4 +1037,25 @@ mod tests {
             );
         }
     }
+}
+
+/// Whether an exact parent request id already has an authoritative closed proxy publication.
+pub fn is_proxy_input_request_retired(
+    session: &HarnessSession,
+    request_id: &str,
+) -> crate::HarnessResult<bool> {
+    crate::prompt_origins::is_proxy_request_retired(session, request_id)
+}
+
+/// Retires only one verified current remote invocation's prompts.
+pub fn clear_remote_interaction_requests_for_call(
+    session: &HarnessSession,
+    child_session_id: &str,
+    call_id: &str,
+) -> HarnessSession {
+    clear_proxy_input_requests_where(session, |route| {
+        route.remote_interaction.as_ref().is_some_and(|owner| {
+            owner.child_session_id == child_session_id && owner.call_id == call_id
+        })
+    })
 }

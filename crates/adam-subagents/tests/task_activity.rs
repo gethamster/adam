@@ -525,6 +525,8 @@ fn install_bundle() {
                 app_root: "/app".into(),
                 bindings,
                 remote_agents: vec![adam_compiler::manifest::CompiledRemoteAgentNode {
+                    remote_protocol:
+                        adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                     backing: adam_compiler::manifest::ResourceBacking {
                         kind: adam_compiler::manifest::ResourceBackingKind,
                         source_path: "remote-agents/research.rs".into(),
@@ -899,6 +901,7 @@ fn remote_registry() -> RuntimeSubagentRegistry {
         "remoteAgents/research".into(),
         RuntimeRegisteredSubagent {
             definition: ResolvedRuntimeDelegationNode::Remote(ResolvedRuntimeRemoteAgentNode {
+                remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
                 name: "research".into(),
                 node_id: "remoteAgents/research".into(),
                 description: "a research agent".into(),

@@ -104,6 +104,9 @@ pub struct RemoteWorkflowAnswerTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkflowToolRequest {
     Agent(WorkflowToolAgentRequest),
+    Interaction {
+        payload: crate::SubagentInteractionHookPayload,
+    },
     Authorization {
         event: SubagentAuthorizationEventHookPayload,
     },
@@ -120,6 +123,18 @@ impl Serialize for WorkflowToolRequest {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             WorkflowToolRequest::Agent(request) => request.serialize(s),
+            WorkflowToolRequest::Interaction { payload } => {
+                #[derive(Serialize)]
+                struct Wire<'a> {
+                    kind: &'static str,
+                    payload: &'a crate::SubagentInteractionHookPayload,
+                }
+                Wire {
+                    kind: "interaction-request",
+                    payload,
+                }
+                .serialize(s)
+            }
             WorkflowToolRequest::Authorization { event } => {
                 #[derive(Serialize)]
                 struct Wire<'a> {
@@ -173,6 +188,14 @@ impl<'de> Deserialize<'de> for WorkflowToolRequest {
             "agent-invoke" | "agent-settled" => WorkflowToolAgentRequest::deserialize(value)
                 .map(WorkflowToolRequest::Agent)
                 .map_err(D::Error::custom),
+            "interaction-request" => {
+                let payload = value
+                    .get("payload")
+                    .ok_or_else(|| D::Error::missing_field("payload"))?;
+                crate::SubagentInteractionHookPayload::deserialize(payload)
+                    .map(|payload| WorkflowToolRequest::Interaction { payload })
+                    .map_err(D::Error::custom)
+            }
             "authorization-request" => {
                 let event = value
                     .get("event")
@@ -206,6 +229,7 @@ impl<'de> Deserialize<'de> for WorkflowToolRequest {
                     "agent-invoke",
                     "agent-settled",
                     "authorization-request",
+                    "interaction-request",
                     "ask",
                     "input-batch",
                     "question",
