@@ -185,11 +185,38 @@ impl Fixture {
             .await
             .unwrap()
             .data;
+        for run in runs
+            .iter()
+            .filter(|run| run.status == adam_workflow::RunStatus::Failed)
+        {
+            let failures = self
+                .runtime
+                .get_event_snapshot(&run.run_id, Default::default())
+                .await
+                .unwrap()
+                .filter_map(|event| async move {
+                    let event = event.unwrap();
+                    (event.event_type() == "session.failed")
+                        .then(|| serde_json::to_value(event).unwrap()["data"].clone())
+                })
+                .collect::<Vec<_>>()
+                .await;
+            let steps = self.engine.store().list_steps(&run.run_id).await.unwrap();
+            eprintln!(
+                "native failed run={} workflow={} steps={:?} failure={failures:?}",
+                run.run_id,
+                run.workflow_name,
+                steps
+                    .iter()
+                    .map(|step| (&step.step_name, step.status, step.attempt))
+                    .collect::<Vec<_>>()
+            );
+        }
         assert!(
             !runs
                 .iter()
                 .any(|run| run.status == adam_workflow::RunStatus::Failed),
-            "native workflow failed: {runs:?}"
+            "native workflow failed; exact failure metadata is recorded above"
         );
     }
     pub async fn assert_pending(&self, id: &str) {
