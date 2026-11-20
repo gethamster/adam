@@ -2,14 +2,18 @@
 //! No fabricated events: native dynamic resolver → normal failure/cancellation → SQLite stream.
 
 use super::*;
+#[path = "unread_submission/interrupt_store.rs"]
+mod interrupt_store;
 use adam_client::message_reducer_types::MessageStatus;
 use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_definitions::connection::DynamicConnectionResult;
 use adam_definitions::dynamic::DynamicDefinition;
 use adam_workflow::WorldStore;
+use interrupt_store::{InterruptBarrier, InterruptStore};
 use std::sync::atomic::AtomicBool;
 
 const UNREAD: &str = "SELECTED-UNREAD-SUBMISSION";
+const WARMUP: &str = "COMMIT-NATIVE-CONNECTION-CAPTURE";
 const QUEUED: &str = "RETAIN-UNRELATED-QUEUED-SUBMISSION";
 
 #[derive(Default)]
@@ -21,6 +25,7 @@ struct ResolverGate {
     active: AtomicUsize,
     retired: AtomicUsize,
     saw_cancel: AtomicBool,
+    restoring_without_abort: AtomicBool,
 }
 
 struct ActiveResolver(
@@ -46,6 +51,8 @@ fn connection_module(gate: Arc<ResolverGate>) -> ProgrammaticAgentModule {
                 let gate = gate.clone();
                 Box::pin(async move {
                     if gate.armed.swap(false, Ordering::SeqCst) {
+                        gate.restoring_without_abort
+                            .store(ctx.abort.is_none(), Ordering::SeqCst);
                         gate.active.fetch_add(1, Ordering::SeqCst);
                         let _active = ActiveResolver(gate.clone(), ctx.abort.clone());
                         *gate.owner.lock().unwrap() = Some(ctx.session.id.clone());
@@ -82,13 +89,75 @@ fn names(event: &Value, delivery: &str) -> bool {
         .is_some_and(|ids| ids.contains(&json!(delivery)))
 }
 
+// Read a genuine successful A checkpoint; no captured definition or receipt is authored here.
+async fn committed_warm_capture(fixture: &Fixture, session: &str, expected: Option<&str>) {
+    let output = bounded(async {
+        loop {
+            let steps = fixture.database.list_steps(session).await.unwrap();
+            let matching: Vec<_> = steps
+                .iter()
+                .filter(|step| {
+                    step.step_name == "turnStep"
+                        && step.input["input"]["delivery"]["payloads"]
+                            .as_array()
+                            .is_some_and(|payloads| {
+                                payloads.iter().any(|payload| payload["message"] == WARMUP)
+                            })
+                        && step.output.is_some()
+                })
+                .collect();
+            assert!(matching.len() <= 1, "one genuine warmup checkpoint");
+            if let Some(step) = matching.first() {
+                break (step.input.clone(), step.output.clone().unwrap());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let metadata = output.0["input"]["delivery"]["deliveryMetadata"]
+        .as_array()
+        .unwrap();
+    assert_eq!(metadata.len(), 1);
+    let delivery = metadata[0]["deliveryId"].as_str().unwrap();
+    if let Some(expected) = expected {
+        assert_eq!(delivery, expected);
+    }
+    let captures = output.1["serializedContext"]["eve.internal.dynamicConnectionEvaluations"]
+        .as_object()
+        .expect("actual successful connection capture checkpoint");
+    assert!(!captures.is_empty());
+    for prepared in captures.values() {
+        assert_eq!(prepared["capture"]["frame"]["session"]["id"], session);
+        assert!(prepared["descriptors"].as_array().unwrap().is_empty());
+    }
+    assert!(
+        fixture
+            .history(session)
+            .await
+            .iter()
+            .any(|event| event["type"] == "message.received" && names(event, delivery))
+    );
+}
+
 async fn probe(cancel: bool, queued_control: bool) {
+    let barrier = Arc::new(InterruptBarrier::default());
+    let configured_barrier = barrier.clone();
     let gate = Arc::new(ResolverGate {
-        armed: AtomicBool::new(true),
+        armed: AtomicBool::new(false),
         ..Default::default()
     });
     let configured = gate.clone();
-    let fixture = Fixture::start_with(move |app, observed| {
+    let fixture = Fixture::start_with(move |mut app, observed| {
+        let original_store = app
+            .store_wrapper
+            .take()
+            .expect("fixture's actual SQLite store");
+        let app = app.with_store(move |inner| {
+            Arc::new(InterruptStore {
+                inner: original_store(inner),
+                barrier: configured_barrier,
+            })
+        });
         let models = observed.clone();
         let model = MockModel::respond(move |_| {
             models.models.fetch_add(1, Ordering::SeqCst);
@@ -100,17 +169,27 @@ async fn probe(cancel: bool, queued_control: bool) {
     .await;
     let checked = AssertUnwindSafe(async {
         let client = client(&fixture);
-        let created = bounded(
-            client
-                .sessions
-                .create(UserContent::text(UNREAD), SendTurnOptions::default()),
-        )
-        .await
-        .unwrap();
-        let session = created.session;
+        // Native creation has no delivery receipt; prewarm, then submit through the
+        // existing fixed-session route that actually assigns a delivery identity.
+        let session = bounded(client.sessions.prewarm(Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(gate.active.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
         let id = session.state().session_id;
-        let unread = created
-            .response
+        let warm = bounded(session.send(UserContent::text(WARMUP), SendTurnOptions::default()))
+            .await
+            .unwrap();
+        let warm_delivery = warm.delivery_id.clone().expect("actual warmup delivery");
+        bounded(warm.result::<Value>()).await.unwrap();
+        committed_warm_capture(&fixture, &id, Some(&warm_delivery)).await;
+        let baseline = fixture.observed.models.load(Ordering::SeqCst);
+        assert_eq!(baseline, 1);
+        gate.armed.store(true, Ordering::SeqCst);
+        let response = bounded(session.send(UserContent::text(UNREAD), SendTurnOptions::default()))
+            .await
+            .unwrap();
+        let unread = response
             .delivery_id
             .clone()
             .expect("real accepted unread delivery");
@@ -118,7 +197,7 @@ async fn probe(cancel: bool, queued_control: bool) {
         assert_eq!(gate.owner.lock().unwrap().as_deref(), Some(id.as_str()));
         assert_eq!(gate.active.load(Ordering::SeqCst), 1);
         assert_eq!(gate.retired.load(Ordering::SeqCst), 0);
-        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), baseline);
         let before = fixture.history(&id).await;
         assert!(
             !before
@@ -141,6 +220,26 @@ async fn probe(cancel: bool, queued_control: bool) {
             None
         };
         if cancel {
+            let steps = fixture.database.list_steps(&id).await.unwrap();
+            let active: Vec<_> = steps
+                .iter()
+                .filter(|step| {
+                    step.step_name == "turnStep"
+                        && step.status == adam_workflow::StepStatus::Running
+                        && step.input["input"]["delivery"]["deliveryMetadata"]
+                            .as_array()
+                            .is_some_and(|rows| rows.iter().any(|row| row["deliveryId"] == unread))
+                })
+                .collect();
+            assert_eq!(active.len(), 1);
+            assert!(
+                active[0].input["input"]["delivery"]["payloads"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|payload| payload["message"] == UNREAD)
+            );
+            barrier.arm(active[0]);
             // The response has no announced turn ID yet. Use the existing current-session
             // control from another view, never a guessed turn ID or a fabricated event.
             assert_eq!(
@@ -149,9 +248,12 @@ async fn probe(cancel: bool, queued_control: bool) {
                     session_id: id.clone()
                 }
             );
+            // Exact executor cursor after real Cancel delivery/body repoll, not transport ACK.
+            // All fixture inspection while armed uses raw SQLite, outside this observer.
+            bounded(barrier.applied()).await;
         }
         gate.release.notify_one();
-        let _result = bounded(created.response.result::<Value>()).await.unwrap();
+        let _result = bounded(response.result::<Value>()).await.unwrap();
         let kind = if cancel {
             "turn.cancelled"
         } else {
@@ -177,7 +279,11 @@ async fn probe(cancel: bool, queued_control: bool) {
             "actual resolver retired before runtime close"
         );
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
-        assert_eq!(gate.saw_cancel.load(Ordering::SeqCst), cancel);
+        assert!(gate.restoring_without_abort.load(Ordering::SeqCst));
+        assert!(
+            !gate.saw_cancel.load(Ordering::SeqCst),
+            "native restoration exposes no abort token"
+        );
         let terminal = ended
             .iter()
             .filter(|event| event["type"] == kind && names(event, &unread))
@@ -217,11 +323,11 @@ async fn probe(cancel: bool, queued_control: bool) {
                 event["type"].as_str(),
                 Some("turn.cancelled" | "turn.failed")
             ) && names(event, &queued_id)));
-            assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.observed.models.load(Ordering::SeqCst), baseline + 1);
         } else {
             assert_eq!(
                 fixture.observed.models.load(Ordering::SeqCst),
-                0,
+                baseline,
                 "unread terminal made no provider call"
             );
             let next = bounded(session.send(
@@ -238,7 +344,7 @@ async fn probe(cancel: bool, queued_control: bool) {
                     .as_deref(),
                 Some("NATIVE-SESSION-RECOVERED")
             );
-            assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.observed.models.load(Ordering::SeqCst), baseline + 1);
         }
         assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
     })
@@ -268,7 +374,7 @@ async fn ordinary_queued_follow_up_survives_cancellation_of_the_selected_unread_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_agent_store_settles_actual_unread_failure_then_sends_a_distinct_message() {
     let gate = Arc::new(ResolverGate {
-        armed: AtomicBool::new(true),
+        armed: AtomicBool::new(false),
         ..Default::default()
     });
     let configured = gate.clone();
@@ -284,6 +390,17 @@ async fn native_agent_store_settles_actual_unread_failure_then_sends_a_distinct_
     .await;
     let page = fixture.store(None);
     let checked = AssertUnwindSafe(async {
+        bounded(page.prewarm()).await.unwrap();
+        assert_eq!(gate.active.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+        bounded(page.send(UserContent::text(WARMUP), SendTurnOptions::default()))
+            .await
+            .unwrap();
+        let warm_session = page.snapshot().session.unwrap().session_id;
+        committed_warm_capture(&fixture, &warm_session, None).await;
+        let baseline = fixture.observed.models.load(Ordering::SeqCst);
+        assert_eq!(baseline, 1);
+        gate.armed.store(true, Ordering::SeqCst);
         let sending = page.send(UserContent::text(UNREAD), SendTurnOptions::default());
         let drive_producer =
             async {
@@ -320,17 +437,25 @@ async fn native_agent_store_settles_actual_unread_failure_then_sends_a_distinct_
                 let steps = bounded(fixture.database.list_steps(&id)).await.unwrap();
                 let opening_step = steps
                     .iter()
-                    .find(|step| step.step_name == "turnStep")
+                    .find(|step| {
+                        step.step_name == "turnStep"
+                            && step.status == adam_workflow::StepStatus::Running
+                            && step.input["input"]["delivery"]["payloads"]
+                                .as_array()
+                                .is_some_and(|payloads| {
+                                    payloads.iter().any(|payload| payload["message"] == UNREAD)
+                                })
+                    })
                     .expect("actual native turn step already owns the gated resolver");
                 let metadata = opening_step.input["input"]["delivery"]["deliveryMetadata"]
                     .as_array()
-                    .expect("native accepted initial-delivery metadata");
+                    .expect("native accepted fixed-session delivery metadata");
                 assert_eq!(metadata.len(), 1);
                 let delivery = metadata[0]["deliveryId"].as_str().unwrap().to_owned();
                 assert!(!delivery.is_empty());
                 assert_eq!(gate.active.load(Ordering::SeqCst), 1);
                 assert_eq!(gate.retired.load(Ordering::SeqCst), 0);
-                assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+                assert_eq!(fixture.observed.models.load(Ordering::SeqCst), baseline);
                 assert!(!fixture.history(&id).await.iter().any(|event| {
                     event["type"] == "message.received" && names(event, &delivery)
                 }));
@@ -394,7 +519,7 @@ async fn native_agent_store_settles_actual_unread_failure_then_sends_a_distinct_
         );
         assert_eq!(gate.active.load(Ordering::SeqCst), 0);
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
-        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), baseline);
         bounded(page.send(
             UserContent::text("DISTINCT-NATIVE-STORE-FOLLOWUP"),
             SendTurnOptions::default(),
@@ -433,7 +558,7 @@ async fn native_agent_store_settles_actual_unread_failure_then_sends_a_distinct_
                 .any(|part| matches!(part, EveMessagePart::Text { text, .. }
                 if text == "NATIVE-STORE-RECOVERED"))
         );
-        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), baseline + 1);
         assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
     })

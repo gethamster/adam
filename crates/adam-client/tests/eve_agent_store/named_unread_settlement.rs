@@ -35,7 +35,7 @@ fn failed_text(store: &Store) -> Vec<String> {
         .collect()
 }
 
-async fn later_distinct_message(mock: &Arc<MockFetch>, store: &Store) {
+async fn later_distinct_message(mock: &Arc<MockFetch>, store: &Store, live: &Controlled) {
     mock.resolve(Method::Post, started_response("delivery-c"));
     let events = with_delivery(
         stamp_test_events(vec![
@@ -49,8 +49,21 @@ async fn later_distinct_message(mock: &Arc<MockFetch>, store: &Store) {
     .iter()
     .map(|event| renamed(event, "later-c"))
     .collect::<Vec<_>>();
-    mock.resolve(Method::Get, stream_response(&events));
-    settle(send(store, "Later distinct C")).await.unwrap();
+    let before = mock.of(Method::Post).len();
+    let sending = send(store, "Later distinct C");
+    wait_for("later distinct POST on the retained live source", || {
+        mock.of(Method::Post).len() == before + 1
+    })
+    .await;
+    for event in &events {
+        live.emit(event);
+    }
+    settle(sending).await.unwrap();
+    assert_eq!(
+        mock.of(Method::Get).len(),
+        1,
+        "ordinary follow-up retains the owned live stream"
+    );
     assert!(store.snapshot().data.messages.iter().any(|message| {
         message.metadata.status == Some(MessageStatus::Complete)
             && message.parts.iter().any(
@@ -89,7 +102,7 @@ async fn named_unread_terminal_fails_original_text_and_later_submission_keeps_it
                     .iter()
                     .all(|event| !matches!(event.body, StreamEventBody::MessageReceived(_)))
             );
-            later_distinct_message(&mock, &store).await;
+            later_distinct_message(&mock, &store, &live).await;
             assert_eq!(failed_text(&store), vec!["Original unread A"]);
             store.reset();
             live.close();
@@ -142,7 +155,7 @@ async fn pre_post_receipt_terminal_settles_the_unread_follow_up_after_exact_late
                 "cannot correlate an unknown receipt by timing/text"
             );
             assert!(failed_text(&store).is_empty());
-            receipt.send(started_response("delivery-b")).unwrap();
+            assert!(receipt.send(started_response("delivery-b")).is_ok());
             settle(follow_up).await.unwrap();
             within(resuming).await.unwrap();
             assert_eq!(failed_text(&store), vec!["Unread follow-up B"]);
@@ -155,7 +168,7 @@ async fn pre_post_receipt_terminal_settles_the_unread_follow_up_after_exact_late
                     .count(),
                 1
             );
-            later_distinct_message(&mock, &store).await;
+            later_distinct_message(&mock, &store, &live).await;
             assert_eq!(failed_text(&store), vec!["Unread follow-up B"]);
             store.reset();
             live.close();
