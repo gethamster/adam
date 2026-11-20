@@ -105,7 +105,7 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
     let model_followup_seen = followup_seen.clone();
     let drained_results = Arc::new(AtomicUsize::new(0));
     let model_drained_results = drained_results.clone();
-    let fixture = Fixture::start_with(move |app, observed| {
+    let mut fixture = Fixture::start_with(move |app, observed| {
         let models = observed.clone();
         let model = MockModel::respond(move |request| {
             models.models.fetch_add(1, Ordering::SeqCst);
@@ -314,19 +314,52 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         assert_eq!(drained_results.load(Ordering::SeqCst), 1);
         let final_history = fixture.history(&session_id).await;
         assert_eq!(matching(&final_history, "turn.started").len(), 3);
-        // The unchanged deferred-result drain publishes this received message twice.
-        // Require its exact ordinary delivery; model consumption and tool effects stay once.
         let received = matching(&final_history, "message.received");
-        assert!(received.iter().any(|event| {
-            event["data"]["kind"].is_null()
-                && event["data"]["message"] == "AFTER-CANCEL"
-                && event["meta"]["deliveryIds"]
-                    .as_array()
-                    .is_some_and(|ids| ids.contains(&json!(followup_delivery)))
-        }));
+        let followup_received = received
+            .into_iter()
+            .filter(|event| {
+                event["data"]["kind"].is_null()
+                    && event["data"]["message"] == "AFTER-CANCEL"
+                    && event["meta"]["deliveryIds"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(followup_delivery)))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            followup_received.len(),
+            1,
+            "one accepted ordinary follow-up publishes one received event"
+        );
+        let followup_turn = followup_received[0]["data"]["turnId"].as_str().unwrap();
+        assert_eq!(followup_turn, "turn_2");
+        let drain = final_history
+            .iter()
+            .position(|event| {
+                event["type"] == "message.completed"
+                    && event["data"]["message"] == "CANCELLED-RESULT-ACKNOWLEDGED"
+            })
+            .unwrap();
+        let publication = final_history
+            .iter()
+            .position(|event| event == followup_received[0])
+            .unwrap();
+        assert!(
+            drain < publication,
+            "queued input is published after the cancelled-result drain"
+        );
         assert_eq!(matching(&final_history, "input.requested").len(), 1);
         assert_eq!(gate.started.load(Ordering::SeqCst), 1);
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
+        (
+            session_id,
+            final_history,
+            fixture
+                .database
+                .pool()
+                .connect_options()
+                .get_filename()
+                .to_path_buf(),
+        )
     })
     .catch_unwind()
     .await;
@@ -339,7 +372,115 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
             gate.saw_cancel.load(Ordering::SeqCst)
         );
     }
+    let observed = fixture.observed.clone();
+    // Preserve the task-owned database across Fixture::close, which otherwise drops its
+    // temporary directory. Diagnostic mode already retains its directory externally.
+    let directory = fixture._directory.take();
     fixture.close().await;
+    let (session_id, history, path) = match checked {
+        Ok(proof) => proof,
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
+    replay_completed_followup(
+        session_id,
+        history,
+        path,
+        observed,
+        gate,
+        followup_seen,
+        drained_results,
+    )
+    .await;
+    drop(directory);
+}
+
+async fn replay_completed_followup(
+    session_id: String,
+    history: Vec<Value>,
+    path: std::path::PathBuf,
+    observed: Arc<Observations>,
+    gate: Arc<Gate>,
+    followup_seen: Arc<AtomicUsize>,
+    drained_results: Arc<AtomicUsize>,
+) {
+    let models = observed.models.load(Ordering::SeqCst);
+    let policies = observed.policies.lock().unwrap().clone();
+    let database = Arc::new(SqliteStore::open(&path).await.unwrap());
+    let store = database.clone();
+    let replay_models = observed.clone();
+    let model = MockModel::respond(move |_| {
+        replay_models.models.fetch_add(1, Ordering::SeqCst);
+        MockModelResponse::from("UNEXPECTED-REPLAY-MODEL-CALL")
+    });
+    let runtime = TestRuntime::start(
+        TestApp::named("native-client-3762")
+            .with_tool(TOOL, gated_tool(observed.clone(), gate.clone()))
+            .with_model(Arc::new(model) as SharedModel)
+            .with_store(move |_| store),
+    )
+    .await;
+    let checked = AssertUnwindSafe(async {
+        stage("sqlite_replay_park", async {
+            loop {
+                match runtime.engine.drive(&session_id).await.unwrap() {
+                    adam_workflow::ExecutionOutcome::LeaseLost => tokio::task::yield_now().await,
+                    adam_workflow::ExecutionOutcome::Parked { .. } => break,
+                    other => panic!(
+                        "completed conversational follow-up must replay to its existing park: {other:?}"
+                    ),
+                }
+            }
+        })
+        .await;
+        let snapshot = runtime
+            .runtime
+            .get_event_snapshot(&session_id, Default::default())
+            .await
+            .unwrap();
+        let replayed = bounded(
+            snapshot
+                .map(|event| serde_json::to_value(event.unwrap()).unwrap())
+                .collect::<Vec<_>>(),
+        )
+        .await;
+        assert_eq!(
+            replayed, history,
+            "SQLite reopen preserves exact event IDs, ordering, and delivery identities"
+        );
+        assert_eq!(observed.models.load(Ordering::SeqCst), models);
+        assert_eq!(observed.effects.load(Ordering::SeqCst), 0);
+        assert_eq!(*observed.policies.lock().unwrap(), policies);
+        assert_eq!(gate.started.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.active.load(Ordering::SeqCst), 0);
+        assert_eq!(followup_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(drained_results.load(Ordering::SeqCst), 1);
+        let step = runtime
+            .steps(&session_id)
+            .await
+            .into_iter()
+            .filter(|step| {
+                step.step_name == "turnStep" && step.status == adam_workflow::StepStatus::Completed
+            })
+            .last()
+            .expect("actual replayed durable follow-up checkpoint");
+        let state = serde_json::from_value::<
+            adam_session::session::turn_step_types::DurableStepResult,
+        >(step.output.expect("completed turnStep output"))
+        .unwrap();
+        let history = serde_json::to_value(&state.fields.session_state.session().history).unwrap();
+        let user_count = history
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "user" && message["content"] == "AFTER-CANCEL")
+            .count();
+        assert_eq!(user_count, 1, "replay retains one actual model-history insertion");
+    })
+    .catch_unwind()
+    .await;
+    runtime.shutdown().await;
+    database.pool().close().await;
     if let Err(panic) = checked {
         std::panic::resume_unwind(panic);
     }

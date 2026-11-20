@@ -1858,11 +1858,15 @@ impl<'a> StepExecution<'a> {
             let mut preamble_messages = pending.messages.clone();
             preamble_messages.extend(ephemeral_context_messages.iter().cloned());
             preamble_messages.extend(prepared_turn_input.iter().cloned());
+            let mut publication_input = preamble_step_input.clone().unwrap_or_default();
+            if pending.deferred_message {
+                // Open the turn for the result drain; publish its queued message when that
+                // input is consumed, preserving the original deferred input and attribution.
+                publication_input.message = None;
+            }
             let preamble_result = emit_turn_preamble(
                 emit,
-                preamble_step_input
-                    .as_ref()
-                    .unwrap_or(&StepInput::default()),
+                &publication_input,
                 &emission_state,
                 prepare_history.project(&preamble_messages, pending.session.state.as_ref()),
                 config.runtime_identity.as_ref(),
@@ -4805,6 +4809,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc as StdArc;
 
+    mod deferred_input_publication;
     mod ported;
 
     fn object(value: serde_json::Value) -> JsonObject {
