@@ -10,6 +10,16 @@ use adam_definitions::{BoxError, BoxFuture};
 pub trait SandboxAccess: Send + Sync {
     /// Captures the serializable reconnect record committed onto the harness session.
     fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>>;
+    /// Captures the reconnect record for a step commit, or a proven successful deletion.
+    ///
+    /// `None` clears the session checkpoint. An untouched or uncertain access must return an
+    /// error instead; callers retain the prior checkpoint in that case. Existing implementations
+    /// keep their required capture behavior unless they explicitly support clearing it.
+    fn capture_state_for_commit(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxBackendSessionState>, BoxError>> {
+        Box::pin(async move { self.capture_state().await.map(Some) })
+    }
     /// Resolves the live sandbox session, or `None` when the agent has no sandbox.
     fn get(&self) -> BoxFuture<'_, Result<Option<Arc<dyn SandboxSession>>, BoxError>>;
     /// Whether [`SandboxAccess::delete`] is supported by the active runtime.

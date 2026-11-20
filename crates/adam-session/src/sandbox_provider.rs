@@ -208,13 +208,13 @@ impl FrameworkContextProvider<HarnessSession, StepResult> for SandboxProvider {
             let Some(access) = access else {
                 return Ok(session);
             };
-            match access.capture_state().await {
+            match access.capture_state_for_commit().await {
                 Ok(state) => Ok(HarnessSession {
-                    sandbox_state: Some(state),
+                    sandbox_state: state,
                     ..session
                 }),
-                // Nothing captured this step (the sandbox was installed but never touched, and
-                // there was no prior persisted record to fall back to): leave the session as-is.
+                // No proven checkpoint update (untouched or uncertain capture): retain the prior
+                // state. Only a successful explicit deletion may return Ok(None) to clear it.
                 Err(_) => Ok(session),
             }
         })

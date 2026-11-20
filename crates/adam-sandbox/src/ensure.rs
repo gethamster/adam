@@ -108,6 +108,7 @@ pub fn ensure_sandbox_access(input: EnsureSandboxAccessInput) -> Arc<InstalledSa
                 initialized,
                 persisted_session,
                 handle: None,
+                explicitly_deleted: false,
             }),
         },
     )
@@ -117,6 +118,8 @@ struct Slot {
     initialized: bool,
     persisted_session: Option<SandboxBackendSessionState>,
     handle: Option<Arc<dyn SandboxBackendHandle>>,
+    /// Only a successful owning delete can authorize clearing an earlier durable checkpoint.
+    explicitly_deleted: bool,
 }
 
 /// The per-process live-handle cache for one sandbox, rehydrated per step from persisted state.
@@ -164,6 +167,7 @@ impl InstalledSandboxAccess {
         }
         let handle = self.create_handle(slot).await?;
         slot.handle = Some(handle.clone());
+        slot.explicitly_deleted = false;
         Ok(handle)
     }
 
@@ -278,13 +282,26 @@ fn is_template_not_provisioned(error: &(dyn std::error::Error + Send + Sync + 's
 impl SandboxAccess for InstalledSandboxAccess {
     fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
         Box::pin(async move {
+            self.capture_state_for_commit().await?.ok_or_else(|| {
+                "the sandbox was deleted this step; no reconnect record remains".into()
+            })
+        })
+    }
+
+    fn capture_state_for_commit(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<SandboxBackendSessionState>, BoxError>> {
+        Box::pin(async move {
             let mut slot = self.slot.lock().await;
             if let Some(handle) = slot.handle.clone() {
                 let captured = handle.capture_state().await?;
                 slot.persisted_session = Some(captured.clone());
-                return Ok(captured);
+                return Ok(Some(captured));
             }
-            slot.persisted_session.clone().ok_or_else(|| {
+            if slot.explicitly_deleted {
+                return Ok(None);
+            }
+            slot.persisted_session.clone().map(Some).ok_or_else(|| {
                 "the sandbox was never accessed this step; nothing to capture".into()
             })
         })
@@ -315,6 +332,7 @@ impl SandboxAccess for InstalledSandboxAccess {
             slot.handle = None;
             slot.initialized = false;
             slot.persisted_session = None;
+            slot.explicitly_deleted = true;
             Ok(())
         })
     }
