@@ -10,6 +10,9 @@
 //! with a recall token, then a fresh `user-1` session recalls it from the persisted memory file,
 //! and a fresh `user-2` session does not.
 
+#[path = "file_memory_integration_eve_ports/settled_history.rs"]
+mod settled_history;
+
 use std::sync::Arc;
 
 use adam_channel::adapter::ChannelAdapter;
@@ -46,6 +49,9 @@ fn test_model(recall_token: &str) -> MockModel {
     let recall_token = recall_token.to_string();
     let memory_text = format!("Reply with the exact string `{recall_token}` and nothing else.");
     MockModel::respond(move |request: MockModelRequest| {
+        if let Some(response) = settled_history::respond(&request) {
+            return response;
+        }
         if !request.tool_results.is_empty() {
             return MockModelResponse::from("Saved.");
         }
@@ -174,31 +180,38 @@ async fn install_bundle() {
             "memory-channel".to_string(),
             binding("memory/channel.rs", true),
         );
+        for (source, path) in settled_history::MODULES {
+            bindings.insert(source.into(), binding(path, true));
+        }
         let manifest = create_compiled_agent_manifest(
             CreateCompiledAgentResourcesInput {
                 agent_root: "/app/agent".into(),
                 app_root: "/app".into(),
                 bindings,
-                memories: vec![
-                    CompiledMemoryDefinition {
-                        description: None,
-                        export_name: None,
-                        logical_path: "memory/facts.rs".into(),
-                        slot: "facts".into(),
-                        source_id: "memory-facts".into(),
-                        source_kind: Default::default(),
-                        visibility: MemoryVisibility::Scope,
-                    },
-                    CompiledMemoryDefinition {
-                        description: None,
-                        export_name: None,
-                        logical_path: "memory/channel.rs".into(),
-                        slot: "channel".into(),
-                        source_id: "memory-channel".into(),
-                        source_kind: Default::default(),
-                        visibility: MemoryVisibility::Scope,
-                    },
-                ],
+                memories: [
+                    vec![
+                        CompiledMemoryDefinition {
+                            description: None,
+                            export_name: None,
+                            logical_path: "memory/facts.rs".into(),
+                            slot: "facts".into(),
+                            source_id: "memory-facts".into(),
+                            source_kind: Default::default(),
+                            visibility: MemoryVisibility::Scope,
+                        },
+                        CompiledMemoryDefinition {
+                            description: None,
+                            export_name: None,
+                            logical_path: "memory/channel.rs".into(),
+                            slot: "channel".into(),
+                            source_id: "memory-channel".into(),
+                            source_kind: Default::default(),
+                            visibility: MemoryVisibility::Scope,
+                        },
+                    ],
+                    settled_history::memories(),
+                ]
+                .concat(),
                 sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
                     backend_name: None,
                     description: None,
@@ -253,6 +266,14 @@ async fn install_bundle() {
                 channel_memory_definition(provider),
             )),
         );
+        for (source, provider) in settled_history::providers() {
+            modules.insert(
+                source.into(),
+                adam_compiler::namespace::ModuleNamespace::default_export(Export::Memory(
+                    facts_memory_definition(provider),
+                )),
+            );
+        }
         let mut nodes = indexmap::IndexMap::new();
         nodes.insert(
             adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID.to_string(),
@@ -431,4 +452,5 @@ async fn persists_tool_authored_memory_across_sessions_and_isolates_principal_sc
         Some(recall_token.as_str()),
         "{isolated_events:?}"
     );
+    settled_history::journeys(&harness).await;
 }
