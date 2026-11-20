@@ -2151,7 +2151,20 @@ async fn keeps_following_background_completion_after_a_refused_approval_returns_
     ]);
     let mock = MockFetch::new();
     let (live, response) = Controlled::new(None);
-    mock.resolve(Method::Get, response);
+    let live_response = Arc::new(Mutex::new(Some(response)));
+    let prefix = initial_events.clone();
+    mock.fallback(Method::Get, move |request| {
+        let response = if query(&request, "includeTailIndex").as_deref() == Some("1") {
+            bounded(&prefix, None)
+        } else {
+            live_response
+                .lock()
+                .unwrap()
+                .take()
+                .expect("one live source")
+        };
+        futures::future::ready(response).boxed()
+    });
     mock.resolve(
         Method::Post,
         json_response(
@@ -2185,7 +2198,7 @@ async fn keeps_following_background_completion_after_a_refused_approval_returns_
         })
     };
     wait_for("response submission and the live stream", || {
-        mock.count() == 2
+        mock.count() == 3
     })
     .await;
     let refusal: Vec<_> = with_delivery(
@@ -2254,9 +2267,24 @@ async fn keeps_following_background_completion_after_a_refused_approval_returns_
             .any(|part| matches!(part,
         EveMessagePart::Text {text,..} if text == "The background report is complete."))
     );
-    assert_eq!(mock.count(), 2, "waiting must preserve the existing stream");
+    assert_eq!(
+        mock.count(),
+        3,
+        "one finite proof must preserve the existing live stream"
+    );
+    let gets = mock.of(Method::Get);
+    assert_eq!(gets.len(), 2);
+    assert_eq!(
+        gets.iter()
+            .filter(|request| query(request, "includeTailIndex").as_deref() == Some("1"))
+            .count(),
+        1
+    );
     assert!(
-        !mock.of(Method::Get)[0]
+        !gets
+            .iter()
+            .find(|request| query(request, "includeTailIndex").is_none())
+            .unwrap()
             .signal
             .as_ref()
             .unwrap()

@@ -3,6 +3,9 @@
 use super::*;
 use std::sync::atomic::AtomicBool;
 
+#[path = "resumed_answer_cancel/task.rs"]
+mod task;
+
 #[derive(Default)]
 struct Gate {
     entered: tokio::sync::Notify,
@@ -98,12 +101,33 @@ async fn stage<F: Future>(label: &str, future: F) -> F::Output {
 async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires_the_tool_once() {
     let gate = Arc::new(Gate::default());
     let configured_gate = gate.clone();
+    let followup_seen = Arc::new(AtomicUsize::new(0));
+    let model_followup_seen = followup_seen.clone();
+    let drained_results = Arc::new(AtomicUsize::new(0));
+    let model_drained_results = drained_results.clone();
     let fixture = Fixture::start_with(move |app, observed| {
         let models = observed.clone();
         let model = MockModel::respond(move |request| {
             models.models.fetch_add(1, Ordering::SeqCst);
             if request.last_user_message.as_deref() == Some("AFTER-CANCEL") {
+                assert!(
+                    request
+                        .user_messages
+                        .iter()
+                        .any(|text| text == "AFTER-CANCEL")
+                );
+                model_followup_seen.fetch_add(1, Ordering::SeqCst);
                 MockModelResponse::from("SESSION-STILL-USABLE")
+            } else if let Some(result) = request
+                .tool_results
+                .iter()
+                .find(|result| result.name == TOOL)
+            {
+                assert_eq!(result.id, CALL);
+                assert!(result.is_error);
+                assert_eq!(result.output, json!("Local fixture tool cancelled."));
+                model_drained_results.fetch_add(1, Ordering::SeqCst);
+                MockModelResponse::from("CANCELLED-RESULT-ACKNOWLEDGED")
             } else {
                 MockModelResponse {
                     tool_calls: vec![MockModelToolCall {
@@ -278,12 +302,28 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         )
         .await
         .unwrap();
+        let followup_delivery = followup
+            .delivery_id
+            .clone()
+            .expect("follow-up accepted delivery");
         let result = stage("followup_result", followup.result::<Value>())
             .await
             .unwrap();
         assert_eq!(result.message.as_deref(), Some("SESSION-STILL-USABLE"));
+        assert_eq!(followup_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(drained_results.load(Ordering::SeqCst), 1);
         let final_history = fixture.history(&session_id).await;
         assert_eq!(matching(&final_history, "turn.started").len(), 3);
+        // The unchanged deferred-result drain publishes this received message twice.
+        // Require its exact ordinary delivery; model consumption and tool effects stay once.
+        let received = matching(&final_history, "message.received");
+        assert!(received.iter().any(|event| {
+            event["data"]["kind"].is_null()
+                && event["data"]["message"] == "AFTER-CANCEL"
+                && event["meta"]["deliveryIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&json!(followup_delivery)))
+        }));
         assert_eq!(matching(&final_history, "input.requested").len(), 1);
         assert_eq!(gate.started.load(Ordering::SeqCst), 1);
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
