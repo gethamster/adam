@@ -58,6 +58,9 @@ or authorizes another create. The selected profile, accepted version, and each i
 parent coordinates remain bound to that opening across retries and reloads. Changing the
 profile does not upgrade an existing child handle.
 
+Independent background remote work is canceled through its task owner using the existing
+task-cancellation operation; retained parent-turn coordinates identify routing.
+
 Answers use the retained remote definition's fresh credentials. When `forward_principal` is
 set, an answer forwards its own accepted caller identity rather than the original run's identity.
 HTTP admission alone does not approve a request; the child must settle the matching interaction.
