@@ -29,11 +29,12 @@ use adam_protocol::{
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
 use adam_session::durable_session_store::DurableSessionState;
+use adam_session::session::entry_input::WorkflowEntryResult;
 use adam_session::session::turn_step_types::DurableStepResult;
 use adam_session::workflow_runtime::{SessionRuntime, SessionRuntimeConfig};
 use adam_workflow::{
-    Engine, EngineConfig, RunStatus, SqliteStore, StepStatus, WorkerHandle, WorkflowRegistry,
-    WorldStore,
+    Engine, EngineConfig, EventData, RunStatus, SqliteStore, StepStatus, WorkerHandle,
+    WorkflowRegistry, WorldStore,
 };
 use serde_json::{Value, json};
 
@@ -298,7 +299,7 @@ impl Host {
 async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_target() {
     let calls = Arc::new(Calls::default());
     install(calls.clone()).await;
-    for case in ["done", "expired", "failed"] {
+    for case in ["done", "reset", "failed"] {
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join("session.sqlite");
         let host = Host::open(&database).await;
@@ -372,7 +373,7 @@ async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_t
             before_terminal,
             "replay alone cannot restore/create/start the deleted target"
         );
-        if case == "expired" {
+        if case == "reset" {
             host.runtime
                 .dispatch_session(&id, SessionCommand::Reset(Default::default()))
                 .await
@@ -392,7 +393,7 @@ async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_t
         assert_eq!(
             calls.events(),
             before_terminal,
-            "Done/Expired/Failed must perform no sandbox cleanup, acknowledge, create, start, prewarm or setup after the proven None checkpoint"
+            "Done/Reset-terminal/Failed must perform no sandbox cleanup, acknowledge, create, start, prewarm or setup after the proven None checkpoint"
         );
         let steps = host.store.list_steps(&id).await.unwrap();
         let cleanup = steps
@@ -408,16 +409,39 @@ async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_t
             "checkpointTerminalSessionSandbox" | "acknowledgeSessionSandboxCleanup"
         )));
         let terminal_events = host.store.list_events(&id, 0, 1000).await.unwrap();
-        assert!(
-            terminal_events
-                .iter()
-                .any(|event| event.event_type().as_str()
-                    == if case == "failed" {
-                        "run_failed"
-                    } else {
-                        "run_completed"
-                    })
-        );
+        let terminal = terminal_events
+            .iter()
+            .find(|event| {
+                matches!(
+                    event.data,
+                    EventData::RunCompleted { .. } | EventData::RunFailed { .. }
+                )
+            })
+            .expect("actual native terminal event");
+        match (&terminal.data, case) {
+            (
+                EventData::RunCompleted {
+                    output: Some(output),
+                },
+                "done" | "reset",
+            ) => {
+                let result: WorkflowEntryResult = serde_json::from_value(output.clone()).unwrap();
+                // The wire result has no expiry discriminant. Observe the actual Reset path's
+                // empty result separately from the authored Done output, without inventing one.
+                assert_eq!(
+                    result.output,
+                    json!(if case == "done" { "TASK-FINISHED" } else { "" })
+                );
+                assert_ne!(result.is_error, Some(true));
+            }
+            (EventData::RunFailed { error, .. }, "failed") => {
+                assert_eq!(
+                    error.message,
+                    adam_session::session::finalization::safe_outer_workflow_error().to_string()
+                );
+            }
+            (event, _) => panic!("unexpected terminal outcome for {case}: {event:?}"),
+        }
         host.close().await;
     }
 }
