@@ -114,16 +114,26 @@ async fn native_remote_protocol_child() {
         .unwrap();
     let peer = peer::Peer::start(&mode).await;
     authored::install(&peer.origin, mode != "native", mode != "no-principal");
-    match mode.as_str() {
-        "cancel-unread" => cancellation::run(root.path(), &peer).await,
-        "continuation" | "continuation-unknown" => {
-            continuation::run(root.path(), &peer, &mode).await
+    let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+        match mode.as_str() {
+            "cancel-unread" => cancellation::run(root.path(), &peer).await,
+            "continuation" | "continuation-unknown" => {
+                continuation::run(root.path(), &peer, &mode).await
+            }
+            "interactions" | "no-principal" | "wrong-receipt" | "malformed-receipt"
+            | "redirect-answer" => journeys::interactions(root.path(), &peer, &mode).await,
+            "invalid" | "partial" | "future" | "missing-version" | "named409" | "second409" => {
+                journeys::uncertain(root.path(), &peer, &mode).await
+            }
+            _ => journeys::terminal(root.path(), &peer, &mode).await,
         }
-        "interactions" | "no-principal" | "wrong-receipt" | "malformed-receipt"
-        | "redirect-answer" => journeys::interactions(root.path(), &peer, &mode).await,
-        "invalid" | "partial" | "future" | "missing-version" | "named409" | "second409" => {
-            journeys::uncertain(root.path(), &peer, &mode).await
-        }
-        _ => journeys::terminal(root.path(), &peer, &mode).await,
+    }))
+    .await;
+    if let Err(error) = result {
+        eprintln!(
+            "private native failure SQLite retained at {}",
+            root.keep().display()
+        );
+        std::panic::resume_unwind(error);
     }
 }
