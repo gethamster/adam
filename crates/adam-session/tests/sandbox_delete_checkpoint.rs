@@ -11,7 +11,9 @@ use adam_compiler::compile_from_memory::{CompileFromMemoryInput, compile_from_me
 use adam_compiler::model_catalog::BuiltInModelCatalog;
 use adam_compiler::source_graph::ProgrammaticAgentModule;
 use adam_context::keys::RuntimeModelReference;
-use adam_definitions::agent::ModelInstance;
+use adam_definitions::agent::{
+    AgentDefinition, Experimental, ModelInstance, WorkflowConfig, WorkflowRetention,
+};
 use adam_definitions::approval::Approval;
 use adam_definitions::sandbox::{
     OwnSandboxDefinition, SandboxBackendSessionState, SandboxBackendSource, SandboxDefinition,
@@ -111,6 +113,16 @@ async fn install(calls: Arc<Calls>) {
     .unwrap();
     let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
     input.name = Some("sandbox-delete-checkpoint".into());
+    input.agent = Some(AgentDefinition {
+        experimental: Some(Experimental {
+            workflow: Some(WorkflowConfig {
+                retention: Some(WorkflowRetention::Default),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..AgentDefinition::new("openai/gpt-5.4")
+    });
     for name in ["open", "delete", "finish"] {
         let mut tool = ToolDefinition::new(
             format!("Fixture {name}"),
