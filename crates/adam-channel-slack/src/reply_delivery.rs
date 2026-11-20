@@ -231,40 +231,27 @@ async fn report_undelivered_reply(
     turn_id: &str,
     slack_error: Option<&'static str>,
 ) {
-    let error_id = uuid::Uuid::new_v4().to_string();
-    // Renderer errors and Slack responses can echo the answer. Log safe classification only.
-    tracing::error!(
-        error_id,
+    adam_channel::undelivered_reply::report_undelivered_reply(
+        &channel.channel.state,
+        "Slack",
         turn_id,
         slack_error,
-        "final reply was not delivered to Slack"
-    );
-    channel
-        .channel
-        .update_state(|state| state.undelivered_reply_error_id = Some(error_id.clone()));
-    let notice = format!(
-        "I finished, but couldn't deliver my answer in Slack (error id `{error_id}`). Please ask me to resend it."
-    );
-    if channel.channel.thread.post(notice).await.is_err() {
-        tracing::error!(error_id, turn_id, "undelivered reply notice failed");
-    }
+        |notice| async move { channel.channel.thread.post(notice).await.map(|_| ()) },
+    )
+    .await;
 }
 
 pub(crate) fn with_undelivered_reply_note(
     channel: &SlackChannelContext,
     payload: DeliverPayload,
 ) -> DeliverPayload {
-    if payload.message.is_none() {
-        return payload;
-    }
-    let mut error_id = None;
-    channel.update_state(|state| error_id = state.undelivered_reply_error_id.take());
-    let Some(error_id) = error_id else {
+    let Some(note) = adam_channel::undelivered_reply::take_undelivered_reply_note(
+        &channel.state,
+        payload.message.is_some(),
+        "Slack",
+    ) else {
         return payload;
     };
-    let note = format!(
-        "Your previous reply was not delivered to Slack (error id {error_id}). The user has not seen it. Do not assume they read it; send the answer again if they ask for it."
-    );
     let mut context = vec![note];
     context.extend(payload.context.clone().unwrap_or_default());
     DeliverPayload {

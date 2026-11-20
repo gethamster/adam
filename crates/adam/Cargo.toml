@@ -106,6 +106,7 @@ channel-telegram = ["dep:adam-channel-telegram"]
 channel-twilio = ["dep:adam-channel-twilio"]
 
 [dev-dependencies]
+adam-chat-adapter.workspace = true
 # Private native store observer implements the existing timestamped WorldStore contract.
 chrono.workspace = true
 # Actual native client/store over the owning host and file-backed SQLite session fixture.

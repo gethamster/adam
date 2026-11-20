@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use adam_context::{SharedContext, build_callback_context};
+use adam_context::{SharedContext, build_callback_context_from};
 use adam_definitions::channel::{
     ChannelCors, ChannelDelivery, ChannelDeliveryReplacement, DEFINE_CHANNEL_ADAPTER_KIND,
     HTTP_ADAPTER_KIND, normalize_channel_cors,
@@ -503,7 +503,10 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
         Box::pin(async move {
             let channel = self.channel_context(ctx)?;
             match self.events.dispatch(event, channel, || {
-                let callback = build_callback_context()?;
+                let callback = {
+                    let receiver = ctx.ctx.lock();
+                    build_callback_context_from(&*receiver)?
+                };
                 Ok(Arc::new(callback) as Arc<dyn SessionContext>)
             }) {
                 Some(future) => future.await,

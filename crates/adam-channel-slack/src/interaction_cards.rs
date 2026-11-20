@@ -329,7 +329,7 @@ mod tests {
         let settled = build_answered_hitl_message_blocks(
             "eve_input:question:button:0",
             "<!channel> & <@U1>",
-            &[original.clone()],
+            std::slice::from_ref(&original),
             "U_BOB",
         );
         assert_eq!(settled[0]["body"], original["body"]);

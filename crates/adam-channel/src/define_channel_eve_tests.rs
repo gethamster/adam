@@ -545,3 +545,108 @@ fn advertises_typed_cross_channel_receive_targets_from_raw_definechannel() {
 
 #[path = "typed_channel_delivery_tests.rs"]
 mod typed_channel_delivery_tests;
+
+#[tokio::test]
+async fn event_sessioncontext_uses_live_receiver_without_ambient_or_under_foreign_ambient() {
+    for foreign_ambient in [false, true] {
+        let expected = adam_definitions::context::SessionInfo {
+            id: "receiver-session".into(),
+            auth: serde_json::from_value(json!({"current":{"authenticator":"fixture",
+                "principalId":"receiver-caller","principalType":"user","attributes":{}},
+                "initiator":null}))
+            .unwrap(),
+            turn: SessionTurn {
+                id: "receiver-turn".into(),
+                sequence: 7,
+            },
+            parent: Some(adam_protocol::SessionParent {
+                session_id: "receiving-parent".into(),
+                root_session_id: "receiving-root".into(),
+                call_id: "receiving-call".into(),
+                turn: SessionTurn {
+                    id: "parent-turn".into(),
+                    sequence: 3,
+                },
+            }),
+        };
+        let receiver = session_context(&expected.id, None);
+        receiver.lock().set(
+            &SESSION_KEY,
+            Session {
+                session_id: expected.id.clone(),
+                auth: expected.auth.clone(),
+                turn: expected.turn.clone(),
+                parent: expected.parent.clone(),
+            },
+        );
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let channel = define_channel(ChannelDefinition::<()>::new(routes()).events(
+            ChannelEvents::default().turn_started({
+                let observed = observed.clone();
+                move |_, channel, callback| {
+                    observed
+                        .lock()
+                        .push((channel.session.id(), callback.session().clone()));
+                    async { Ok(()) }
+                }
+            }),
+        ));
+        let adapter = build_adapter_context(&channel.adapter, receiver);
+        let event = StreamEventBody::TurnStarted(TurnStartedData {
+            sequence: 7,
+            turn_id: "receiver-turn".into(),
+            trace: None,
+        });
+        if foreign_ambient {
+            scoped(
+                session_context("foreign-session", None),
+                channel.adapter.behavior.on_event(&event, &adapter),
+            )
+            .await
+            .unwrap();
+        } else {
+            assert!(adam_context::current_context().is_none());
+            channel
+                .adapter
+                .behavior
+                .on_event(&event, &adapter)
+                .await
+                .unwrap();
+        }
+        assert_eq!(*observed.lock(), vec![(expected.id.clone(), expected)]);
+    }
+}
+
+#[tokio::test]
+async fn event_sessioncontext_refuses_missing_receiver_even_with_valid_ambient_and_saved_state() {
+    let observed = Arc::new(Mutex::new(false));
+    let channel = define_channel(
+        ChannelDefinition::<()>::new(routes())
+            .state(json!({"sessionId":"saved-foreign","turnId":"saved-turn"}))
+            .events(ChannelEvents::default().turn_started({
+                let observed = observed.clone();
+                move |_, _, _| {
+                    *observed.lock() = true;
+                    async { Ok(()) }
+                }
+            })),
+    );
+    let mut receiver = ContextContainer::new();
+    receiver.set(&SESSION_ID_KEY, "receiver-without-live-session".into());
+    let adapter = build_adapter_context(&channel.adapter, share(receiver));
+    let event = StreamEventBody::TurnStarted(TurnStartedData {
+        sequence: 0,
+        turn_id: "saved-turn".into(),
+        trace: None,
+    });
+    let result = scoped(
+        session_context("ambient-session", None),
+        channel.adapter.behavior.on_event(&event, &adapter),
+    )
+    .await;
+    assert!(
+        result.is_err(),
+        "saved state and ambient context cannot supply receiver identity"
+    );
+    assert!(!*observed.lock());
+}

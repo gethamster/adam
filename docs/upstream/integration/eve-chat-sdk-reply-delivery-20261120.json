@@ -1,0 +1,38 @@
+{
+  "source_commit": "ee6e7b44a5b795666b25435e407dc26321a1e090",
+  "gap_keys": [
+    "chat-sdk-final-edit-delivery-accounting"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/chat-sdk-delivery-native/native-ee6e7b44/worker-receipt.json",
+  "worker_receipt_sha256": "5a7682885abee59ae7560007e532ed8b42c9bbfbf99dd66c4f8ee01f3144430b",
+  "source_manifest_sha256": "cebb0f750faf81266fd62defe1c12c0b4d02bf3491857b5a4f671db2dd1df369",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/chat-sdk-delivery-native/native-ee6e7b44/qualified.patch",
+  "source_patch_sha256": "840f5bc5ebdb740aa698d63c499a6f3ee3496ca6430e9e01c683044d82134528",
+  "artifact_manifest_sha256": "fefe9ec4a11b7644a07f762f9597b5f038666b80681edeeebb43b1a6217bcc35",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/chat-sdk-delivery-native/root-native-verification-ee6e7b44.json",
+  "root_verification_sha256": "49486032f84e5e581c29f3f6d4dd4afeeef75f945bc3374942c4792c38e36fac",
+  "acceptance_and_limits": {
+    "behavior": "Real compiled Chat channel, file-backed Session, default streamed event dispatch, actual TestAdapter effects, successful native turn completion after failed anchored edit, one notice/no duplicate full answer, next actual ModelRequest note+human+original context once, third request no additional note. Authorized thread restoration and attempted channel-owned state overwrite controls; receiver identity pinned to same live receiver without ambient fallback. Private adapter tests cover unsupported/transport final failures, failed notice, identical shown text, canonical completion, no-anchor/nonfinal roles. Slack owning behavior preserved through existing common helper.",
+    "scope": "Local deterministic MockModel and TestAdapter; no real provider/Chat service/VM/tenant deployment or generic event-emitter context propagation. No old proxy/MemoryStore stack closure; all old proof reused separately/unadded. Session/wire/model/credentials unchanged except approved direct dev edge and scoped callback receiver bug fix."
+  },
+  "additional_native_fix": {
+    "path": "crates/adam-channel/src/define_channel.rs",
+    "problem": "Streamed callback dispatch had no ambient task-local context and returned No active eve context despite valid explicit receiver",
+    "result": "Build callback context from existing live receiver used by ChannelContext; foreign ambient cannot retarget, missing receiver still refuses; no fallback or new authority"
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "ee6e7b44a5b795666b25435e407dc26321a1e090",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "898 distinct current native tests pass: common305, Chat41, Slack551 and actual compiled Chat/file-backed Session/MockModel outer1 in1.75s. Three strict commands, rustfmt9 and whitespace pass. Root verified88 artifacts/24external references,11 exact Git paths/full-index patch/tar, current raw names and compiled cfg(test)/Slack borrow bridges. Real default event dispatch keeps one anchored reply after edit failure, emits a safe notice without a duplicate full answer, completes the native turn, adds one context note to the next actual ModelRequest while preserving human/context input, and adds no additional note to a third request. Owning controls cover shownText JSON restore/identical completion, unsupported and transport failures, failed notice, no-anchor/nonfinal roles, authorized thread restoration/private state and preserved Slack behavior. Actual diagnostics exposed missing ambient context only in asynchronous stream callbacks; existing live receiver context now supplies callback identity, with missing/foreign ambient and missing receiver refusal controls. No emitter-wide propagation or sink eligibility change. Only one existing adapter direct dev-dependency lock edge changed; no package/version churn. Failed runs and source-bound journals retained privately; no provider/Chat service/VM/deployment/generic distributed exactly-once claim. Original automatic CLI publication pending; no Hamster deployment."
+}

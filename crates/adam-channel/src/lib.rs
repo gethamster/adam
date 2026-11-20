@@ -60,6 +60,7 @@ pub mod session;
 pub mod session_callback;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod undelivered_reply;
 pub mod upload_policy;
 pub mod websocket_upgrade;
 

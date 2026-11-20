@@ -20,6 +20,7 @@ dependencies = [
  "adam-channel-teams",
  "adam-channel-telegram",
  "adam-channel-twilio",
+ "adam-chat-adapter",
  "adam-chat-adapter-gitlab",
  "adam-chat-adapter-linear",
  "adam-chat-adapter-notion",

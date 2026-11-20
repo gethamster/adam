@@ -13616,9 +13616,10 @@
       "source_merge_commit": "54adf157e3d4477cf5956ebc1ed7ba91dd8e1996",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native persists stream_text, but has no durable shown_text, always final-edits an anchored reply, reposts after NotImplemented and propagates other failures. Upstream avoids edits already shown across JSON restoration, never reposts an existing cut-off anchor on final edit failure, and reports a content-free error plus a durable one-shot model note shared with Slack. Tests cover streamed/final NotImplemented and generic error; the refactor of Slack reporting has the same missing shared failure facility. Confirmed remaining behavior: Persist last successfully shown text; skip identical restored final edits and report failed final edits once without reposting the completed answer; inform the model on the next message.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-chat-sdk-reply-delivery-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-chat-sdk-reply-delivery-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel-chat/src/channel.rs:61",
           "crates/adam-channel-chat/src/channel.rs:625",
@@ -13627,7 +13628,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/chat-sdk/chatSdkChannel.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/channels/undelivered-reply.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "ee6e7b44a5b795666b25435e407dc26321a1e090",
         "release": null
       }
     },

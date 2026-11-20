@@ -42,6 +42,7 @@ const DEFAULT_ROUTE: &str = "/eve/v1";
 const DEFAULT_INPUT_ACTION_PREFIX: &str = "eve_input:";
 const DEFAULT_STREAMING_EDIT_INTERVAL_MS: i64 = 1_000;
 const MAX_TYPING_STATUS: usize = 80;
+const REPLY_SURFACE: &str = "this chat";
 
 tokio::task_local! {
     /// The current webhook route's `from` operations, so `bridge.send` (which runs from inside a
@@ -73,12 +74,15 @@ pub struct ChatSdkChannelState {
     pub pending_auth_message_ids: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_step_index: Option<u64>,
-    /// The streamed anchor's accumulated text. eve keeps this in a `WeakMap` keyed by the state
-    /// object so it never round-trips through durable storage; adam's channel state is always a
-    /// plain serialized snapshot, so this folds the buffer in as an ordinary field instead —
-    /// behaviorally equivalent for a single in-flight stream.
+    /// Accumulated anchor text, including deltas its last successful edit has not shown yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_text: Option<String>,
+    /// Text the anchor showed after its last successful post or edit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_text: Option<String>,
+    /// Failed final reply reported to the model on the next actual message delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undelivered_reply_error_id: Option<String>,
 }
 
 /// An acknowledged card, bound to one native prompt owner rather than a reusable ID.
@@ -128,6 +132,7 @@ impl ChatSdkChannelContext {
             state.last_edit_at_ms = None;
             state.stream_step_index = None;
             state.stream_text = None;
+            state.shown_text = None;
         });
     }
 }
@@ -441,7 +446,18 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
         .deliver(
             |payload, channel: ChannelContext<ChatSdkChannelContext>| async move {
                 channel.channel.apply_message_delivery(&payload)?;
-                Ok(None)
+                let Some(note) = adam_channel::undelivered_reply::take_undelivered_reply_note(
+                    &channel.state,
+                    payload.message.is_some(),
+                    REPLY_SURFACE,
+                ) else {
+                    return Ok(None);
+                };
+                let mut replacement = payload.into_replacement();
+                let mut context = vec![note];
+                context.extend(replacement.context.take().unwrap_or_default());
+                replacement.context = Some(context);
+                Ok(Some(replacement))
             },
         )
         .receive(move |input, ctx| {
@@ -591,7 +607,8 @@ fn default_events(
                     channel.channel.update_state(|state| {
                         state.anchor_message_id = Some(sent.id);
                         state.stream_step_index = Some(event.step_index);
-                        state.stream_text = Some(message);
+                        state.stream_text = Some(message.clone());
+                        state.shown_text = Some(message);
                         state.last_edit_at_ms = Some(0);
                     });
                     return Ok(());
@@ -599,13 +616,13 @@ fn default_events(
                 channel.channel.update_state(|state| state.stream_text = Some(message.clone()));
                 match thread
                     .adapter
-                    .edit_message(&thread.id, anchor.as_ref().unwrap(), AdapterPostableMessage::markdown(message))
+                    .edit_message(&thread.id, anchor.as_ref().unwrap(), AdapterPostableMessage::markdown(message.clone()))
                     .await
                 {
-                    Ok(_) => {}
+                    Ok(_) => channel.channel.update_state(|state| state.shown_text = Some(message)),
                     Err(error) if is_not_implemented(&error) => {
+                        // Keep the existing anchor: completion must not post beside it.
                         channel.channel.update_state(|state| state.edit_supported = Some(false));
-                        channel.channel.clear_stream();
                     }
                     Err(error) => return Err(error.into()),
                 }
@@ -657,7 +674,11 @@ fn default_events(
                 let first_line = event.message.as_deref().and_then(first_non_empty_line).map(str::to_string);
                 channel.channel.update_state(|state| state.pending_tool_call_message = first_line);
                 if let Some(message) = event.message {
-                    finalize_streamed_message(&channel.channel, &message, false).await?;
+                    if let Err(error) = finalize_streamed_message(&channel.channel, &message, false).await
+                        && !is_not_implemented(&error)
+                    {
+                        return Err(error.into());
+                    }
                 } else {
                     channel.channel.clear_stream();
                 }
@@ -668,7 +689,23 @@ fn default_events(
                 channel.channel.clear_stream();
                 return Ok(());
             };
-            finalize_streamed_message(&channel.channel, &message, true).await
+            if let Err(error) = finalize_streamed_message(&channel.channel, &message, true).await {
+                let failure_kind = if is_not_implemented(&error) { "not-implemented" } else { "transport" };
+                let thread = channel.channel.thread.clone();
+                adam_channel::undelivered_reply::report_undelivered_reply(
+                    &channel.state,
+                    REPLY_SURFACE,
+                    &event.turn_id,
+                    Some(failure_kind),
+                    move |notice| async move {
+                        if let Some(thread) = thread {
+                            thread.post(AdapterPostableMessage::markdown(notice)).await?;
+                        }
+                        Ok(())
+                    },
+                ).await;
+            }
+            Ok(())
         })
         .turn_failed(|event: TurnFailedData, channel: ChannelContext<ChatSdkChannelContext>, _ctx| async move {
             post_failure(channel.channel.thread.as_ref(), "I hit an error while handling your request", &event.message, event.code.as_str()).await
@@ -753,42 +790,42 @@ async fn finalize_streamed_message(
     channel: &ChatSdkChannelContext,
     message: &str,
     post_when_no_anchor: bool,
-) -> Result<(), crate::BoxError> {
+) -> adam_chat_adapter::ChatResult<()> {
+    let snapshot = channel.state_snapshot();
+    channel.clear_stream();
     let Some(thread) = &channel.thread else {
-        channel.clear_stream();
         return Ok(());
     };
-    let anchor = channel.state_snapshot().anchor_message_id;
-    if channel.can_stream()
-        && let Some(anchor) = &anchor
-    {
-        match thread
-            .adapter
-            .edit_message(
-                &thread.id,
-                anchor,
-                AdapterPostableMessage::markdown(message.to_string()),
-            )
-            .await
-        {
-            Ok(_) => {}
-            Err(error) if is_not_implemented(&error) => {
-                channel.update_state(|state| state.edit_supported = Some(false));
-                if post_when_no_anchor {
-                    thread
-                        .post(AdapterPostableMessage::markdown(message.to_string()))
-                        .await?;
-                }
-            }
-            Err(error) => return Err(error.into()),
+    let Some(anchor) = snapshot.anchor_message_id else {
+        if post_when_no_anchor {
+            thread
+                .post(AdapterPostableMessage::markdown(message.to_string()))
+                .await?;
         }
-    } else if post_when_no_anchor {
-        thread
-            .post(AdapterPostableMessage::markdown(message.to_string()))
-            .await?;
+        return Ok(());
+    };
+    if snapshot.shown_text.as_deref() == Some(message) {
+        return Ok(());
     }
-    channel.clear_stream();
-    Ok(())
+    // An existing anchor is the reply, even when a streamed edit disabled further deltas.
+    // Try its final edit once; an error is reported by the final handler, never reposted.
+    match thread
+        .adapter
+        .edit_message(
+            &thread.id,
+            &anchor,
+            AdapterPostableMessage::markdown(message.to_string()),
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            if is_not_implemented(&error) {
+                channel.update_state(|state| state.edit_supported = Some(false));
+            }
+            Err(error)
+        }
+    }
 }
 
 fn first_non_empty_line(text: &str) -> Option<&str> {
@@ -1125,7 +1162,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn falls_back_to_a_fresh_post_when_streaming_edits_are_not_implemented() {
+    async fn anchored_final_edit_failure_never_reposts_the_completed_answer() {
         let adapter = Arc::new(TestAdapter::new("test"));
         *adapter.edit_error.lock() = Some("editMessage");
         let (channel, _unused) = test_context(adapter.clone(), false);
@@ -1135,15 +1172,13 @@ mod tests {
             state.stream_step_index = Some(0);
         });
 
-        finalize_streamed_message(&channel, "final answer", true)
-            .await
-            .unwrap();
-
-        assert_eq!(adapter.posted().len(), 1);
-        assert_eq!(
-            adapter.posted()[0].message,
-            AdapterPostableMessage::markdown("final answer")
+        assert!(
+            finalize_streamed_message(&channel, "final answer", true)
+                .await
+                .is_err()
         );
+        assert!(adapter.posted().is_empty());
+        assert!(channel.state_snapshot().anchor_message_id.is_none());
         assert_eq!(channel.state_snapshot().edit_supported, Some(false));
     }
 
@@ -1292,3 +1327,7 @@ mod stream_restoration_tests;
 #[cfg(test)]
 #[path = "ordered_prompt_tests.rs"]
 mod ordered_prompt_tests;
+
+#[cfg(test)]
+#[path = "reply_delivery_tests.rs"]
+mod reply_delivery_tests;
