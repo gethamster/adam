@@ -1,0 +1,42 @@
+{
+  "source_commit": "99afc51ffd415e0bd667dd5a520184ed0db86a87",
+  "gap_keys": [
+    "dead-session-stream-step-retry-owner"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/model-abandoned-native/native-99afc51f/worker-native-receipt.json",
+  "worker_receipt_sha256": "ef114a9f3ce876cda5422328ae6a53995b89099e6bd0daf75f5383411b7ecf23",
+  "source_manifest_sha256": "d3eedb2f65011b25aac56ea2e3adc5f84e0e1a88918d86c5b8c40fe19121e58f",
+  "artifact_manifest_sha256": "4905634c963a6dc55f525d33e88425ec24bdd926a7772e43388c9a0731be89fd",
+  "qualified_patch_sha256": "c3458c8a1aad36687144db1c362d5a9186b070b412d3e2539656cb216bef826a",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/model-abandoned-native/root-native-verification-99afc51f.json",
+  "root_verification_sha256": "3ed967bbba4938054a0c435824686ad0d934f6b0d39d2b6603ae25c5e7d7d850",
+  "distinct_passing_outer_cases": 1826,
+  "ignored": 2,
+  "prior_qualified_evidence": [
+    "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
+    "docs/upstream/integration/eve-writer-attempt-fence-20261119.json"
+  ],
+  "acceptance_and_limits": {
+    "native": "One actual SessionRuntime/SQLite outer covers baseline plus five initial fault modes, two physical cuts then success, and retry exhaustion. Real provider admission/start keys, original-key Abandoned/new Completed, exact once terminal projection including final cut, private paid30/6/.375 and independent reopen are asserted. Native in-process reopen is not OS crash proof.",
+    "projection": "Opaque existing capture/start claim crosses pump without granting admission. Native-only default no-op cut hook preserves custom/direct scopes. Current projected key must reference that exact validated admitted/public-start Abandoned fact. Live callback is not private durable receipt ACK; existing persist_failure confirmation/unknown refusal remains.",
+    "compatibility": "Verified v1 paid receipts remain supported without invented legacy lifecycle facts; no /eve/v1/client schema/default model/approval policy changes. Instrumentation enum/Kind new tag migration is documented.",
+    "copy_retention": "Explicit Default is local test bundle only. Shared support and production retention policy unchanged.",
+    "protection": "Production strict5, Instrumentation owning-test strict and actual selected-target strict pass. Session aggregate-test lint is unclaimed; no unrelated baseline cleanup/suppression.",
+    "open": "No generic provider lost-ACK guarantee, arbitrary bare-inline checkpoint recovery, release-profile outage claim, or successful proxy stack-fix claim. Failed proxy2 remains isolated/unshipped. No deployment/tenant/Hamster/System/provider actions. Whole gap closure is Root decision.",
+    "first_failures": "raw directory preserves all guard stops, original native vocabulary failure, same-key pump duplicate, both terminal-history fixture failures, original production collapsible_if and actual test await_holding_lock. No fake RED claim for compile/guard/fixture failures.",
+    "style_bridge": "Qualified native assertions/production are unchanged by final two fixture style edits; exact patch saved. No full suite repeats after owning proofs."
+  },
+  "source_binding_addendum": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/model-abandoned-native/native-99afc51f/native-model-complete-source-addendum.json",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1826 distinct current native/owning cases pass: Harness1201, Session415 (2ignored), Instrumentation145, InstrumentationRuntime64 and actual Session/SQLite outer1 over eight internal journeys (not added again). Production five-library strict gate plus two scoped test strict gates and rustfmt23 pass. Root verified174 artifacts,26 Git sources, exact full patch and raw named cases. Stable native model keys, pump-shared start bit and ModelCallAbandoned before truthful StepAttemptFailed cover repeated cuts and final retry exhaustion without successor; paid30/6/.375 and independent SQLite reopen are preserved. Combined with prior generic dead-writer/paid receipt and native lease-attempt fencing evidence, original6264 acceptance is complete. CLI publication pending original automatic accepted-source build; no Hamster deployment."
+}

@@ -21802,9 +21802,10 @@
       "source_merge_commit": "ef05c4dcce5144a43d9ba982b695c88d9fbf6fd8",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial implementation is qualified at 63ae7632: native cause-chain writer ownership and verified paid handoff from the earlier accepted batch, plus native lease/attempt fencing, stale outcome refusal and correct worker recovery. 529 distinct composed cases and scoped strict gates pass. The full reviewed #6264 remains blocked on stable native model-attempt identity and matching-key Abandoned/Completed instrumentation across durable retry. Generic completed bare-inline result recovery is separate broader work, rather than an added acceptance requirement of #6264. Native SDK proof and CLI publication remain separate; Hamster deployment is excluded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-native-model-abandoned-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-native-model-abandoned-20261119.json",
           "docs/upstream/integration/eve-writer-attempt-fence-20261119.json",
           "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
           "docs/upstream/eve-review-20261117.json",
@@ -21813,7 +21814,7 @@
           "https://github.com/vercel/eve/commit/ef05c4dcce5144a43d9ba982b695c88d9fbf6fd8.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-stream-write-error.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "99afc51ffd415e0bd667dd5a520184ed0db86a87",
         "release": null
       }
     },

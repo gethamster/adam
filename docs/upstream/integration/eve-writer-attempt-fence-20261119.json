@@ -84,5 +84,10 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "529 distinct composed functional cases pass, scoped strict4 and Rustfmt26. Root independently verified213 artifacts,27 Git source/doc paths, exact full-index delta, raw named cases and source-applicable bridges. Native lease generations/attempt guards prevent stale writes/outcomes; real two-Engine/pool, worker recovery, paid takeover and native HTTP cases pass. A trueRED initial-read→RunStarted event gap is fixed using the actual loaded tail; Memory/SQLite held-start regression and coherent native unread4 pass. Broader6264 remains open for native model identity/Abandoned instrumentation. No Hamster deployment."
+  "verification": "529 distinct composed functional cases pass, scoped strict4 and Rustfmt26. Root independently verified213 artifacts,27 Git source/doc paths, exact full-index delta, raw named cases and source-applicable bridges. Native lease generations/attempt guards prevent stale writes/outcomes; real two-Engine/pool, worker recovery, paid takeover and native HTTP cases pass. A trueRED initial-read→RunStarted event gap is fixed using the actual loaded tail; Memory/SQLite held-start regression and coherent native unread4 pass. Broader6264 remains open for native model identity/Abandoned instrumentation. No Hamster deployment.",
+  "follow_up_completion": {
+    "original6264_closed_by": "99afc51ffd415e0bd667dd5a520184ed0db86a87",
+    "evidence": "docs/upstream/integration/eve-native-model-abandoned-20261119.json",
+    "note": "The partial/open statements above describe this historical fencing source; the final native model identity/Abandoned batch completes original6264."
+  }
 }
