@@ -478,3 +478,63 @@ async fn continuation_request_commit_and_confirm_preserve_original_and_new_paren
         Some(position("second-turn", 2))
     );
 }
+
+#[tokio::test]
+async fn second_explicit_refusal_is_terminal_without_authorizing_a_third_post_after_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("refused.sqlite");
+    let store = Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap());
+    let (_engine, bindings, operation) = setup(store).await;
+    let http = crate::http::testing::FakeRemoteHttp::constant(
+        409,
+        json!({"ok":false,"code":"REMOTE_AGENT_PROTOCOL_MISMATCH","protocolVersion":2}).to_string(),
+    );
+    let error = create(
+        &bindings,
+        &operation,
+        &http,
+        RemoteCreateRequestContract::Protocol3,
+    )
+    .await
+    .unwrap_err();
+    assert!(!crate::remote_dispatch::is_ambiguous_remote_agent_start_error(&error));
+    assert!(!error.to_string().contains("may have"));
+    assert_eq!(http.requests().len(), 2);
+    assert_eq!(
+        bindings
+            .start_state(operation.operation_id())
+            .await
+            .unwrap(),
+        StartState::RefusedTerminal
+    );
+    let reopened = adam_workflow::Engine::new(
+        Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap()),
+        adam_workflow::WorkflowRegistry::new(),
+        Default::default(),
+    );
+    let cold = ChildBindingLog::for_parent(&reopened, bindings.parent_session_id()).unwrap();
+    assert_eq!(
+        cold.start_state(operation.operation_id()).await.unwrap(),
+        StartState::RefusedTerminal
+    );
+    assert!(
+        create(
+            &cold,
+            &operation,
+            &http,
+            RemoteCreateRequestContract::Protocol2
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "terminal refusal never reuses downgrade authority"
+    );
+    assert!(
+        cold.started(operation.operation_id(), "impossible-child")
+            .await
+            .is_err()
+    );
+}

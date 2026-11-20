@@ -175,6 +175,7 @@ struct Attempt {
     second_requested_index: Option<u64>,
     requested_version: Option<u8>,
     refused_before_admission: bool,
+    terminal_refused_before_admission: bool,
     accepted_version: Option<u8>,
     parent_position: Option<adam_protocol::RequestCoordinates>,
     forward_principal: bool,
@@ -189,6 +190,7 @@ impl Attempt {
         match (&self.unconfirmed, &self.child_session_id) {
             (Some(outcome), _) => StartState::Unconfirmed(outcome.clone()),
             (_, Some(child)) => StartState::Started(child.clone()),
+            _ if self.terminal_refused_before_admission => StartState::RefusedTerminal,
             _ if self.refused_before_admission && self.second_requested_index.is_none() => {
                 StartState::RefusedBeforeAdmission
             }
@@ -333,7 +335,8 @@ impl Entries {
                 outcome,
             } => {
                 let entry = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
-                if !outcome.is_valid()
+                if entry.terminal_refused_before_admission
+                    || !outcome.is_valid()
                     || !entry.requested
                     || entry.child_session_id.is_some()
                     || entry
@@ -355,7 +358,10 @@ impl Entries {
                     return Err(invalid());
                 }
                 let entry = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
-                if !entry.requested || entry.unconfirmed.is_some() {
+                if entry.terminal_refused_before_admission
+                    || !entry.requested
+                    || entry.unconfirmed.is_some()
+                {
                     return Err(invalid());
                 }
                 if entry
@@ -391,6 +397,7 @@ pub(crate) enum StartState {
     Prepared,
     Requested,
     RefusedBeforeAdmission,
+    RefusedTerminal,
     Unconfirmed(NamedUnconfirmedStart),
     Started(String),
 }
@@ -648,7 +655,10 @@ impl ChildBindingLog {
             return Err(invalid());
         }
         let entry = entries.attempt(operation_id).ok_or_else(invalid)?;
-        if !entry.requested || entry.unconfirmed.is_some() {
+        if entry.terminal_refused_before_admission
+            || !entry.requested
+            || entry.unconfirmed.is_some()
+        {
             return Err(invalid());
         }
         if let Some(prior) = &entry.child_session_id {
@@ -676,7 +686,11 @@ impl ChildBindingLog {
     ) -> Result<(), BoxError> {
         let entries = self.entries().await?;
         let attempt = entries.attempt(operation_id).ok_or_else(invalid)?;
-        if !outcome.is_valid() || !attempt.requested || attempt.child_session_id.is_some() {
+        if attempt.terminal_refused_before_admission
+            || !outcome.is_valid()
+            || !attempt.requested
+            || attempt.child_session_id.is_some()
+        {
             return Err(invalid());
         }
         if let Some(prior) = &attempt.unconfirmed {

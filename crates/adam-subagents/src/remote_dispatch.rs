@@ -449,19 +449,19 @@ pub(crate) async fn start_remote_agent_session_with_contract(
         None, RemoteCreateReportedContract::Unavailable, RemoteCreateUnconfirmedReason::Transport, requested_contract,
     ))?;
         if !response.ok() {
-            if contract == RemoteCreateRequestContract::Protocol3
+            if contract.version().is_some()
                 && response.json().as_ref().is_some_and(|body| {
                     negotiation::refused_before_admission(response.status, body)
                 })
             {
-                // Only the owning acknowledged refusal can authorize physical attempt two.
+                // Refusal classification is distinct from the one permitted downgrade.
                 let Some(before_dispatch) = input.before_dispatch.as_ref() else {
                     return Err(RemoteDispatchError::message(
                         "Remote protocol mismatch refused before admission; negotiation requires its durable owner.",
                     ));
                 };
                 before_dispatch(RemoteStartDispatch::RefusedBeforeAdmission {
-                    requested_version: 3,
+                    requested_version: contract.version().expect("versioned contract checked"),
                     receiver_version: 2,
                 })
                 .await
@@ -470,6 +470,11 @@ pub(crate) async fn start_remote_agent_session_with_contract(
                         "The remote pre-admission refusal could not be durably acknowledged.",
                     )
                 })?;
+                if contract == RemoteCreateRequestContract::Protocol2 {
+                    return Err(RemoteDispatchError::message(
+                        "Remote protocol mismatch refused before admission. No remote session was accepted.",
+                    ));
+                }
                 contract = RemoteCreateRequestContract::Protocol2;
                 continue;
             }

@@ -42,7 +42,8 @@ impl ChildBindingLog {
         match event {
             RemoteStartDispatch::NativeRequested => unreachable!("handled native dispatch"),
             RemoteStartDispatch::Requested { version } => {
-                if attempt.child_session_id.is_some()
+                if attempt.terminal_refused_before_admission
+                    || attempt.child_session_id.is_some()
                     || attempt.unconfirmed.is_some()
                     || match version {
                         3 => attempt.requested,
@@ -90,12 +91,21 @@ impl ChildBindingLog {
                 requested_version,
                 receiver_version,
             } => {
-                if attempt.refused_before_admission {
+                let terminal = requested_version == 2 && receiver_version == 2;
+                if if terminal {
+                    attempt.terminal_refused_before_admission
+                } else {
+                    requested_version == 3
+                        && receiver_version == 2
+                        && attempt.refused_before_admission
+                } {
                     return Ok(());
                 }
-                if requested_version != 3
-                    || receiver_version != 2
-                    || attempt.requested_version != Some(3)
+                if !matches!((requested_version, receiver_version), (3, 2) | (2, 2))
+                    || attempt.requested_version != Some(requested_version)
+                    || (terminal
+                        && (!attempt.refused_before_admission
+                            || attempt.second_requested_index.is_none()))
                     || attempt.child_session_id.is_some()
                     || attempt.unconfirmed.is_some()
                 {
@@ -112,10 +122,13 @@ impl ChildBindingLog {
                         // A committed refusal can be reconciled. A Requested append never
                         // becomes permission to send its physical request again.
                         let committed = self.entries().await?;
-                        if committed
-                            .attempt(operation_id)
-                            .is_some_and(|attempt| attempt.refused_before_admission)
-                        {
+                        if committed.attempt(operation_id).is_some_and(|attempt| {
+                            if terminal {
+                                attempt.terminal_refused_before_admission
+                            } else {
+                                attempt.refused_before_admission
+                            }
+                        }) {
                             Ok(())
                         } else {
                             Err(invalid())
@@ -134,6 +147,9 @@ impl ChildBindingLog {
     ) -> Result<(), BoxError> {
         let entries = self.entries().await?;
         let attempt = entries.attempt(operation_id).ok_or_else(invalid)?;
+        if attempt.terminal_refused_before_admission {
+            return Err(invalid());
+        }
         if attempt.requested_version.is_none() && protocol_version.is_none() {
             return self.started(operation_id, child_session_id).await;
         }
@@ -263,7 +279,8 @@ impl Entries {
             } => {
                 let index = self.records;
                 let attempt = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
-                if !matches!(version, 2 | 3)
+                if attempt.terminal_refused_before_admission
+                    || !matches!(version, 2 | 3)
                     || attempt.child_session_id.is_some()
                     || attempt.unconfirmed.is_some()
                     || (version == 3
@@ -296,16 +313,23 @@ impl Entries {
                 receiver_version,
             } => {
                 let attempt = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
-                if requested_version != 3
-                    || receiver_version != 2
+                let terminal = requested_version == 2 && receiver_version == 2;
+                if !matches!((requested_version, receiver_version), (3, 2) | (2, 2))
                     || !attempt.requested
-                    || attempt.requested_version.is_none()
+                    || attempt.requested_version != Some(requested_version)
+                    || (terminal
+                        && (!attempt.refused_before_admission
+                            || attempt.second_requested_index.is_none()))
                     || attempt.child_session_id.is_some()
                     || attempt.unconfirmed.is_some()
                 {
                     return Err(invalid());
                 }
-                attempt.refused_before_admission = true;
+                if terminal {
+                    attempt.terminal_refused_before_admission = true;
+                } else {
+                    attempt.refused_before_admission = true;
+                }
             }
             Record::VersionedStarted {
                 operation_id,
@@ -319,7 +343,8 @@ impl Entries {
                     return Err(invalid());
                 }
                 let attempt = self.attempt_mut(&operation_id).ok_or_else(invalid)?;
-                if !attempt.requested
+                if attempt.terminal_refused_before_admission
+                    || !attempt.requested
                     || attempt.unconfirmed.is_some()
                     || attempt.requested_version.is_none()
                     || attempt.child_session_id.as_ref().is_some_and(|prior| {

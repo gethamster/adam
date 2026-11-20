@@ -160,6 +160,16 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
         match bindings.start_state(operation.operation_id()).await {
             Ok(StartState::Prepared) => {}
             Ok(StartState::RefusedBeforeAdmission) => resumed_lower_contract = true,
+            Ok(StartState::RefusedTerminal) => {
+                return remote_start_failure(
+                    input.action,
+                    input.current_session,
+                    "Remote protocol mismatch refused before admission. No remote session was accepted.",
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
             Ok(StartState::Started(child)) => known_child = Some(child),
             _ => {
                 return ambiguous_start_failure(
@@ -256,6 +266,16 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
         {
             Ok(StartState::Prepared) => {}
             Ok(StartState::RefusedBeforeAdmission) => resumed_lower_contract = true,
+            Ok(StartState::RefusedTerminal) => {
+                return remote_start_failure(
+                    input.action,
+                    input.current_session,
+                    "Remote protocol mismatch refused before admission. No remote session was accepted.",
+                    remote_agent_name,
+                    node_id,
+                    call_id,
+                );
+            }
             Ok(StartState::Started(child)) => known_child = Some(child),
             _ => {
                 return ambiguous_start_failure(
@@ -412,7 +432,7 @@ pub async fn start_remote_subagent(input: StartRemoteSubagent<'_>) -> DispatchOu
             let unconfirmed = match &bindings {
                 Some(bindings) => !matches!(
                     bindings.start_state(operation.operation_id()).await,
-                    Ok(StartState::Prepared)
+                    Ok(StartState::Prepared | StartState::RefusedTerminal)
                 ),
                 None => false,
             };
