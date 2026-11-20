@@ -22,7 +22,22 @@
   },
   "source_bridge": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/eval-pending-inputs-native/native-28a86712/native-source-bridge.json",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified",
+    "accepted_source": "ee740bdf605040981261f9ca74fa765976208264",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-eval-pending-inputs/managed-adam-publication-proof.json",
+    "proof_sha256": "c9e2e72c67a21da57c0a5c29be29a7c92a812a26cf639712a1f432fbe3b6056e",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-ee740bdf.json",
+    "evidence_manifest_sha256": "6aa32135c72f75326ff9101cb5def2f540463686e1ebf185e7134bf9948dc566",
+    "build_id": "e79d87217f098e341eb87398540d12cb7de28c1b8def3dc7fcd68455ad711ca7",
+    "publication_generation": 6792,
+    "artifact_sha256": "4ebee41af46977e5bef1c89971a8e3bd6e27320a0e076ae8af9b717062f3e50b",
+    "artifact_bytes": 23178161,
+    "same_cli_archive_as_prior": true,
+    "fresh_cli_executed": true,
+    "fresh_cli_smoke_at": "2026-11-20T05:55:12.698750+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 798.69875,
+    "queue_wait_seconds": 16,
+    "build_execution_seconds": 735,
     "runtime_sdk_deployed": false,
     "hamster_deployment": "excluded_by_user"
   },
@@ -32,5 +47,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "459 distinct cases pass: full eval library453, runner integration5 and actual public EvalSession/Client gated native-v25 HTTP transport outer1 over3 submissions (subcases not added). Two scoped strict gates and rustfmt11 pass. Root verified68 artifacts,11 exact Git paths/full patch, four external preserved archives/executables and raw459 named cases. Pending questions remain cumulative across partial responses until matching original turn/request/kind InputResolved; run and response parked assertions agree. Foreign/wrong-turn events and mere submission/Accepted do not resolve requests. Historical request facts, segment tool/events, physical Waiting and public shapes remain intact. Three older fixtures now exercise finite-prefix metadata and native resolution without weakening assertions. CLI publication pending original automatic accepted-source build; no backend/provider/Hamster deployment claim."
+  "verification": "459 distinct cases pass: full eval library453, runner integration5 and actual public EvalSession/Client gated native-v25 HTTP transport outer1 over3 submissions (subcases not added). Two scoped strict gates and rustfmt11 pass. Root verified68 artifacts,11 exact Git paths/full patch, four external preserved archives/executables and raw459 named cases. Pending questions remain cumulative across partial responses until matching original turn/request/kind InputResolved; run and response parked assertions agree. Foreign/wrong-turn events and mere submission/Accepted do not resolve requests. Historical request facts, segment tool/events, physical Waiting and public shapes remain intact. Three older fixtures now exercise finite-prefix metadata and native resolution without weakening assertions. Original automatic component publication is qualified through signed6792 and a fresh Linux CLI smoke in798.698750s from commit (queue16s/build735s). Root verified16 artifacts and both signatures; same archive bytes have a newly verified signed source binding and fresh execution. No Session-backend/provider/Hamster deployment claim."
 }

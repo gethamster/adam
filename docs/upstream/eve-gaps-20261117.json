@@ -7174,11 +7174,17 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "28a86712d5b185fca10d41fd4f3639669b87d648",
-        "verification": "459 distinct cases pass: full eval library453, runner integration5 and actual public EvalSession/Client gated native-v25 HTTP transport outer1 over3 submissions (subcases not added). Two scoped strict gates and rustfmt11 pass. Root verified68 artifacts,11 exact Git paths/full patch, four external preserved archives/executables and raw459 named cases. Pending questions remain cumulative across partial responses until matching original turn/request/kind InputResolved; run and response parked assertions agree. Foreign/wrong-turn events and mere submission/Accepted do not resolve requests. Historical request facts, segment tool/events, physical Waiting and public shapes remain intact. Three older fixtures now exercise finite-prefix metadata and native resolution without weakening assertions. CLI publication pending original automatic accepted-source build; no backend/provider/Hamster deployment claim.",
+        "verification": "459 distinct cases pass: full eval library453, runner integration5 and actual public EvalSession/Client gated native-v25 HTTP transport outer1 over3 submissions (subcases not added). Two scoped strict gates and rustfmt11 pass. Root verified68 artifacts,11 exact Git paths/full patch, four external preserved archives/executables and raw459 named cases. Pending questions remain cumulative across partial responses until matching original turn/request/kind InputResolved; run and response parked assertions agree. Foreign/wrong-turn events and mere submission/Accepted do not resolve requests. Historical request facts, segment tool/events, physical Waiting and public shapes remain intact. Three older fixtures now exercise finite-prefix metadata and native resolution without weakening assertions. Original automatic component publication is qualified through signed6792 and a fresh Linux CLI smoke in798.698750s from commit (queue16s/build735s). Root verified16 artifacts and both signatures; same archive bytes have a newly verified signed source binding and fresh execution. No Session-backend/provider/Hamster deployment claim.",
         "evidence": "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified",
+          "generation": 6792,
+          "accepted_source": "ee740bdf605040981261f9ca74fa765976208264",
+          "evidence": "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json"
+        }
       }
     },
     {
