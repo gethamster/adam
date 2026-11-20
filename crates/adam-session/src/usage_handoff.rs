@@ -302,7 +302,7 @@ impl UsageHandoff {
         for record in result.values() {
             for id in record.projected_models.iter().flatten() {
                 if !result.values().any(|prior| {
-                    prior.attempt < record.attempt
+                    prior.attempt <= record.attempt
                         && prior.models.iter().flatten().any(|model| {
                             model.attempt_id == *id
                                 && model.outcome == ModelAttemptOutcome::Abandoned

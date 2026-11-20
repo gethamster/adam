@@ -239,16 +239,45 @@ pub fn prior_model_attempts() -> Vec<ModelAttemptFact> {
         .unwrap_or_default()
 }
 
+/// The typed dead-writer path may settle only its actual admitted native observation.
+#[doc(hidden)]
+pub fn cut_native_model_attempt(attempt_id: &str) -> Option<ModelAttemptFact> {
+    CURRENT
+        .try_with(|capture| {
+            capture.native.as_ref()?;
+            let state = capture.state.lock();
+            if state.snapshot.is_some() {
+                return None;
+            }
+            state
+                .observations
+                .iter()
+                .enumerate()
+                .find_map(|(ordinal, observation)| {
+                    observation.cut_model_fact(attempt_id, ordinal as u32)
+                })
+        })
+        .ok()
+        .flatten()
+}
+
 /// Remembers a native projection's completion in this existing failure handoff, not a provider ACK.
 #[doc(hidden)]
 pub fn record_model_projection(attempt_id: &str) {
     let _ = CURRENT.try_with(|capture| {
         let mut state = capture.state.lock();
         if state.snapshot.is_none()
-            && capture
+            && (capture
                 .prior_models
                 .iter()
                 .any(|fact| fact.attempt_id == attempt_id)
+                || state
+                    .observations
+                    .iter()
+                    .enumerate()
+                    .any(|(ordinal, observation)| {
+                        observation.projected_abandoned_model(attempt_id, ordinal as u32)
+                    }))
             && !state.projected_models.iter().any(|id| id == attempt_id)
         {
             state.projected_models.push(attempt_id.to_string());

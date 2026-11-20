@@ -30,6 +30,7 @@ use super::model::{PaidModel, Resolver};
 #[derive(Clone, Copy)]
 pub enum Capture {
     Registered,
+    Retained,
     Filtered,
     Unregistered,
 }
@@ -62,8 +63,8 @@ pub fn install_capture(mode: Capture) -> Arc<Mutex<Vec<InstrumentationEvent>>> {
                     TracePolicyDecision::Drop
                 } else {
                     TracePolicyDecision::Emit {
-                        record_inputs: false,
-                        record_outputs: false,
+                        record_inputs: matches!(mode, Capture::Retained),
+                        record_outputs: matches!(mode, Capture::Retained),
                     }
                 })
             })),
@@ -102,14 +103,28 @@ pub struct Case {
 }
 
 pub async fn run(path: &Path, fault_call: Option<usize>, capture: Capture) -> Case {
+    run_faults(path, fault_call, None, capture).await
+}
+
+pub async fn run_repeated(path: &Path, failures: usize) -> Case {
+    run_faults(path, None, Some(failures), Capture::Retained).await
+}
+
+async fn run_faults(
+    path: &Path,
+    fault_call: Option<usize>,
+    repeated: Option<usize>,
+    capture: Capture,
+) -> Case {
     let events = install_capture(capture);
     let model = Arc::new(PaidModel::default());
     adam_session::install_default_model_resolver(Arc::new(Resolver(model.clone())));
     let database = Arc::new(SqliteStore::open(path).await.unwrap());
-    let chaos = Arc::new(
-        ChaosStore::new(database.clone(), usize::MAX, ChaosMode::BeforeCommit)
-            .with_stream_write_failure("default", fault_call.unwrap_or(usize::MAX)),
-    );
+    let chaos = ChaosStore::new(database.clone(), usize::MAX, ChaosMode::BeforeCommit);
+    let chaos = Arc::new(match repeated {
+        Some(count) => chaos.with_stream_event_failures("default", "message.appended", count),
+        None => chaos.with_stream_write_failure("default", fault_call.unwrap_or(usize::MAX)),
+    });
     let engine = engine(chaos.clone());
     let runtime = SessionRuntime::new(
         engine.clone(),

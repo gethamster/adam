@@ -120,6 +120,34 @@ impl AttemptUsage {
         })
     }
 
+    pub(crate) fn projected_abandoned_model(&self, attempt_id: &str, _ordinal: u32) -> bool {
+        let state = self.state.lock();
+        state.model.attempt_id.as_deref() == Some(attempt_id)
+            && state.model.public_started
+            && state.model.admitted
+            && state.model.terminal == Some(crate::usage_handoff::ModelAttemptOutcome::Abandoned)
+    }
+
+    pub(crate) fn cut_model_fact(
+        &self,
+        attempt_id: &str,
+        ordinal: u32,
+    ) -> Option<crate::usage_handoff::ModelAttemptFact> {
+        {
+            let mut state = self.state.lock();
+            let model = &mut state.model;
+            if model.attempt_id.as_deref() != Some(attempt_id)
+                || !model.public_started
+                || !model.admitted
+                || model.terminal.is_some()
+            {
+                return None;
+            }
+            model.terminal = Some(crate::usage_handoff::ModelAttemptOutcome::Abandoned);
+        }
+        self.model_fact(ordinal)
+    }
+
     pub(crate) fn claim_instrumentation_start(&self, attempt_id: &str) -> Option<bool> {
         let mut state = self.state.lock();
         if state.model.attempt_id.as_deref() != Some(attempt_id) {

@@ -33,6 +33,7 @@ pub struct ChaosStore {
     stream_namespace: Option<String>,
     stream_calls: AtomicUsize,
     stream_fail_at: AtomicUsize,
+    stream_event_fault: Option<(String, AtomicUsize)>,
 }
 
 impl ChaosStore {
@@ -46,6 +47,7 @@ impl ChaosStore {
             stream_namespace: None,
             stream_calls: AtomicUsize::new(0),
             stream_fail_at: AtomicUsize::new(usize::MAX),
+            stream_event_fault: None,
         }
     }
 
@@ -65,6 +67,41 @@ impl ChaosStore {
         self
     }
 
+    /// Fails a bounded number of physical appends of an actual JSON event type.
+    pub fn with_stream_event_failures(
+        mut self,
+        namespace: impl Into<String>,
+        event_type: impl Into<String>,
+        failures: usize,
+    ) -> Self {
+        self.stream_namespace = Some(namespace.into());
+        self.stream_event_fault = Some((event_type.into(), AtomicUsize::new(failures)));
+        self
+    }
+
+    fn stream_should_fail(&self, name: &str, chunks: &[Bytes]) -> bool {
+        if self.stream_namespace.as_deref() != Some(name) {
+            return false;
+        }
+        let call = self.stream_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let matches = self
+            .stream_event_fault
+            .as_ref()
+            .is_some_and(|(kind, remaining)| {
+                chunks.iter().any(|bytes| {
+                    serde_json::from_slice::<serde_json::Value>(bytes)
+                        .ok()
+                        .and_then(|event| event["type"].as_str().map(|value| value == kind))
+                        == Some(true)
+                }) && remaining
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                        count.checked_sub(1)
+                    })
+                    .is_ok()
+            });
+        matches || call == self.stream_fail_at.load(Ordering::SeqCst)
+    }
+
     pub fn stream_write_calls(&self) -> usize {
         self.stream_calls.load(Ordering::SeqCst)
     }
@@ -73,6 +110,9 @@ impl ChaosStore {
     pub fn disarm(&self) {
         self.fail_at.store(usize::MAX, Ordering::SeqCst);
         self.stream_fail_at.store(usize::MAX, Ordering::SeqCst);
+        if let Some((_, remaining)) = &self.stream_event_fault {
+            remaining.store(0, Ordering::SeqCst);
+        }
     }
 }
 
@@ -194,10 +234,7 @@ impl WorldStore for ChaosStore {
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
-            let selected = self.stream_namespace.as_deref() == Some(name);
-            let fail = selected
-                && self.stream_calls.fetch_add(1, Ordering::SeqCst) + 1
-                    == self.stream_fail_at.load(Ordering::SeqCst);
+            let fail = self.stream_should_fail(name, &chunks);
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(
@@ -222,10 +259,7 @@ impl WorldStore for ChaosStore {
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
-            let selected = self.stream_namespace.as_deref() == Some(name);
-            let fail = selected
-                && self.stream_calls.fetch_add(1, Ordering::SeqCst) + 1
-                    == self.stream_fail_at.load(Ordering::SeqCst);
+            let fail = self.stream_should_fail(name, &chunks);
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(

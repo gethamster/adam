@@ -4,7 +4,7 @@
 //! scenarios sequentially. These are in-process engine/store reopens, not new OS processes.
 #![allow(clippy::disallowed_methods)]
 
-#[path = "../../adam-session/tests/support/bundle.rs"]
+#[path = "model_abandoned_retry/bundle.rs"]
 mod bundle;
 mod model_abandoned_retry {
     pub mod host;
@@ -229,6 +229,78 @@ async fn paid_finish_is_not_lifecycle_completion(case: &Case, step: &Step) {
     assert_eq!(receipts[0]["observations"][0]["cost_usd"], 0.125);
 }
 
+async fn repeated_cuts_settle_every_started_key(dir: &std::path::Path) {
+    for failures in [2, adam_workflow::DEFAULT_STEP_MAX_RETRIES as usize + 1] {
+        eprintln!("MODEL_REPEATED_CUTS count={failures}");
+        let path = dir.join(format!("repeated-{failures}.sqlite"));
+        let case = host::run_repeated(&path, failures).await;
+        let exhausted = failures > adam_workflow::DEFAULT_STEP_MAX_RETRIES as usize;
+        let steps = case.database.list_steps(&case.session_id).await.unwrap();
+        let step = steps
+            .iter()
+            .find(|step| step.step_name == "turnStep")
+            .unwrap();
+        assert_eq!(
+            step.status,
+            if exhausted {
+                StepStatus::Failed
+            } else {
+                StepStatus::Completed
+            }
+        );
+        assert_eq!(step.attempt as usize, failures + usize::from(!exhausted));
+        assert_eq!(case.chaos.failures(), failures);
+        assert_eq!(
+            case.model.calls.load(Ordering::SeqCst),
+            step.attempt as usize
+        );
+        let events = case.events.lock();
+        let keys: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                InstrumentationEvent::ModelCallStarted(data) => Some(data.idempotency_key.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys.len(), step.attempt as usize);
+        assert_eq!(
+            keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            keys.len()
+        );
+        let expected: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                (
+                    if !exhausted && index == failures {
+                        "completed"
+                    } else {
+                        "abandoned"
+                    },
+                    *key,
+                )
+            })
+            .collect();
+        assert_eq!(
+            model_terminals(&events),
+            expected,
+            "each cut native key settles exactly once, even without a successor"
+        );
+        drop(events);
+        let receipts = host::failed_receipts(&case).await;
+        assert_eq!(receipts.len(), failures);
+        for receipt in receipts {
+            assert_eq!(receipt["models"][0]["outcome"], "abandoned");
+        }
+        if !exhausted {
+            assert_reopen_does_not_repeat(&case, &path).await;
+        }
+        drop(case.runtime);
+        drop(case.engine);
+        case.database.pool().close().await;
+    }
+}
+
 #[tokio::test]
 async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receipts() {
     bundle::install_bundle().await;
@@ -299,6 +371,7 @@ async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receip
         drop(case.engine);
         case.database.pool().close().await;
     }
+    repeated_cuts_settle_every_started_key(dir.path()).await;
     drop(baseline.runtime);
     drop(baseline.engine);
     baseline.database.pool().close().await;

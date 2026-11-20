@@ -151,6 +151,18 @@ impl AttemptScope for PreparedAttempt {
                 .await;
         })
     }
+    fn abandon(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            let Some(fact) =
+                adam_harness::usage_handoff::cut_native_model_attempt(&self.scope.attempt_id)
+            else {
+                return;
+            };
+            self.step.publish_abandoned_model(&fact).await;
+            self.step.set_active_attempt(None);
+        })
+    }
+
     fn complete(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.step.publish_attempt_completed(&self.scope).await;

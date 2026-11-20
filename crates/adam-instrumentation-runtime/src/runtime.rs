@@ -870,23 +870,34 @@ impl InstrumentationStepScope {
             if fact.outcome != adam_harness::usage_handoff::ModelAttemptOutcome::Abandoned {
                 continue;
             }
-            let mut scope =
-                self.build_attempt_scope(&fact.turn_id, fact.step_index, fact.attempt_index);
-            scope.attempt_id = fact.attempt_id;
-            self.hooks
-                .publish(InstrumentationEvent::ModelCallAbandoned(
-                    InstrumentationModelCallAbandonedEvent {
-                        idempotency_key: model_call_idempotency_key(&scope, scope.step_index),
-                        scope: scope.clone(),
-                    },
-                ))
-                .await;
-            self.publish_attempt_failed(&scope, Some(serde_json::json!({
-                "name": "NativeStepFailed",
-                "message": "The prior native Session step failed before model completion was accepted."
-            }))).await;
-            adam_harness::usage_handoff::record_model_projection(&scope.attempt_id);
+            self.publish_abandoned_model(&fact).await;
         }
+    }
+
+    pub(crate) async fn publish_abandoned_model(
+        &self,
+        fact: &adam_harness::usage_handoff::ModelAttemptFact,
+    ) {
+        let mut scope =
+            self.build_attempt_scope(&fact.turn_id, fact.step_index, fact.attempt_index);
+        scope.attempt_id = fact.attempt_id.clone();
+        self.hooks
+            .publish(InstrumentationEvent::ModelCallAbandoned(
+                InstrumentationModelCallAbandonedEvent {
+                    idempotency_key: model_call_idempotency_key(&scope, scope.step_index),
+                    scope: scope.clone(),
+                },
+            ))
+            .await;
+        self.publish_attempt_failed(
+            &scope,
+            Some(serde_json::json!({
+                "name": "NativeStepFailed",
+                "message": "The native Session writer failed before model completion was accepted."
+            })),
+        )
+        .await;
+        adam_harness::usage_handoff::record_model_projection(&scope.attempt_id);
     }
 
     pub(crate) async fn publish_native_attempt_start(

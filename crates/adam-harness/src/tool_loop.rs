@@ -3564,6 +3564,9 @@ impl<'a> ModelCallState<'a> {
             && crate::session_stream_write_error::find_session_stream_write_error(error).is_some()
         {
             writer_stop.cancel();
+            if let Some(attempt) = &attempt {
+                attempt.abandon().await;
+            }
             throw_if_session_stream_dead(error)?;
         }
         let mut outcome = outcome;
@@ -3590,6 +3593,9 @@ impl<'a> ModelCallState<'a> {
             && crate::session_stream_write_error::find_session_stream_write_error(error).is_some()
         {
             writer_stop.cancel();
+            if let Some(attempt) = &attempt {
+                attempt.abandon().await;
+            }
             throw_if_session_stream_dead(error)?;
         }
         match outcome {

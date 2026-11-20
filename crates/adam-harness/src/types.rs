@@ -543,6 +543,10 @@ pub trait AttemptScope: Send + Sync {
     fn start<'a>(&'a self, _model_id: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async {})
     }
+    /// A native public writer cut the admitted model; custom scopes keep their prior policy.
+    fn abandon(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
     fn complete(&self) -> BoxFuture<'_, ()>;
     fn fail(&self, error: &HarnessError) -> BoxFuture<'_, ()>;
     /// Telemetry options attached to the model call.
