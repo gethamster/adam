@@ -10,6 +10,8 @@ use adam_discover::testing::{MemoryAgentProjectInput, build_memory_agent_project
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
 
 pub(super) async fn install(observations: Observations, remote_origin: Option<&str>) {
+    // Install the real framework adapter before resolving and caching this fixture's bundle.
+    adam_subagents::adapter::register_subagent_adapter();
     let framework = adam_tools::framework::framework_registry(".ts", &|slot| {
         slot.strip_prefix("channels/").map(|name| {
             Export::Channel(adam_channel::define_channel::define_channel(
