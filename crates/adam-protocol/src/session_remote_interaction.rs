@@ -249,8 +249,8 @@ impl SubagentInteractionHookPayload {
         {
             return false;
         }
-        if let Some(route) = &self.route {
-            if route.child_continuation_token.is_empty()
+        if let Some(route) = &self.route
+            && (route.child_continuation_token.is_empty()
                 || route.input_source.as_ref().is_some_and(String::is_empty)
                 || route
                     .child_session_inbox
@@ -261,10 +261,9 @@ impl SubagentInteractionHookPayload {
                         || remote.session_id.is_empty()
                         || url::Url::parse(&remote.url).is_err()
                         || remote.resolver_id.as_ref().is_some_and(String::is_empty)
-                })
-            {
-                return false;
-            }
+                }))
+        {
+            return false;
         }
         self.events.iter().all(|event| match event {
             SubagentInteractionEvent::Opened(data) => {

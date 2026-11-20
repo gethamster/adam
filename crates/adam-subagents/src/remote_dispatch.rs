@@ -432,7 +432,7 @@ pub(crate) async fn start_remote_agent_session_with_contract(
             .refusing_redirects()
             .with_json_body(&body)?
             .with_headers(headers);
-        if let Some(before_dispatch) = input.before_dispatch {
+        if let Some(before_dispatch) = input.before_dispatch.as_ref() {
             before_dispatch(match contract.version() {
                 Some(version) => RemoteStartDispatch::Requested { version },
                 None => RemoteStartDispatch::NativeRequested,

@@ -48,8 +48,10 @@ pub async fn proxy_subagent_event(
         payload,
         answer_hook,
         task_id,
-        record_proxy_input_requests,
-        None,
+        ProxyRequestRecording {
+            enabled: record_proxy_input_requests,
+            remote_binding: None,
+        },
     )
     .await
 }
@@ -71,10 +73,17 @@ pub(crate) async fn proxy_remote_interaction(
         &HookPayload::SubagentInteraction(payload.clone()),
         answer_hook,
         parent_task_id,
-        true,
-        Some(binding),
+        ProxyRequestRecording {
+            enabled: true,
+            remote_binding: Some(binding),
+        },
     )
     .await
+}
+
+struct ProxyRequestRecording<'a> {
+    enabled: bool,
+    remote_binding: Option<&'a crate::child_binding::RemoteStartBinding>,
 }
 
 async fn proxy_event(
@@ -84,9 +93,12 @@ async fn proxy_event(
     payload: &HookPayload,
     answer_hook: Option<&AnswerHookRoute>,
     task_id: Option<&str>,
-    record_proxy_input_requests: bool,
-    remote_binding: Option<&crate::child_binding::RemoteStartBinding>,
+    recording: ProxyRequestRecording<'_>,
 ) -> Result<SessionStateTransition, String> {
+    let ProxyRequestRecording {
+        enabled: record_proxy_input_requests,
+        remote_binding,
+    } = recording;
     let mut durable = read_durable_session(session_state).map_err(|error| error.to_string())?;
     let native = HarnessSession {
         session_id: durable.session_id.clone(),

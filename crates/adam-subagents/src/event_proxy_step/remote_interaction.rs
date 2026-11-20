@@ -167,7 +167,7 @@ pub(super) fn project(
                         state,
                         ..session.clone()
                     },
-                    &[request.clone()],
+                    std::slice::from_ref(&request),
                     coords,
                 )
                 .map_err(|e| e.to_string())?

@@ -242,7 +242,7 @@ impl Entries {
             .ok_or_else(invalid)
     }
 
-    fn apply_versioned(&mut self, record: Record) -> Result<(), BoxError> {
+    pub(super) fn apply_versioned(&mut self, record: Record) -> Result<(), BoxError> {
         let operation_id = match &record {
             Record::VersionedStartRequested { operation_id, .. }
             | Record::RefusedBeforeAdmission { operation_id, .. }
