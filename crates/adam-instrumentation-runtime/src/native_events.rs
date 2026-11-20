@@ -16,7 +16,7 @@ use adam_context::{ContextReaderExt, SharedContext};
 use adam_harness::input_request_resolution::ResolvedInputBatch;
 use adam_harness::runtime_action_settlement_state::RUNTIME_ACTION_SETTLEMENT_TIMES_KEY;
 use adam_harness::types::{HandleEventFn, HarnessEmitFn};
-use adam_harness::usage_handoff::NativeModelStartClaims;
+use adam_harness::usage_handoff::{ModelAttemptOutcome, NativeModelStartClaims};
 use adam_instrumentation::channel_delivery::settle_channel_deliveries;
 use adam_instrumentation::dispatch::InstrumentationHooks;
 use adam_instrumentation::lifecycle::{
@@ -73,6 +73,23 @@ pub struct CreateInstrumentationHandleEventInput {
 pub fn create_instrumentation_handle_event(
     input: CreateInstrumentationHandleEventInput,
 ) -> Option<HandleEventFn> {
+    create_instrumentation_handle_event_with_claims(input, NativeModelTerminalClaims::default())
+}
+
+/// One publisher's direct callbacks and event-pump wrapper share this ephemeral claim only.
+/// It is not a global model registry, provider authority, or durable delivery acknowledgement.
+#[derive(Clone, Default)]
+pub(crate) struct NativeModelTerminalClaims(Arc<Mutex<HashSet<String>>>);
+impl NativeModelTerminalClaims {
+    pub(crate) fn claim(&self, attempt_id: &str) -> bool {
+        self.0.lock().insert(attempt_id.to_string())
+    }
+}
+
+pub(crate) fn create_instrumentation_handle_event_with_claims(
+    input: CreateInstrumentationHandleEventInput,
+    model_terminals: NativeModelTerminalClaims,
+) -> Option<HandleEventFn> {
     let Some(hooks) = input.hooks.clone() else {
         return input.handle_event;
     };
@@ -113,6 +130,7 @@ pub fn create_instrumentation_handle_event(
         let published_inputs = published_inputs.clone();
         let published_attempts = published_attempts.clone();
         let native_model_starts = native_model_starts.clone();
+        let model_terminals = model_terminals.clone();
         let last_model_id = last_model_id.clone();
         let active_turn_id = active_turn_id.clone();
         let get_attempt_scope = get_attempt_scope.clone();
@@ -177,10 +195,24 @@ pub fn create_instrumentation_handle_event(
                     .await;
                 }
                 StreamEventBody::StepCompleted(data) => {
-                    publish_model_call_completed(&hooks, data, get_attempt_scope.as_ref()).await;
+                    publish_model_call_completed(
+                        &hooks,
+                        data,
+                        get_attempt_scope.as_ref(),
+                        native_model_starts.as_ref(),
+                        &model_terminals,
+                    )
+                    .await;
                 }
                 StreamEventBody::StepFailed(data) => {
-                    publish_model_call_failed(&hooks, data, get_attempt_scope.as_ref()).await;
+                    publish_model_call_failed(
+                        &hooks,
+                        data,
+                        get_attempt_scope.as_ref(),
+                        native_model_starts.as_ref(),
+                        &model_terminals,
+                    )
+                    .await;
                 }
                 StreamEventBody::InputRequested(data) => {
                     publish_input_starts(
@@ -741,15 +773,40 @@ async fn publish_attempt_start(
         .await;
 }
 
+fn allows_model_terminal(
+    native: Option<&NativeModelStartClaims>,
+    attempt_id: &str,
+    outcome: ModelAttemptOutcome,
+) -> bool {
+    match native {
+        Some(claims) => claims.allows_terminal(attempt_id, outcome) == Some(true),
+        None => {
+            adam_harness::usage_handoff::native_model_terminal_projection_allowed(
+                attempt_id, outcome,
+            ) != Some(false)
+        }
+    }
+}
+
 async fn publish_model_call_completed(
     hooks: &InstrumentationHooks,
     data: &adam_protocol::StepCompletedData,
     get_attempt_scope: Option<&AttemptScopeSource>,
+    native_model_claims: Option<&NativeModelStartClaims>,
+    model_terminals: &NativeModelTerminalClaims,
 ) {
     let Some(attempt) = get_attempt_scope.and_then(|source| source()) else {
         return;
     };
     let scope = attempt.scope;
+    if !allows_model_terminal(
+        native_model_claims,
+        &scope.attempt_id,
+        ModelAttemptOutcome::Completed,
+    ) || (native_model_claims.is_some() && !model_terminals.claim(&scope.attempt_id))
+    {
+        return;
+    }
     let usage = data
         .usage
         .as_ref()
@@ -794,11 +851,21 @@ async fn publish_model_call_failed(
     hooks: &InstrumentationHooks,
     data: &adam_protocol::StepFailedData,
     get_attempt_scope: Option<&AttemptScopeSource>,
+    native_model_claims: Option<&NativeModelStartClaims>,
+    model_terminals: &NativeModelTerminalClaims,
 ) {
     let Some(attempt) = get_attempt_scope.and_then(|source| source()) else {
         return;
     };
     let scope = attempt.scope;
+    if !allows_model_terminal(
+        native_model_claims,
+        &scope.attempt_id,
+        ModelAttemptOutcome::Failed,
+    ) || (native_model_claims.is_some() && !model_terminals.claim(&scope.attempt_id))
+    {
+        return;
+    }
     hooks
         .publish(InstrumentationEvent::ModelCallFailed(
             InstrumentationModelCallFailedEvent {
@@ -817,6 +884,20 @@ async fn publish_model_call_failed(
 mod tests {
     use super::*;
     use adam_protocol::action_types::ToolCallActionRequest;
+
+    #[test]
+    fn terminal_claim_is_shared_only_with_its_own_publisher_pump() {
+        let first = NativeModelTerminalClaims::default();
+        let pump = first.clone();
+        let independently_configured = NativeModelTerminalClaims::default();
+        assert!(first.claim("native-attempt"));
+        assert!(!pump.claim("native-attempt"));
+        assert!(
+            independently_configured.claim("native-attempt"),
+            "a filtered or unregistered publisher cannot consume another runtime's terminal"
+        );
+        assert!(!first.claim("native-attempt"));
+    }
 
     #[test]
     fn an_action_name_reads_the_tool_name() {

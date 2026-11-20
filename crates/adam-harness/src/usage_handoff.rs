@@ -261,6 +261,32 @@ pub fn cut_native_model_attempt(attempt_id: &str) -> Option<ModelAttemptFact> {
         .flatten()
 }
 
+/// Reads only the actual current native Failed observation; does not seal paid/model capture.
+#[doc(hidden)]
+pub fn failed_native_model_attempt(attempt_id: &str) -> Option<ModelAttemptFact> {
+    CURRENT
+        .try_with(|capture| {
+            capture.native.as_ref()?;
+            let state = capture.state.lock();
+            if state.snapshot.is_some() {
+                return None;
+            }
+            state
+                .observations
+                .iter()
+                .enumerate()
+                .find_map(|(ordinal, observation)| {
+                    observation.terminal_model_fact(
+                        attempt_id,
+                        ModelAttemptOutcome::Failed,
+                        ordinal as u32,
+                    )
+                })
+        })
+        .ok()
+        .flatten()
+}
+
 /// Remembers a native projection's completion in this existing failure handoff, not a provider ACK.
 #[doc(hidden)]
 pub fn record_model_projection(attempt_id: &str) {
@@ -274,10 +300,7 @@ pub fn record_model_projection(attempt_id: &str) {
                 || state
                     .observations
                     .iter()
-                    .enumerate()
-                    .any(|(ordinal, observation)| {
-                        observation.projected_abandoned_model(attempt_id, ordinal as u32)
-                    }))
+                    .any(|observation| observation.projected_terminal_model(attempt_id)))
             && !state.projected_models.iter().any(|id| id == attempt_id)
         {
             state.projected_models.push(attempt_id.to_string());
@@ -297,6 +320,12 @@ impl NativeModelStartClaims {
     /// Claims only an existing observation's start; unknown ids have no native claim.
     pub fn claim(&self, attempt_id: &str) -> Option<bool> {
         claim_model_start(&self.state, attempt_id)
+    }
+
+    /// Read-only terminal admission/disposition guard for the pump. Deduplication belongs to
+    /// each runtime publisher, not to this provider-usage observation or its other observers.
+    pub fn allows_terminal(&self, attempt_id: &str, outcome: ModelAttemptOutcome) -> Option<bool> {
+        model_terminal_projection_allowed(&self.state, attempt_id, outcome)
     }
 }
 
@@ -319,6 +348,33 @@ fn claim_model_start(state: &Mutex<Capture>, attempt_id: &str) -> Option<bool> {
         .observations
         .iter()
         .find_map(|observation| observation.claim_instrumentation_start(attempt_id))
+}
+
+fn model_terminal_projection_allowed(
+    state: &Mutex<Capture>,
+    attempt_id: &str,
+    outcome: ModelAttemptOutcome,
+) -> Option<bool> {
+    state
+        .lock()
+        .observations
+        .iter()
+        .find_map(|observation| observation.terminal_projection_allowed(attempt_id, outcome))
+}
+
+/// Read-only native guard; it never consumes an observer's projection or paid receipt.
+#[doc(hidden)]
+pub fn native_model_terminal_projection_allowed(
+    attempt_id: &str,
+    outcome: ModelAttemptOutcome,
+) -> Option<bool> {
+    CURRENT
+        .try_with(|capture| {
+            capture.native.as_ref()?;
+            model_terminal_projection_allowed(&capture.state, attempt_id, outcome)
+        })
+        .ok()
+        .flatten()
 }
 
 /// Process-local callback deduplication only; native admission/fact ownership is separate.

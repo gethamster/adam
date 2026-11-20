@@ -16,11 +16,11 @@ use adam_instrumentation::channel_delivery::{ChannelDeliveryMetadata, start_chan
 use adam_instrumentation::dispatch::{InstrumentationHooks, InstrumentationTraceBindingOptions};
 use adam_instrumentation::lifecycle::{
     InstrumentationAttemptScope, InstrumentationEvent, InstrumentationModelCallAbandonedEvent,
-    InstrumentationModelCallStartedEvent, InstrumentationModelRef, InstrumentationOperationRef,
-    InstrumentationSessionStartedEvent, InstrumentationStepAttemptCompletedEvent,
-    InstrumentationStepAttemptFailedEvent, InstrumentationStepAttemptStartedEvent,
-    InstrumentationTraceSeed, InstrumentationTurnStartedEvent, attempt_idempotency_key,
-    model_call_idempotency_key,
+    InstrumentationModelCallFailedEvent, InstrumentationModelCallStartedEvent,
+    InstrumentationModelRef, InstrumentationOperationRef, InstrumentationSessionStartedEvent,
+    InstrumentationStepAttemptCompletedEvent, InstrumentationStepAttemptFailedEvent,
+    InstrumentationStepAttemptStartedEvent, InstrumentationTraceSeed,
+    InstrumentationTurnStartedEvent, attempt_idempotency_key, model_call_idempotency_key,
 };
 use adam_instrumentation::memory::MemoryInstrumentation;
 use adam_instrumentation::trace_policy::{
@@ -48,7 +48,8 @@ use parking_lot::{Mutex, RwLock};
 use crate::agent_trace_context_store::read_session_trace_decision;
 use crate::dev_environment::resolve_instrumentation_environment;
 use crate::native_events::{
-    CreateInstrumentationHandleEventInput, create_instrumentation_handle_event,
+    CreateInstrumentationHandleEventInput, NativeModelTerminalClaims,
+    create_instrumentation_handle_event_with_claims,
 };
 use crate::prepare_trace_context::{
     PrepareTracePrincipals, PrepareTraceSession, PrepareTurnTraceContextInput, TracePreparer,
@@ -401,7 +402,7 @@ impl ExecutionInstrumentation {
     ) -> Option<HandleEventFn> {
         let session_context = self.read_session_context();
         let hooks = self.bind_hooks(&session_context);
-        self.create_handle_event_with(&session_context, hooks, handle_event, turn_id, None)
+        self.create_handle_event_with(&session_context, hooks, handle_event, turn_id, None, None)
     }
 
     fn create_handle_event_with(
@@ -411,37 +412,41 @@ impl ExecutionInstrumentation {
         handle_event: Option<HandleEventFn>,
         turn_id: Option<String>,
         get_attempt_scope: Option<AttemptScopeSource>,
+        model_terminals: Option<NativeModelTerminalClaims>,
     ) -> Option<HandleEventFn> {
-        create_instrumentation_handle_event(CreateInstrumentationHandleEventInput {
-            agent_name: Some(self.bound.agent_name.clone()),
-            channel_kind: Some(
-                session_context
-                    .conversation
-                    .channel
-                    .kind
-                    .as_str()
-                    .to_string(),
-            ),
-            channel_audience: Some(session_context.conversation.audience),
-            ctx: self.ctx.clone(),
-            environment: session_context.conversation.environment,
-            get_attempt_scope,
-            handle_event,
-            hooks: Some(hooks),
-            parent_lineage: session_context.parent_lineage.clone(),
-            parent_trace_context: session_context
-                .parent_trace_context
-                .as_ref()
-                .map(session_trace_to_instrumentation),
-            root_session_id: session_context
-                .parent
-                .as_ref()
-                .map(|parent| parent.root_session_id.clone()),
-            schedule_id: session_context.schedule_id.clone(),
-            session_id: self.bound.session_id.clone(),
-            title: session_context.title.clone(),
-            turn_id,
-        })
+        create_instrumentation_handle_event_with_claims(
+            CreateInstrumentationHandleEventInput {
+                agent_name: Some(self.bound.agent_name.clone()),
+                channel_kind: Some(
+                    session_context
+                        .conversation
+                        .channel
+                        .kind
+                        .as_str()
+                        .to_string(),
+                ),
+                channel_audience: Some(session_context.conversation.audience),
+                ctx: self.ctx.clone(),
+                environment: session_context.conversation.environment,
+                get_attempt_scope,
+                handle_event,
+                hooks: Some(hooks),
+                parent_lineage: session_context.parent_lineage.clone(),
+                parent_trace_context: session_context
+                    .parent_trace_context
+                    .as_ref()
+                    .map(session_trace_to_instrumentation),
+                root_session_id: session_context
+                    .parent
+                    .as_ref()
+                    .map(|parent| parent.root_session_id.clone()),
+                schedule_id: session_context.schedule_id.clone(),
+                session_id: self.bound.session_id.clone(),
+                title: session_context.title.clone(),
+                turn_id,
+            },
+            model_terminals.unwrap_or_default(),
+        )
     }
 
     /// `flush`.
@@ -735,6 +740,7 @@ impl SessionInstrumentation {
             parent_context,
             span_context,
             attempt: Mutex::new(None),
+            model_terminals: NativeModelTerminalClaims::default(),
         });
         scope.publish_prior_abandoned_models().await;
         scope
@@ -772,6 +778,7 @@ pub struct InstrumentationStepScope {
     pub(crate) parent_context: Option<OtelContext>,
     span_context: Option<SpanContext>,
     attempt: Mutex<Option<ActiveAttempt>>,
+    model_terminals: NativeModelTerminalClaims,
 }
 
 impl InstrumentationStepScope {
@@ -878,6 +885,9 @@ impl InstrumentationStepScope {
         &self,
         fact: &adam_harness::usage_handoff::ModelAttemptFact,
     ) {
+        if !self.model_terminals.claim(&fact.attempt_id) {
+            return;
+        }
         let mut scope =
             self.build_attempt_scope(&fact.turn_id, fact.step_index, fact.attempt_index);
         scope.attempt_id = fact.attempt_id.clone();
@@ -897,6 +907,28 @@ impl InstrumentationStepScope {
             })),
         )
         .await;
+        adam_harness::usage_handoff::record_model_projection(&scope.attempt_id);
+    }
+
+    pub(crate) async fn publish_native_model_failed(
+        &self,
+        scope: &InstrumentationAttemptScope,
+        error: Option<JsonValue>,
+    ) {
+        if adam_harness::usage_handoff::failed_native_model_attempt(&scope.attempt_id).is_none()
+            || !self.model_terminals.claim(&scope.attempt_id)
+        {
+            return;
+        }
+        self.hooks
+            .publish(InstrumentationEvent::ModelCallFailed(
+                InstrumentationModelCallFailedEvent {
+                    error,
+                    idempotency_key: model_call_idempotency_key(scope, scope.step_index),
+                    scope: scope.clone(),
+                },
+            ))
+            .await;
         adam_harness::usage_handoff::record_model_projection(&scope.attempt_id);
     }
 
@@ -1029,6 +1061,7 @@ impl InstrumentationStepScope {
                 Some(base.clone()),
                 Some(turn_id.to_string()),
                 Some(source),
+                Some(self.model_terminals.clone()),
             )
             .unwrap_or(base)
     }

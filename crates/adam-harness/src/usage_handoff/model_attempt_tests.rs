@@ -211,3 +211,157 @@ async fn native_start_claim_crosses_the_pump_task_without_granting_admission() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn failed_projection_requires_actual_start_admission_and_terminal_without_sealing_paid_usage()
+{
+    for public_started in [false, true] {
+        for admitted in [false, true] {
+            let capture =
+                UsageHandoffCapture::for_step("session", "step-1", 1, vec![], vec![]).unwrap();
+            capture
+                .scope(async {
+                    let observation = AttemptUsage::reserve(owner(0)).unwrap();
+                    let id = current_model_attempt_id("session", "turn", 0, 0).unwrap();
+                    paid(&observation);
+                    assert!(
+                        failed_native_model_attempt(&id).is_none(),
+                        "a key and paid Finish are not a failed lifecycle"
+                    );
+                    if public_started {
+                        observation.mark_public_start();
+                    }
+                    if admitted {
+                        observation.mark_provider_admitted();
+                    }
+                    assert!(failed_native_model_attempt(&id).is_none());
+                    observation.mark_model_terminal(ModelAttemptOutcome::Failed);
+                    assert_eq!(
+                        failed_native_model_attempt(&id).is_some(),
+                        public_started && admitted
+                    );
+                    assert_eq!(
+                        failed_native_model_attempt(&id).is_some(),
+                        public_started && admitted
+                    );
+                    assert!(failed_native_model_attempt("foreign").is_none());
+                    // Querying must not consume the paid call receipt, seal the capture, or admit work.
+                    assert!(observation.take_for_call().is_some());
+                    let _later = AttemptUsage::reserve(owner(1)).unwrap();
+                    let snapshot = capture.snapshot();
+                    assert_eq!(snapshot.reserved, 2);
+                    assert_eq!(
+                        snapshot.models.len(),
+                        usize::from(public_started && admitted)
+                    );
+                    assert_eq!(snapshot.observations[0].delta.cost_usd, Some(0.125));
+                    assert_eq!(snapshot.observations[0].delta.input_tokens, Some(10));
+                })
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_terminal_guard_crosses_the_pump_without_consuming_other_observers_or_paid_facts() {
+    for outcome in [
+        ModelAttemptOutcome::Failed,
+        ModelAttemptOutcome::Completed,
+        ModelAttemptOutcome::Abandoned,
+    ] {
+        let capture =
+            UsageHandoffCapture::for_step("session", "step-1", 1, vec![], vec![]).unwrap();
+        capture
+            .scope(async {
+                let observation = AttemptUsage::reserve(owner(0)).unwrap();
+                let id = current_model_attempt_id("session", "turn", 0, 0).unwrap();
+                let claims = current_native_model_start_claims().unwrap();
+                assert_eq!(claims.allows_terminal(&id, outcome), Some(false));
+                observation.mark_public_start();
+                observation.mark_provider_admitted();
+                // Accepted public StepCompleted precedes marking Completed in the harness. Only
+                // that wrapper may use the still-open completion guard; it does not mint a fact.
+                assert_eq!(
+                    claims.allows_terminal(&id, ModelAttemptOutcome::Completed),
+                    Some(true)
+                );
+                assert!(failed_native_model_attempt(&id).is_none());
+                observation.mark_model_terminal(outcome);
+                let pump_id = id.clone();
+                assert_eq!(
+                    tokio::spawn(async move {
+                        assert!(current_native_model_start_claims().is_none());
+                        assert_eq!(claims.allows_terminal("unknown", outcome), None);
+                        claims.allows_terminal(&pump_id, outcome)
+                    })
+                    .await
+                    .unwrap(),
+                    Some(true)
+                );
+                for terminal in [
+                    ModelAttemptOutcome::Failed,
+                    ModelAttemptOutcome::Completed,
+                    ModelAttemptOutcome::Abandoned,
+                ] {
+                    assert_eq!(
+                        native_model_terminal_projection_allowed(&id, terminal),
+                        Some(terminal == outcome)
+                    );
+                    assert_eq!(
+                        native_model_terminal_projection_allowed(&id, terminal),
+                        Some(terminal == outcome)
+                    );
+                }
+                record_model_projection(&id);
+                let snapshot = capture.snapshot();
+                assert_eq!(snapshot.models[0].outcome, outcome);
+                assert_eq!(snapshot.projected_models, vec![id]);
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn completed_or_unadmitted_models_cannot_be_relabelled_failed_and_legacy_has_no_native_claim()
+{
+    let capture = UsageHandoffCapture::for_step("session", "step-1", 1, vec![], vec![]).unwrap();
+    capture
+        .scope(async {
+            let completed = AttemptUsage::reserve(owner(0)).unwrap();
+            let id = current_model_attempt_id("session", "turn", 0, 0).unwrap();
+            completed.mark_public_start();
+            completed.mark_provider_admitted();
+            completed.mark_model_terminal(ModelAttemptOutcome::Completed);
+            completed.mark_model_terminal(ModelAttemptOutcome::Failed);
+            assert!(failed_native_model_attempt(&id).is_none());
+            assert_eq!(
+                native_model_terminal_projection_allowed(&id, ModelAttemptOutcome::Failed),
+                Some(false)
+            );
+            assert_eq!(
+                native_model_terminal_projection_allowed(&id, ModelAttemptOutcome::Completed),
+                Some(true)
+            );
+            let unadmitted = AttemptUsage::reserve(owner(1)).unwrap();
+            let id = current_model_attempt_id("session", "turn", 1, 0).unwrap();
+            unadmitted.mark_public_start();
+            unadmitted.mark_model_terminal(ModelAttemptOutcome::Failed);
+            assert!(failed_native_model_attempt(&id).is_none());
+            assert_eq!(
+                native_model_terminal_projection_allowed(&id, ModelAttemptOutcome::Failed),
+                Some(false)
+            );
+        })
+        .await;
+    UsageHandoffCapture::new("session")
+        .unwrap()
+        .scope(async {
+            assert!(failed_native_model_attempt("legacy").is_none());
+            assert_eq!(
+                native_model_terminal_projection_allowed("legacy", ModelAttemptOutcome::Failed),
+                None
+            );
+            assert!(current_native_model_start_claims().is_none());
+        })
+        .await;
+}

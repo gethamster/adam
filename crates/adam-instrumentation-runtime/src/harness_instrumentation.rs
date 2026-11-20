@@ -165,6 +165,9 @@ impl AttemptScope for PreparedAttempt {
 
     fn complete(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            self.step
+                .publish_native_model_failed(&self.scope, None)
+                .await;
             self.step.publish_attempt_completed(&self.scope).await;
             self.step.set_active_attempt(None);
         })
@@ -176,6 +179,9 @@ impl AttemptScope for PreparedAttempt {
             "message": error.to_string(),
         });
         Box::pin(async move {
+            self.step
+                .publish_native_model_failed(&self.scope, Some(projected.clone()))
+                .await;
             self.step
                 .publish_attempt_failed(&self.scope, Some(projected))
                 .await;

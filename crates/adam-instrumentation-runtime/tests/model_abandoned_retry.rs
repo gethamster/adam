@@ -8,6 +8,7 @@ mod bundle;
 mod model_abandoned_retry {
     pub mod host;
     pub mod model;
+    pub mod provider_failure;
 }
 
 use std::sync::atomic::Ordering;
@@ -378,6 +379,7 @@ async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receip
         case.database.pool().close().await;
     }
     repeated_cuts_settle_every_started_key(dir.path()).await;
+    model_abandoned_retry::provider_failure::run_all(dir.path()).await;
     drop(baseline.runtime);
     drop(baseline.engine);
     baseline.database.pool().close().await;

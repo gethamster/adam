@@ -120,12 +120,62 @@ impl AttemptUsage {
         })
     }
 
-    pub(crate) fn projected_abandoned_model(&self, attempt_id: &str, _ordinal: u32) -> bool {
+    /// Reads an actual terminal disposition without sealing or draining the paid observation.
+    pub(crate) fn terminal_model_fact(
+        &self,
+        attempt_id: &str,
+        outcome: crate::usage_handoff::ModelAttemptOutcome,
+        ordinal: u32,
+    ) -> Option<crate::usage_handoff::ModelAttemptFact> {
+        let state = self.state.lock();
+        let model = &state.model;
+        if model.attempt_id.as_deref() != Some(attempt_id)
+            || !model.public_started
+            || !model.admitted
+            || model.terminal != Some(outcome)
+        {
+            return None;
+        }
+        Some(crate::usage_handoff::ModelAttemptFact {
+            ordinal,
+            attempt_id: attempt_id.into(),
+            turn_id: self.owner.turn_id.clone(),
+            step_index: self.owner.step_index,
+            attempt_index: self.owner.attempt_index,
+            outcome,
+        })
+    }
+
+    pub(crate) fn projected_terminal_model(&self, attempt_id: &str) -> bool {
         let state = self.state.lock();
         state.model.attempt_id.as_deref() == Some(attempt_id)
             && state.model.public_started
             && state.model.admitted
-            && state.model.terminal == Some(crate::usage_handoff::ModelAttemptOutcome::Abandoned)
+            && state.model.terminal.is_some()
+    }
+
+    /// Read-only admission guard. Accepted public StepCompleted owns the completion boundary
+    /// before the harness records Completed; an observed failure/cut must never become Completed.
+    pub(crate) fn terminal_projection_allowed(
+        &self,
+        attempt_id: &str,
+        outcome: crate::usage_handoff::ModelAttemptOutcome,
+    ) -> Option<bool> {
+        use crate::usage_handoff::ModelAttemptOutcome;
+        let state = self.state.lock();
+        let model = &state.model;
+        if model.attempt_id.as_deref() != Some(attempt_id) {
+            return None;
+        }
+        let disposition_matches = match outcome {
+            ModelAttemptOutcome::Completed => {
+                model.terminal.is_none() || model.terminal == Some(outcome)
+            }
+            ModelAttemptOutcome::Failed | ModelAttemptOutcome::Abandoned => {
+                model.terminal == Some(outcome)
+            }
+        };
+        Some(model.public_started && model.admitted && disposition_matches)
     }
 
     pub(crate) fn cut_model_fact(
