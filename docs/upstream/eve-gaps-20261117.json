@@ -7170,7 +7170,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/evals/runner/derive-run-facts.ts#L158"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "28a86712d5b185fca10d41fd4f3639669b87d648",
+        "verification": "459 distinct cases pass: full eval library453, runner integration5 and actual public EvalSession/Client gated native-v25 HTTP transport outer1 over3 submissions (subcases not added). Two scoped strict gates and rustfmt11 pass. Root verified68 artifacts,11 exact Git paths/full patch, four external preserved archives/executables and raw459 named cases. Pending questions remain cumulative across partial responses until matching original turn/request/kind InputResolved; run and response parked assertions agree. Foreign/wrong-turn events and mere submission/Accepted do not resolve requests. Historical request facts, segment tool/events, physical Waiting and public shapes remain intact. Three older fixtures now exercise finite-prefix metadata and native resolution without weakening assertions. CLI publication pending original automatic accepted-source build; no backend/provider/Hamster deployment claim.",
+        "evidence": "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eval-owned-runtime-state-isolation",
@@ -22689,10 +22698,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "99afc51ffd415e0bd667dd5a520184ed0db86a87",
-    "implemented_gap_entries": 121,
-    "open_gap_entries": 527,
-    "evidence": "docs/upstream/integration/eve-native-model-abandoned-20261119.json",
+    "source_commit": "28a86712d5b185fca10d41fd4f3639669b87d648",
+    "implemented_gap_entries": 122,
+    "open_gap_entries": 526,
+    "evidence": "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23518,6 +23527,14 @@
           "dead-session-stream-step-retry-owner"
         ],
         "evidence": "docs/upstream/integration/eve-native-model-abandoned-20261119.json"
+      },
+      {
+        "source_commit": "28a86712d5b185fca10d41fd4f3639669b87d648",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eval-cumulative-pending-inputs"
+        ],
+        "evidence": "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json"
       }
     ],
     "partial_batches": [

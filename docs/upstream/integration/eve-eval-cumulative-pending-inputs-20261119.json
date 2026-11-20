@@ -1,0 +1,36 @@
+{
+  "source_commit": "28a86712d5b185fca10d41fd4f3639669b87d648",
+  "gap_keys": [
+    "eval-cumulative-pending-inputs"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/eval-pending-inputs-native/native-28a86712/worker-native-receipt.json",
+  "worker_receipt_sha256": "f334cfd4c99f5ff904fe09e61d1c747d53aeee576e47b5ef7ab8118c7eea2ac9",
+  "source_manifest_sha256": "80690fc2e99ced0bb6db8cea4ecaeeb9c2c369e25e3390405915e07029a44fbd",
+  "artifact_manifest_sha256": "b01c93daae2282498ed130390fc6be90d750fe8bb10ed61faa8dba2c3d33cc64",
+  "qualified_patch_sha256": "6acc4fb929072ec22116fe94948cf94f2aebbffeef13d583a088eba9fc1a1925",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/eval-pending-inputs-native/root-native-verification-28a86712.json",
+  "root_verification_sha256": "cbd0e61b223486ee017892badb22a71e07e5214779462a6632c0e2f018a5326e",
+  "distinct_passing_outer_cases": 459,
+  "ignored": 0,
+  "acceptance_and_limits": {
+    "qualified": "One private cumulative native pending-input fold shared by EvalSession and runner facts. Requests retire only exact original turn/request/kind native resolution or appropriate native cancellation/failure/clear. HTTP Accepted/input submission/ApprovalSettled or completed parked epilogue do not grant resolution. Historical all-seen request facts/physical waiting/timing/public fields remain intact.",
+    "public_native_proof": "Actual public EvalSession/Client code with gated scripted native-v25 HTTP transport,3 submissions, partial A resolution preserves B and respond_all sends only B, foreign delivery/wrong original turn excluded, original pending ordering/history/assertions preserved.",
+    "limits": "Not an actual Session backend, model/provider, tenant, real network producer, OS crash, protocol migration or new auth policy proof. No supported wire/constructor/schema/default model changes.",
+    "fixture_corrections": "Two canonical finite-prefix transport adapters store their actually delivered event history with exact tail header/includeTailIndex=1 handling; scripted server eventIDs remain unique across segments. One old continued-request case adds exact native InputResolved before unchanged !parked assertion. New native global allowance narrowed to host waits.",
+    "first_failures": "All guard stops,450/3fail initial owning run, E0282 fixture Vec inference failure,451/2fail wrong finite query selector, and stale cache postcheck exception preserved. No source/prod RED claim for resource/fixture failures. No baseline PASS without actual execution.",
+    "unchanged_proof": "Accepted model/native1826 and packaging6789 remain separately qualified; no broader Session/Harness/workspace reruns for eval-only change."
+  },
+  "source_bridge": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/eval-pending-inputs-native/native-28a86712/native-source-bridge.json",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "459 distinct cases pass: full eval library453, runner integration5 and actual public EvalSession/Client gated native-v25 HTTP transport outer1 over3 submissions (subcases not added). Two scoped strict gates and rustfmt11 pass. Root verified68 artifacts,11 exact Git paths/full patch, four external preserved archives/executables and raw459 named cases. Pending questions remain cumulative across partial responses until matching original turn/request/kind InputResolved; run and response parked assertions agree. Foreign/wrong-turn events and mere submission/Accepted do not resolve requests. Historical request facts, segment tool/events, physical Waiting and public shapes remain intact. Three older fixtures now exercise finite-prefix metadata and native resolution without weakening assertions. CLI publication pending original automatic accepted-source build; no backend/provider/Hamster deployment claim."
+}

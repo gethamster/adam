@@ -13419,15 +13419,16 @@
       "source_merge_commit": "6447c36cf23829034ba36f65f83b096a52fcf09d",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native pending inputs are replaced from the latest event segment and parked detection uses the last meaningful event; partial responses lose older unanswered requests. Confirmed remaining behavior: record_observed_turn replaces pending requests from the latest segment rather than cumulative session projection.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-evals/src/session.rs:493",
           "coverage/diagnostics/5158-paths.json",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/evals/runner/derive-run-facts.ts#L158"
         ],
-        "adam_commit": null,
+        "adam_commit": "28a86712d5b185fca10d41fd4f3639669b87d648",
         "release": null
       }
     },
