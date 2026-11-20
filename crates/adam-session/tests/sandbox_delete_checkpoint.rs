@@ -97,7 +97,18 @@ async fn install(calls: Arc<Calls>) {
         }
     });
     adam_session::install_default_model_resolver(Arc::new(Model(model)));
-    let framework = adam_tools::framework_registry(".ts", &|_| None).unwrap();
+    let framework = adam_tools::framework_registry(".ts", &|slot| {
+        slot.strip_prefix("channels/").map(|name| {
+            Export::Channel(adam_channel::define_channel::define_channel(
+                adam_channel::define_channel::ChannelDefinition::<()>::new(vec![
+                    adam_channel::routes::get(format!("/{name}"), |_, _| async {
+                        Ok(adam_channel::http::ChannelResponse::ok_json(&json!({})))
+                    }),
+                ]),
+            ))
+        })
+    })
+    .unwrap();
     let mut input = CompileFromMemoryInput::model("openai/gpt-5.4");
     input.name = Some("sandbox-delete-checkpoint".into());
     for name in ["open", "delete", "finish"] {
