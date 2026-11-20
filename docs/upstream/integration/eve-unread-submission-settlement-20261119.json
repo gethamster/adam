@@ -53,8 +53,21 @@
     }
   ],
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
-    "product_source": "5b6802b557e1c785e460f1cbe93768152b3147c2",
+    "status": "qualified",
+    "accepted_source": "72d0079897126b1b1d816758fda2652d3fb0c818",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-unread-submission-settlement/managed-adam-publication-proof.json",
+    "proof_sha256": "b5b72a70d7303e791625bdce571b0ad6a687b82843dfeb81d9b636f62b3312e1",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-72d00798.json",
+    "evidence_manifest_sha256": "0ab6552574fbfcee12a59c5d313d2184bdcf56595c1393419884861cf64ad846",
+    "build_id": "82b234f8996f2ab08cdca3b22f6f08d52930d17210b8c01d99e745d498d3de36",
+    "observed_feed_generation": 6753,
+    "publication_receipt_generation": 6753,
+    "artifact_sha256": "4b1e68ef3754c18f60dbf66c83ffeb3315107459e351a21ff03ed08475536e52",
+    "artifact_bytes": 23177855,
+    "verified_at": "2026-11-20T02:50:56.734245+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 267.686818,
+    "queue_wait_seconds": 7,
+    "build_execution_seconds": 231,
     "runtime_sdk_deployed": false,
     "hamster_deployment": "excluded_by_user"
   },
