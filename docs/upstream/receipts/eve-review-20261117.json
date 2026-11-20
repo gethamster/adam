@@ -7828,9 +7828,10 @@
       "source_merge_commit": "192732a4ce18ab8ebf795cacacd028398f85649b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial accepted native safety increment at 9d271b5c6e56bf282f303917819630fc03acf786: bounded known-child/unusable-contract outcomes persist distinctly as unconfirmed, never promote or resend across exact commit uncertainty, overlap and SQLite reopen. Whole current protocol requirements remain blocked: no supported-version advertisement/enforcement, negotiation or callback/answer/stream migration. See docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json. Hamster deployment excluded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-current-remote-outbound-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-remote-outbound-20261119.json",
           "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json",
           "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
           "docs/upstream/eve-review-20261117.json",
@@ -7840,7 +7841,7 @@
           "https://github.com/vercel/eve/commit/192732a4ce18ab8ebf795cacacd028398f85649b.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L240"
         ],
-        "adam_commit": null,
+        "adam_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
         "release": null
       }
     },
@@ -7901,9 +7902,10 @@
       "source_merge_commit": "69ca65cdeb509df4ee585ff749cb9c0ad8cedabf",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial accepted native safety increment at 9d271b5c6e56bf282f303917819630fc03acf786: bounded known-child/unusable-contract outcomes persist distinctly as unconfirmed, never promote or resend across exact commit uncertainty, overlap and SQLite reopen. Whole current protocol requirements remain blocked: no supported-version advertisement/enforcement, negotiation or callback/answer/stream migration. See docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json. Hamster deployment excluded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-current-remote-outbound-20261119.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-remote-outbound-20261119.json",
           "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json",
           "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
           "docs/upstream/eve-review-20261117.json",
@@ -7911,7 +7913,7 @@
           "https://github.com/vercel/eve/commit/69ca65cdeb509df4ee585ff749cb9c0ad8cedabf.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L250"
         ],
-        "adam_commit": null,
+        "adam_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
         "release": null
       }
     },

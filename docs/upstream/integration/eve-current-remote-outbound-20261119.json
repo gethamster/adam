@@ -1,0 +1,71 @@
+{
+  "source_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
+  "gap_keys": [
+    "eve-4463-86",
+    "eve-4581-87"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/remote-protocol-outbound-native/native-1dbe2737/worker-receipt.json",
+  "worker_receipt_sha256": "d75beb8bb20c0f440ac63824652a4d961900bc286adc8d9a5864b7e7ba56ca02",
+  "source_manifest_sha256": "b1b6592f95fd740dbbefa09e0afc592138c3257cdc12f0714d149a5bbd54a3c2",
+  "artifact_manifest_sha256": "4487d87e82a984b21cf8892cecb4b69205f8f7ea55f64c2443d8a7ef388eb417",
+  "external_artifact_manifest_sha256": "c4506f27cba704664d0e1aa2e8bf83f0aa63e984f718c19a0edc4a478d10e7b1",
+  "qualified_patch_sha256": "c79d6308abde360665443468d96df96ddf420d2f67eb33a76da500bac57943ba",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/remote-protocol-outbound-native/root-native-verification-1dbe2737.json",
+  "root_verification_sha256": "47f2215be9062ebd88aef791f37153db95180f5ee345d76a2c5a2fbc9850bdfd",
+  "distinct_passing_outer_cases": 2781,
+  "native_outer": 7,
+  "native_ignored_helper": 1,
+  "case_inventory_sha256": "d313c2226f3f1c188957a63520d9fb0ceabe6f1cc6933a1de580516972866267",
+  "compiled_source_bridge": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/remote-protocol-outbound-native/native-1dbe2737/compiled-source-bridge.json",
+  "acceptance_and_limits": {
+    "native_outer": 7,
+    "native_ignored_helper": 1,
+    "actual_layers": [
+      "Real authored native parent SessionRuntime/SQLite/Worker, real local HTTP peer with scripted child responses",
+      "Static and dynamic explicit Current3, accepted earlier2 and default NativeUnversioned",
+      "Only exact3-to2 pre-admission refusal downgrades once; second explicit refusal is durable terminal, no third POST/reopen resend",
+      "Question/approval/sign-in/budget child-owned settlement; authenticated accepted answers, exact child receipt, fresh retained credentials and no sender-supplied destination authority",
+      "Wrong/malformed receipt and redirect refuse credit; redirect terminal owner disposes capability",
+      "Same-log retained-handle continuation/private per-call idempotency, old callbacks isolated, SQLite reopen, unknown update no resend",
+      "Supported public tasks:true cancels independent background task, committed task/route/owner/capability retirement, original admitted B once, late callback/new-ID refusal, SQLite reopen"
+    ],
+    "production_corrections": [
+      "Borrow/private visibility and event option grouping source-API compiler corrections",
+      "Workflow typed required run/step/status/attempt ownership metadata and shared Memory/SQLite predicate avoid full Step payload decode solely for guard",
+      "Fresh background static opening prepared before native reservation; original reconciled identity/operation propagated, old missing-bound reservation still refuses",
+      "Second explicit protocol refusal durable terminal classification separate from sole downgrade authority"
+    ],
+    "ownership_guard_limits": "Required ownership metadata plus JSON syntax are validated. Ignored Step payload schema/numeric range/depth is not fully materialized by this guard; actual get_step remains unchanged. Lease/generation/transaction/final checks unchanged.",
+    "fixture_corrections": [
+      "Framework slots use distinct routes, preserving exact authored opening",
+      "Canonical full delegated prompt; native task-result consumption and correct update wire fields",
+      "Supported independent background task cancellation; no new turn-hold policy",
+      "Runtime existing RemoteAgentInput test constructor default; canonical-equal model lifecycle test uses initialized native test context",
+      "Failure-only panic capture preserves actual private SQLite, all original failures retained"
+    ],
+    "explicit_limits": [
+      "No whole inbound4042/current family, public stream27/client migration or turn0-cancels-independent-background-task credit",
+      "Local scripted peer proves native outbound layers; no real provider/remote deployment/credentialed external-service or OS restart claim",
+      "Old proxy default-stack finding remains OPEN/unclaimed; no old proxy rerun, BEGIN boxing, offload or stack override",
+      "No baseline runtime PASS claimed from canonical-equal source; original354/1 and corrected355 are distinct evidence",
+      "No release/publication/deployment claim from native qualification"
+    ],
+    "aggregate_lint_limit": "Unchanged canonical cancel_with_retry cfg(test) dead_code warning retained; full Subagents aggregate test-Clippy not claimed. Scoped production10/native/Compiler targets pass."
+  },
+  "prior_accepted_safety_evidence": [
+    "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
+    "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json"
+  ],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_publication",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "2781 distinct passing cases: actual authored native SessionRuntime/SQLite/Worker outbound7, Harness1201, Session415 (2 ignored excluded), Subagents400, Compiler47, Context27, Definitions78, Macros48, Protocol150, Runtime355, Compiler integrations26, Session parent proxy9, Eve workflow answers6 and Workflow metadata/fencing12. Strict production10 libraries/native fixture/Compiler integrations, locked offline docs-snippets and rustfmt76 pass. Root verified115 sealed artifacts,44 external preserved outputs,77 exact Git/tar paths,full-index patch,compiled-source bridge and2781 raw names. Only outbound4463/4581 are closed; inbound4042/current-client/publicstream27 and old proxy stack finding remain open. Native SDK proof is separate from CLI publication, currently pending; no Hamster deployment."
+}

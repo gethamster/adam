@@ -1722,7 +1722,7 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L240"
       ],
-      "status": "in_progress",
+      "status": "implemented",
       "partial_implementation": {
         "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
         "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
@@ -1738,6 +1738,14 @@
         "requested_scope_complete": false,
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false
+      },
+      "resolution": {
+        "source_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
+        "verification": "2781 distinct passing cases: actual authored native SessionRuntime/SQLite/Worker outbound7, Harness1201, Session415 (2 ignored excluded), Subagents400, Compiler47, Context27, Definitions78, Macros48, Protocol150, Runtime355, Compiler integrations26, Session parent proxy9, Eve workflow answers6 and Workflow metadata/fencing12. Strict production10 libraries/native fixture/Compiler integrations, locked offline docs-snippets and rustfmt76 pass. Root verified115 sealed artifacts,44 external preserved outputs,77 exact Git/tar paths,full-index patch,compiled-source bridge and2781 raw names. Only outbound4463/4581 are closed; inbound4042/current-client/publicstream27 and old proxy stack finding remain open. Native SDK proof is separate from CLI publication, currently pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-current-remote-outbound-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
       }
     },
     {
@@ -1767,7 +1775,7 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.ts#L250"
       ],
-      "status": "in_progress",
+      "status": "implemented",
       "partial_implementation": {
         "source_commit": "8063e1b81a4055f54e1dfe8e5b98461849ced3e9",
         "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
@@ -1783,6 +1791,14 @@
         "requested_scope_complete": false,
         "whole_gap_credit": 0,
         "runtime_sdk_deployed": false
+      },
+      "resolution": {
+        "source_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
+        "verification": "2781 distinct passing cases: actual authored native SessionRuntime/SQLite/Worker outbound7, Harness1201, Session415 (2 ignored excluded), Subagents400, Compiler47, Context27, Definitions78, Macros48, Protocol150, Runtime355, Compiler integrations26, Session parent proxy9, Eve workflow answers6 and Workflow metadata/fencing12. Strict production10 libraries/native fixture/Compiler integrations, locked offline docs-snippets and rustfmt76 pass. Root verified115 sealed artifacts,44 external preserved outputs,77 exact Git/tar paths,full-index patch,compiled-source bridge and2781 raw names. Only outbound4463/4581 are closed; inbound4042/current-client/publicstream27 and old proxy stack finding remain open. Native SDK proof is separate from CLI publication, currently pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-current-remote-outbound-20261119.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
       }
     },
     {
@@ -22704,15 +22720,15 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "28a86712d5b185fca10d41fd4f3639669b87d648",
-    "implemented_gap_entries": 122,
-    "open_gap_entries": 526,
-    "evidence": "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json",
+    "source_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
+    "implemented_gap_entries": 124,
+    "open_gap_entries": 524,
+    "evidence": "docs/upstream/integration/eve-current-remote-outbound-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
-    "in_progress_gap_entries": 4,
+    "in_progress_gap_entries": 2,
     "batches": [
       {
         "source_commit": "048ee71e983814b63e21156bb5f2aabf7e06189a",
@@ -23541,6 +23557,15 @@
           "eval-cumulative-pending-inputs"
         ],
         "evidence": "docs/upstream/integration/eve-eval-cumulative-pending-inputs-20261119.json"
+      },
+      {
+        "source_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
+        "gap_entries": 2,
+        "gap_keys": [
+          "eve-4463-86",
+          "eve-4581-87"
+        ],
+        "evidence": "docs/upstream/integration/eve-current-remote-outbound-20261119.json"
       }
     ],
     "partial_batches": [
