@@ -131,7 +131,8 @@ impl LanguageModel for ProviderModel {
                         provider_metadata: None,
                     }),
                 ]);
-                // The error cannot arrive until the actual tool body executed and returned.
+                // The actual tool-body effect signal precedes this error.
+                // The next request's retained result independently proves adoption.
                 let error = futures::stream::once(async {
                     crate::bundle::INLINE_RETURNED.notified().await;
                     assert_eq!(crate::bundle::INLINE_EFFECTS.load(Ordering::SeqCst), 1);
