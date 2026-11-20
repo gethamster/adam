@@ -3933,9 +3933,9 @@
         {
           "source_commit": "dd15e4e0242b7c1effb8ee0298ffcadd6224cec6",
           "evidence": "docs/upstream/integration/eve-explicit-sandbox-delete-checkpoint-20261120.json",
-          "status": "partial_native_verified",
+          "status": "partial_native_verified_publication_qualified",
           "whole_gap_credit": 0,
-          "note": "535 distinct cases pass: fullSandbox119, fullSession415 (2ignored excluded), and actual SessionRuntime/SQLite/Worker outer1 overDone/Reset/TaskError subjourneys (unadded). Lifecycle7 is a subset. StrictContext/Sandbox/Session production and actualfixture -Dwarnings, rustfmt7 and diff checks pass. Root verified68 artifacts,15 external preserved outputs,7 exactGit/file/tar paths,full-index patch,compiled one-line fixture-style bridge and535 rawnamed PASS cases. A real earlier open persistsSome, later successful owning delete commitsNone and freshpool/runtimeSQLite reopen retainsNone withzero stale-target backend/cleanup effects. TaskError is explicitly RunCompleted with typed is_error true/exact error; no newRunFailed/fail_session/OSrestart/compute/deployment claim. No whole4511credit; preACK/uncertain deletion, default/nonshared creation authority and legacy unknown targets remainopen."
+          "note": "535 distinct cases pass: fullSandbox119, fullSession415 (2ignored excluded), and actual SessionRuntime/SQLite/Worker outer1 overDone/Reset/TaskError subjourneys (unadded). Lifecycle7 is a subset. StrictContext/Sandbox/Session production and actualfixture -Dwarnings, rustfmt7 and diff checks pass. Root verified68 artifacts,15 external preserved outputs,7 exactGit/file/tar paths,full-index patch,compiled one-line fixture-style bridge and535 rawnamed PASS cases. A real earlier open persistsSome, later successful owning delete commitsNone and freshpool/runtimeSQLite reopen retainsNone withzero stale-target backend/cleanup effects. TaskError is explicitly RunCompleted with typed is_error true/exact error; no newRunFailed/fail_session/OSrestart/compute/deployment claim. No whole4511credit; preACK/uncertain deletion, default/nonshared creation authority and legacy unknown targets remainopen. Original automatic component publication is qualified through signed6810 and freshLinuxCLI in228.192147s (queue4s/build185s); Root verified18 artifacts and bothsaved signatures/trustedkey/source-tree-recipe/newarchive. NativeSDK535 and CLIpackaging remain separate; no SDKconsumer/Hamster deployment."
         }
       ]
     },
@@ -23679,7 +23679,7 @@
           "eve-4511-80"
         ],
         "evidence": "docs/upstream/integration/eve-explicit-sandbox-delete-checkpoint-20261120.json",
-        "status": "partial_native_verified",
+        "status": "partial_native_verified_publication_qualified",
         "closed_gap_entries": 0
       }
     ],
@@ -23896,18 +23896,34 @@
         }
       },
       "eve-4511-80": {
-        "status": "partial_native_verified_publication_pending",
+        "status": "partial_native_verified_publication_qualified",
         "branch": "codex/p1-sandbox-delete-checkpoint-native",
         "source_base": "b4c7f44c19c8d6b0542eb816e3b1dcabef54a938",
         "closure_credit": 0,
         "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/terminal-sandbox-cleanup-plan/followup-1ad93e47/plan.md",
         "authority_clarification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/terminal-sandbox-cleanup-plan/authority-recovery-followup/clarification.md",
-        "scope": "535 distinct cases pass: fullSandbox119, fullSession415 (2ignored excluded), and actual SessionRuntime/SQLite/Worker outer1 overDone/Reset/TaskError subjourneys (unadded). Lifecycle7 is a subset. StrictContext/Sandbox/Session production and actualfixture -Dwarnings, rustfmt7 and diff checks pass. Root verified68 artifacts,15 external preserved outputs,7 exactGit/file/tar paths,full-index patch,compiled one-line fixture-style bridge and535 rawnamed PASS cases. A real earlier open persistsSome, later successful owning delete commitsNone and freshpool/runtimeSQLite reopen retainsNone withzero stale-target backend/cleanup effects. TaskError is explicitly RunCompleted with typed is_error true/exact error; no newRunFailed/fail_session/OSrestart/compute/deployment claim. No whole4511credit; preACK/uncertain deletion, default/nonshared creation authority and legacy unknown targets remainopen.",
+        "scope": "535 distinct cases pass: fullSandbox119, fullSession415 (2ignored excluded), and actual SessionRuntime/SQLite/Worker outer1 overDone/Reset/TaskError subjourneys (unadded). Lifecycle7 is a subset. StrictContext/Sandbox/Session production and actualfixture -Dwarnings, rustfmt7 and diff checks pass. Root verified68 artifacts,15 external preserved outputs,7 exactGit/file/tar paths,full-index patch,compiled one-line fixture-style bridge and535 rawnamed PASS cases. A real earlier open persistsSome, later successful owning delete commitsNone and freshpool/runtimeSQLite reopen retainsNone withzero stale-target backend/cleanup effects. TaskError is explicitly RunCompleted with typed is_error true/exact error; no newRunFailed/fail_session/OSrestart/compute/deployment claim. No whole4511credit; preACK/uncertain deletion, default/nonshared creation authority and legacy unknown targets remainopen. Original automatic component publication is qualified through signed6810 and freshLinuxCLI in228.192147s (queue4s/build185s); Root verified18 artifacts and bothsaved signatures/trustedkey/source-tree-recipe/newarchive. NativeSDK535 and CLIpackaging remain separate; no SDKconsumer/Hamster deployment.",
         "source_commit": "dd15e4e0242b7c1effb8ee0298ffcadd6224cec6",
         "evidence": "docs/upstream/integration/eve-explicit-sandbox-delete-checkpoint-20261120.json",
         "native_branch": "codex/p1-sandbox-delete-checkpoint-native",
         "cli_component_publication": {
-          "status": "pending_original_automatic_publication",
+          "status": "qualified",
+          "accepted_source": "259d56adeab0e3007928260f5333f540443f9536",
+          "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-sandbox-delete-checkpoint/managed-adam-publication-proof.json",
+          "proof_sha256": "5a46e927848801aac49e98096cdcaa674c9aa948cea12160e029b247baf5aed2",
+          "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-259d56ad.json",
+          "root_verification_sha256": "47714206ca47d863ea3432365ff2289bffa7b4bd93489b323ceb62f8bf2f61ec",
+          "evidence_manifest_sha256": "f88c267d53a3390d8bc2aea13e7aa61cfa69e7f122b27c2a4f66c789f0f6b04f",
+          "build_id": "7de05b290d29c237441d2c5df08ab2b20ce1a772f8bb24b4f7e1bd6eded61e86",
+          "publication_generation": 6810,
+          "artifact_sha256": "22aecd7667694f231445c660df801a648aac2011795fa93e5e9acf9bec7308fd",
+          "artifact_bytes": 23175382,
+          "same_cli_archive_as_prior": false,
+          "fresh_cli_executed": true,
+          "fresh_cli_smoke_at": "2026-11-20T08:22:24.192147+00:00",
+          "commit_to_cli_packaging_smoke_seconds": 228.192147,
+          "queue_wait_seconds": 4,
+          "build_execution_seconds": 185,
           "runtime_sdk_deployed": false,
           "hamster_deployment": "excluded_by_user"
         },
