@@ -66,6 +66,13 @@ executions from the same batch. Approval, input, blocking coordination, and
 background-task boundaries still force a checkpoint before adam waits or
 acknowledges the work.
 
+If a Session stream write fails, the native step stops using that writer and retries with a
+fresh sink. Verified usage observations cross the retry separately from model lifecycle
+settlement: a provider Finish can be paid even when the completion write is cut. Native
+instrumentation reports the cut model as abandoned under its original step-attempt key,
+then reports the replacement model under a distinct key. Unknown usage or effects remain
+unknown; a private inline ACK does not reconstruct a lost tool result.
+
 Steering can interrupt pending model generation before assistant output begins.
 An executing tool finishes safely, then the batch yields before another model
 call so the owner can apply accepted steering within the same turn.

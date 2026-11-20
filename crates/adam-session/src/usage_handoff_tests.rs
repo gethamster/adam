@@ -9,6 +9,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+#[path = "usage_handoff_tests/model_attempts.rs"]
+mod model_attempts;
+
 #[path = "../tests/support/observed_store.rs"]
 #[allow(dead_code)]
 mod observed_store;

@@ -362,3 +362,7 @@ mod tests {
             .await;
     }
 }
+
+#[cfg(test)]
+#[path = "usage_handoff/model_attempt_tests.rs"]
+mod model_attempt_tests;

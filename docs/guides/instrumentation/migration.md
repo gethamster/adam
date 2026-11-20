@@ -35,6 +35,20 @@ Runtime-managed instrumentation supplies them automatically; authored instrument
 keep the same callback shape. An already-bound publisher only narrows its existing directions;
 rebinding does not re-evaluate its policies or restore content removed by an earlier binding.
 
+## Abandoned native models
+
+`InstrumentationEvent::ModelCallAbandoned` and `InstrumentationEventKind::ModelCallAbandoned`
+add the instrumentation-only `model.call.abandoned` terminal. Its payload contains the original
+scope and idempotency key, with no invented result, error or usage. Add the new arm to exhaustive
+Rust matches and update instrumentation decoders before consuming the new tag. Existing event
+payloads and supported `/eve/v1` Session/client events keep their shapes; provider handler maps
+remain opt-in. Step failures continue to use the existing `StepAttemptFailed` event.
+
+Native Session attempt IDs now qualify model keys by the actual Workflow step and attempt.
+Direct Harness callers retain their existing identity behavior. Verified legacy private usage
+receipts remain readable and retain their paid totals; their absent model lifecycle metadata
+is unknown, so adam does not invent historical abandoned models from those receipts.
+
 ## What to read next
 
 - [Instrumentation](./instrumentation): add lifecycle instrumentation under `agent/instrumentation/`.

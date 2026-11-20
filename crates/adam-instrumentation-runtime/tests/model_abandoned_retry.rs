@@ -1,0 +1,305 @@
+//! Actual SessionRuntime -> SQLite turnStep retry -> native instrumentation model settlement.
+//!
+//! One outer test owns the process-global bundle/model/instrumentation installations and runs
+//! scenarios sequentially. These are in-process engine/store reopens, not new OS processes.
+#![allow(clippy::disallowed_methods)]
+
+#[path = "../../adam-session/tests/support/bundle.rs"]
+mod bundle;
+mod model_abandoned_retry {
+    pub mod host;
+    pub mod model;
+}
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use adam_harness::turn_tag_state::get_turn_usage_state;
+use adam_instrumentation::lifecycle::InstrumentationEvent;
+use adam_session::durable_session_store::read_durable_session;
+use adam_session::session::turn_step_types::DurableStepResult;
+use adam_workflow::{EventData, SqliteStore, Step, StepStatus, WorldStore};
+use model_abandoned_retry::host::{self, Capture, Case};
+use serde_json::Value;
+
+fn event_type(event: &Value) -> &str {
+    event["type"].as_str().expect("actual Session event type")
+}
+
+fn target_index(events: &[Value], target: &str) -> usize {
+    events
+        .iter()
+        .position(|event| {
+            if target == "content" {
+                event_type(event).starts_with("content.")
+            } else {
+                event_type(event) == target
+            }
+        })
+        .unwrap_or_else(|| panic!("the successful native baseline did not produce {target}"))
+}
+
+fn model_terminals(events: &[InstrumentationEvent]) -> Vec<(&str, &str)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            InstrumentationEvent::ModelCallAbandoned(data) => {
+                Some(("abandoned", data.idempotency_key.as_str()))
+            }
+            InstrumentationEvent::ModelCallCompleted(data) => {
+                Some(("completed", data.idempotency_key.as_str()))
+            }
+            InstrumentationEvent::ModelCallFailed(data) => {
+                Some(("failed", data.idempotency_key.as_str()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+async fn turn_step(case: &Case) -> Step {
+    let mut steps: Vec<_> = case
+        .database
+        .list_steps(&case.session_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|step| step.step_name == "turnStep")
+        .collect();
+    assert_eq!(
+        steps.len(),
+        1,
+        "one actual durable turnStep, retried in place"
+    );
+    let step = steps.remove(0);
+    assert_eq!(step.status, StepStatus::Completed, "{:?}", step.error);
+    step
+}
+
+async fn assert_real_retry(case: &Case) -> Step {
+    assert_eq!(
+        case.chaos.failures(),
+        1,
+        "one actual public physical append failed"
+    );
+    let step = turn_step(case).await;
+    assert_eq!(step.attempt, 2);
+    let events = adam_workflow::load_all_events(case.database.as_ref(), &case.session_id)
+        .await
+        .unwrap();
+    let starts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.data {
+            EventData::StepStarted {
+                step_name, attempt, ..
+            } if step_name.as_deref() == Some("turnStep") => *attempt,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts, [1, 2]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                event.correlation_id.as_deref() == Some(step.step_id.as_str())
+                    && matches!(event.data, EventData::StepRetrying { .. })
+            })
+            .count(),
+        1
+    );
+    step
+}
+
+fn assert_keys_and_settlements(case: &Case, step: &Step, cut: bool) {
+    let events = case.events.lock();
+    let starts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            InstrumentationEvent::ModelCallStarted(data) => Some(data),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), if cut { 2 } else { 1 });
+    for (index, started) in starts.iter().enumerate() {
+        let durable_attempt = if cut { index as u32 + 1 } else { 2 };
+        let expected = adam_harness::usage_handoff::model_attempt_id(
+            &case.session_id,
+            &step.step_id,
+            durable_attempt,
+            &started.scope.turn_id,
+            u64::from(started.scope.step_index),
+            started.scope.attempt_index,
+        );
+        assert_eq!(started.scope.attempt_id, expected);
+        assert_eq!(
+            started.idempotency_key,
+            format!("model:{expected}:{}", started.scope.step_index)
+        );
+    }
+    let expected = if cut {
+        vec![
+            ("abandoned", starts[0].idempotency_key.as_str()),
+            ("completed", starts[1].idempotency_key.as_str()),
+        ]
+    } else {
+        vec![("completed", starts[0].idempotency_key.as_str())]
+    };
+    assert_eq!(model_terminals(&events), expected);
+    if cut {
+        assert_ne!(starts[0].scope.attempt_id, starts[1].scope.attempt_id);
+        let abandoned = events
+            .iter()
+            .position(|event| matches!(event, InstrumentationEvent::ModelCallAbandoned(_)))
+            .unwrap();
+        let failed_step = events
+            .iter()
+            .position(|event| matches!(event, InstrumentationEvent::StepAttemptFailed(_)))
+            .unwrap();
+        assert!(
+            abandoned < failed_step,
+            "model ends before enclosing step failure drains spans"
+        );
+    }
+}
+
+async fn assert_private_facts(case: &Case, step: &Step, started: bool) {
+    let records = host::failed_receipts(case).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["version"], 2);
+    assert_eq!(records[0]["run_id"], case.session_id);
+    assert_eq!(records[0]["step_id"], step.step_id);
+    assert_eq!(records[0]["attempt"], 1);
+    let models = records[0]["models"].as_array().unwrap();
+    assert_eq!(models.len(), usize::from(started));
+    if started {
+        assert_eq!(models[0]["outcome"], "abandoned");
+        let fact: adam_harness::usage_handoff::ModelAttemptFact =
+            serde_json::from_value(models[0].clone()).unwrap();
+        assert_eq!(
+            fact.attempt_id,
+            adam_harness::usage_handoff::model_attempt_id(
+                &case.session_id,
+                &step.step_id,
+                1,
+                &fact.turn_id,
+                fact.step_index,
+                fact.attempt_index,
+            )
+        );
+    }
+}
+
+async fn assert_reopen_does_not_repeat(case: &Case, path: &std::path::Path) {
+    let calls = case.model.calls.load(Ordering::SeqCst);
+    let terminals = model_terminals(&case.events.lock()).len();
+    let independent = std::sync::Arc::new(SqliteStore::open(path).await.unwrap());
+    let fresh = host::engine(independent.clone());
+    tokio::time::timeout(Duration::from_secs(20), fresh.drive(&case.session_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(case.model.calls.load(Ordering::SeqCst), calls);
+    assert_eq!(model_terminals(&case.events.lock()).len(), terminals);
+    let public = host::chunks(&independent, &case.session_id, "default").await;
+    assert_eq!(
+        public
+            .iter()
+            .filter(|event| event_type(event) == "turn.completed")
+            .count(),
+        1
+    );
+    drop(fresh);
+    independent.pool().close().await;
+}
+
+async fn paid_finish_is_not_lifecycle_completion(case: &Case, step: &Step) {
+    let result: DurableStepResult = serde_json::from_value(step.output.clone().unwrap()).unwrap();
+    let session = read_durable_session(&result.fields.session_state).unwrap();
+    let usage = get_turn_usage_state(session.state.as_ref()).unwrap();
+    assert_eq!(usage.session.input_tokens, 30);
+    assert_eq!(usage.session.output_tokens, 6);
+    assert_eq!(usage.session.cost_usd, 0.375);
+    let receipts = host::failed_receipts(case).await;
+    assert_eq!(receipts[0]["models"][0]["outcome"], "abandoned");
+    assert_eq!(receipts[0]["observations"][0]["input_tokens"], 10);
+    assert_eq!(receipts[0]["observations"][0]["output_tokens"], 2);
+    assert_eq!(receipts[0]["observations"][0]["cost_usd"], 0.125);
+}
+
+#[tokio::test]
+async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receipts() {
+    bundle::install_bundle().await;
+    let dir = tempfile::tempdir().unwrap();
+    let baseline_path = dir.path().join("baseline.sqlite");
+    let baseline = host::run(&baseline_path, None, Capture::Registered).await;
+    let public = host::chunks(&baseline.database, &baseline.session_id, "default").await;
+    assert_eq!(baseline.model.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        baseline.chaos.stream_write_calls(),
+        public.len(),
+        "each physical append is one actual event"
+    );
+    assert_eq!(baseline.chaos.failures(), 0);
+    let baseline_types: Vec<_> = public
+        .iter()
+        .map(|event| event_type(event).to_string())
+        .collect();
+    for (index, (target, mode)) in [
+        ("content", Capture::Registered),
+        ("step.completed", Capture::Registered),
+        ("step.started", Capture::Registered),
+        ("step.completed", Capture::Filtered),
+        ("step.completed", Capture::Unregistered),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let target_index = target_index(&public, target);
+        let expected_target = event_type(&public[target_index]);
+        assert!(if target == "content" {
+            expected_target.starts_with("content.")
+        } else {
+            expected_target == target
+        });
+        let path = dir.path().join(format!("case-{index}.sqlite"));
+        let case = host::run(&path, Some(target_index + 1), mode).await;
+        let actual = host::chunks(&case.database, &case.session_id, "default").await;
+        let prefix: Vec<_> = actual
+            .iter()
+            .take(target_index)
+            .map(|event| event_type(event).to_string())
+            .collect();
+        assert_eq!(
+            prefix,
+            baseline_types[..target_index],
+            "fault is at exact observed {expected_target} stage"
+        );
+        let step = assert_real_retry(&case).await;
+        let started = target != "step.started";
+        assert_eq!(
+            case.model.calls.load(Ordering::SeqCst),
+            if started { 2 } else { 1 }
+        );
+        assert_private_facts(&case, &step, started).await;
+        if matches!(mode, Capture::Registered) {
+            assert_keys_and_settlements(&case, &step, started);
+        } else {
+            assert!(
+                case.events.lock().is_empty(),
+                "handler/policy does not grant native fact authority"
+            );
+        }
+        if target == "step.completed" {
+            paid_finish_is_not_lifecycle_completion(&case, &step).await;
+        }
+        assert_reopen_does_not_repeat(&case, &path).await;
+        drop(case.runtime);
+        drop(case.engine);
+        case.database.pool().close().await;
+    }
+    drop(baseline.runtime);
+    drop(baseline.engine);
+    baseline.database.pool().close().await;
+    adam_instrumentation_runtime::reset_instrumentation_runtime();
+    adam_session::reset_session_instrumentation();
+}
