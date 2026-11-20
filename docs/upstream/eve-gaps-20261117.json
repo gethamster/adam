@@ -2930,7 +2930,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/generation-steering.ts#L63"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "0b89237a43e305ae3e10ec3ed66f1b4e455194a4",
+        "verification": "1263 distinct current native tests pass: coherent full Harness1262 plus actual real SQLite outer1 in3.33s; four internal journeys and focused subsets unadded. Exact prior1257 named set preserved plus five new controls. Both strict commands, rustfmt4 and whitespace pass. Root verified50 artifacts/4external references,4 exact Git paths/full-index patch/tar and captured-source bridges. Actual local input prefix protects only its generation: complete original input executes once, result and accepted correction reach the next real ModelRequest in sameT0; a later unstarted generation remains steerable. Tool start/ID alone and provider-executed input remain interruptible. Explicit turn cancellation still wins; stale released input cannot execute, and the exact original failed MODEL_CALL_ATTEMPT_ABANDONED audit is preserved without a successful result/new effect. Production is byte-identical to authorad635 and uses existing per-generation effects_started after the existing check, never persisted assistant_output_started. Initial actual/new-unit no-action-result assumptions were corrected to existing failed-audit semantics; all failed aggregates/SQLite/raw source preserved and excluded. Actual-to-final bridge is unused StreamExt import/private cfg(test) oracle only; final owning exact. Inherited lockd34 unchanged. No4283 terminal/4855 identity/4135/globalstack, billing/provider/VM/deployment claim. Original automatic CLI publication pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-streamed-local-tool-input-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-6506-244",
@@ -22817,10 +22826,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "ee6e7b44a5b795666b25435e407dc26321a1e090",
-    "implemented_gap_entries": 134,
-    "open_gap_entries": 514,
-    "evidence": "docs/upstream/integration/eve-chat-sdk-reply-delivery-20261120.json",
+    "source_commit": "0b89237a43e305ae3e10ec3ed66f1b4e455194a4",
+    "implemented_gap_entries": 135,
+    "open_gap_entries": 513,
+    "evidence": "docs/upstream/integration/eve-streamed-local-tool-input-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23729,6 +23738,14 @@
           "chat-sdk-final-edit-delivery-accounting"
         ],
         "evidence": "docs/upstream/integration/eve-chat-sdk-reply-delivery-20261120.json"
+      },
+      {
+        "source_commit": "0b89237a43e305ae3e10ec3ed66f1b4e455194a4",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-6257-232"
+        ],
+        "evidence": "docs/upstream/integration/eve-streamed-local-tool-input-20261120.json"
       }
     ],
     "partial_batches": [

@@ -21909,16 +21909,17 @@
       "source_merge_commit": "49d0a68d96e7f3d8dd29b8cbf6d5471519f73862",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native GenerationSteering protects visible assistant message/result output and execution effects, but its before_event does not protect ActionInputAppended or ActionPartial. The emitter does publish visible action-input events. Steering can therefore interrupt and regenerate a partially displayed local-tool input. Confirmed remaining behavior: Protect a generation after local tool input begins streaming, while applying the steering message at the next boundary.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-streamed-local-tool-input-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-streamed-local-tool-input-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/generation_steering.rs:108",
           "crates/adam-harness/src/emission.rs:9",
           "https://github.com/vercel/eve/commit/49d0a68d96e7f3d8dd29b8cbf6d5471519f73862",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/generation-steering.ts#L63"
         ],
-        "adam_commit": null,
+        "adam_commit": "0b89237a43e305ae3e10ec3ed66f1b4e455194a4",
         "release": null
       }
     },

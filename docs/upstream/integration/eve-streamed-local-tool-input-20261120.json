@@ -1,0 +1,34 @@
+{
+  "source_commit": "0b89237a43e305ae3e10ec3ed66f1b4e455194a4",
+  "gap_keys": [
+    "eve-6257-232"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/streamed-local-tool-input-native/native-0b89237a/worker-receipt.json",
+  "worker_receipt_sha256": "ed7d06520b6ed1be8a1676706d2cf4132cdf7c5cb7a0a4e25efca47cba0550ab",
+  "source_manifest_sha256": "2fd888416b494c7a779cab67b041f9eff57904ab743c9ae23fb8ca4a9415e67b",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/streamed-local-tool-input-native/native-0b89237a/qualified.patch",
+  "source_patch_sha256": "c1c5a244bd286eaf841a1be486868e0626aef182ceef5893c70c2e44af98f028",
+  "artifact_manifest_sha256": "c2be694cdcbc0a37f25c069a9097fb1732b9d43d61f2828fa525a4b470f1f9df",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/streamed-local-tool-input-native/root-native-verification-0b89237a.json",
+  "root_verification_sha256": "75edc49ddc1399daab80ece74f319f819389f031028e932a0a5f972cd0df0eab",
+  "acceptance_and_limits": {
+    "changed_behavior": "Only already-active/current checked generation gains existing effects_started protection when genuine local ActionInputAppended is published. No durable assistant-output flag is set; later unstarted generation remains steerable; explicit abort still wins. Start-only/provider-executed input remains interruptible. No new signal, authority, public wire, ID normalization, mode, model/provider default/dependency/lock or retry policy.",
+    "actual_layer": "Real TestRuntime/file-backed SQLite Session, genuine model stream/tool input prefix, same Alice accepted inbox steering append before held stream release, one original complete JSON callback/effect and result retained in actual next ModelRequest with correction, sameT0 completion. Three other journeys prove start-only/provider input and explicit cancellation/drop/late remainder without another effect. Existing failed abandoned-call audit is preserved, not converted to successful/zero-effect provider facts.",
+    "proof_limits": "Local deterministic model/tool only; no live provider/VM/deployment/publication proof or generic4855/4283/stack closure. All accounting/approval/pending/caller/quiet controls exercised through final owning Harness; old fullSDK/remote/eval/Chat proof is reused separately and unadded. Whole6257 acceptance/ledger/publication remains Root-owned."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "0b89237a43e305ae3e10ec3ed66f1b4e455194a4",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1263 distinct current native tests pass: coherent full Harness1262 plus actual real SQLite outer1 in3.33s; four internal journeys and focused subsets unadded. Exact prior1257 named set preserved plus five new controls. Both strict commands, rustfmt4 and whitespace pass. Root verified50 artifacts/4external references,4 exact Git paths/full-index patch/tar and captured-source bridges. Actual local input prefix protects only its generation: complete original input executes once, result and accepted correction reach the next real ModelRequest in sameT0; a later unstarted generation remains steerable. Tool start/ID alone and provider-executed input remain interruptible. Explicit turn cancellation still wins; stale released input cannot execute, and the exact original failed MODEL_CALL_ATTEMPT_ABANDONED audit is preserved without a successful result/new effect. Production is byte-identical to authorad635 and uses existing per-generation effects_started after the existing check, never persisted assistant_output_started. Initial actual/new-unit no-action-result assumptions were corrected to existing failed-audit semantics; all failed aggregates/SQLite/raw source preserved and excluded. Actual-to-final bridge is unused StreamExt import/private cfg(test) oracle only; final owning exact. Inherited lockd34 unchanged. No4283 terminal/4855 identity/4135/globalstack, billing/provider/VM/deployment claim. Original automatic CLI publication pending; no Hamster deployment."
+}

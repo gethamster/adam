@@ -46,6 +46,7 @@ mod signed_compaction;
 mod static_tool_precedence;
 mod steering;
 mod stream_ordering;
+mod streamed_tool_input;
 mod subagents;
 mod task_delivery_policy;
 mod workflow_integrity;

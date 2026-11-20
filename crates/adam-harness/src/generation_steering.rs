@@ -109,10 +109,12 @@ impl GenerationSteering {
             return Ok(());
         }
         self.check()?;
-        // Published requests and terminal events must finish committing.
+        // Streamed local input keeps this generation without marking assistant output begun.
+        // Published requests and terminal events must also finish committing.
         if matches!(
             event,
-            StreamEventBody::InputRequested(_)
+            StreamEventBody::ActionInputAppended(_)
+                | StreamEventBody::InputRequested(_)
                 | StreamEventBody::StepFailed(_)
                 | StreamEventBody::TurnCompleted(_)
         ) {
@@ -162,8 +164,9 @@ impl GenerationSteering {
 mod tests {
     use super::*;
     use adam_protocol::{
-        AssistantStepFinishReason, InputRequestedData, MessageAppendedData, MessageCompletedData,
-        ReasoningAppendedData, StepFailedData, TurnCompletedData,
+        ActionInputAppendedData, AssistantStepFinishReason, InputRequestedData,
+        MessageAppendedData, MessageCompletedData, ReasoningAppendedData, StepFailedData,
+        TurnCompletedData,
     };
 
     fn message_appended(delta: &str) -> StreamEventBody {
@@ -171,6 +174,17 @@ mod tests {
             message_delta: delta.into(),
             sequence: 0,
             step_index: 0,
+            turn_id: "turn_0".into(),
+        })
+    }
+
+    fn local_input() -> StreamEventBody {
+        StreamEventBody::ActionInputAppended(ActionInputAppendedData {
+            call_id: "save-1".into(),
+            input_text_delta: "{\"contents\":".into(),
+            sequence: 0,
+            step_index: 0,
+            tool_name: "save".into(),
             turn_id: "turn_0".into(),
         })
     }
@@ -313,6 +327,7 @@ mod tests {
                 .before_event(&message_appended("Answer"))
                 .expect("emitted"),
             "tool" => generation.protect_tool_execution().expect("protected"),
+            "streamed input" => generation.before_event(&local_input()).expect("published"),
             "request" => generation
                 .before_event(&input_requested())
                 .expect("emitted"),
@@ -336,11 +351,46 @@ mod tests {
             "text",
             "prior text",
             "tool",
+            "streamed input",
             "request",
             "completion",
             "failure",
         ] {
             preserves_work_after(phase);
         }
+    }
+
+    #[test]
+    fn local_input_protection_does_not_mark_output_or_protect_a_later_generation() {
+        let steering = CancelToken::new();
+        let generation = GenerationSteering::new(None, Some(steering.clone()), false);
+        generation.begin().unwrap();
+        generation.before_event(&local_input()).unwrap();
+        steering.cancel();
+        generation.poll_steering();
+        assert!(!generation.interrupted());
+        assert!(!generation.output_started());
+
+        let later_steering = CancelToken::new();
+        let later = GenerationSteering::new(
+            None,
+            Some(later_steering.clone()),
+            generation.output_started(),
+        );
+        later.begin().unwrap();
+        later_steering.cancel();
+        later.poll_steering();
+        assert!(later.interrupted());
+    }
+
+    #[test]
+    fn late_local_input_cannot_revive_an_already_interrupted_generation() {
+        let steering = CancelToken::new();
+        let generation = GenerationSteering::new(None, Some(steering.clone()), false);
+        generation.begin().unwrap();
+        steering.cancel();
+        generation.poll_steering();
+        assert!(is_steered(generation.before_event(&local_input())));
+        assert!(!generation.effects_started.load(Ordering::Acquire));
     }
 }
