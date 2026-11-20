@@ -340,7 +340,10 @@ async fn deliver_to_agent_address(
         }
         return result.map_err(|error| DeliveryFailure {
             delivery_ambiguous: is_ambiguous_remote_agent_continue_error(&error),
-            permanent: !is_retryable_remote_agent_continue_error(&error),
+            // A current receipt failure forbids another POST but does not mean the known
+            // child stopped existing. Keep its handle and its sticky requested operation.
+            permanent: !is_retryable_remote_agent_continue_error(&error)
+                && !(current.is_some() && is_ambiguous_remote_agent_continue_error(&error)),
             cause: if crate::child_binding::is_dynamic_resolver(resolver_id) {
                 "The dynamic remote child request failed.".into()
             } else {
