@@ -23,10 +23,44 @@
     "result": "Build callback context from existing live receiver used by ChannelContext; foreign ambient cannot retarget, missing receiver still refuses; no fallback or new authority"
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "67741ac18addf355c8c9f31453d51a16c51e4b8e",
     "product_source": "ee6e7b44a5b795666b25435e407dc26321a1e090",
+    "build_id": "6259014fb53fda2a7495fd9cf71169e22df1813e4a862d13f910092cd12cb6c2",
+    "publication_generation": 6840,
+    "artifact": {
+      "bytes": 23175481,
+      "sha256": "79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/67741ac18addf355c8c9f31453d51a16c51e4b8e/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "a4d5209551fc177f8691c48136e887953b2d2d21c67582162a13c8975fde1714",
+      "signature_verified": true,
+      "preview_generation": 6840,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "67741ac18addf355c8c9f31453d51a16c51e4b8e",
+        "version": "67741ac18addf355c8c9f31453d51a16c51e4b8e"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "32742aced490f565bde566f067c741659ddee1ed941a7f842d1de6c2b358c877",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/67741ac18addf355c8c9f31453d51a16c51e4b8e/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-chat-sdk-reply-delivery/managed-adam-publication-proof.json",
+    "proof_sha256": "175828144b2c20f28ef4720c129cdcad21af6197d08e4d1a26267c0662b0faef",
+    "artifact_manifest_sha256": "8d4b64ab9db37f6a0089061c8dd0804e74eca50f9e0ba74d2a52b7002a9788c9",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-67741ac1.json",
+    "root_verification_sha256": "f5658484219c530064591c975a847ceb44a92b73a2565164440175fe28d77bf2",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T15:18:26.954495+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 629.954495,
+    "queue_wait_seconds": 75,
+    "build_execution_seconds": 486,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Fresh actual CLI packaging/source signatures only; native898 separately. Same archive bytes with fresh execution/new signed source binding; no deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -34,5 +68,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "898 distinct current native tests pass: common305, Chat41, Slack551 and actual compiled Chat/file-backed Session/MockModel outer1 in1.75s. Three strict commands, rustfmt9 and whitespace pass. Root verified88 artifacts/24external references,11 exact Git paths/full-index patch/tar, current raw names and compiled cfg(test)/Slack borrow bridges. Real default event dispatch keeps one anchored reply after edit failure, emits a safe notice without a duplicate full answer, completes the native turn, adds one context note to the next actual ModelRequest while preserving human/context input, and adds no additional note to a third request. Owning controls cover shownText JSON restore/identical completion, unsupported and transport failures, failed notice, no-anchor/nonfinal roles, authorized thread restoration/private state and preserved Slack behavior. Actual diagnostics exposed missing ambient context only in asynchronous stream callbacks; existing live receiver context now supplies callback identity, with missing/foreign ambient and missing receiver refusal controls. No emitter-wide propagation or sink eligibility change. Only one existing adapter direct dev-dependency lock edge changed; no package/version churn. Failed runs and source-bound journals retained privately; no provider/Chat service/VM/deployment/generic distributed exactly-once claim. Original automatic CLI publication pending; no Hamster deployment."
+  "verification": "898 distinct current native tests pass: common305, Chat41, Slack551 and actual compiled Chat/file-backed Session/MockModel outer1 in1.75s. Three strict commands, rustfmt9 and whitespace pass. Root verified88 artifacts/24external references,11 exact Git paths/full-index patch/tar, current raw names and compiled cfg(test)/Slack borrow bridges. Real default event dispatch keeps one anchored reply after edit failure, emits a safe notice without a duplicate full answer, completes the native turn, adds one context note to the next actual ModelRequest while preserving human/context input, and adds no additional note to a third request. Owning controls cover shownText JSON restore/identical completion, unsupported and transport failures, failed notice, no-anchor/nonfinal roles, authorized thread restoration/private state and preserved Slack behavior. Actual diagnostics exposed missing ambient context only in asynchronous stream callbacks; existing live receiver context now supplies callback identity, with missing/foreign ambient and missing receiver refusal controls. No emitter-wide propagation or sink eligibility change. Only one existing adapter direct dev-dependency lock edge changed; no package/version churn. Failed runs and source-bound journals retained privately; no provider/Chat service/VM/deployment/generic distributed exactly-once claim. Original automatic CLI publication pending; no Hamster deployment. Original automatic build6259014f published signed6840; fresh Linux CLI version/help at15:18:26UTC,629.954495s from commit (75s queue/486s build). Root verified18 sealed publication artifacts and both saved signatures/trustedkey/source-tree/recipe/archive. Same archive bytes have fresh execution/new signed source binding. No deployment."
 }
