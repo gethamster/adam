@@ -251,10 +251,9 @@ impl WorldStore for GatedStore {
                     attempt: Some(2),
                     ..
                 }
-            ) {
-                if let Some(start) = &self.replacement_start {
-                    start.stop().await;
-                }
+            ) && let Some(start) = &self.replacement_start
+            {
+                start.stop().await;
             }
             let is_old_outcome = owner.step.as_ref().is_some_and(|step| step.attempt == 1)
                 && matches!(
@@ -289,10 +288,9 @@ impl WorldStore for GatedStore {
             if chunks
                 .iter()
                 .any(|chunk| chunk.as_ref() == b"queued-before-expiry")
+                && let Some(pause) = &self.queued_write
             {
-                if let Some(pause) = &self.queued_write {
-                    pause.stop().await;
-                }
+                pause.stop().await;
             }
             self.inner
                 .stream_write_owned(run_id, name, chunks, owner)
