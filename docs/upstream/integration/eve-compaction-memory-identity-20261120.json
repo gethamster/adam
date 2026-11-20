@@ -19,7 +19,44 @@
     "limits": "Operation identity does not acknowledge external provider effects or fabricate callback-result replay. No v27, new table, generic stack fix, SDK consumer or Hamster deployment."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "77c5ee46180b847bbef0322545e881ef0853e1e3",
+    "product_source": "fb726541bd3bd74fa58e8455bc537ab87d448147",
+    "build_id": "9041536bbee1eb1733b315fe3056b70eeeda512af4cd12430b1cd96969a2d5b3",
+    "publication_generation": 6925,
+    "artifact": {
+      "bytes": 23165714,
+      "sha256": "955ae1fbdd50e69c9cf8819189ee2fdc18aaf51e9925ed599405101f48c0a303",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/77c5ee46180b847bbef0322545e881ef0853e1e3/955ae1fbdd50e69c9cf8819189ee2fdc18aaf51e9925ed599405101f48c0a303/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "6bfe739c473d7816d2813e0c697093910bb2be920dffd1419dbb55c5348124fe",
+      "signature_verified": true,
+      "preview_generation": 6925,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "77c5ee46180b847bbef0322545e881ef0853e1e3",
+        "version": "77c5ee46180b847bbef0322545e881ef0853e1e3"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "3a8d404fafeb20fe648f4b97671d826c4bf0d9ab13a097ad1aa4ecf2a5b37d2b",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/77c5ee46180b847bbef0322545e881ef0853e1e3/955ae1fbdd50e69c9cf8819189ee2fdc18aaf51e9925ed599405101f48c0a303.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-compaction-memory-identity/managed-adam-publication-proof.json",
+    "proof_sha256": "bca2c4728bcc850d6156d9297161315c763a90d4c2ecf933945b6c49d3b9daad",
+    "artifact_manifest_sha256": "d3f05956bb510344476a77f6fc97b014ca9144bb7548b8398380139c80039f96",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/compaction-memory-identity-root-publication-verification-77c5ee46.json",
+    "root_verification_sha256": "f98cd2c152b8a3b66cb40e2b756f63a1b471b94721b020a6adda7d7333e457b7",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T21:05:42.645923+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 257.645923,
+    "queue_wait_seconds": 6,
+    "build_execution_seconds": 204,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Fresh actual CLI packaging/newarchive/source signatures. Native behavior separately proven by1816tests; no SDKconsumer/System/tenant deployment or genericstack/externalcallbackeffectonce claim."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
