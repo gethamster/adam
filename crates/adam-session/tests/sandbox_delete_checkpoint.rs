@@ -89,6 +89,20 @@ async fn install(calls: Arc<Calls>) {
             .user_messages
             .iter()
             .any(|message| message == "failed");
+        if name == "finish" {
+            eprintln!(
+                "native fixture finish flags: selected_fail={failed}, authored_users={}, any_exact_failed={}, any_failed_line={}",
+                request.user_messages.len(),
+                request
+                    .messages
+                    .iter()
+                    .any(|message| message.text == "failed"),
+                request
+                    .messages
+                    .iter()
+                    .any(|message| message.text.lines().any(|line| line == "failed"))
+            );
+        }
         MockModelResponse {
             tool_calls: vec![MockModelToolCall {
                 name: name.into(),
@@ -143,6 +157,7 @@ async fn install(calls: Arc<Calls>) {
                                 .await?;
                         }
                         "finish" if input["fail"] == true => {
+                            eprintln!("native fixture trusted finish failure branch entered");
                             // Existing trusted native boundary path, not an invented terminal event.
                             return Err(ToolError::other(
                                 adam_harness::HarnessError::boundary_hook(
@@ -393,6 +408,17 @@ async fn persisted_sandbox_delete_clears_the_next_checkpoint_and_cold_terminal_t
             calls.events(),
             before_terminal,
             "replay alone cannot restore/create/start the deleted target"
+        );
+        let finish_batches = get_pending_input_batches(reopened.session_state());
+        let pending_finish = finish_batches
+            .iter()
+            .flat_map(|batch| &batch.requests)
+            .find(|request| request.action.tool_name == "finish")
+            .unwrap();
+        assert_eq!(
+            pending_finish.action.input["fail"],
+            json!(case == "failed"),
+            "actual captured finish input must select the intended native terminal journey"
         );
         if case == "reset" {
             host.runtime
