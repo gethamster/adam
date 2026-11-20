@@ -97,7 +97,11 @@ fn assert_create(request: &Value, mode: &str, expected_version: u64) {
     );
     assert_eq!(
         body["message"],
-        format!("open-{}", request["definition"].as_str().unwrap())
+        format!(
+            "You are the subagent \"{}\".\nDescription: A current remote protocol fixture peer\n\nThe caller delegated the following task to you. Complete it and return the result directly. The caller may send follow-up messages after you answer.\n\nCaller message:\nopen-{}",
+            request["definition"].as_str().unwrap(),
+            request["definition"].as_str().unwrap(),
+        )
     );
     assert!(
         request["authorization"]
