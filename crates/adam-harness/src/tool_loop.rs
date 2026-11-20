@@ -2309,6 +2309,7 @@ impl<'a> StepExecution<'a> {
                 emission_state: call.emission_state.clone(),
                 request_envelope_tokens: None,
                 durable_model_prompt_message_count: None,
+                quiet_root_model_response: false,
                 prompt_messages: call.current_history.clone(),
                 result: &result,
                 session: call.session.clone(),
@@ -2474,6 +2475,10 @@ impl<'a> StepExecution<'a> {
                 emission_state: emission,
                 request_envelope_tokens: Some(call.request_envelope_tokens),
                 durable_model_prompt_message_count: durable_prompt_count,
+                quiet_root_model_response: !call.has_delegated_caller
+                    && result.finish_reason == adam_model::FinishReason::Stop
+                    && is_empty_model_response(&result)
+                    && result.response_messages.is_empty(),
                 prompt_messages: call.current_history.clone(),
                 result: &result,
                 session: session.clone(),
@@ -4072,6 +4077,7 @@ struct HandleStepResultInput<'a> {
     emission_state: HarnessEmissionState,
     request_envelope_tokens: Option<f64>,
     durable_model_prompt_message_count: Option<usize>,
+    quiet_root_model_response: bool,
     prompt_messages: Vec<ModelMessage>,
     result: &'a HarnessStepResult,
     session: HarnessSession,
@@ -4088,6 +4094,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
         mut emission_state,
         request_envelope_tokens,
         durable_model_prompt_message_count,
+        quiet_root_model_response,
         prompt_messages,
         result,
         session,
@@ -4501,6 +4508,16 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
     updated_history.extend(continuation_messages.iter().cloned());
     let mut next_session =
         base_session.with_history(validate_harness_model_messages(updated_history)?);
+    if quiet_root_model_response && awaits_provider_tool_result(&prompt_messages) {
+        // This real response completed without an Assistant message to close the old tail.
+        // Retire only the existing deferred provider-result framing, never an action outcome.
+        let repaired = crate::provider_tool_history::repair_deferred_provider_calls(
+            &next_session.history,
+            false,
+        );
+        next_session = crate::turn_input::inserted(&next_session, &repaired.insertions)
+            .with_history(validate_harness_model_messages(repaired.messages)?);
+    }
     let called_final_output =
         next_session.output_schema.is_some() && extract_final_output(result).is_some();
     let continue_loop = !called_final_output
