@@ -60,9 +60,49 @@
     "supersedes": "Earlier native-aa77 bundle is preserved as scoped prior evidence; it did not exercise the now-corrected interrupted-kept-work classification. This corrected bundle is authoritative for acceptance."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_publication",
+    "status": "qualified",
+    "accepted_source": "2c0fb7774f0327e21ff2c7260d963acc43bc0815",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-tool-result-steering-boundary/managed-adam-publication-proof.json",
+    "proof_sha256": "359c93841f3fa3ce381ea50a29219141b78412f631a08d61d67523308abf5659",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-f9138a29.json",
+    "root_verification_sha256": "0ddf5823b7af14496f8f6302e40c9f27812cd347327121946c68742bf1d8ac27",
+    "evidence_manifest_sha256": "d3aac37203a6786614e6e9340e634da7f89c385e59aa0f3e9d040f61719cff9c",
+    "build_id": "5cd8da4032a5ff4a131b4f33c74cb113770618be01ad63b5dc02aec3e712afc4",
+    "publication_generation": 6816,
+    "artifact_sha256": "22aecd7667694f231445c660df801a648aac2011795fa93e5e9acf9bec7308fd",
+    "artifact_bytes": 23175382,
+    "same_cli_archive_as_prior": true,
+    "fresh_cli_executed": true,
+    "fresh_cli_smoke_at": "2026-11-20T10:01:18.949033+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 239.949033,
+    "queue_wait_seconds": 23,
+    "build_execution_seconds": 184,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "qualified_source": "f9138a29b7c35745a201e13630d7ae1a6e64cbe1",
+    "qualification_mode": "accepted_descendant_source",
+    "forward_source_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-forward-publication-verification-2c0fb777-via-f9138a29.json",
+    "forward_source_verification_sha256": "c5bed5f6c94d9091fcd14a9410b07a167ff01d7d08e36edb1e08d7364ab420d0",
+    "original_build_outcome": {
+      "recorded_at": "2026-11-20T10:12:19.068777+00:00",
+      "source_commit": "2c0fb7774f0327e21ff2c7260d963acc43bc0815",
+      "build_id": "1eff3d72f150306961c42825e77ab075d41ef3e3b62134c382c9feae20e735d2",
+      "original_build_state": "succeeded",
+      "queued_at": 1795167852,
+      "started_at": 1795167868,
+      "finished_at": 1795168878,
+      "queue_seconds": 16,
+      "build_seconds": 1010,
+      "last_observed_at": "2026-11-20T10:11:46.707879+00:00",
+      "receipts_present": [
+        "r2"
+      ],
+      "observer_pid_retired": 94955,
+      "observer_command": "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/evidence/batch-native-model-failed-projection/watch-original.py",
+      "action": "Stopped only own local observer process; no build/publication cancellation, retry or repoint.",
+      "scope": "Original build and r2 evidence only. No own independent-preview receipt, signed publication or fresh original-source CLI smoke claimed. Root owns explicit descendant qualification via f913/6816."
+    },
+    "original_checkpoint_manifest_sha256": "b140e4a40c37d0ea169434e356c1a7a5046eefdbd3dcce76748156b66d075501"
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -70,7 +110,7 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "224 distinct composed cases pass: 79 executed after the interrupted-work correction (Runtime65, Harness usage10/attempt3, actual Session/SQLite outer1) and 145 source-identical Instrumentation cases reused explicitly. Seven provider-failure and eight existing cut/paid internal journeys count once. Scoped strict production/actual-fixture gates and rustfmt10 pass. Root verified118 artifacts,11 external references,10 exact Git/file/tar paths/full patch and compiled-to-final comment-only/metadata bridges. Native per-physical-attempt identities stay independent of missing/reused provider metadata IDs; ordinary method/stream503, missing Finish, genuine six-attempt unknown exhaustion and filtered/unregistered guards settle truthfully before step retirement. Actual streamed inline effect then provider error projects Failed before enclosing StepAttemptFailed, preserves public StepCompleted/raw action result, next real model request retains result with effect1, next attempt completes and SQLite reopen causes no model/effect/projection replay. Noemit classification is source-verified with prior controls, not a newly executed interrupted noemit Session claim. Public wire/native key/model/retry/approval/credential policy unchanged; tool-ID4855 stays separate Open. Existing cut/paid30/6/.375 boundaries retained. Resource stops/refusal have no functional result. Original automatic CLI publication pending; native SDK verification is separate from CLI packaging. No providercompute/OSrestart/SDKconsumer/Hamster deployment.",
+  "verification": "224 distinct composed cases pass: 79 executed after the interrupted-work correction (Runtime65, Harness usage10/attempt3, actual Session/SQLite outer1) and 145 source-identical Instrumentation cases reused explicitly. Seven provider-failure and eight existing cut/paid internal journeys count once. Scoped strict production/actual-fixture gates and rustfmt10 pass. Root verified118 artifacts,11 external references,10 exact Git/file/tar paths/full patch and compiled-to-final comment-only/metadata bridges. Native per-physical-attempt identities stay independent of missing/reused provider metadata IDs; ordinary method/stream503, missing Finish, genuine six-attempt unknown exhaustion and filtered/unregistered guards settle truthfully before step retirement. Actual streamed inline effect then provider error projects Failed before enclosing StepAttemptFailed, preserves public StepCompleted/raw action result, next real model request retains result with effect1, next attempt completes and SQLite reopen causes no model/effect/projection replay. Noemit classification is source-verified with prior controls, not a newly executed interrupted noemit Session claim. Public wire/native key/model/retry/approval/credential policy unchanged; tool-ID4855 stays separate Open. Existing cut/paid30/6/.375 boundaries retained. Resource stops/refusal have no functional result. Component publication is qualified through accepted descendant f9138a29/signed6816 and its fresh Linux CLI in239.949033s (queue23s/build184s). Root verified18 artifacts/two signatures/source-tree-recipe/archive and nine exact3893 source paths plus accepted3971-only ToolLoop intake delta. Original1eff build succeeded (queue16s/build1010s) with r2 only at10:11:46Z; no own independent receipt or original-source CLI smoke is claimed. Only its local observer was retired; no retry/build cancellation/repoint. Native SDK verification remains separate from CLI packaging. No providercompute/OSrestart/SDKconsumer/Hamster deployment.",
   "external_artifact_relocations": [
     {
       "status": "PASS exact qualified Harness13 executable preserved before Cargo replacement; immutable priorbundle unchanged",

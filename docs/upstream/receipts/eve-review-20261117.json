@@ -2725,9 +2725,10 @@
       "source_merge_commit": "0afae69298c4a95ee4b2a74434b967323c30fed9",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The complete source and regression delta passes settled history through every turn-completion path so memory capture runs with the assistant response. Adam emit_turn_epilogue passes None, lifecycle observe forwards it unchanged, and dispatch_memory_lifecycle_event explicitly skips TurnCompleted capture when messages is None. Thus successful turns can silently miss configured completed-turn memory capture. Current Eve has moved this to turn.settled effects but still captures with required settled history. Confirmed remaining behavior: Deliver settled conversation history to completed-turn memory capture on prose/structured/approval/limit completion paths.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-settled-memory-history-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-settled-memory-history-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/emission.rs:295",
           "crates/adam-runtime/src/lifecycles/session_lifecycles.rs:200",
@@ -2736,7 +2737,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L97",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L115"
         ],
-        "adam_commit": null,
+        "adam_commit": "2629bd749b262f57c63f5799c77841b04c8bf984",
         "release": null
       }
     },

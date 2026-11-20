@@ -2459,7 +2459,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "3a82216053bccb1ac9c05c365fc85470b0fccdfe",
-        "verification": "224 distinct composed cases pass: 79 executed after the interrupted-work correction (Runtime65, Harness usage10/attempt3, actual Session/SQLite outer1) and 145 source-identical Instrumentation cases reused explicitly. Seven provider-failure and eight existing cut/paid internal journeys count once. Scoped strict production/actual-fixture gates and rustfmt10 pass. Root verified118 artifacts,11 external references,10 exact Git/file/tar paths/full patch and compiled-to-final comment-only/metadata bridges. Native per-physical-attempt identities stay independent of missing/reused provider metadata IDs; ordinary method/stream503, missing Finish, genuine six-attempt unknown exhaustion and filtered/unregistered guards settle truthfully before step retirement. Actual streamed inline effect then provider error projects Failed before enclosing StepAttemptFailed, preserves public StepCompleted/raw action result, next real model request retains result with effect1, next attempt completes and SQLite reopen causes no model/effect/projection replay. Noemit classification is source-verified with prior controls, not a newly executed interrupted noemit Session claim. Public wire/native key/model/retry/approval/credential policy unchanged; tool-ID4855 stays separate Open. Existing cut/paid30/6/.375 boundaries retained. Resource stops/refusal have no functional result. Original automatic CLI publication pending; native SDK verification is separate from CLI packaging. No providercompute/OSrestart/SDKconsumer/Hamster deployment.",
+        "verification": "224 distinct composed cases pass: 79 executed after the interrupted-work correction (Runtime65, Harness usage10/attempt3, actual Session/SQLite outer1) and 145 source-identical Instrumentation cases reused explicitly. Seven provider-failure and eight existing cut/paid internal journeys count once. Scoped strict production/actual-fixture gates and rustfmt10 pass. Root verified118 artifacts,11 external references,10 exact Git/file/tar paths/full patch and compiled-to-final comment-only/metadata bridges. Native per-physical-attempt identities stay independent of missing/reused provider metadata IDs; ordinary method/stream503, missing Finish, genuine six-attempt unknown exhaustion and filtered/unregistered guards settle truthfully before step retirement. Actual streamed inline effect then provider error projects Failed before enclosing StepAttemptFailed, preserves public StepCompleted/raw action result, next real model request retains result with effect1, next attempt completes and SQLite reopen causes no model/effect/projection replay. Noemit classification is source-verified with prior controls, not a newly executed interrupted noemit Session claim. Public wire/native key/model/retry/approval/credential policy unchanged; tool-ID4855 stays separate Open. Existing cut/paid30/6/.375 boundaries retained. Resource stops/refusal have no functional result. Component publication is qualified through accepted descendant f9138a29/signed6816 and its fresh Linux CLI in239.949033s (queue23s/build184s). Root verified18 artifacts/two signatures/source-tree-recipe/archive and nine exact3893 source paths plus accepted3971-only ToolLoop intake delta. Original1eff build succeeded (queue16s/build1010s) with r2 only at10:11:46Z; no own independent receipt or original-source CLI smoke is claimed. Only its local observer was retired; no retry/build cancellation/repoint. Native SDK verification remains separate from CLI packaging. No providercompute/OSrestart/SDKconsumer/Hamster deployment.",
         "evidence": "docs/upstream/integration/eve-native-model-attempt-failures-20261120.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -4517,7 +4517,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L97",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L115"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "2629bd749b262f57c63f5799c77841b04c8bf984",
+        "verification": "1280 distinct tests pass: fullHarness1232, Memory47 and actualSession existingouter1. Eleven new Harness functions and all original/new Session subjourneys are included, not added. Four strict gates and rustfmt8/diff pass. Root verified73 artifacts,two durable executables/preservation receipt,eight exact Git/file/tar source paths/full patch and compiled7895→final2629 metadata-only bridge. Three frozen production paths retain exact accepted3971 intake/3893 terminal composition. Every native owning completion supplies settled history out of band to TurnCompleted; wire and existing public four-argument helper stay compatible. Actual prose/structured Conversation/Task, approval/resolved coordination/question/authorization, deferredTask, usage-limit and quietStop matrices prove correct owner snapshots, structured persistence before capture, interrupt sibling results, unchanged pending work/effects and no synthetic output. Actual Session producer→lifecycle→scoped versioned in-memory backend→same-session next actual model request recalls one capture with user+assistant marker/stable operation ID. Bob remains isolated; failing capture provider cannot suppress healthy sibling or successful turn. Original tool-authored memory journey retained. Three fixtures needed real scoped approval context; Memory helper only initializes canonical static-model-reference None, preserving all assertions. Initial8/3,diagnostic0/1 and35/12 failures retained/unadded. No OSrestart/durablecaptureACK/arbitrary lost-ACK exactly-once/backfill/trace4720 claim. Original automatic CLI publication pending; native SDK behavior and CLI packaging remain separate. No liveprovider/SDKconsumer/Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-settled-memory-history-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4361-71",
@@ -22772,10 +22781,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "c9050ce8a1cbf734a8724495be602604f8d685e9",
-    "implemented_gap_entries": 129,
-    "open_gap_entries": 519,
-    "evidence": "docs/upstream/integration/eve-tool-result-steering-boundary-20261120.json",
+    "source_commit": "2629bd749b262f57c63f5799c77841b04c8bf984",
+    "implemented_gap_entries": 130,
+    "open_gap_entries": 518,
+    "evidence": "docs/upstream/integration/eve-settled-memory-history-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23644,6 +23653,14 @@
           "eve-3971-24"
         ],
         "evidence": "docs/upstream/integration/eve-tool-result-steering-boundary-20261120.json"
+      },
+      {
+        "source_commit": "2629bd749b262f57c63f5799c77841b04c8bf984",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-3985-25"
+        ],
+        "evidence": "docs/upstream/integration/eve-settled-memory-history-20261120.json"
       }
     ],
     "partial_batches": [

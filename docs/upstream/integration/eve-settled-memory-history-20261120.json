@@ -1,0 +1,65 @@
+{
+  "source_commit": "2629bd749b262f57c63f5799c77841b04c8bf984",
+  "gap_keys": [
+    "eve-3985-25"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/memory-settled-history-native/native-2629bd74/worker-receipt.json",
+  "worker_receipt_sha256": "8620a01ea474cabd9f76725947777aa6b98165388ad08b3033b0208c65b16384",
+  "source_manifest_sha256": "b53bc80d4946bda21be76f763217d9477ea58fbf4da777cedaf2149cdc68fb1d",
+  "artifact_manifest_sha256": "dd2a92eeed3239627aa470767ab517c411955b840eedb0633af2a9e87fc62261",
+  "external_artifact_manifest_sha256": "03df4cf545e18e937b93c6ba0f02cb05672ea06b0a4c6a9c65fed096af039386",
+  "qualified_patch_sha256": "676efe11ca5fc99c1d4abcb1fb71136497defa9ce16a48334069ac5f8801940e",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/memory-settled-history-native/root-native-verification-2629bd74.json",
+  "root_verification_sha256": "0a99a9d113a4994a6885440edcca274ae2948d453df9a8f109dbc6e820fc9728",
+  "distinct_passing_outer_cases": 1280,
+  "groups": {
+    "Harness": 1232,
+    "Memory": 47,
+    "Session_actual_existing_outer": 1
+  },
+  "new_harness_test_functions": 11,
+  "subsets_and_internal_not_added": "Focused11 completion functions included in full1232; actualSession old/new journeys share one outer and are not added.",
+  "compiled_source_bridge": {
+    "recorded_at": "2026-11-20T10:11:28.580737+00:00",
+    "compiled_qualified_head": "7895172bc366eb82dc3e4c9c2573e173a6895adc",
+    "old_base": "f9138a29b7c35745a201e13630d7ae1a6e64cbe1",
+    "final_head": "2629bd749b262f57c63f5799c77841b04c8bf984",
+    "canonical_base": "646a47a171efaf6429c41630378782e34a4b2f60",
+    "source_sha256": {
+      "crates/adam-harness/src/emission.rs": "d3816c01859a0683602d27af64440703611a8d8ae5e396bbeb193c94621bef01",
+      "crates/adam-harness/src/session_limit_enforcement.rs": "b041602550c3f3c9b08697c80d37eeab5ce3dc25b74a6f80990538c78c8127b9",
+      "crates/adam-harness/src/tool_loop.rs": "96b99ad0a2f2337b836bd9bbd2eb6d5246c82dccd1a85556e698067c0620da6a",
+      "crates/adam-harness/src/tool_loop/tests/ported.rs": "25dd47dc0bb01010bb29765647fcd7bf213683724e8daf344d539bb83c879390",
+      "crates/adam-harness/src/tool_loop/tests/ported/memory_settled_history.rs": "9c6a4f1b7799e3c2aa96286508c790e47decf392b1bb1f102cd48e4383f2503d",
+      "crates/adam-memory/src/file/provider.rs": "bab0ce31ba358688b1e83a3abd6fabc946daad36093f4713844cfb50e5bb6701",
+      "crates/adam-session/tests/file_memory_integration_eve_ports.rs": "25a9650e44298615b8de8d4948ba974ce4e352bc9418d6b81f89828a5197cdbc",
+      "crates/adam-session/tests/file_memory_integration_eve_ports/settled_history.rs": "7e9926064ff16a4b5457ed3c17a25f1cdaa8f8fb7239fc3a88a1d08a5516dfb9"
+    },
+    "full_product_patch_sha256": "676efe11ca5fc99c1d4abcb1fb71136497defa9ce16a48334069ac5f8801940e",
+    "old_and_final_full_index_patch_bytes_equal": true,
+    "changed_between_heads": [
+      "docs/upstream/eve-gaps-20261117.json",
+      "docs/upstream/integration/eve-tool-result-steering-boundary-20261120.json"
+    ],
+    "same_as_canonical_docs_only_paths": true,
+    "no_functional_rerun_for_commit_metadata": true
+  },
+  "acceptance_and_limits": [
+    "Actual capture, same-session recall, principal isolation and failed-sibling isolation use existing scoped versioned in-memory backend in-process.",
+    "No OS restart, arbitrary lost-ACK provider exactly-once, durable capture receipt, backfill, trace4720 or durable-operation closure claim.",
+    "Public four-argument epilogue and other terminal event callback contracts retained.",
+    "Only Root may accept/push/update ledger/publication."
+  ],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_publication",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1280 distinct tests pass: fullHarness1232, Memory47 and actualSession existingouter1. Eleven new Harness functions and all original/new Session subjourneys are included, not added. Four strict gates and rustfmt8/diff pass. Root verified73 artifacts,two durable executables/preservation receipt,eight exact Git/file/tar source paths/full patch and compiled7895→final2629 metadata-only bridge. Three frozen production paths retain exact accepted3971 intake/3893 terminal composition. Every native owning completion supplies settled history out of band to TurnCompleted; wire and existing public four-argument helper stay compatible. Actual prose/structured Conversation/Task, approval/resolved coordination/question/authorization, deferredTask, usage-limit and quietStop matrices prove correct owner snapshots, structured persistence before capture, interrupt sibling results, unchanged pending work/effects and no synthetic output. Actual Session producer→lifecycle→scoped versioned in-memory backend→same-session next actual model request recalls one capture with user+assistant marker/stable operation ID. Bob remains isolated; failing capture provider cannot suppress healthy sibling or successful turn. Original tool-authored memory journey retained. Three fixtures needed real scoped approval context; Memory helper only initializes canonical static-model-reference None, preserving all assertions. Initial8/3,diagnostic0/1 and35/12 failures retained/unadded. No OSrestart/durablecaptureACK/arbitrary lost-ACK exactly-once/backfill/trace4720 claim. Original automatic CLI publication pending; native SDK behavior and CLI packaging remain separate. No liveprovider/SDKconsumer/Hamster deployment."
+}
