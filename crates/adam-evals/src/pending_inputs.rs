@@ -40,9 +40,9 @@ pub(crate) fn project_pending_inputs(events: &[StreamEvent]) -> Vec<InputRequest
             StreamEventBody::TurnFailed(data) => {
                 pending.retain(|(turn, _)| turn != &data.turn_id);
             }
-            StreamEventBody::ContextCleared(_)
-            | StreamEventBody::SessionCompleted(_)
-            | StreamEventBody::SessionFailed(_) => pending.clear(),
+            StreamEventBody::ContextCleared(_) | StreamEventBody::SessionFailed(_) => {
+                pending.clear()
+            }
             // A parked turn is completed before session.waiting; that epilogue cannot retire
             // its unanswered requests. New-turn activity is not a resolution either.
             _ => {}
