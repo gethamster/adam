@@ -602,7 +602,7 @@ fn assert_provider_turn_boundary(request: &ModelRequest, human: &str, framework_
     let policy = request
         .system
         .iter()
-        .find(|message| message.content == "Retained steering system policy")
+        .find(|message| message.content == "Test assistant\n\nRetained steering system policy")
         .unwrap();
     assert_eq!(
         policy.provider_options,
@@ -653,7 +653,7 @@ fn assert_provider_turn_boundary(request: &ModelRequest, human: &str, framework_
         );
     }
     let wire_system = body["system"].as_array().unwrap();
-    assert!(wire_system.iter().any(|part| part == &json!({"type":"text","text":"Retained steering system policy","cache_control":{"type":"ephemeral"}})));
+    assert!(wire_system.iter().any(|part| part == &json!({"type":"text","text":"Test assistant\n\nRetained steering system policy","cache_control":{"type":"ephemeral"}})));
     assert_eq!(
         wire_system
             .iter()
