@@ -21,9 +21,16 @@ struct ResolverGate {
     saw_cancel: AtomicBool,
 }
 
-struct ActiveResolver(Arc<ResolverGate>);
+struct ActiveResolver(
+    Arc<ResolverGate>,
+    Option<adam_definitions::context::CancelToken>,
+);
 impl Drop for ActiveResolver {
     fn drop(&mut self) {
+        self.0.saw_cancel.store(
+            self.1.as_ref().is_some_and(|signal| signal.is_cancelled()),
+            Ordering::SeqCst,
+        );
         self.0.active.fetch_sub(1, Ordering::SeqCst);
         self.0.retired.fetch_add(1, Ordering::SeqCst);
     }
@@ -38,16 +45,10 @@ fn connection_module(gate: Arc<ResolverGate>) -> ProgrammaticAgentModule {
                 Box::pin(async move {
                     if gate.armed.swap(false, Ordering::SeqCst) {
                         gate.active.fetch_add(1, Ordering::SeqCst);
-                        let _active = ActiveResolver(gate.clone());
+                        let _active = ActiveResolver(gate.clone(), ctx.abort.clone());
                         *gate.owner.lock().unwrap() = Some(ctx.session.id.clone());
                         gate.entered.notify_one();
                         gate.release.notified().await;
-                        gate.saw_cancel.store(
-                            ctx.abort
-                                .as_ref()
-                                .is_some_and(|signal| signal.is_cancelled()),
-                            Ordering::SeqCst,
-                        );
                         return Err("private unread resolver failure".into());
                     }
                     Ok(DynamicConnectionResult::Map(Default::default()))
