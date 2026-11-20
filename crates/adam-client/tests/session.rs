@@ -34,6 +34,9 @@ use bytes::Bytes;
 use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 
+#[path = "session/resumed_answer_cancel.rs"]
+mod resumed_answer_cancel;
+
 type Handler =
     dyn Fn(&TransportRequest, usize) -> Result<TransportResponse, TransportError> + Send + Sync;
 

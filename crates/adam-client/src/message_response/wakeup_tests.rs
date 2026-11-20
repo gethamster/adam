@@ -37,12 +37,19 @@ impl Wake for ResolveOnWake {
     }
 }
 
-async fn cancellation_at_guard_release(started: bool) {
+async fn cancellation_at_guard_release(started: bool, resumed: bool) {
     let body = if started {
         StreamEventBody::TurnStarted(TurnStartedData {
             sequence: 1,
             turn_id: "turn-race".into(),
             trace: None,
+        })
+    } else if resumed {
+        StreamEventBody::InputResolved(adam_protocol::message::InputResolvedData {
+            resolutions: Vec::new(),
+            sequence: 1,
+            step_index: 0,
+            turn_id: "turn-race".into(),
         })
     } else {
         StreamEventBody::SessionWaiting(
@@ -62,7 +69,7 @@ async fn cancellation_at_guard_release(started: bool) {
     };
     let callbacks = Arc::new(AtomicUsize::new(0));
     let recorded = callbacks.clone();
-    let response = MessageResponse::new(
+    let response = MessageResponse::new_with_turn_resume(
         "session-race".into(),
         None,
         Arc::new(move |turn_id| {
@@ -75,6 +82,7 @@ async fn cancellation_at_guard_release(started: bool) {
             })
         }),
         Arc::new(move |_| Box::pin(futures::stream::iter([Ok(event.clone())]))),
+        resumed,
     );
     let held = response.turn_id.decided.lock().await;
     let mut cancel = Box::pin(response.cancel());
@@ -100,7 +108,7 @@ async fn cancellation_at_guard_release(started: bool) {
     };
     assert_eq!(
         result.unwrap(),
-        if started {
+        if started || resumed {
             CancelTurnResult::Accepted {
                 session_id: "session-race".into(),
             }
@@ -108,15 +116,23 @@ async fn cancellation_at_guard_release(started: bool) {
             CancelTurnResult::NoActiveTurn
         }
     );
-    assert_eq!(callbacks.load(Ordering::SeqCst), usize::from(started));
+    assert_eq!(
+        callbacks.load(Ordering::SeqCst),
+        usize::from(started || resumed)
+    );
 }
 
 #[tokio::test]
 async fn cancel_observes_a_turn_start_resolved_during_its_cell_guard_drop() {
-    cancellation_at_guard_release(true).await;
+    cancellation_at_guard_release(true, false).await;
 }
 
 #[tokio::test]
 async fn cancel_observes_a_boundary_resolved_during_its_cell_guard_drop() {
-    cancellation_at_guard_release(false).await;
+    cancellation_at_guard_release(false, false).await;
+}
+
+#[tokio::test]
+async fn cancel_observes_a_resumed_turn_resolved_during_its_cell_guard_drop() {
+    cancellation_at_guard_release(false, true).await;
 }
