@@ -119,10 +119,10 @@ pub(super) fn install(origin: &str, current: bool, forward_principal: bool) {
         },
     ))));
     let framework = adam_tools::framework::framework_registry(".ts", &|slot| {
-        slot.strip_prefix("channels/").map(|_| {
+        slot.strip_prefix("channels/").map(|name| {
             Export::Channel(adam_channel::define_channel::define_channel(
                 adam_channel::define_channel::ChannelDefinition::<()>::new(vec![
-                    adam_channel::routes::get("/opening", |_, _| async {
+                    adam_channel::routes::get(format!("/{name}"), |_, _| async {
                         Ok(adam_channel::http::ChannelResponse::ok_json(&json!({})))
                     }),
                 ]),
