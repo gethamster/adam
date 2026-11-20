@@ -20,10 +20,44 @@
     "limits": "In-process independent SQLite/Engine reopens, not OS restart; no live provider/VM/deployment/publication/SDK consumer changes; no generic stack or unrelated4855/4283-byproduct claims. Whole ledger decisions remain Root-owned. Delegated/sign-in lifetime and existing other gap debts not broadened."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "5df7caa79a86113b576b5495d2a1fd2afddbfe4b",
     "product_source": "6e480e01b3158119dfa04b73cc0604b09bf45594",
+    "build_id": "066e964dabf6eb883e5c24c148f6c46c2a3501072a5623a4193785dc3adcedd0",
+    "publication_generation": 6894,
+    "artifact": {
+      "bytes": 23175481,
+      "sha256": "79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/5df7caa79a86113b576b5495d2a1fd2afddbfe4b/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "653b02fe5d2986862b0dfb105988ac0a5a93b5d345d796a2c9160a53421c1374",
+      "signature_verified": true,
+      "preview_generation": 6894,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "5df7caa79a86113b576b5495d2a1fd2afddbfe4b",
+        "version": "5df7caa79a86113b576b5495d2a1fd2afddbfe4b"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "e868b45a6fd39b93f4afd62c82213a11e4b45c553369abfc08608c46d4dc7d9d",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/5df7caa79a86113b576b5495d2a1fd2afddbfe4b/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-steered-step-completion/managed-adam-publication-proof.json",
+    "proof_sha256": "d6b723e6314e4214c6061b56c28010927462a174c771f7709f2e16bcf0b14568",
+    "artifact_manifest_sha256": "968a271b7e795ef4f8d347ffdf4e3418b21b6f36b90d732d890b4dd80125a145",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-5df7caa7.json",
+    "root_verification_sha256": "de46b3ebad435b2669e7f12e68aff4ec90a60477d7d72142bfcb6b896473fec2",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T16:43:20.615172+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 253.615172,
+    "queue_wait_seconds": 16,
+    "build_execution_seconds": 195,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Fresh actual CLI packaging and source signatures only; native 1291 separately. Same prior archive bytes with fresh execution/new signed source binding; no deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -31,5 +65,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1,291 distinct current native tests pass: coherent full Harness 1,271, Session usage handoff 17, actual steered SQLite outer 1 (4.32 seconds), full instrumentation consumer 1 (67.22 seconds), and prior streamed-input actual 1. Focused subsets and internal journeys are unadded. Three strict commands, formatting seven files and whitespace pass. Root verified 147 artifacts, 89 external references and seven exact Git source paths/full-index patch/tar; every final gate binds the final source bytes. An actually announced current open step interrupted by steering emits one existing StepCompleted/Other on its original instrumented sink before correction/advance. Only generation admission is bypassed; native caller, hooks, fencing and explicit abort remain. Optional usage copies the latest actual typed observation, preserving absent dimensions without aggregate inference or another charge. Real SQLite journeys cover no Finish, observed Finish, later no Finish on the same session and explicit cancellation. A genuine normal-terminal hook-error/steering race first reproduced duplicate Stop+Other; the retained regression now preserves the original error and prevents retry, continuation and duplicate terminal without claiming failed sink ACK. The new asynchronous publication returns Unit before existing synchronous result construction, avoiding this batch’s stack regression. Existing consumer fault fixtures now target actual JSON event types rather than counting three legitimate empty ownership probes per event; retry, prefix, paid usage, native facts, exhaustion and reopen assertions remain. Four failed stack candidates, canonical count failure, initial preamble oracle and RED are preserved and excluded; no canonical baseline PASS/exception or generic proxy/MemoryStore/SQLite stack closure. Inherited lock d34 and protected state remain unchanged. No v27, provider identity, sign-in lifetime, live provider, VM or deployment claim. Original automatic CLI publication pending; no Hamster deployment."
+  "verification": "1,291 distinct current native tests pass: coherent full Harness 1,271, Session usage handoff 17, actual steered SQLite outer 1 (4.32 seconds), full instrumentation consumer 1 (67.22 seconds), and prior streamed-input actual 1. Focused subsets and internal journeys are unadded. Three strict commands, formatting seven files and whitespace pass. Root verified 147 artifacts, 89 external references and seven exact Git source paths/full-index patch/tar; every final gate binds the final source bytes. An actually announced current open step interrupted by steering emits one existing StepCompleted/Other on its original instrumented sink before correction/advance. Only generation admission is bypassed; native caller, hooks, fencing and explicit abort remain. Optional usage copies the latest actual typed observation, preserving absent dimensions without aggregate inference or another charge. Real SQLite journeys cover no Finish, observed Finish, later no Finish on the same session and explicit cancellation. A genuine normal-terminal hook-error/steering race first reproduced duplicate Stop+Other; the retained regression now preserves the original error and prevents retry, continuation and duplicate terminal without claiming failed sink ACK. The new asynchronous publication returns Unit before existing synchronous result construction, avoiding this batch’s stack regression. Existing consumer fault fixtures now target actual JSON event types rather than counting three legitimate empty ownership probes per event; retry, prefix, paid usage, native facts, exhaustion and reopen assertions remain. Four failed stack candidates, canonical count failure, initial preamble oracle and RED are preserved and excluded; no canonical baseline PASS/exception or generic proxy/MemoryStore/SQLite stack closure. Inherited lock d34 and protected state remain unchanged. No v27, provider identity, sign-in lifetime, live provider, VM or deployment claim. Original automatic build 066e964d published signed 6894; fresh Linux CLI version/help passed at 16:43:20 UTC, 253.615172 seconds from commit (16 seconds queue/195 seconds build). Root verified 18 sealed artifacts and both saved signatures/trusted key/source-tree/recipe/archive. Same prior archive bytes have fresh execution and a new signed source binding. No deployment."
 }
