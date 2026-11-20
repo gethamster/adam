@@ -219,7 +219,10 @@ async fn run_session_entry(
         session_timeout_deadline: session_timeout_deadline(timeout_ms, ctx.metadata().started_at),
         session_writable: session_writable.clone(),
         children,
-        deps: TurnStepDependencies::new(session_writable),
+        deps: TurnStepDependencies {
+            model_calls_per_step: input.model_calls_per_step,
+            ..TurnStepDependencies::new(session_writable)
+        },
     };
     run_prepared_session(&ctx, boot, inbox).await
 }

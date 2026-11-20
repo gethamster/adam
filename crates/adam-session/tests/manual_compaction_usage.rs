@@ -83,6 +83,86 @@ async fn compact_checkpoints(host: &Host, id: &str) -> Vec<Step> {
         .collect()
 }
 
+// Private records are observed from the actual file-backed store, never installed by the fixture.
+async fn assert_memory_bindings(host: &Host, model: &Model, id: &str, count: usize) -> Vec<Value> {
+    let records = host.openings(id).await;
+    let openings: Vec<_> = records
+        .iter()
+        .filter(|record| record["kind"] == "opening")
+        .collect();
+    assert_eq!(openings.len(), count);
+    let memory = model.memory(id);
+    assert!(!memory.is_empty());
+    for operation in &memory {
+        assert_eq!(operation.scope.namespace, "compaction-fixture");
+        assert_eq!(
+            operation.scope.value,
+            adam_definitions::memory::MemoryScopeValue::One("alice-memory".into())
+        );
+        assert!(!operation.messages.is_empty());
+        let phase = format!("compaction.{}", operation.phase);
+        let opening = openings
+            .iter()
+            .find(|opening| {
+                let prefix = format!(
+                    "eve-memory-compaction-v1:{id}:{}:{}:{phase}:",
+                    opening["step_id"].as_str().unwrap(),
+                    opening["ordinal"].as_u64().unwrap()
+                );
+                operation.id.starts_with(&prefix)
+            })
+            .expect("callback key belongs to a physically accepted native opening");
+        assert_eq!(opening["run_id"], id);
+        assert_eq!(opening["session_id"], id);
+        let native = host
+            .database
+            .get_step(id, opening["step_id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(native.input, opening["original_input"]);
+        assert_eq!(native.step_name, "turnStep");
+        assert!(
+            records.iter().any(|record| {
+                record["kind"] == "target"
+                    && record["ordinal"] == opening["ordinal"]
+                    && record["target"]["slot"] == operation.slot
+                    && record["target"]["scope"] == serde_json::to_value(&operation.scope).unwrap()
+                    && record["target"]["logicalPath"] == "memory/compaction.ts"
+                    && record["target"]["nodeId"]
+                        .as_str()
+                        .is_some_and(|node| !node.is_empty())
+                    && record["target"]["namespaceKey"]
+                        .as_str()
+                        .is_some_and(|key| key.starts_with("memns1_"))
+                    && record["target"]["scopeKey"]
+                        .as_str()
+                        .is_some_and(|key| key.starts_with("memscope1_"))
+                    && record["target"]["principal"] == opening["descriptor"]["principal"]
+                    && record["target"]["principal"]["principalId"].as_str()
+                        == operation.principal.as_deref()
+            }),
+            "callback uses its actual bound logical path and locked scope"
+        );
+    }
+    records
+}
+
+fn assert_latest_memory(state: &DurableSessionState, latest: usize) {
+    let projected = adam_context::memory_state::project_memory_history_from_session_state(
+        &state.session().history,
+        state.session_state(),
+    )
+    .unwrap();
+    let text = serde_json::to_string(&projected).unwrap();
+    assert!(text.contains(&format!("MEMORY-COMPACTION-{latest}")));
+    if latest > 1 {
+        assert!(
+            !text.contains(&format!("MEMORY-COMPACTION-{}\"", latest - 1)),
+            "new keyed recall replaces the earlier visible record"
+        );
+    }
+}
+
 async fn manual(model: &Model, scenario: Scenario) {
     let directory = directory(scenario);
     let path = directory.path().join("session.sqlite");
@@ -128,6 +208,26 @@ async fn manual(model: &Model, scenario: Scenario) {
         let second_result: adam_session::session::turn_step_types::DurableStepResult =
             serde_json::from_value(second_checkpoints[1].output.clone().unwrap()).unwrap();
         assert_eq!(second_result.fields.session_state, second);
+        let memory = model.memory(&id);
+        let requested: Vec<_> = memory
+            .iter()
+            .filter(|operation| operation.phase == "requested")
+            .collect();
+        let completed: Vec<_> = memory
+            .iter()
+            .filter(|operation| operation.phase == "completed")
+            .collect();
+        assert_eq!((requested.len(), completed.len()), (2, 2));
+        assert_eq!(requested[0].turn, requested[1].turn);
+        assert_eq!(requested[0].sequence, requested[1].sequence);
+        assert_eq!(requested[0].scope, requested[1].scope);
+        assert_ne!(
+            requested[0].id, requested[1].id,
+            "new maintenance at unchanged public coordinates is not replay"
+        );
+        assert_ne!(completed[0].id, completed[1].id);
+        assert_latest_memory(&second, 2);
+        assert_memory_bindings(&host, model, &id, 2).await;
         assert!(
             host.receipts(&id).await.is_empty(),
             "successful maintenance needs no failed-attempt handoff"
@@ -184,6 +284,8 @@ async fn manual(model: &Model, scenario: Scenario) {
         );
         assert_eq!(event_count(&events, "compaction.completed"), summaries);
     }
+    let memory_before = model.memory(&id);
+    let openings_before = host.openings(&id).await;
     let report_before = compacted
         .session_state()
         .unwrap()
@@ -211,6 +313,12 @@ async fn manual(model: &Model, scenario: Scenario) {
         "reopen alone cannot republish or re-run a summary"
     );
     assert_eq!(model.observation(&id).summaries, summaries);
+    assert_eq!(
+        model.memory(&id),
+        memory_before,
+        "cold committed replay adds no memory callback"
+    );
+    assert_eq!(host.openings(&id).await, openings_before);
     host.send(
         &id,
         "A real later request after reopening manual compaction",
@@ -320,6 +428,39 @@ async fn paid_fault(model: &Model, unknown: bool) {
         assert_eq!(observations[0]["cost_usd"], 0.25);
         assert_eq!(records[0]["models"], serde_json::json!([]));
     }
+    if !unknown {
+        let memory = model.memory(&id);
+        let requested: Vec<_> = memory
+            .iter()
+            .filter(|operation| operation.phase == "requested")
+            .collect();
+        let completed: Vec<_> = memory
+            .iter()
+            .filter(|operation| operation.phase == "completed")
+            .collect();
+        assert_eq!(
+            (requested.len(), completed.len()),
+            (2, 1),
+            "physical completed publication fails before the first recall callback"
+        );
+        assert_eq!(
+            requested[0].id, requested[1].id,
+            "physical retry retains accepted capture key"
+        );
+        let openings = assert_memory_bindings(&host, model, &id, 1).await;
+        let opening = openings
+            .iter()
+            .find(|record| record["kind"] == "opening")
+            .unwrap();
+        let step = host
+            .database
+            .get_step(&id, opening["step_id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(step.attempt, 2);
+    }
+    let memory_before = model.memory(&id);
+    let openings_before = host.openings(&id).await;
     let counts = (actual.ordinary, actual.summaries);
     host.close().await;
     let host = Host::open(&path).await;
@@ -330,6 +471,8 @@ async fn paid_fault(model: &Model, unknown: bool) {
         counts,
         "fresh pool/runtime does not replay a committed summary or bypass a terminal unknown receipt"
     );
+    assert_eq!(model.memory(&id), memory_before);
+    assert_eq!(host.openings(&id).await, openings_before);
     if !unknown {
         assert_summary_delta(&before, &usage(&host.checkpoint(&id, true).await), 2);
     }
@@ -627,4 +770,13 @@ async fn run_matrix() {
     automatic(&model, Scenario::AutoSingle).await;
     automatic(&model, Scenario::AutoBatch).await;
     approved_window_retry(&model).await;
+    host::memory_automatic(&model).await;
+    host::memory_retry_after_recall(&model).await;
+    for scenario in [
+        Scenario::OpeningBefore,
+        Scenario::OpeningAfter,
+        Scenario::OpeningUnknown,
+    ] {
+        host::opening_ack(&model, scenario).await;
+    }
 }

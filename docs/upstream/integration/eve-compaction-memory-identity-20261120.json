@@ -1,0 +1,31 @@
+{
+  "source_commit": "fb726541bd3bd74fa58e8455bc537ab87d448147",
+  "gap_keys": [
+    "compaction-memory-operation-identity"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/compaction-memory-identity-native/native-fb726541/worker-receipt.json",
+  "worker_receipt_sha256": "7919079acfb21dc16d64bdb1acba605116c1ee00577630504a9ef96f68abc6e6",
+  "source_manifest_sha256": "f0980998a4dca87c808c45b59051eb79d1275d9b3375f79743d005c9d4bd040e",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/compaction-memory-identity-native/native-fb726541/source.patch",
+  "source_patch_sha256": "82e510cfca25770f6471758c3fd445feee34a63bba7baaa128f6e39c825c8088",
+  "artifact_manifest_sha256": "6dfae0b37bd047551b6b666363ca25353480e805282e5412b677b4dc29b0932b",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/compaction-memory-identity-native/root-native-verification-fb726541.json",
+  "root_verification_sha256": "056eea481327597a80c19fdd99e2aa90c393a96752e932cbf47936392f793a15",
+  "acceptance_and_limits": {
+    "behavior": "Each logical compaction has a durable native opening; capture/recall keys retain accepted step/ordinal/phase/slot identity across retry and differ across distinct openings.",
+    "actual": "FileSQLite real Session manual/same-step automatic compactions, capture/recall, paid retry, stale-owner fencing, source/target/principal refusal, before/after/unknown opening acknowledgement and cold reopening.",
+    "limits": "Operation identity does not acknowledge external provider effects or fabricate callback-result replay. No v27, new table, generic stack fix, SDK consumer or Hamster deployment."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1,816 distinct native tests pass: Context28, Memory49, Harness1307, Session429 (two ignored), real compaction Session matrix1, configured-batching provider consumer1 and bounded-compaction consumer1. Three scoped strict commands cover four production libraries and owning/actual targets; formatting18 Rust files and doc/whitespace pass. Root verified151 artifacts,70 external references,19 exact staged/Git/tar/full-index patch paths, raw named cases and five compiled snapshots with explicit source-specific reuse and style/test bridges. A runtime-only opening capability binds native run/step/original input, accepted ordinal, actual compiled source/node, target slot/path/scope and principal before memory callbacks. Prepared JSON drops the capability. Current-owner fencing precedes complete readback; the fence end must equal the full immutable prefix before absence permits one append. Matching accepted openings reuse their key on retry; stale owners cannot append; absent/conflicting/unreadable outcomes after an attempted append refuse without blind retry or false successful waiting. Existing memory projections/dedup and ordinary turn keys remain. Real SQLite proves two manual openings at unchanged public coordinates differ, two automatic openings in one native step use ordinals0/1, retry after recall keeps its original key and paid v3 summary receipts, lost ACK reconciles exact accepted bytes, unresolved acceptance blocks before callbacks, and fresh pool/Engine reopening adds no callbacks or accounting. Qualification fixed a true native error-marker cycle bug using full trait-object identity; typed native causes survive wrappers while ordinary/spoof/cancel controls remain separate. It also found the existing model_calls_per_step configuration was ignored: its unchanged value now persists through Session entry into existing batching, with historical missing/default1 bytes and zero semantics preserved. The explicitly configured provider consumer now correctly checkpoints batched Park42/6/cache9/3/$.375 rather than an uncommitted intermediate28; v2/input digest/attempt2/model3/effect1/partial_2/once/cold invariants pass. New allocation carriers were corrected locally, preserving exact receipt JSON and default stacks. Failed executables/OS/DB evidence remains excluded and preserved. A Result identity spelling change and one canonical-equal Context test borrowed assertion have exact bridges; product model/catalog values are unchanged. Protected lock/runtime128/eval12/financial/xtask and prior proofs remain. No external provider effect-once, missing-result fabrication, public protocol migration or generic stack closure. Component publication is pending separately; no Hamster deployment."
+}

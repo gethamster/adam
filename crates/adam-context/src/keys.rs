@@ -1,4 +1,4 @@
-//! Leaf context keys (`context/keys.ts`): no codec beyond plain JSON, no runtime imports.
+//! Context keys (`context/keys.ts`) and the step-local carriers shared by lifecycle dispatchers.
 //!
 //! Keys whose value types belong to later tiers (`eve.channel`, `eve.bundle`,
 //! `eve.connectionRegistry`, `eve.internal.handleEvent`) are declared by the crates that own
@@ -345,9 +345,152 @@ pub struct PendingMemoryCommit {
 context_key!(transient pub static PREPARED_MEMORY_PREAMBLE_KEY: PreparedMemoryPreamble = "eve.memory.preparedPreamble");
 context_key!(pub static PENDING_MEMORY_COMMIT_KEY: PendingMemoryCommit = "eve.memory.pendingCommit");
 
+/// The kind of compaction whose opening the native session accepts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryCompactionMode {
+    Manual,
+    Automatic,
+}
+
+/// Original pre-compaction inputs, bound to one accepted native opening.
+/// Paid usage is deliberately absent: retry adoption can change its running totals.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryCompactionOpeningInput {
+    pub session_id: String,
+    pub sequence: u64,
+    pub step_index: u64,
+    pub turn_id: String,
+    pub mode: MemoryCompactionMode,
+    pub model_id: String,
+    pub history: Vec<ModelMessage>,
+    pub principal: Option<SessionAuthContext>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MemoryCompactionPhase {
+    Requested,
+    Completed,
+}
+
+impl MemoryCompactionPhase {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Requested => "compaction.requested",
+            Self::Completed => "compaction.completed",
+        }
+    }
+}
+
+/// Actual resolved memory target checked before a compaction callback is invoked.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MemoryCompactionTarget {
+    pub phase: MemoryCompactionPhase,
+    pub node_id: String,
+    pub slot: String,
+    pub logical_path: String,
+    pub namespace_key: String,
+    pub scope_key: String,
+    pub scope: MemoryScope,
+    pub principal: Option<SessionAuthContext>,
+}
+
+/// Native compaction ownership refusal. Serialized error labels cannot recreate this marker.
+/// The cause stays private and typed so ownership loss, cancellation and writer failure retain
+/// their existing meaning through the Harness boundary.
+#[derive(Clone, Debug)]
+pub struct MemoryCompactionOpeningError {
+    cause: Arc<dyn std::error::Error + Send + Sync>,
+}
+
+impl MemoryCompactionOpeningError {
+    pub fn from_native(cause: adam_definitions::BoxError) -> Self {
+        Self {
+            cause: Arc::from(cause),
+        }
+    }
+}
+
+impl std::fmt::Display for MemoryCompactionOpeningError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "The compaction memory opening could not be verified; the memory operation is blocked.",
+        )
+    }
+}
+
+impl std::error::Error for MemoryCompactionOpeningError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.cause.as_ref())
+    }
+}
+
+/// A live native opening. Implementations verify the current owner and accepted target;
+/// neither serialized context nor public lifecycle coordinates provide that authority.
+pub trait MemoryCompactionOpening: Send + Sync {
+    fn id(&self) -> &str;
+
+    fn operation_id(
+        &self,
+        target: MemoryCompactionTarget,
+    ) -> adam_definitions::BoxFuture<'_, Result<String, adam_definitions::BoxError>>;
+}
+
+/// Step-local capability shared by both compaction phases, never restored from JSON.
+#[derive(Clone)]
+pub struct MemoryCompactionIdentity {
+    opening: Arc<dyn MemoryCompactionOpening>,
+}
+
+impl MemoryCompactionIdentity {
+    pub fn new(opening: Arc<dyn MemoryCompactionOpening>) -> Self {
+        Self { opening }
+    }
+
+    pub fn id(&self) -> &str {
+        self.opening.id()
+    }
+
+    pub fn operation_id(
+        &self,
+        target: MemoryCompactionTarget,
+    ) -> adam_definitions::BoxFuture<'_, Result<String, adam_definitions::BoxError>> {
+        self.opening.operation_id(target)
+    }
+}
+
+impl std::fmt::Debug for MemoryCompactionIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoryCompactionIdentity")
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for MemoryCompactionIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.opening, &other.opening)
+    }
+}
+
+pub type OpenMemoryCompaction = Arc<
+    dyn Fn(
+            MemoryCompactionOpeningInput,
+        ) -> adam_definitions::BoxFuture<
+            'static,
+            Result<MemoryCompactionIdentity, adam_definitions::BoxError>,
+        > + Send
+        + Sync,
+>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PreparedMemoryCompaction {
+    /// Runtime ownership is not a serialized permission or replay token.
+    #[serde(skip)]
+    pub opening: Option<MemoryCompactionIdentity>,
     pub history: Vec<ModelMessage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<JsonObject>,

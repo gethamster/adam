@@ -38,6 +38,14 @@ fn default_session_timeout_ms() -> Option<i64> {
     Some(crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS)
 }
 
+fn default_model_calls_per_step() -> u32 {
+    1
+}
+
+fn is_default_model_calls_per_step(value: &u32) -> bool {
+    *value == default_model_calls_per_step()
+}
+
 /// The address already committed by session admission.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +86,12 @@ pub struct WorkflowEntryInput {
     /// retain the historical thirty-day default, so existing workflow inputs remain readable.
     #[serde(default = "default_session_timeout_ms")]
     pub session_timeout_ms: Option<i64>,
+    /// The runtime's existing batching setting, retained across durable entry replay.
+    #[serde(
+        default = "default_model_calls_per_step",
+        skip_serializing_if = "is_default_model_calls_per_step"
+    )]
+    pub model_calls_per_step: u32,
     pub serialized_context: JsonObject,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
@@ -95,6 +109,7 @@ impl Default for WorkflowEntryInput {
             limits: None,
             owner_deployment_id: String::new(),
             session_timeout_ms: default_session_timeout_ms(),
+            model_calls_per_step: default_model_calls_per_step(),
             serialized_context: JsonObject::new(),
             task_id: None,
         }
@@ -117,6 +132,36 @@ pub struct WorkflowEntryResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_call_batching_keeps_configured_values_and_defaults_legacy_to_one() {
+        for value in [0, 1, 5] {
+            let configured = WorkflowEntryInput {
+                model_calls_per_step: value,
+                ..Default::default()
+            };
+            let wire = serde_json::to_value(configured).unwrap();
+            if value == 1 {
+                assert!(wire.get("modelCallsPerStep").is_none());
+            } else {
+                assert_eq!(wire["modelCallsPerStep"], value);
+            }
+            assert_eq!(
+                serde_json::from_value::<WorkflowEntryInput>(wire.clone())
+                    .unwrap()
+                    .model_calls_per_step,
+                value
+            );
+            let mut legacy = wire;
+            legacy.as_object_mut().unwrap().remove("modelCallsPerStep");
+            assert_eq!(
+                serde_json::from_value::<WorkflowEntryInput>(legacy)
+                    .unwrap()
+                    .model_calls_per_step,
+                1
+            );
+        }
+    }
+
     #[test]
     fn distinguishes_disabled_timeouts_from_legacy_missing_fields() {
         let disabled = WorkflowEntryInput {

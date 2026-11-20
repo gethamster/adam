@@ -20,8 +20,9 @@ use adam_context::callback_context::build_callback_context_from;
 use adam_context::dynamic_resolve_context::build_resolve_context;
 use adam_context::key::ContextReaderExt;
 use adam_context::keys::{
-    HistoryViewProjectionInput, LockedMemorySlot, PENDING_MEMORY_COMMIT_KEY,
-    PREPARED_MEMORY_PREAMBLE_KEY, PendingMemoryCommit, TURN_MEMORY_LOCKS_KEY,
+    HistoryViewProjectionInput, LockedMemorySlot, MemoryCompactionIdentity, MemoryCompactionPhase,
+    MemoryCompactionTarget, PENDING_MEMORY_COMMIT_KEY, PREPARED_MEMORY_PREAMBLE_KEY,
+    PendingMemoryCommit, TURN_MEMORY_LOCKS_KEY,
 };
 use adam_context::memory_state::{
     InternalMemoryLock, MemoryRecallBatch, apply_memory_recall_batches, create_memory_lock,
@@ -55,6 +56,8 @@ pub enum MemoryDispatchError {
     Context(#[from] adam_context::ContextError),
     #[error(transparent)]
     Provider(#[from] BoxError),
+    #[error("memory compaction callback requires a verified live native opening")]
+    CompactionOpening(#[source] adam_context::keys::MemoryCompactionOpeningError),
 }
 
 /// Builds `eve-memory-operation-v1:<sessionId>:<sequence>:<turnId|"standalone">:<phase>:<slot>`
@@ -70,6 +73,40 @@ pub fn memory_operation_id(
         "eve-memory-operation-v1:{session_id}:{sequence}:{}:{phase}:{slot}",
         turn_id.unwrap_or("standalone")
     )
+}
+
+async fn compaction_operation_id(
+    opening: Option<&MemoryCompactionIdentity>,
+    phase: MemoryCompactionPhase,
+    node_id: &str,
+    memory: &ResolvedMemoryDefinition,
+    lock: &InternalMemoryLock,
+    session: &dyn SessionContext,
+) -> Result<String, MemoryDispatchError> {
+    let opening = opening.ok_or_else(|| {
+        MemoryDispatchError::CompactionOpening(
+            adam_context::keys::MemoryCompactionOpeningError::from_native(
+                "memory compaction callback requires a live accepted native opening".into(),
+            ),
+        )
+    })?;
+    opening
+        .operation_id(MemoryCompactionTarget {
+            phase,
+            node_id: node_id.to_owned(),
+            slot: memory.slot.clone(),
+            logical_path: memory.logical_path.clone(),
+            namespace_key: lock.namespace_key.clone(),
+            scope_key: lock.scope_key.clone(),
+            scope: lock.slot.scope.clone(),
+            principal: session.session().auth.current.clone(),
+        })
+        .await
+        .map_err(|error| {
+            MemoryDispatchError::CompactionOpening(
+                adam_context::keys::MemoryCompactionOpeningError::from_native(error),
+            )
+        })
 }
 
 fn sorted_by_logical_path(memories: &[ResolvedMemoryDefinition]) -> Vec<&ResolvedMemoryDefinition> {
@@ -532,12 +569,14 @@ pub async fn dispatch_memory_compaction_requested(
         first_locked_turn(&locks)
     };
     let session: Arc<dyn SessionContext> = Arc::new(build_callback_context_from(&*ctx)?);
-    let session_id = session.session().id.clone();
+    let opening = ctx
+        .get(&adam_context::keys::PREPARED_MEMORY_COMPACTION_KEY)
+        .and_then(|prepared| prepared.opening.clone());
 
     settle_all(sorted.iter().copied(), |memory| {
         let locks = &locks;
         let session = Arc::clone(&session);
-        let session_id = session_id.clone();
+        let opening = opening.clone();
         let abort = abort.clone();
         let turn = turn.clone();
         async move {
@@ -547,13 +586,15 @@ pub async fn dispatch_memory_compaction_requested(
             if !memory.definition.provider.has_capture() {
                 return Ok(None);
             }
-            let operation_id = memory_operation_id(
-                "compaction.requested",
-                event.sequence,
-                &session_id,
-                &memory.slot,
-                turn.as_ref().map(|t| t.id.as_str()),
-            );
+            let operation_id = compaction_operation_id(
+                opening.as_ref(),
+                MemoryCompactionPhase::Requested,
+                node_id,
+                memory,
+                lock,
+                session.as_ref(),
+            )
+            .await?;
             let context = MemoryCompactionRequestedContext {
                 operation: MemoryOperationContext {
                     session,
@@ -591,6 +632,7 @@ pub async fn dispatch_memory_compaction_requested(
 
 /// Inputs to [`dispatch_memory_compaction_completed`].
 pub struct CompactionCompletedInput<'a> {
+    pub node_id: &'a str,
     pub abort: CancelToken,
     pub ctx: &'a mut ContextContainer,
     pub event: &'a CompactionCompletedData,
@@ -605,6 +647,7 @@ pub async fn dispatch_memory_compaction_completed(
     input: CompactionCompletedInput<'_>,
 ) -> Result<Vec<ModelMessage>, MemoryDispatchError> {
     let CompactionCompletedInput {
+        node_id,
         abort,
         ctx,
         event,
@@ -623,7 +666,9 @@ pub async fn dispatch_memory_compaction_completed(
     let active_locks = read_turn_memory_locks(ctx)?;
     let projected = project_memory_history(&active_locks, &raw_history)?;
     let session: Arc<dyn SessionContext> = Arc::new(build_callback_context_from(&*ctx)?);
-    let session_id = session.session().id.clone();
+    let opening = prepared
+        .as_ref()
+        .and_then(|prepared| prepared.opening.clone());
     let turn = if event.turn_id.is_empty() {
         None
     } else {
@@ -634,7 +679,7 @@ pub async fn dispatch_memory_compaction_completed(
     let batches = settle_all(sorted.iter().copied(), |memory| {
         let active_locks = &active_locks;
         let session = Arc::clone(&session);
-        let session_id = session_id.clone();
+        let opening = opening.clone();
         let abort = abort.clone();
         let turn = turn.clone();
         let messages = projected.clone();
@@ -645,13 +690,15 @@ pub async fn dispatch_memory_compaction_completed(
             if !memory.definition.provider.has_compaction_recall() {
                 return Ok(None);
             }
-            let operation_id = memory_operation_id(
-                "compaction.completed",
-                event.sequence,
-                &session_id,
-                &memory.slot,
-                turn.as_ref().map(|t| t.id.as_str()),
-            );
+            let operation_id = compaction_operation_id(
+                opening.as_ref(),
+                MemoryCompactionPhase::Completed,
+                node_id,
+                memory,
+                lock,
+                session.as_ref(),
+            )
+            .await?;
             let context = MemoryCompactionCompletedContext {
                 operation: MemoryOperationContext {
                     session,
@@ -856,6 +903,7 @@ pub async fn dispatch_memory_lifecycle_event(
         }
         MemoryLifecycleEvent::CompactionCompleted(event) => {
             dispatch_memory_compaction_completed(CompactionCompletedInput {
+                node_id: input.node_id,
                 abort: input.abort,
                 ctx: input.ctx,
                 event,
@@ -893,7 +941,8 @@ mod tests {
     use adam_context::keys::{AUTH_KEY, STATIC_MODEL_REFERENCE_KEY};
     use adam_context::keys::{SESSION_ID_KEY, SESSION_KEY, Session};
     use adam_context::lifecycles::{
-        drain_memory_commit, prepare_memory_compaction, prepare_memory_preamble,
+        drain_memory_commit, prepare_memory_compaction, prepare_memory_compaction_with_opening,
+        prepare_memory_preamble,
     };
     use adam_definitions::BoxFuture;
     use adam_definitions::memory::{
@@ -1154,6 +1203,28 @@ mod tests {
             MemoryScopeDefinition::Static("user_1".to_string()),
             provider,
         )];
+        // An active slot with neither optional callback needs no native capability.
+        let requested = CompactionRequestedData {
+            model_id: "mock/model".to_string(),
+            sequence: 0,
+            session_id: "session_1".to_string(),
+            turn_id: String::new(),
+            usage_input_tokens: None,
+        };
+        dispatch_memory_compaction_requested(CompactionRequestedInput {
+            abort: CancelToken::new(),
+            app_root: "/app",
+            ctx: &mut ctx,
+            event: &requested,
+            memories: &memories,
+            messages: &[],
+            node_id: "__root__",
+            channel_kind: None,
+            instrumentation: None,
+        })
+        .await
+        .unwrap();
+        assert!(ctx.has(&TURN_MEMORY_LOCKS_KEY));
         let event = CompactionCompletedData {
             model_id: "mock/model".to_string(),
             sequence: 0,
@@ -1162,6 +1233,7 @@ mod tests {
         };
 
         let projected = dispatch_memory_compaction_completed(CompactionCompletedInput {
+            node_id: "__root__",
             abort: CancelToken::new(),
             ctx: &mut ctx,
             event: &event,
@@ -1174,6 +1246,27 @@ mod tests {
 
         assert!(projected.is_empty());
         assert!(!ctx.has(&adam_context::keys::PREPARED_MEMORY_COMPACTION_KEY));
+    }
+
+    // Dispatcher-only capability: real native acceptance/lease fencing is covered by Session
+    // fixtures. This records the exact targets forwarded by the dispatcher, not fake receipts.
+    struct DispatchOpening {
+        targets: Arc<parking_lot::Mutex<Vec<MemoryCompactionTarget>>>,
+    }
+
+    impl adam_context::keys::MemoryCompactionOpening for DispatchOpening {
+        fn id(&self) -> &str {
+            "dispatcher-test-opening"
+        }
+
+        fn operation_id(
+            &self,
+            target: MemoryCompactionTarget,
+        ) -> BoxFuture<'_, Result<String, BoxError>> {
+            let id = format!("{}:{}:{}", self.id(), target.phase.as_str(), target.slot);
+            self.targets.lock().push(target);
+            Box::pin(async move { Ok(id) })
+        }
     }
 
     /// A `MemoryProvider` recording `compaction.requested`/`compaction.completed` phase order
@@ -1203,6 +1296,10 @@ mod tests {
             self.phases.lock().push("compaction.requested".to_string());
             assert_eq!(context.compaction_model_id, "openai/test");
             assert_eq!(context.usage_input_tokens, Some(100));
+            assert_eq!(
+                context.operation.operation_id,
+                "dispatcher-test-opening:compaction.requested:profile"
+            );
             Box::pin(async { Ok(()) })
         }
 
@@ -1212,6 +1309,10 @@ mod tests {
         ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
             self.phases.lock().push("compaction.completed".to_string());
             assert_eq!(context.compaction_model_id, "openai/test");
+            assert_eq!(
+                context.operation.operation_id,
+                "dispatcher-test-opening:compaction.completed:profile"
+            );
             Box::pin(async {
                 Ok(Some(vec![adam_definitions::memory::MemoryRecallMessage {
                     content: "new profile".to_string(),
@@ -1229,6 +1330,97 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn unbound_or_serialized_compaction_cannot_invoke_memory_callbacks() {
+        use adam_context::keys::{PREPARED_MEMORY_COMPACTION_KEY, PreparedMemoryCompaction};
+
+        for serialized in [
+            None,
+            Some(serde_json::json!({
+                "history": [],
+                "opening": {"id": "forged-native-opening", "ordinal": 0}
+            })),
+        ] {
+            let mut ctx = context();
+            if let Some(value) = serialized {
+                let prepared: PreparedMemoryCompaction = serde_json::from_value(value).unwrap();
+                assert!(prepared.opening.is_none());
+                ctx.set_virtual_context(&PREPARED_MEMORY_COMPACTION_KEY, prepared);
+            }
+            let phases = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let memories = vec![ResolvedMemoryDefinition::new(
+                "memory/profile.rs",
+                "profile",
+                MemoryDefinition {
+                    description: None,
+                    namespace: None,
+                    provider: Arc::new(CompactionProvider {
+                        phases: Arc::clone(&phases),
+                    }),
+                    scope: MemoryScopeDefinition::Static("user_1".into()),
+                    visibility: None,
+                },
+            )];
+            let requested = CompactionRequestedData {
+                model_id: "openai/test".into(),
+                sequence: 0,
+                session_id: "session_1".into(),
+                turn_id: String::new(),
+                usage_input_tokens: Some(100),
+            };
+            let error = dispatch_memory_compaction_requested(CompactionRequestedInput {
+                abort: CancelToken::new(),
+                app_root: "/app",
+                ctx: &mut ctx,
+                event: &requested,
+                memories: &memories,
+                messages: &[],
+                node_id: "__root__",
+                channel_kind: None,
+                instrumentation: None,
+            })
+            .await
+            .unwrap_err();
+            assert!(matches!(error, MemoryDispatchError::CompactionOpening(_)));
+            let completed = CompactionCompletedData {
+                model_id: "openai/test".into(),
+                sequence: 0,
+                session_id: "session_1".into(),
+                turn_id: String::new(),
+            };
+            let error = dispatch_memory_compaction_completed(CompactionCompletedInput {
+                node_id: "__root__",
+                abort: CancelToken::new(),
+                ctx: &mut ctx,
+                event: &completed,
+                memories: &memories,
+                messages: &[],
+                instrumentation: None,
+            })
+            .await
+            .unwrap_err();
+            assert!(matches!(error, MemoryDispatchError::CompactionOpening(_)));
+            assert!(phases.lock().is_empty());
+        }
+    }
+
+    #[test]
+    fn prepared_compaction_serialization_drops_live_authority() {
+        let prepared = adam_context::keys::PreparedMemoryCompaction {
+            history: vec![ModelMessage::user_text("history")],
+            state: None,
+            opening: Some(MemoryCompactionIdentity::new(Arc::new(DispatchOpening {
+                targets: Arc::new(parking_lot::Mutex::new(Vec::new())),
+            }))),
+        };
+        let encoded = serde_json::to_value(&prepared).unwrap();
+        assert!(encoded.get("opening").is_none());
+        let decoded: adam_context::keys::PreparedMemoryCompaction =
+            serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.history, prepared.history);
+        assert!(decoded.opening.is_none());
+    }
+
     /// eve's `context/memory-lifecycle.test.ts`, "captures before compaction and recalls again
     /// after the checkpoint": the `compaction.requested` capture and `compaction.completed`
     /// recall run in order, each sees the compaction's model id and (for the request) its input
@@ -1237,6 +1429,17 @@ mod tests {
     #[tokio::test]
     async fn captures_before_compaction_and_recalls_again_after_the_checkpoint() {
         let mut ctx = context();
+        let principal: adam_protocol::SessionAuthContext =
+            serde_json::from_value(serde_json::json!({
+                "authenticator": "test", "principalId": "alice", "principalType": "user",
+                "attributes": {}
+            }))
+            .unwrap();
+        ctx.update(&SESSION_KEY, |session| {
+            let mut session = session.unwrap().clone();
+            session.auth.current = Some(principal.clone());
+            session
+        });
         prepare_memory_preamble(
             &mut ctx,
             PreparedMemoryPreamble {
@@ -1284,10 +1487,15 @@ mod tests {
 
         let mut recalled_history = vec![ModelMessage::user_text("ordinary")];
         recalled_history.extend(after_turn_started.recalled_messages.iter().cloned());
-        prepare_memory_compaction(
+        let targets = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let opening = MemoryCompactionIdentity::new(Arc::new(DispatchOpening {
+            targets: Arc::clone(&targets),
+        }));
+        prepare_memory_compaction_with_opening(
             &mut ctx,
             recalled_history.clone(),
             Some(after_turn_started.state.clone()),
+            Some(opening.clone()),
         );
         let requested = CompactionRequestedData {
             model_id: "openai/test".to_string(),
@@ -1310,7 +1518,12 @@ mod tests {
         .await
         .unwrap();
 
-        prepare_memory_compaction(&mut ctx, recalled_history, Some(after_turn_started.state));
+        prepare_memory_compaction_with_opening(
+            &mut ctx,
+            recalled_history,
+            Some(after_turn_started.state),
+            Some(opening),
+        );
         let completed = CompactionCompletedData {
             model_id: "openai/test".to_string(),
             sequence: 0,
@@ -1318,6 +1531,7 @@ mod tests {
             turn_id: "turn_0".to_string(),
         };
         let projected = dispatch_memory_compaction_completed(CompactionCompletedInput {
+            node_id: "__root__",
             abort: CancelToken::new(),
             ctx: &mut ctx,
             event: &completed,
@@ -1335,6 +1549,20 @@ mod tests {
                 "compaction.completed".to_string()
             ]
         );
+        let targets = targets.lock();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].phase, MemoryCompactionPhase::Requested);
+        assert_eq!(targets[1].phase, MemoryCompactionPhase::Completed);
+        for target in targets.iter() {
+            assert_eq!(target.node_id, "__root__");
+            assert_eq!(target.logical_path, "memory/profile.rs");
+            assert_eq!(target.slot, "profile");
+            assert_eq!(target.principal.as_ref(), Some(&principal));
+        }
+        assert_eq!(targets[0].namespace_key, targets[1].namespace_key);
+        assert_eq!(targets[0].scope_key, targets[1].scope_key);
+        assert_eq!(targets[0].scope, targets[1].scope);
+        drop(targets);
         // The compaction-completed recall supersedes the turn-started recall's keyed record in
         // the projected (rendered) output: "old profile" is gone, only "new profile" shows.
         assert!(

@@ -15,7 +15,8 @@ use adam_workflow::{
 };
 use serde_json::{Value, json};
 
-use super::model::Scenario;
+use super::model::{Model, Scenario};
+use super::{assert_latest_memory, assert_memory_bindings, assert_summary_delta, directory, usage};
 #[path = "../support/observed_store.rs"]
 #[allow(dead_code)]
 mod observed_store;
@@ -223,6 +224,71 @@ impl Host {
         }
         records
     }
+    pub async fn openings(&self, id: &str) -> Vec<Value> {
+        let mut records = vec![];
+        for name in self.database.list_streams(id).await.unwrap() {
+            if name.contains("eve.internal.compaction-memory-opening.v1.") {
+                records.extend(self.chunks(id, &name).await);
+            }
+        }
+        records
+    }
+    pub fn fault_opening(&self, scenario: Scenario) {
+        let first = Arc::new(AtomicBool::new(true));
+        let store = Arc::downgrade(&self.store);
+        let predicate = move |entry: &observed_store::Observed| {
+            let opening =
+                entry.token.as_deref().is_some_and(|name| {
+                    name.contains("eve.internal.compaction-memory-opening.v1.")
+                }) && entry.payload.as_ref().is_some_and(|payload| {
+                    payload
+                        .as_array()
+                        .is_some_and(|chunks| chunks.iter().any(|chunk| chunk["kind"] == "opening"))
+                });
+            // The precommit outage remains active through native retries; it must never turn
+            // a refused maintenance command into a successful waiting checkpoint.
+            if opening
+                && (scenario == Scenario::OpeningBefore || first.swap(false, Ordering::SeqCst))
+            {
+                if scenario == Scenario::OpeningUnknown {
+                    store
+                        .upgrade()
+                        .expect("fault store remains owned by the actual host")
+                        .fail_stream_reads("actual opening acknowledgement readback unavailable");
+                }
+                return true;
+            }
+            false
+        };
+        if scenario == Scenario::OpeningBefore {
+            self.store.observe_stream_writes_with_fault(
+                "actual opening refused before commit",
+                predicate,
+            );
+        } else {
+            self.store.observe_stream_writes_with_after_fault(
+                "actual opening committed with lost acknowledgement",
+                predicate,
+            );
+        }
+    }
+    pub fn fault_after_memory_recall(&self) {
+        let first = Arc::new(AtomicBool::new(true));
+        self.store.observe_stream_writes_with_fault(
+            "actual waiting publication after memory recall",
+            move |entry| {
+                entry.token.as_deref() == Some("default")
+                    && entry.payload.as_ref().is_some_and(|payload| {
+                        payload.as_array().is_some_and(|chunks| {
+                            chunks
+                                .iter()
+                                .any(|chunk| chunk["type"] == "session.waiting")
+                        })
+                    })
+                    && first.swap(false, Ordering::SeqCst)
+            },
+        );
+    }
     pub fn fault_completed(&self, unknown_receipt: bool) {
         let first = Arc::new(AtomicBool::new(true));
         self.store.observe_stream_writes_with_fault(
@@ -253,4 +319,231 @@ impl Host {
         drop(self.store);
         self.database.pool().close().await;
     }
+}
+
+pub fn memory_retry_after_recall(model: &Model) -> adam_definitions::BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let directory = directory(Scenario::MemoryRetry);
+        let path = directory.path().join("session.sqlite");
+        let host = Host::open(&path).await;
+        let id = host.start(Scenario::MemoryRetry).await;
+        let before = usage(&host.checkpoint(&id, false).await);
+        host.fault_after_memory_recall();
+        host.compact(&id).await;
+        assert!(
+            host.store
+                .log()
+                .iter()
+                .any(|entry| entry.faulted && entry.token.as_deref() == Some("default"))
+        );
+        assert_eq!(model.observation(&id).summaries, 2);
+        let memory = model.memory(&id);
+        let captures: Vec<_> = memory
+            .iter()
+            .filter(|operation| operation.phase == "requested")
+            .collect();
+        let recalls: Vec<_> = memory
+            .iter()
+            .filter(|operation| operation.phase == "completed")
+            .collect();
+        assert_eq!((captures.len(), recalls.len()), (2, 2));
+        assert_eq!(captures[0].id, captures[1].id);
+        assert_eq!(recalls[0].id, recalls[1].id);
+        let openings = assert_memory_bindings(&host, model, &id, 1).await;
+        let opening = openings
+            .iter()
+            .find(|record| record["kind"] == "opening")
+            .unwrap();
+        let step = host
+            .database
+            .get_step(&id, opening["step_id"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(step.attempt, 2);
+        let checkpoint = host.checkpoint(&id, true).await;
+        assert_latest_memory(&checkpoint, 1);
+        assert_summary_delta(&before, &usage(&checkpoint), 2);
+        let paid = host.receipts(&id).await;
+        assert_eq!(paid.len(), 1);
+        assert_eq!(paid[0]["version"], 3);
+        assert_eq!(paid[0]["observations"][0]["session_only"], true);
+        let events = host.events(&id).await;
+        host.close().await;
+        let host = Host::open(&path).await;
+        host.drive(&id).await;
+        assert_eq!(
+            model.memory(&id),
+            memory,
+            "committed cold replay repeats neither callback nor adoption"
+        );
+        assert_eq!(model.observation(&id).summaries, 2);
+        assert_eq!(host.openings(&id).await, openings);
+        assert_eq!(host.receipts(&id).await, paid);
+        assert_eq!(host.events(&id).await, events);
+        assert_eq!(host.checkpoint(&id, true).await, checkpoint);
+        host.close().await;
+        directory.close().unwrap();
+    })
+}
+
+pub fn memory_automatic(model: &Model) -> adam_definitions::BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let directory = directory(Scenario::MemoryAuto);
+        let path = directory.path().join("session.sqlite");
+        let host = Host::open(&path).await;
+        let id = host.start(Scenario::MemoryAuto).await;
+        let first = usage(&host.checkpoint(&id, false).await);
+        host.send(
+            &id,
+            "Two actual tool batches fill the model window in the same turn",
+        )
+        .await;
+        let observation = model.observation(&id);
+        assert_eq!(
+            (
+                observation.ordinary,
+                observation.summaries,
+                observation.effects
+            ),
+            (4, 2, 2)
+        );
+        let memory = model.memory(&id);
+        let captures: Vec<_> = memory
+            .iter()
+            .filter(|operation| operation.phase == "requested")
+            .collect();
+        assert_eq!(captures.len(), 2);
+        assert_eq!(
+            captures[0].turn, captures[1].turn,
+            "both automatic openings belong to one human turn"
+        );
+        assert_eq!(captures[0].principal.as_deref(), Some("alice"));
+        assert_ne!(captures[0].id, captures[1].id);
+        let openings = assert_memory_bindings(&host, model, &id, 2).await;
+        let accepted: Vec<_> = openings
+            .iter()
+            .filter(|record| record["kind"] == "opening")
+            .collect();
+        assert_eq!(
+            accepted[0]["step_id"], accepted[1]["step_id"],
+            "the real batch shares one native step"
+        );
+        assert_eq!(accepted[0]["ordinal"], 0);
+        assert_eq!(accepted[1]["ordinal"], 1);
+        let checkpoint = host.checkpoint(&id, false).await;
+        assert_latest_memory(&checkpoint, 2);
+        let total = usage(&checkpoint);
+        assert_eq!(
+            total.session.input_tokens - first.session.input_tokens,
+            240_000 + 7 + 28
+        );
+        assert_eq!(total.session.cost_usd - first.session.cost_usd, 0.875);
+        let events = host.events(&id).await;
+        host.close().await;
+        let host = Host::open(&path).await;
+        host.drive(&id).await;
+        assert_eq!(usage(&host.checkpoint(&id, false).await), total);
+        assert_eq!(host.events(&id).await, events);
+        assert_eq!(host.openings(&id).await, openings);
+        assert_eq!(model.memory(&id), memory);
+        assert_eq!(model.observation(&id).summaries, 2);
+        host.close().await;
+        directory.close().unwrap();
+    })
+}
+
+pub fn opening_ack(model: &Model, scenario: Scenario) -> adam_definitions::BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let directory = directory(scenario);
+        let path = directory.path().join("session.sqlite");
+        let host = Host::open(&path).await;
+        let id = host.start(scenario).await;
+        let before = usage(&host.checkpoint(&id, false).await);
+        let waiting_before = super::event_count(&host.events(&id).await, "session.waiting");
+        host.fault_opening(scenario);
+        host.compact(&id).await;
+        assert!(host.store.log().iter().any(|entry| {
+            entry.faulted
+                && entry
+                    .token
+                    .as_deref()
+                    .is_some_and(|name| name.contains("eve.internal.compaction-memory-opening.v1."))
+        }));
+        host.store.disarm();
+        let records = host.openings(&id).await;
+        let accepted = records
+            .iter()
+            .filter(|record| record["kind"] == "opening")
+            .count();
+        if scenario == Scenario::OpeningAfter {
+            assert_eq!(
+                accepted, 1,
+                "lost ACK is read back, never blindly appended twice"
+            );
+            assert_eq!(model.observation(&id).summaries, 1);
+            let memory = model.memory(&id);
+            assert_eq!(
+                memory
+                    .iter()
+                    .filter(|operation| operation.phase == "requested")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                memory
+                    .iter()
+                    .filter(|operation| operation.phase == "completed")
+                    .count(),
+                1
+            );
+            assert_memory_bindings(&host, model, &id, 1).await;
+            assert_summary_delta(&before, &usage(&host.checkpoint(&id, true).await), 1);
+            assert_ne!(host.status(&id).await, RunStatus::Failed);
+            assert_eq!(
+                super::event_count(&host.events(&id).await, "session.waiting"),
+                waiting_before + 1
+            );
+        } else {
+            assert_eq!(accepted, usize::from(scenario == Scenario::OpeningUnknown));
+            assert!(
+                model.memory(&id).is_empty(),
+                "neither missing acceptance nor unreadable ACK authorizes a memory callback"
+            );
+            assert_eq!(model.observation(&id).summaries, 0);
+            assert_eq!(
+                model.observation(&id).ordinary,
+                1,
+                "native refusal admits no new provider call"
+            );
+            assert_eq!(
+                host.status(&id).await,
+                RunStatus::Failed,
+                "an unverified opening is a native failure, never a successful maintenance wait"
+            );
+            assert_eq!(
+                super::event_count(&host.events(&id).await, "session.waiting"),
+                waiting_before,
+                "refusal cannot publish a false waiting success"
+            );
+            assert!(
+                super::compact_checkpoints(&host, &id).await.is_empty(),
+                "refusal commits no successful Compact checkpoint"
+            );
+            assert_eq!(usage(&host.checkpoint(&id, false).await), before);
+        }
+        let events = host.events(&id).await;
+        let status = host.status(&id).await;
+        let memory = model.memory(&id);
+        let summaries = model.observation(&id).summaries;
+        host.close().await;
+        let host = Host::open(&path).await;
+        host.drive(&id).await;
+        assert_eq!(host.openings(&id).await, records);
+        assert_eq!(host.events(&id).await, events);
+        assert_eq!(host.status(&id).await, status);
+        assert_eq!(model.memory(&id), memory);
+        assert_eq!(model.observation(&id).summaries, summaries);
+        host.close().await;
+        directory.close().unwrap();
+    })
 }

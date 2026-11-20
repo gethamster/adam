@@ -24,6 +24,11 @@ pub enum Scenario {
     AutoSingle,
     AutoBatch,
     ApprovedRetry,
+    MemoryAuto,
+    MemoryRetry,
+    OpeningBefore,
+    OpeningAfter,
+    OpeningUnknown,
 }
 impl Scenario {
     pub fn name(self) -> &'static str {
@@ -38,6 +43,11 @@ impl Scenario {
             Self::AutoSingle => "auto-single",
             Self::AutoBatch => "auto-batch",
             Self::ApprovedRetry => "approved-retry",
+            Self::MemoryAuto => "memory-auto",
+            Self::MemoryRetry => "memory-retry",
+            Self::OpeningBefore => "opening-before",
+            Self::OpeningAfter => "opening-after",
+            Self::OpeningUnknown => "opening-unknown",
         }
     }
     pub fn automatic(self) -> bool {
@@ -55,11 +65,64 @@ pub struct Observation {
     pub later_hooks: usize,
     pub ineligible: usize,
 }
+#[derive(Clone, Debug, PartialEq)]
+pub struct MemoryObservation {
+    pub phase: &'static str,
+    pub id: String,
+    pub turn: Option<String>,
+    pub sequence: Option<u64>,
+    pub scope: adam_definitions::memory::MemoryScope,
+    pub slot: String,
+    pub principal: Option<String>,
+    pub messages: String,
+}
 #[derive(Default)]
 pub struct Model {
+    memory: Mutex<BTreeMap<String, Vec<MemoryObservation>>>,
     observations: Mutex<BTreeMap<String, Observation>>,
 }
 impl Model {
+    pub fn memory(&self, id: &str) -> Vec<MemoryObservation> {
+        self.memory
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub fn record_memory(
+        &self,
+        operation: &adam_definitions::memory::MemoryOperationContext,
+        phase: &'static str,
+        turn: Option<&adam_definitions::memory::MemoryTurnContext>,
+    ) -> usize {
+        let mut observations = self.memory.lock().unwrap();
+        let records = observations
+            .entry(operation.session.session().id.clone())
+            .or_default();
+        records.push(MemoryObservation {
+            phase,
+            id: operation.operation_id.clone(),
+            turn: turn.map(|turn| turn.id.clone()),
+            sequence: turn.map(|turn| turn.sequence),
+            scope: operation.scope.clone(),
+            slot: operation.slot.clone(),
+            principal: operation
+                .session
+                .session()
+                .auth
+                .current
+                .as_ref()
+                .map(|actor| actor.principal_id.clone()),
+            messages: serde_json::to_string(&operation.messages).unwrap(),
+        });
+        records
+            .iter()
+            .filter(|record| record.phase == phase)
+            .map(|record| &record.id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    }
     pub fn observation(&self, id: &str) -> Observation {
         self.observations.lock().unwrap()[id].clone()
     }
@@ -117,6 +180,11 @@ impl Model {
                 Scenario::AutoSingle,
                 Scenario::AutoBatch,
                 Scenario::ApprovedRetry,
+                Scenario::MemoryAuto,
+                Scenario::MemoryRetry,
+                Scenario::OpeningBefore,
+                Scenario::OpeningAfter,
+                Scenario::OpeningUnknown,
             ]
             .into_iter()
             .find(|scenario| input.contains(&format!("CASE:{}", scenario.name())))
@@ -165,10 +233,13 @@ impl LanguageModel for Model {
             .contains(&adam_harness::compaction_prompt::COMPACTION_SYSTEM_PROMPT[..40]);
         let observed = self.admit(&id, &request, summary);
         let mut parts = vec![ModelStreamPart::StreamStart { warnings: vec![] }];
-        let tool = observed.scenario == Scenario::AutoBatch && !summary && observed.ordinary == 2;
+        let tool = !summary
+            && ((observed.scenario == Scenario::AutoBatch && observed.ordinary == 2)
+                || (observed.scenario == Scenario::MemoryAuto
+                    && (2..=3).contains(&observed.ordinary)));
         if tool {
             parts.push(ModelStreamPart::ToolCall {
-                tool_call_id: "paid-batch-effect".into(),
+                tool_call_id: format!("paid-batch-effect-{}", observed.ordinary),
                 tool_name: "effect".into(),
                 input: json!({}),
                 raw_input: "{}".into(),
@@ -214,7 +285,9 @@ impl LanguageModel for Model {
         } else {
             let fills_window = (observed.scenario == Scenario::AutoSingle
                 && observed.ordinary == 1)
-                || (observed.scenario == Scenario::AutoBatch && observed.ordinary == 2);
+                || (observed.scenario == Scenario::AutoBatch && observed.ordinary == 2)
+                || (observed.scenario == Scenario::MemoryAuto
+                    && (2..=3).contains(&observed.ordinary));
             ModelUsage {
                 input_tokens: if observed.scenario == Scenario::ApprovedRetry {
                     10

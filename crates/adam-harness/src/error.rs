@@ -53,6 +53,8 @@ pub enum HarnessError {
     Model(Arc<ModelError>),
     /// The native provider-output watchdog expired (`ModelStreamStalledError`).
     ModelStreamStalled,
+    /// A native compaction memory opening refused before the callback could be admitted.
+    CompactionOpening(adam_context::keys::MemoryCompactionOpeningError),
     /// The actual fixed request or preserved conversation cannot fit its compaction budget.
     CompactionOverLimit {
         message: String,
@@ -174,6 +176,9 @@ impl HarnessError {
         {
             return Self::SessionStreamWrite(writer);
         }
+        if let Some(opening) = crate::usage_handoff::find_compaction_opening_error(error.as_ref()) {
+            return Self::CompactionOpening(opening);
+        }
         match error.downcast::<HarnessError>() {
             Ok(harness) => *harness,
             Err(error) => match error.downcast::<ModelError>() {
@@ -247,6 +252,10 @@ impl HarnessError {
                 ..Default::default()
             },
             HarnessError::Model(error) => model_error_link(error),
+            HarnessError::CompactionOpening(opening) => ErrorLink {
+                message: opening.to_string(),
+                ..Default::default()
+            },
             HarnessError::CompactionOverLimit { message } => ErrorLink {
                 name: Some("CompactionOverLimitError".into()),
                 message: message.clone(),
@@ -491,6 +500,7 @@ impl std::error::Error for HarnessError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             HarnessError::SessionStreamWrite(writer) => Some(writer),
+            HarnessError::CompactionOpening(opening) => Some(opening),
             HarnessError::DynamicConnectionResolution { cause, .. } => Some(cause.as_ref()),
             _ => None,
         }

@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use adam_context::keys::{
-    AUTH_KEY, HISTORY_STATE_KEY, PARENT_SESSION_KEY, RuntimeModelReference, SCHEDULE_ID_KEY,
+    AUTH_KEY, HISTORY_STATE_KEY, MemoryCompactionIdentity, MemoryCompactionMode,
+    MemoryCompactionOpeningInput, PARENT_SESSION_KEY, RuntimeModelReference, SCHEDULE_ID_KEY,
     SESSION_CALLBACK_KEY, STATIC_MODEL_REFERENCE_KEY, TASK_DELIVERY_POLICY_KEY,
     TURN_TASK_DELIVERY_KEY,
 };
@@ -13,7 +14,7 @@ use adam_context::{
     ContextReaderExt, PENDING_SKILL_ANNOUNCEMENT_KEY, SharedContext,
     build_dynamic_instruction_messages, current_context, drain_dynamic_instruction_user_messages,
     drain_memory_commit, get_effective_model_selection, prepare_dynamic_instruction_preamble,
-    prepare_memory_compaction, prepare_memory_preamble,
+    prepare_memory_compaction_with_opening, prepare_memory_preamble,
 };
 use adam_definitions::context::CancelToken;
 use adam_model::{
@@ -1285,6 +1286,7 @@ impl<'a> StepExecution<'a> {
                     Err(error) => {
                         session = summary_usage.apply(&session);
                         throw_if_session_stream_dead(&error)?;
+                        crate::usage_handoff::throw_if_compaction_opening_refused(&error)?;
                         tracing::error!(error = %error, session_id = %session.session_id, "manual session compaction failed");
                     }
                 }
@@ -3014,8 +3016,26 @@ impl<'a> StepExecution<'a> {
             None => canonical.ordinary.clone(),
         })?;
         let opened = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Runtime-only native capability: completion must use the very same accepted opening
+        // as capture, including when a single compaction makes several summary calls.
+        let opening = Arc::new(parking_lot::Mutex::new(None::<MemoryCompactionIdentity>));
+        let opening_input = MemoryCompactionOpeningInput {
+            session_id: session.session_id.clone(),
+            sequence: input.emission_state.sequence,
+            step_index: input.emission_state.step_index,
+            turn_id: input.emission_state.turn_id.clone(),
+            mode: if input.force {
+                MemoryCompactionMode::Manual
+            } else {
+                MemoryCompactionMode::Automatic
+            },
+            model_id: model_id.clone(),
+            history: input.messages.clone(),
+            principal: auth,
+        };
         let open: crate::compaction::CompactionStart = {
             let opened = opened.clone();
+            let opening = opening.clone();
             let emit = input.emit.cloned();
             let before = input.messages.clone();
             let state = session.state.clone();
@@ -3034,8 +3054,10 @@ impl<'a> StepExecution<'a> {
             });
             let abort = config.abort.clone();
             Arc::new(move || {
-                let (opened, emit, before, state, projected, event, abort) = (
+                let (opened, opening, opening_input, emit, before, state, projected, event, abort) = (
                     opened.clone(),
+                    opening.clone(),
+                    opening_input.clone(),
                     emit.clone(),
                     before.clone(),
                     state.clone(),
@@ -3048,9 +3070,17 @@ impl<'a> StepExecution<'a> {
                     if opened.swap(true, std::sync::atomic::Ordering::SeqCst) {
                         return Ok(());
                     }
+                    let accepted =
+                        crate::usage_handoff::open_memory_compaction(opening_input).await?;
+                    *opening.lock() = accepted.clone();
                     if let Some(emit) = emit {
                         if let Some(ctx) = current_context() {
-                            prepare_memory_compaction(&mut ctx.lock(), before, state);
+                            prepare_memory_compaction_with_opening(
+                                &mut ctx.lock(),
+                                before,
+                                state,
+                                accepted,
+                            );
                         }
                         emit(event, Some(projected)).await?;
                     }
@@ -3126,7 +3156,12 @@ impl<'a> StepExecution<'a> {
         }
         if let Some(emit) = input.emit {
             if let Some(ctx) = current_context() {
-                prepare_memory_compaction(&mut ctx.lock(), messages.clone(), session.state.clone());
+                prepare_memory_compaction_with_opening(
+                    &mut ctx.lock(),
+                    messages.clone(),
+                    session.state.clone(),
+                    opening.lock().clone(),
+                );
             }
             let projected = match &config.history_projector {
                 Some(projector) => projector(&messages, session.state.as_ref()),

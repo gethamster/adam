@@ -648,16 +648,39 @@ async fn retained_partial_survives_paid_retry(directory: &std::path::Path, model
         .unwrap();
     assert_eq!(step.attempt, 2);
     assert_eq!(step.status, StepStatus::Completed);
+    assert_eq!(step.run_id, id);
+    assert_eq!(step.step_id, paid["step_id"]);
+    assert_eq!(step.step_name, "turnStep");
+    fn canonical(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                let ordered: BTreeMap<_, _> = map
+                    .iter()
+                    .map(|(key, value)| (key.clone(), canonical(value)))
+                    .collect();
+                Value::Object(ordered.into_iter().collect())
+            }
+            Value::Array(values) => Value::Array(values.iter().map(canonical).collect()),
+            other => other.clone(),
+        }
+    }
+    use sha2::Digest;
+    let original_digest = hex::encode(sha2::Sha256::digest(
+        serde_json::to_vec(&canonical(&step.input)).unwrap(),
+    ));
+    assert_eq!(paid["input_sha256"], original_digest);
     let journal: TurnStepJournalInput = serde_json::from_value(step.input.clone()).unwrap();
     assert!(history_calls(&journal.session_state.session().history).is_empty());
     let result: DurableStepResult = serde_json::from_value(step.output.clone().unwrap()).unwrap();
     let usage = get_turn_usage_state(result.fields.session_state.session_state()).unwrap();
-    // The failed paid attempt and its retry commit before the tool-result follow-up step.
-    assert_eq!(usage.session.input_tokens, 28);
-    assert_eq!(usage.session.output_tokens, 4);
-    assert_eq!(usage.session.cache_read_tokens, 6);
-    assert_eq!(usage.session.cache_write_tokens, 2);
-    assert_eq!(usage.session.cost_usd, 0.25);
+    // The explicitly configured five-call native batch retains the retry and its
+    // tool-result follow-up in the same Park checkpoint, including the failed spend.
+    assert!(result.is_park());
+    assert_eq!(usage.session.input_tokens, 42);
+    assert_eq!(usage.session.output_tokens, 6);
+    assert_eq!(usage.session.cache_read_tokens, 9);
+    assert_eq!(usage.session.cache_write_tokens, 3);
+    assert_eq!(usage.session.cost_usd, 0.375);
     let earlier_output = step.output.clone();
     let final_usage = get_turn_usage_state(checkpoint.session_state()).unwrap();
     assert_eq!(final_usage.session.input_tokens, 42);
@@ -665,6 +688,7 @@ async fn retained_partial_survives_paid_retry(directory: &std::path::Path, model
     assert_eq!(final_usage.session.cache_read_tokens, 9);
     assert_eq!(final_usage.session.cache_write_tokens, 3);
     assert_eq!(final_usage.session.cost_usd, 0.375);
+    assert_eq!(usage.session, final_usage.session);
     let recorded = host.inline_records(&id).await;
     assert_eq!(
         recorded.iter().filter(|r| r["record"] == "begin").count(),

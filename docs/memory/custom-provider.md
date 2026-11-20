@@ -158,7 +158,7 @@ the phase-specific context, e.g. `MemoryTurnStartedContext.operation`):
 | `scope.value`  | The resolved scope string or tuple (`MemoryScopeValue::One`/`Many`)                                            |
 | `slot`         | The path-derived memory slot                                                                                  |
 | `messages`     | Projected conversation history for this phase (`Vec<ModelMessage>`)                                            |
-| `operation_id` | Stable per session, sequence, phase, and slot. Use it as an idempotency key.                                  |
+| `operation_id` | Stable for this operation and slot across retries. Use it as an idempotency key.                                  |
 | `abort`        | Cancellation for the operation (`CancelToken`)                                                                 |
 | `session`      | `Arc<dyn SessionContext>`: session ID, authentication, and other session fields                                |
 
@@ -172,6 +172,21 @@ Phase-specific fields:
 
 `tools()` receives a `MemoryToolsContext` with `scope`, `slot`, `turn`, and a
 `resolve: DynamicResolveContext` for the ordinary dynamic-resolve context.
+
+Turn callback IDs retain the session, sequence, turn, phase, and slot identity.
+Compaction callback IDs belong to a native accepted compaction opening, with a
+distinct ID for each phase and slot. Two compactions in the same turn have
+different openings. Each compaction keeps one opening throughout summary
+generation. Capture and completion keep the same locked target and caller.
+
+The native session accepts that opening before capture. If a physical attempt
+retries, a callback may run again with the same operation ID. Providers must
+still implement their own idempotency: the opening does not make an external
+write atomic with the session journal or replay a prior callback result.
+Direct compaction lifecycle calls without a live native opening refuse before
+invoking a capture or compaction recall callback. Serialized prepared context
+cannot restore that authority. Providers without those optional callbacks do
+not require a compaction opening.
 
 ### Recall results
 

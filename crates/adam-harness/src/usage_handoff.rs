@@ -5,6 +5,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use adam_context::keys::{
+    MemoryCompactionIdentity, MemoryCompactionOpeningInput, OpenMemoryCompaction,
+};
 use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
@@ -91,6 +94,7 @@ pub struct UsageHandoffCapture {
     session_id: String,
     native: Option<NativeOwner>,
     usage_window: Option<SessionUsageWindow>,
+    compaction_opener: Option<OpenMemoryCompaction>,
     prior_models: Arc<Vec<ModelAttemptFact>>,
     state: Arc<Mutex<Capture>>,
 }
@@ -120,6 +124,74 @@ pub fn original_usage_window(session_id: &str) -> HarnessResult<Option<SessionUs
         .unwrap_or(Ok(None))
 }
 
+/// Opens one logical compaction under the current native Session owner before memory capture.
+/// Without a native owner, preparation remains data-only; a memory callback requires its own
+/// bound opening and cannot derive authority from public compaction event coordinates.
+#[doc(hidden)]
+pub async fn open_memory_compaction(
+    input: MemoryCompactionOpeningInput,
+) -> HarnessResult<Option<MemoryCompactionIdentity>> {
+    let opener = CURRENT
+        .try_with(|capture| {
+            if capture.compaction_opener.is_some() && capture.session_id != input.session_id {
+                return Err(HarnessError::message(
+                    "The native compaction opening belongs to another Session.",
+                ));
+            }
+            Ok(capture.compaction_opener.clone())
+        })
+        .unwrap_or(Ok(None))?;
+    match opener {
+        Some(opener) => opener(input)
+            .await
+            .map(Some)
+            .map_err(HarnessError::from_box),
+        None => Ok(None),
+    }
+}
+
+/// Finds only the native opening marker, retaining real Rust causes across callback wrappers.
+/// Public error text and provider metadata never establish this control flow.
+pub(crate) fn find_compaction_opening_error(
+    error: &(dyn std::error::Error + 'static),
+) -> Option<adam_context::keys::MemoryCompactionOpeningError> {
+    let mut pending = vec![error];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(error) = pending.pop() {
+        // A wrapper and its first-field cause can share a data address. Trait metadata
+        // distinguishes those native types while still stopping an actual source cycle.
+        if !seen.insert(error as *const dyn std::error::Error) {
+            continue;
+        }
+        if let Some(opening) =
+            error.downcast_ref::<adam_context::keys::MemoryCompactionOpeningError>()
+        {
+            return Some(opening.clone());
+        }
+        if let Some(harness) = error.downcast_ref::<HarnessError>() {
+            for cause in harness.chain() {
+                if let HarnessError::CompactionOpening(opening) = cause {
+                    return Some(opening.clone());
+                }
+                if let Some(source) = std::error::Error::source(cause) {
+                    pending.push(source);
+                }
+            }
+        }
+        if let Some(cause) = error.source() {
+            pending.push(cause);
+        }
+    }
+    None
+}
+
+pub(crate) fn throw_if_compaction_opening_refused(error: &HarnessError) -> HarnessResult<()> {
+    match find_compaction_opening_error(error) {
+        Some(opening) => Err(HarnessError::CompactionOpening(opening)),
+        None => Ok(()),
+    }
+}
+
 fn unavailable() -> HarnessError {
     HarnessError::message("The native Session usage handoff cannot admit another provider call.")
 }
@@ -133,6 +205,7 @@ impl UsageHandoffCapture {
             session_id: session_id.into(),
             native: None,
             usage_window: None,
+            compaction_opener: None,
             prior_models: Arc::default(),
             state: Arc::default(),
         })
@@ -183,6 +256,13 @@ impl UsageHandoffCapture {
     #[doc(hidden)]
     pub fn with_usage_window(mut self, window: SessionUsageWindow) -> Self {
         self.usage_window = Some(window);
+        self
+    }
+
+    /// The Session owner binds this to its verified native step and immutable journal input.
+    #[doc(hidden)]
+    pub fn with_compaction_opener(mut self, opener: OpenMemoryCompaction) -> Self {
+        self.compaction_opener = Some(opener);
         self
     }
 
@@ -455,6 +535,95 @@ mod tests {
     use super::*;
     use crate::attempt_usage::{AttemptUsageOwner, AttemptUsagePurpose};
     use adam_model::ModelUsage;
+
+    #[test]
+    fn native_opening_refusal_survives_wrappers_without_claiming_a_physical_write() {
+        use crate::error::ErrorShape;
+        use adam_context::keys::MemoryCompactionOpeningError;
+        use std::error::Error;
+
+        #[derive(Debug)]
+        struct CallbackFailure(MemoryCompactionOpeningError);
+        impl std::fmt::Display for CallbackFailure {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("memory callback refused")
+            }
+        }
+        impl Error for CallbackFailure {
+            fn source(&self) -> Option<&(dyn Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let error = HarnessError::from_box(Box::new(CallbackFailure(
+            MemoryCompactionOpeningError::from_native(Box::new(std::io::Error::other(
+                "actual descriptor mismatch",
+            ))),
+        )));
+        assert!(matches!(error, HarnessError::CompactionOpening(_)));
+        assert!(throw_if_compaction_opening_refused(&error).is_err());
+        assert!(
+            crate::session_stream_write_error::find_session_stream_write_error(&error).is_none()
+        );
+        let original = error.source().unwrap().source().unwrap();
+        assert!(original.is::<std::io::Error>());
+        let ordinary = HarnessError::message("ordinary provider callback failed");
+        assert!(throw_if_compaction_opening_refused(&ordinary).is_ok());
+        let cancellation = HarnessError::TurnCancelled {
+            message: "cancelled".into(),
+            session_limit_declined: false,
+        };
+        assert!(throw_if_compaction_opening_refused(&cancellation).is_ok());
+        let spoofed = HarnessError::Shape(ErrorShape {
+            name: Some("MemoryCompactionOpeningError".into()),
+            message: error.to_string(),
+            ..Default::default()
+        });
+        assert!(throw_if_compaction_opening_refused(&spoofed).is_ok());
+    }
+
+    #[tokio::test]
+    async fn compaction_opening_requires_the_installed_session_owner() {
+        use adam_context::keys::MemoryCompactionMode;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let input = MemoryCompactionOpeningInput {
+            session_id: "session".into(),
+            sequence: 0,
+            step_index: 0,
+            turn_id: String::new(),
+            mode: MemoryCompactionMode::Manual,
+            model_id: "test/model".into(),
+            history: Vec::new(),
+            principal: None,
+        };
+        assert!(
+            open_memory_compaction(input.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let calls = Arc::new(AtomicUsize::new(0));
+        let opener: OpenMemoryCompaction = {
+            let calls = calls.clone();
+            Arc::new(move |_| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Err("test native opening refusal".into()) })
+            })
+        };
+        let capture = UsageHandoffCapture::for_step("session", "step", 1, vec![], vec![])
+            .unwrap()
+            .with_compaction_opener(opener);
+        capture
+            .scope(async {
+                let mut foreign = input.clone();
+                foreign.session_id = "foreign".into();
+                assert!(open_memory_compaction(foreign).await.is_err());
+                assert_eq!(calls.load(Ordering::SeqCst), 0);
+                assert!(open_memory_compaction(input).await.is_err());
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+            })
+            .await;
+    }
 
     #[tokio::test]
     async fn original_usage_window_is_native_owner_bound_and_preserves_failed_spend() {

@@ -175,6 +175,12 @@ impl UsageHandoff {
                 projected_models,
             )?
         };
+        handoff.capture =
+            handoff
+                .capture
+                .with_compaction_opener(crate::session::compaction_identity::opener(
+                    workflow, step, input,
+                )?);
         Ok(handoff)
     }
 

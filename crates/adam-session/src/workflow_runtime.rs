@@ -399,6 +399,7 @@ impl SessionRuntime {
             limits: input.limits,
             owner_deployment_id: self.engine.deployment_id().to_string(),
             session_timeout_ms,
+            model_calls_per_step: self.config.model_calls_per_step,
             serialized_context,
             task_id,
         };

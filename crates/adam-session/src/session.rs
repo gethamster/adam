@@ -8,6 +8,8 @@
 // admission and the durable turn step.
 pub mod accepted_deployment;
 pub mod admission;
+#[path = "compaction_identity.rs"]
+pub(crate) mod compaction_identity;
 #[doc(hidden)]
 pub mod delivery_receipts;
 pub(crate) mod end_sandbox_step;

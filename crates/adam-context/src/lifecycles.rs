@@ -8,10 +8,11 @@ use adam_protocol::{JsonObject, ModelMessage};
 use crate::container::ContextContainer;
 use crate::key::{ContextReader, ContextReaderExt};
 use crate::keys::{
-    DYNAMIC_INSTRUCTION_RESOLVE_MESSAGES_KEY, PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY,
-    PENDING_MEMORY_COMMIT_KEY, PREPARED_MEMORY_COMPACTION_KEY, PREPARED_MEMORY_PREAMBLE_KEY,
-    PendingMemoryCommit, PreparedMemoryCompaction, PreparedMemoryPreamble,
-    SESSION_DYNAMIC_INSTRUCTIONS_KEY, TURN_DYNAMIC_INSTRUCTIONS_KEY,
+    DYNAMIC_INSTRUCTION_RESOLVE_MESSAGES_KEY, MemoryCompactionIdentity,
+    PENDING_DYNAMIC_INSTRUCTION_USER_MESSAGES_KEY, PENDING_MEMORY_COMMIT_KEY,
+    PREPARED_MEMORY_COMPACTION_KEY, PREPARED_MEMORY_PREAMBLE_KEY, PendingMemoryCommit,
+    PreparedMemoryCompaction, PreparedMemoryPreamble, SESSION_DYNAMIC_INSTRUCTIONS_KEY,
+    TURN_DYNAMIC_INSTRUCTIONS_KEY,
 };
 
 crate::context_key!(
@@ -74,9 +75,23 @@ pub fn prepare_memory_compaction(
     history: Vec<ModelMessage>,
     state: Option<JsonObject>,
 ) {
+    prepare_memory_compaction_with_opening(ctx, history, state, None);
+}
+
+/// Stages compaction history with its live native opening for both memory phases.
+pub fn prepare_memory_compaction_with_opening(
+    ctx: &mut ContextContainer,
+    history: Vec<ModelMessage>,
+    state: Option<JsonObject>,
+    opening: Option<MemoryCompactionIdentity>,
+) {
     ctx.set_virtual_context(
         &PREPARED_MEMORY_COMPACTION_KEY,
-        PreparedMemoryCompaction { history, state },
+        PreparedMemoryCompaction {
+            opening,
+            history,
+            state,
+        },
     );
 }
 

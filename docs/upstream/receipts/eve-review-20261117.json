@@ -1388,16 +1388,17 @@
       "source_merge_commit": "8925d5931c708b80e838cb23957a7b2b5273084c",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native memory_operation_id omits unique compaction identity and both dispatchers use it. Current Eve uses context.started.changeId, superseding the historical stepIndex spelling while preserving uniqueness. All25 paths add this event/ID contract, compatibility snapshots/docs and regression coverage; #3803 shares24 exact patch-block hashes with #3804 and its one unique test repeats compaction in one turn. Confirmed remaining behavior: Native operation IDs use session/turn/sequence/phase/slot without step or unique compaction change identity.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-compaction-memory-identity-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-compaction-memory-identity-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-memory/src/dispatch.rs:62",
           "crates/adam-memory/src/dispatch.rs:649",
           "crates/adam-memory/src/dispatch.rs:551",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L216"
         ],
-        "adam_commit": null,
+        "adam_commit": "fb726541bd3bd74fa58e8455bc537ab87d448147",
         "release": null
       }
     },
@@ -1406,16 +1407,17 @@
       "source_merge_commit": "c685f5e80231d0025b00cfaa5d78572e62107901",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native memory_operation_id omits unique compaction identity and both dispatchers use it. Current Eve uses context.started.changeId, superseding the historical stepIndex spelling while preserving uniqueness. All25 paths add this event/ID contract, compatibility snapshots/docs and regression coverage; #3803 shares24 exact patch-block hashes with #3804 and its one unique test repeats compaction in one turn. Confirmed remaining behavior: Native operation IDs use session/turn/sequence/phase/slot without step or unique compaction change identity.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-compaction-memory-identity-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-compaction-memory-identity-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-memory/src/dispatch.rs:62",
           "crates/adam-memory/src/dispatch.rs:649",
           "crates/adam-memory/src/dispatch.rs:551",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/memory/definition.ts#L216"
         ],
-        "adam_commit": null,
+        "adam_commit": "fb726541bd3bd74fa58e8455bc537ab87d448147",
         "release": null
       }
     },

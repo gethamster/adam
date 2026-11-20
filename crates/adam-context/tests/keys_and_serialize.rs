@@ -376,7 +376,10 @@ fn resolve_ctx() -> ContextContainer {
 #[test]
 fn includes_the_active_agent_model() {
     let resolve = build_resolve_context(&resolve_ctx(), vec![], None).unwrap();
-    assert_eq!(resolve.model.map(|m| m.id), Some("openai/gpt-5.5".into()));
+    assert_eq!(
+        resolve.model.as_ref().map(|m| m.id.as_str()),
+        Some("openai/gpt-5.5")
+    );
     assert_eq!(resolve.session.id, "sess-1");
 }
 

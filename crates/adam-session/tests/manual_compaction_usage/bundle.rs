@@ -11,7 +11,13 @@ use adam_definitions::agent::{
     WorkflowRetention,
 };
 use adam_definitions::hook::{HookCancelError, HookDefinition, HookEventKey, HookHandler};
+use adam_definitions::memory::{
+    MemoryCompactionCompletedContext, MemoryCompactionRequestedContext, MemoryDefinition,
+    MemoryNamespaceDefinition, MemoryProvider, MemoryRecallMessage, MemoryRecallResult,
+    MemoryScopeDefinition, MemoryTurnStartedContext,
+};
 use adam_definitions::tool::{ToolDefinition, ToolOutcome};
+use adam_definitions::{BoxError, BoxFuture};
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
 use adam_runtime::runtime_session::{BundledCompiledArtifacts, install_bundled_compiled_artifacts};
 use serde_json::json;
@@ -56,6 +62,19 @@ pub async fn install(model: Arc<Model>) {
         }),
         ..AgentDefinition::new("openai/gpt-5.4")
     });
+    let memory = Arc::new(MemoryDefinition {
+        description: Some("Observe actual accepted compaction identities".into()),
+        namespace: Some(MemoryNamespaceDefinition::Static(
+            "compaction-fixture".into(),
+        )),
+        scope: MemoryScopeDefinition::Static("alice-memory".into()),
+        visibility: None,
+        provider: Arc::new(CompactionMemory(model.clone())),
+    });
+    input.modules.push(ProgrammaticAgentModule::default_export(
+        "memory/compaction.ts",
+        move || Ok(Export::Memory(memory.clone())),
+    ));
     let effects = model.clone();
     let effect = Arc::new(ToolDefinition::new(
         "Count an actual inline effect",
@@ -82,7 +101,9 @@ pub async fn install(model: Arc<Model>) {
             let id = &ctx.session.session().id;
             let before = observed.observation(id);
             let scenario = before.scenario;
-            if scenario.automatic() {
+            if scenario == Scenario::MemoryAuto {
+                observed.hook(id, false, false);
+            } else if scenario.automatic() {
                 if before.completed_hooks == 0 {
                     ctx.cancel()?;
                 }
@@ -132,4 +153,53 @@ pub async fn install(model: Arc<Model>) {
     )
     .await
     .unwrap();
+}
+
+struct CompactionMemory(Arc<Model>);
+impl MemoryProvider for CompactionMemory {
+    fn recall_turn_started(
+        &self,
+        context: MemoryTurnStartedContext,
+    ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
+        // Ordinary memory phases retain their published coordinates and format.
+        assert_eq!(
+            context.operation.operation_id,
+            format!(
+                "eve-memory-operation-v1:{}:{}:{}:turn.started:{}",
+                context.operation.session.session().id,
+                context.turn.sequence,
+                context.turn.id,
+                context.operation.slot
+            )
+        );
+        Box::pin(async { Ok(None) })
+    }
+    fn capture_compaction_requested(
+        &self,
+        context: MemoryCompactionRequestedContext,
+    ) -> BoxFuture<'_, Result<(), BoxError>> {
+        self.0
+            .record_memory(&context.operation, "requested", context.turn.as_ref());
+        Box::pin(async { Ok(()) })
+    }
+    fn recall_compaction_completed(
+        &self,
+        context: MemoryCompactionCompletedContext,
+    ) -> BoxFuture<'_, Result<MemoryRecallResult, BoxError>> {
+        let count = self
+            .0
+            .record_memory(&context.operation, "completed", context.turn.as_ref());
+        Box::pin(async move {
+            Ok(Some(vec![MemoryRecallMessage {
+                id: Some("latest-compaction".into()),
+                content: format!("MEMORY-COMPACTION-{count}"),
+            }]))
+        })
+    }
+    fn has_compaction_recall(&self) -> bool {
+        true
+    }
+    fn has_capture(&self) -> bool {
+        true
+    }
 }
