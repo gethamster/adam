@@ -103,6 +103,11 @@ async fn assert_turn_assertions(context: &EvalContext, turn: &EvalTurn, pending:
             vec![0.0, 1.0]
         }
     );
+    if pending {
+        let failure = assertions.last().unwrap().message.as_deref().unwrap();
+        assert!(failure.contains("parked"));
+        assert!(!failure.contains("0 unanswered"));
+    }
 }
 
 async fn reached(gate: &Gate) {
