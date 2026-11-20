@@ -154,7 +154,7 @@ pub fn is_execution_ownership_lost(error: &(dyn std::error::Error + 'static)) ->
     let mut error = Some(error);
     let mut seen = std::collections::HashSet::new();
     while let Some(current) = error {
-        if !seen.insert(current as *const dyn std::error::Error as *const ()) {
+        if !seen.insert(current as *const dyn std::error::Error) {
             return false;
         }
         if matches!(

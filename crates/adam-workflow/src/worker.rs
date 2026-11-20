@@ -48,9 +48,8 @@ impl Worker {
             // executor renews it via `lease_tick` (a short, forced `lease_ms` induces exactly
             // this race, as can ordinary scheduling jitter under load); eve's analog is the
             // `WORKFLOW_INLINE_OWNERSHIP_LEASE_SECONDS` backstop racing `runStepSingleFlight`'s
-            // in-process guard. Skipping the duplicate spawn here is that guard: the store has
-            // already extended the lease to this same worker id as a side effect of the claim,
-            // so nothing is lost by not executing it again.
+            // in-process guard. An expired acquisition has a new generation, so a skipped
+            // claim must be released for replay after the old executor loses authority and joins.
             let mut in_flight: HashSet<String> = HashSet::new();
             let mut task_run_ids: HashMap<TaskId, String> = HashMap::new();
             // Rotate exact deployment selectors so continuously due current work cannot starve
@@ -89,9 +88,23 @@ impl Worker {
                                     tracing::warn!(
                                         run_id = %lease.run_id,
                                         "Step execution already in flight in this process; \
-                                         dropping the duplicate claim so the run's existing \
-                                         executor keeps driving it"
+                                         releasing the duplicate acquisition before replay"
                                     );
+                                    // This claim has processed no events. Preserve the store's
+                                    // event-count race check and make the run immediately due.
+                                    if let Err(error) = store
+                                        .release_lease(
+                                            &lease.run_id,
+                                            &lease.worker_id,
+                                            &lease.generation,
+                                            Some(engine.clock().now()),
+                                            0,
+                                        )
+                                        .await
+                                        && !crate::is_execution_ownership_lost(&error)
+                                    {
+                                        tracing::error!(run_id = %lease.run_id, error = %error, "releasing duplicate workflow acquisition failed");
+                                    }
                                     continue;
                                 }
                                 let engine = Arc::clone(&engine);
@@ -202,6 +215,14 @@ mod in_flight_guard_tests {
         (guard, events)
     }
 
+    struct ActiveBody(StdArc<AtomicUsize>);
+
+    impl Drop for ActiveBody {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
     fn logged_containing(events: &Captured, needle: &str) -> bool {
         events.lock().iter().any(|fields| {
             fields
@@ -210,35 +231,36 @@ mod in_flight_guard_tests {
         })
     }
 
-    /// eve's `steering.scenario.test.ts`: "does not repeat a model step when background children
-    /// wake the owner mid-lease" forces `WORKFLOW_INLINE_OWNERSHIP_LEASE_SECONDS=1` so the run's
-    /// ownership lease expires mid-step, then asserts exactly one `step.started` per turn and
-    /// that `server.stderr()` contains "Step execution already in flight in this process". adam
-    /// has no separate ownership-lease backstop message; its analog is the run-level lease
-    /// `Worker::spawn` polls `claim_due_runs` against (`EngineConfig::lease_ms`), so this
-    /// reproduces the same race deterministically instead of fighting real-time scheduling: a
-    /// `ManualClock` is advanced past a claimed run's lease before its own executor renews it
-    /// (`Executor::drive`'s renewal tick has a 50ms real-time floor), and the test asserts the
-    /// resulting second `claim_due_runs` hit for the same run_id is dropped rather than spawning
-    /// a duplicate executor (the step still runs exactly once) and logs the same substring.
+    /// A duplicate same-process claim must not overlap the active body. After expiry,
+    /// the old acquisition cannot commit; its released successor is replayed once.
     #[tokio::test]
     async fn does_not_repeat_a_model_step_when_background_children_wake_the_owner_mid_lease() {
         let (_guard, events) = capture_logs();
         let starts = StdArc::new(AtomicUsize::new(0));
+        let active = StdArc::new(AtomicUsize::new(0));
         let registry = WorkflowRegistry::new();
         {
             let starts = StdArc::clone(&starts);
+            let active = StdArc::clone(&active);
             registry.register_fn(
                 "workflow//tests//singleFlightLease",
                 move |ctx: WorkflowCtx, _input| {
                     let starts = StdArc::clone(&starts);
+                    let active = StdArc::clone(&active);
                     Box::pin(async move {
-                        ctx.step("do-work", serde_json::Value::Null, move |_step, _input| {
+                        ctx.step("do-work", serde_json::Value::Null, move |step, _input| {
                             let starts = StdArc::clone(&starts);
+                            let active = StdArc::clone(&active);
                             async move {
+                                assert_eq!(
+                                    active.fetch_add(1, Ordering::SeqCst),
+                                    0,
+                                    "bodies never overlap"
+                                );
+                                let _active = ActiveBody(active);
                                 starts.fetch_add(1, Ordering::SeqCst);
                                 tokio::time::sleep(StdDuration::from_millis(300)).await;
-                                Ok(serde_json::Value::Null)
+                                Ok(serde_json::json!(step.attempt))
                             }
                         })
                         .await?;
@@ -298,10 +320,8 @@ mod in_flight_guard_tests {
             "expected the single-flight skip to be logged"
         );
 
-        // The original executor, still driving the run throughout, finishes the step and the
-        // run normally; `WorkerHandle::shutdown` is cooperative but not awaited mid-step (it
-        // would otherwise itself release the lease at the next select point), so wait for the
-        // natural completion first.
+        // The old acquisition must lose authority and join before a new attempt can run.
+        // No additional ManualClock advance is needed for the released successor to wake.
         let terminal = run
             .wait_for_terminal(StdDuration::from_secs(5))
             .await
@@ -309,8 +329,31 @@ mod in_flight_guard_tests {
         assert_eq!(terminal.status, RunStatus::Completed);
         assert_eq!(
             starts.load(Ordering::SeqCst),
-            1,
-            "the step must not have re-run to reach completion"
+            2,
+            "one valid replay follows the expired acquisition"
+        );
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        let events = crate::load_all_events(engine.store().as_ref(), run.run_id())
+            .await
+            .unwrap();
+        let completions = events
+            .iter()
+            .filter_map(|event| match &event.data {
+                crate::EventData::StepCompleted { result, .. } => Some(result),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            completions,
+            vec![&serde_json::json!(2)],
+            "old outcome never commits"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.data, crate::EventData::StepStarted { .. }))
+                .count(),
+            2
         );
 
         worker.shutdown().await;
