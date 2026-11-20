@@ -218,11 +218,20 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         assert!(gate.saw_cancel.load(Ordering::SeqCst));
         assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
         assert_eq!(matching(&ended, "turn.started").len(), 1);
-        let failed = matching(&ended, "turn.failed");
-        assert_eq!(failed.len(), 1);
-        assert_eq!(failed[0]["data"]["turnId"], original_turn);
+        let cancelled = matching(&ended, "turn.cancelled");
+        assert_eq!(cancelled.len(), 1);
+        assert_eq!(cancelled[0]["data"]["turnId"], original_turn);
+        assert!(matching(&ended, "turn.failed").is_empty());
         assert!(matching(&ended, "session.failed").is_empty());
         assert_eq!(matching(&ended, "input.resolved").len(), 1);
+        assert_eq!(matching(&ended, "approval.settled").len(), 1);
+        assert!(
+            matching(&ended, "action.result")
+                .iter()
+                .filter(|event| event["data"]["result"]["callId"] == CALL)
+                .count()
+                <= 1
+        );
         assert_eq!(
             bounded(answer.cancel()).await.unwrap(),
             CancelTurnResult::NoActiveTurn
