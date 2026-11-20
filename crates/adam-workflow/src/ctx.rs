@@ -25,11 +25,40 @@ pub struct StepCtx {
     pub attempt: u32,
     pub workflow_name: String,
     pub engine: Arc<crate::engine::Engine>,
+    /// Captured native acquisition and attempt. Inline calls without an executor have none.
+    #[doc(hidden)]
+    pub owner: Option<crate::store::ExecutionOwner>,
 }
 
 impl StepCtx {
     pub fn engine(&self) -> &Arc<crate::engine::Engine> {
         &self.engine
+    }
+
+    /// Binds a writer copy once; later callbacks retain this attempt rather than the latest one.
+    pub fn bind_writable(&self, writable: &RunWritable) -> Result<RunWritable, crate::WorldError> {
+        let owner = self
+            .owner
+            .as_ref()
+            .ok_or(crate::WorldError::ExecutionFencingUnsupported)?;
+        if writable.run_id() != self.run_id
+            || owner.lease.run_id != self.run_id
+            || !owner
+                .step
+                .as_ref()
+                .is_some_and(|step| step.step_id == self.step_id && step.attempt == self.attempt)
+        {
+            return Err(crate::WorldError::ExecutionOwnershipLost);
+        }
+        writable.with_owner(owner.clone())
+    }
+
+    pub fn writable(&self, namespace: Option<&str>) -> Result<RunWritable, crate::WorldError> {
+        self.bind_writable(&RunWritable::new(
+            self.engine.store().clone(),
+            self.run_id.clone(),
+            namespace,
+        ))
     }
 }
 
@@ -256,6 +285,7 @@ impl WorkflowCtx {
                     attempt: 1,
                     workflow_name: state.workflow_name.clone(),
                     engine: Arc::clone(&self.engine),
+                    owner: None,
                 }
             });
             let name = name.to_string();

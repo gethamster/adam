@@ -30,9 +30,29 @@ impl SessionError {
     pub fn message(message: impl Into<String>) -> Self {
         SessionError::Message(message.into())
     }
+
+    /// Transparent error wrappers can forward past the boxed native error itself.
+    pub(crate) fn is_execution_ownership_lost(&self) -> bool {
+        match self {
+            Self::Other(error) => {
+                adam_workflow::is_execution_ownership_lost(error.as_ref())
+                    || error
+                        .downcast_ref::<Self>()
+                        .is_some_and(Self::is_execution_ownership_lost)
+            }
+            _ => false,
+        }
+    }
     /// Keeps native boundaries and turn cancellations typed across Rust error wrappers.
     /// A trusted boundary takes precedence over a cancellation in its cause chain.
     pub fn from_box(error: BoxError) -> Self {
+        if adam_workflow::is_execution_ownership_lost(error.as_ref())
+            || error
+                .downcast_ref::<Self>()
+                .is_some_and(Self::is_execution_ownership_lost)
+        {
+            return SessionError::Other(error);
+        }
         if let Some(writer) =
             adam_harness::session_stream_write_error::find_session_stream_write_error(
                 error.as_ref(),
@@ -136,6 +156,22 @@ pub type SessionResult<T> = Result<T, SessionError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_owner_loss_survives_session_and_writer_wrappers_without_trusting_text() {
+        let error = SessionError::from(adam_workflow::WorldError::ExecutionOwnershipLost);
+        assert!(error.is_execution_ownership_lost());
+        assert!(SessionError::from_box(Box::new(error)).is_execution_ownership_lost());
+        let writer = adam_harness::HarnessError::SessionStreamWrite(
+            adam_harness::session_stream_write_error::SessionStreamWriteError::from_writer(
+                Box::new(adam_workflow::WorldError::ExecutionOwnershipLost),
+            ),
+        );
+        assert!(SessionError::from(writer).is_execution_ownership_lost());
+        assert!(
+            !SessionError::message("Execution ownership was lost").is_execution_ownership_lost()
+        );
+    }
 
     #[test]
     fn boxed_harness_turn_cancellations_stay_turn_cancellations() {

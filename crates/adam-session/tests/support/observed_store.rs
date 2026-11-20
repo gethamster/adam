@@ -283,6 +283,40 @@ impl WorldStore for ObservedStore {
             result
         })
     }
+    fn create_event_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: CreateEvent,
+        params: CreateEventParams,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async move {
+            let mut observed = observe(Some(run_id), &request);
+            let failure = self
+                .fault
+                .lock()
+                .as_ref()
+                .filter(|(predicate, _, _)| predicate(&observed))
+                .map(|(_, message, after)| (message.clone(), *after));
+            if let Some((message, false)) = &failure {
+                observed.faulted = true;
+                self.log.lock().push(observed);
+                return Err(WorldError::Storage(message.clone()));
+            }
+            let result = self
+                .inner
+                .create_event_owned(run_id, request, params, owner)
+                .await;
+            if result.is_ok() {
+                self.log.lock().push(observed);
+                self.changed.notify_waiters();
+                if let Some((message, true)) = failure {
+                    return Err(WorldError::Storage(message));
+                }
+            }
+            result
+        })
+    }
     fn list_events<'a>(
         &'a self,
         run_id: &'a str,
@@ -406,12 +440,68 @@ impl WorldStore for ObservedStore {
             }
         })
     }
+    fn stream_write_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        let mut after_fault = None;
+        if let Some((predicate, message, after_commit)) = self.observed_stream_fault.lock().as_ref()
+        {
+            let mut entry = Observed {
+                kind: "stream_write".into(),
+                run_id: Some(run_id.into()),
+                token: Some(name.into()),
+                payload: Some(JsonValue::Array(
+                    chunks
+                        .iter()
+                        .map(|chunk| {
+                            serde_json::from_slice::<JsonValue>(chunk).unwrap_or(JsonValue::Null)
+                        })
+                        .collect(),
+                )),
+                faulted: false,
+            };
+            entry.faulted = predicate(&entry);
+            let faulted = entry.faulted;
+            self.log.lock().push(entry);
+            if faulted {
+                let message = message.clone();
+                if *after_commit {
+                    after_fault = Some(message);
+                } else {
+                    return Box::pin(async move { Err(WorldError::Storage(message)) });
+                }
+            }
+        }
+        if let Some(message) = self.stream_write_fault.lock().clone() {
+            return Box::pin(async move { Err(WorldError::Storage(message)) });
+        }
+        let write = self.inner.stream_write_owned(run_id, name, chunks, owner);
+        Box::pin(async move {
+            let position = write.await?;
+            match after_fault {
+                Some(message) => Err(WorldError::Storage(message)),
+                None => Ok(position),
+            }
+        })
+    }
     fn stream_close<'a>(
         &'a self,
         run_id: &'a str,
         name: &'a str,
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner.stream_close(run_id, name)
+    }
+    fn stream_close_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.stream_close_owned(run_id, name, owner)
     }
     fn stream_info<'a>(
         &'a self,
@@ -462,20 +552,23 @@ impl WorldStore for ObservedStore {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<bool>> {
-        self.inner.renew_lease(run_id, worker_id, now, lease_ms)
+        self.inner
+            .renew_lease(run_id, worker_id, generation, now, lease_ms)
     }
     fn release_lease<'a>(
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner
-            .release_lease(run_id, worker_id, wake_at, seen_event_count)
+            .release_lease(run_id, worker_id, generation, wake_at, seen_event_count)
     }
     fn wake_run<'a>(
         &'a self,

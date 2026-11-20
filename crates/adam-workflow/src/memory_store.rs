@@ -39,7 +39,7 @@ struct RunRecord {
     hook_ids: Vec<String>,
     waits: IndexMap<String, Wait>,
     wake_at: Option<DateTime<Utc>>,
-    lease: Option<(String, DateTime<Utc>)>,
+    lease: Option<(String, String, DateTime<Utc>)>,
 }
 
 #[derive(Default)]
@@ -106,12 +106,48 @@ impl MemoryStore {
 /// The event and touched entities one append produced.
 type AppendOutcome = (Event, Option<Step>, Option<Hook>, Option<Wait>);
 
+fn ensure_owner(
+    state: &State,
+    run_id: &str,
+    owner: &ExecutionOwner,
+    request: Option<&CreateEvent>,
+    now: DateTime<Utc>,
+) -> StoreResult<()> {
+    let record = state
+        .runs
+        .get(run_id)
+        .ok_or(WorldError::ExecutionOwnershipLost)?;
+    if owner.lease.run_id != run_id
+        || owner.lease.generation.is_empty()
+        || record.run.is_terminal()
+        || record.run.expired_at.is_some()
+        || !record
+            .lease
+            .as_ref()
+            .is_some_and(|(worker, generation, expires)| {
+                worker == &owner.lease.worker_id
+                    && generation == &owner.lease.generation
+                    && *expires > now
+            })
+    {
+        return Err(WorldError::ExecutionOwnershipLost);
+    }
+    owner.validate_step(
+        owner
+            .step
+            .as_ref()
+            .and_then(|step| record.steps.get(&step.step_id)),
+        request,
+    )
+}
+
 fn append_event(
     state: &mut State,
     run_id: &str,
     request: CreateEvent,
     now: DateTime<Utc>,
     retention_ttl: chrono::Duration,
+    before_commit: impl FnOnce(&State) -> Result<(), WorldError>,
 ) -> Result<AppendOutcome, WorldError> {
     let record = state
         .runs
@@ -153,6 +189,7 @@ fn append_event(
         }),
     };
     let materialized = materialize_append(view, request, now, retention_ttl)?;
+    before_commit(state)?;
     if materialized.deduplicated {
         return Ok((materialized.event, None, None, None));
     }
@@ -278,16 +315,13 @@ fn purge_run_payloads(state: &mut State, run_id: &str, now: DateTime<Utc>) {
     state.streams.retain(|(id, _), _| id != run_id);
 }
 
-impl WorldStore for MemoryStore {
-    fn supports_atomic_start_hook(&self) -> bool {
-        true
-    }
-
-    fn create_event<'a>(
+impl MemoryStore {
+    fn create_event_inner<'a>(
         &'a self,
         run_id: Option<&'a str>,
         request: CreateEvent,
         params: CreateEventParams,
+        owner: Option<&'a ExecutionOwner>,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
             if run_id.is_some() && params.start_hook.is_some() {
@@ -295,14 +329,39 @@ impl WorldStore for MemoryStore {
                     "A start hook is only valid for run creation.".into(),
                 ));
             }
-            let now = self.clock.now();
             let result = {
                 let mut state = self.state.lock();
+                let now = self.clock.now();
+                if let Some(owner) = owner {
+                    ensure_owner(
+                        &state,
+                        run_id.ok_or(WorldError::ExecutionOwnershipLost)?,
+                        owner,
+                        Some(&request),
+                        now,
+                    )?;
+                }
+                let guarded_request = request.clone();
                 let result = match run_id {
                     None => create_run(&mut state, &request, &params, now, self.retention_ttl)?,
                     Some(run_id) => {
-                        let (event, step, hook, wait) =
-                            append_event(&mut state, run_id, request, now, self.retention_ttl)?;
+                        let (event, step, hook, wait) = append_event(
+                            &mut state,
+                            run_id,
+                            request,
+                            now,
+                            self.retention_ttl,
+                            |state| match owner {
+                                Some(owner) => ensure_owner(
+                                    state,
+                                    run_id,
+                                    owner,
+                                    Some(&guarded_request),
+                                    self.clock.now(),
+                                ),
+                                None => Ok(()),
+                            },
+                        )?;
                         let record = state.runs.get(run_id).expect("run present");
                         let skipped = match params.event_count {
                             Some(count) if count + 1 < event.slot => record
@@ -345,6 +404,121 @@ impl WorldStore for MemoryStore {
             }
             Ok(result)
         })
+    }
+}
+
+impl MemoryStore {
+    fn stream_write_inner<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+        owner: Option<&'a ExecutionOwner>,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(async move {
+            let (first, last) = {
+                let mut state = self.state.lock();
+                if let Some(owner) = owner {
+                    ensure_owner(&state, run_id, owner, None, self.clock.now())?;
+                }
+                if let Some(record) = state.runs.get(run_id)
+                    && record.run.expired_at.is_some()
+                {
+                    return Err(WorldError::StreamExpired {
+                        run_id: run_id.to_string(),
+                        name: name.to_string(),
+                    });
+                }
+                if let Some(owner) = owner {
+                    ensure_owner(&state, run_id, owner, None, self.clock.now())?;
+                }
+                if owner.is_some() && chunks.is_empty() {
+                    return Ok(state
+                        .streams
+                        .get(&(run_id.to_string(), name.to_string()))
+                        .map_or(0, |stream| stream.chunks.len() as u64));
+                }
+                let stream = state
+                    .streams
+                    .entry((run_id.to_string(), name.to_string()))
+                    .or_insert_with(|| StreamRecord {
+                        chunks: Vec::new(),
+                        closed: false,
+                    });
+                if stream.closed {
+                    return Err(WorldError::EntityConflict(format!(
+                        "Stream \"{name}\" of run \"{run_id}\" is closed"
+                    )));
+                }
+                let first = stream.chunks.len() as u64;
+                stream.chunks.extend(chunks);
+                (first, stream.chunks.len() as u64)
+            };
+            for index in first..last {
+                self.notify(StoreNotice::StreamChunk {
+                    run_id: run_id.to_string(),
+                    name: name.to_string(),
+                    index,
+                });
+            }
+            Ok(first)
+        })
+    }
+}
+
+impl MemoryStore {
+    fn stream_close_inner<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        owner: Option<&'a ExecutionOwner>,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            {
+                let mut state = self.state.lock();
+                if let Some(owner) = owner {
+                    ensure_owner(&state, run_id, owner, None, self.clock.now())?;
+                }
+                let stream = state
+                    .streams
+                    .entry((run_id.to_string(), name.to_string()))
+                    .or_insert_with(|| StreamRecord {
+                        chunks: Vec::new(),
+                        closed: false,
+                    });
+                stream.closed = true;
+            }
+            self.notify(StoreNotice::StreamClosed {
+                run_id: run_id.to_string(),
+                name: name.to_string(),
+            });
+            Ok(())
+        })
+    }
+}
+
+impl WorldStore for MemoryStore {
+    fn supports_atomic_start_hook(&self) -> bool {
+        true
+    }
+
+    fn create_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        self.create_event_inner(run_id, request, params, None)
+    }
+
+    fn create_event_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: CreateEvent,
+        params: CreateEventParams,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        self.create_event_inner(Some(run_id), request, params, Some(owner))
     }
 
     fn list_events<'a>(
@@ -606,42 +780,16 @@ impl WorldStore for MemoryStore {
         name: &'a str,
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
-        Box::pin(async move {
-            let (first, last) = {
-                let mut state = self.state.lock();
-                if let Some(record) = state.runs.get(run_id)
-                    && record.run.expired_at.is_some()
-                {
-                    return Err(WorldError::StreamExpired {
-                        run_id: run_id.to_string(),
-                        name: name.to_string(),
-                    });
-                }
-                let stream = state
-                    .streams
-                    .entry((run_id.to_string(), name.to_string()))
-                    .or_insert_with(|| StreamRecord {
-                        chunks: Vec::new(),
-                        closed: false,
-                    });
-                if stream.closed {
-                    return Err(WorldError::EntityConflict(format!(
-                        "Stream \"{name}\" of run \"{run_id}\" is closed"
-                    )));
-                }
-                let first = stream.chunks.len() as u64;
-                stream.chunks.extend(chunks);
-                (first, stream.chunks.len() as u64)
-            };
-            for index in first..last {
-                self.notify(StoreNotice::StreamChunk {
-                    run_id: run_id.to_string(),
-                    name: name.to_string(),
-                    index,
-                });
-            }
-            Ok(first)
-        })
+        self.stream_write_inner(run_id, name, chunks, None)
+    }
+    fn stream_write_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        self.stream_write_inner(run_id, name, chunks, Some(owner))
     }
 
     fn stream_close<'a>(
@@ -649,24 +797,15 @@ impl WorldStore for MemoryStore {
         run_id: &'a str,
         name: &'a str,
     ) -> BoxFuture<'a, StoreResult<()>> {
-        Box::pin(async move {
-            {
-                let mut state = self.state.lock();
-                let stream = state
-                    .streams
-                    .entry((run_id.to_string(), name.to_string()))
-                    .or_insert_with(|| StreamRecord {
-                        chunks: Vec::new(),
-                        closed: false,
-                    });
-                stream.closed = true;
-            }
-            self.notify(StoreNotice::StreamClosed {
-                run_id: run_id.to_string(),
-                name: name.to_string(),
-            });
-            Ok(())
-        })
+        self.stream_close_inner(run_id, name, None)
+    }
+    fn stream_close_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.stream_close_inner(run_id, name, Some(owner))
     }
 
     fn stream_info<'a>(
@@ -777,12 +916,12 @@ impl WorldStore for MemoryStore {
                 let lease_lapsed = record
                     .lease
                     .as_ref()
-                    .is_some_and(|(_, expires)| *expires <= now);
+                    .is_some_and(|(_, _, expires)| *expires <= now);
                 let woken = record.wake_at.is_some_and(|at| at <= now);
                 if record
                     .lease
                     .as_ref()
-                    .is_some_and(|(_, expires)| *expires > now)
+                    .is_some_and(|(_, _, expires)| *expires > now)
                 {
                     continue;
                 }
@@ -790,11 +929,13 @@ impl WorldStore for MemoryStore {
                     continue;
                 }
                 let expires_at = now + chrono::Duration::milliseconds(lease_ms);
-                record.lease = Some((worker_id.to_string(), expires_at));
+                let generation = crate::ids::create_worker_id();
+                record.lease = Some((worker_id.to_string(), generation.clone(), expires_at));
                 record.wake_at = None;
                 claimed.push(RunLease {
                     run_id: record.run.run_id.clone(),
                     worker_id: worker_id.to_string(),
+                    generation,
                     expires_at,
                 });
             }
@@ -821,16 +962,23 @@ impl WorldStore for MemoryStore {
             if record
                 .lease
                 .as_ref()
-                .is_some_and(|(owner, expires)| owner != worker_id && *expires > now)
+                .is_some_and(|(owner, _, expires)| owner != worker_id && *expires > now)
             {
                 return Ok(None);
             }
             let expires_at = now + chrono::Duration::milliseconds(lease_ms);
-            record.lease = Some((worker_id.to_string(), expires_at));
+            let generation = record
+                .lease
+                .as_ref()
+                .filter(|(_, _, expires)| *expires > now)
+                .map(|(_, generation, _)| generation.clone())
+                .unwrap_or_else(crate::ids::create_worker_id);
+            record.lease = Some((worker_id.to_string(), generation.clone(), expires_at));
             record.wake_at = None;
             Ok(Some(RunLease {
                 run_id: run_id.to_string(),
                 worker_id: worker_id.to_string(),
+                generation,
                 expires_at,
             }))
         })
@@ -840,16 +988,23 @@ impl WorldStore for MemoryStore {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<bool>> {
         Box::pin(async move {
             let mut state = self.state.lock();
+            let now = now.max(self.clock.now());
             let Some(record) = state.runs.get_mut(run_id) else {
                 return Ok(false);
             };
             match &mut record.lease {
-                Some((owner, expires)) if owner == worker_id && *expires > now => {
+                Some((owner, current_generation, expires))
+                    if owner == worker_id
+                        && current_generation == generation
+                        && !generation.is_empty()
+                        && *expires > now =>
+                {
                     *expires = now + chrono::Duration::milliseconds(lease_ms);
                     Ok(true)
                 }
@@ -862,6 +1017,7 @@ impl WorldStore for MemoryStore {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>> {
@@ -872,13 +1028,18 @@ impl WorldStore for MemoryStore {
                 let Some(record) = state.runs.get_mut(run_id) else {
                     return Ok(());
                 };
-                if record
+                if !record
                     .lease
                     .as_ref()
-                    .is_some_and(|(owner, _)| owner == worker_id)
+                    .is_some_and(|(owner, current_generation, _)| {
+                        owner == worker_id
+                            && current_generation == generation
+                            && !generation.is_empty()
+                    })
                 {
-                    record.lease = None;
+                    return Err(WorldError::ExecutionOwnershipLost);
                 }
+                record.lease = None;
                 // Events the worker never saw mean the run must run again right away.
                 record.wake_at = if record.run.event_count > seen_event_count {
                     Some(now)

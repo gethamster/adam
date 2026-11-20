@@ -111,7 +111,8 @@ impl UsageHandoff {
             return Err(invalid());
         }
         let input_sha256 = input_digest(input)?;
-        let writable = workflow.writable(Some(&format!("{NAMESPACE}.{}", step.step_id)));
+        let writable =
+            step.bind_writable(&workflow.writable(Some(&format!("{NAMESPACE}.{}", step.step_id))))?;
         let mut handoff = Self {
             step: step.clone(),
             writable,
@@ -212,7 +213,10 @@ impl UsageHandoff {
         }
         // A failed result can be after-commit. Verify the exact immutable record in either case;
         // do not retry the append blindly and do not turn a missing receipt into zero usage.
-        let _append = self.writable.write(bytes).await;
+        let append = self.writable.write(bytes).await;
+        if let Err(error @ adam_workflow::WorldError::ExecutionOwnershipLost) = append {
+            return Err(error.into());
+        }
         let after = self.records().await?;
         if after.get(&self.step.attempt) == Some(&record) {
             Ok(())

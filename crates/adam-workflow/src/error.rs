@@ -70,6 +70,12 @@ pub enum WorldError {
     /// No candidate run was created because another run owns its requested start address.
     #[error("Start address is already owned by run \"{conflicting_run_id}\"")]
     StartHookConflict { conflicting_run_id: String },
+    /// The captured lease acquisition or step attempt no longer owns this mutation.
+    #[error("The native execution owner is no longer current")]
+    ExecutionOwnershipLost,
+    /// Unknown custom stores must refuse guarded execution instead of approximating it.
+    #[error("The workflow store does not support atomic execution fencing")]
+    ExecutionFencingUnsupported,
     #[error("storage error: {0}")]
     Storage(String),
 }
@@ -91,6 +97,9 @@ impl WorldError {
 /// Errors a step body returns. Anything not fatal is retried up to the step's `max_retries`.
 #[derive(Debug, thiserror::Error)]
 pub enum StepError {
+    /// The owning native acquisition or attempt ended; never a new failed step outcome.
+    #[error("Execution ownership was lost")]
+    OwnershipLost,
     /// Never retried; bubbles into the workflow as a failed step.
     #[error("{0}")]
     Fatal(String),
@@ -120,6 +129,7 @@ impl StepError {
     }
     pub fn message(&self) -> &str {
         match self {
+            StepError::OwnershipLost => "Execution ownership was lost",
             StepError::Fatal(m) | StepError::Failed(m) => m,
             StepError::Retryable { message, .. } => message,
         }
@@ -131,7 +141,46 @@ impl StepError {
 
 impl From<Box<dyn std::error::Error + Send + Sync>> for StepError {
     fn from(error: Box<dyn std::error::Error + Send + Sync>) -> Self {
-        StepError::Failed(error.to_string())
+        if is_execution_ownership_lost(error.as_ref()) {
+            StepError::OwnershipLost
+        } else {
+            StepError::Failed(error.to_string())
+        }
+    }
+}
+
+/// Detects only native ownership loss, including native writer wrappers on the source chain.
+pub fn is_execution_ownership_lost(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut error = Some(error);
+    let mut seen = std::collections::HashSet::new();
+    while let Some(current) = error {
+        if !seen.insert(current as *const dyn std::error::Error as *const ()) {
+            return false;
+        }
+        if matches!(
+            current.downcast_ref::<WorldError>(),
+            Some(WorldError::ExecutionOwnershipLost)
+        ) || matches!(
+            current.downcast_ref::<StepError>(),
+            Some(StepError::OwnershipLost)
+        ) || matches!(
+            current.downcast_ref::<WorkflowError>(),
+            Some(WorkflowError::World(WorldError::ExecutionOwnershipLost))
+        ) {
+            return true;
+        }
+        error = current.source();
+    }
+    false
+}
+
+impl From<WorldError> for StepError {
+    fn from(error: WorldError) -> Self {
+        if matches!(error, WorldError::ExecutionOwnershipLost) {
+            StepError::OwnershipLost
+        } else {
+            StepError::Failed(error.to_string())
+        }
     }
 }
 
@@ -214,5 +263,35 @@ impl WorkflowError {
 impl From<StructuredError> for WorkflowError {
     fn from(error: StructuredError) -> Self {
         WorkflowError::Failed(error)
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("native wrapper")]
+    struct Wrapped(#[source] WorldError);
+
+    #[test]
+    fn ownership_loss_survives_native_source_wrapping_without_trusting_text() {
+        let native: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(Wrapped(WorldError::ExecutionOwnershipLost));
+        assert!(is_execution_ownership_lost(native.as_ref()));
+        assert!(matches!(StepError::from(native), StepError::OwnershipLost));
+        let text = WorldError::Storage(WorldError::ExecutionOwnershipLost.to_string());
+        assert!(!is_execution_ownership_lost(&text));
+        assert!(matches!(StepError::from(text), StepError::Failed(_)));
+        assert!(!is_execution_ownership_lost(
+            &WorldError::ExecutionFencingUnsupported
+        ));
+        let transparent: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(WorkflowError::World(WorldError::ExecutionOwnershipLost));
+        assert!(is_execution_ownership_lost(transparent.as_ref()));
+        assert!(matches!(
+            StepError::from(transparent),
+            StepError::OwnershipLost
+        ));
     }
 }

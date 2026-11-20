@@ -102,6 +102,31 @@ impl WorldStore for ChaosStore {
             result
         })
     }
+    fn create_event_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: CreateEvent,
+        params: CreateEventParams,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async move {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let fail = call == self.fail_at.load(Ordering::SeqCst);
+            if fail && self.mode == ChaosMode::BeforeCommit {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage("chaos: failed before commit".into()));
+            }
+            let result = self
+                .inner
+                .create_event_owned(run_id, request, params, owner)
+                .await;
+            if fail && result.is_ok() {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage("chaos: failed after commit".into()));
+            }
+            result
+        })
+    }
     fn list_events<'a>(
         &'a self,
         run_id: &'a str,
@@ -189,12 +214,51 @@ impl WorldStore for ChaosStore {
             result
         })
     }
+    fn stream_write_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(async move {
+            let selected = self.stream_namespace.as_deref() == Some(name);
+            let fail = selected
+                && self.stream_calls.fetch_add(1, Ordering::SeqCst) + 1
+                    == self.stream_fail_at.load(Ordering::SeqCst);
+            if fail && self.mode == ChaosMode::BeforeCommit {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: stream append failed before commit".into(),
+                ));
+            }
+            let result = self
+                .inner
+                .stream_write_owned(run_id, name, chunks, owner)
+                .await;
+            if fail && result.is_ok() {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: stream append failed after commit".into(),
+                ));
+            }
+            result
+        })
+    }
     fn stream_close<'a>(
         &'a self,
         run_id: &'a str,
         name: &'a str,
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner.stream_close(run_id, name)
+    }
+    fn stream_close_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.stream_close_owned(run_id, name, owner)
     }
     fn stream_info<'a>(
         &'a self,
@@ -239,20 +303,23 @@ impl WorldStore for ChaosStore {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<bool>> {
-        self.inner.renew_lease(run_id, worker_id, now, lease_ms)
+        self.inner
+            .renew_lease(run_id, worker_id, generation, now, lease_ms)
     }
     fn release_lease<'a>(
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner
-            .release_lease(run_id, worker_id, wake_at, seen_event_count)
+            .release_lease(run_id, worker_id, generation, wake_at, seen_event_count)
     }
     fn wake_run<'a>(
         &'a self,
@@ -384,6 +451,20 @@ impl WorldStore for RandomChaosStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(self.guarded(self.inner.create_event(run_id, request, params)))
     }
+    fn create_event_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: CreateEvent,
+        params: CreateEventParams,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(
+            self.guarded(
+                self.inner
+                    .create_event_owned(run_id, request, params, owner),
+            ),
+        )
+    }
     fn list_events<'a>(
         &'a self,
         run_id: &'a str,
@@ -452,12 +533,29 @@ impl WorldStore for RandomChaosStore {
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(self.guarded(self.inner.stream_write(run_id, name, chunks)))
     }
+    fn stream_write_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(self.guarded(self.inner.stream_write_owned(run_id, name, chunks, owner)))
+    }
     fn stream_close<'a>(
         &'a self,
         run_id: &'a str,
         name: &'a str,
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(self.guarded(self.inner.stream_close(run_id, name)))
+    }
+    fn stream_close_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(self.guarded(self.inner.stream_close_owned(run_id, name, owner)))
     }
     fn stream_info<'a>(
         &'a self,
@@ -507,24 +605,32 @@ impl WorldStore for RandomChaosStore {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<bool>> {
-        Box::pin(self.guarded(self.inner.renew_lease(run_id, worker_id, now, lease_ms)))
+        Box::pin(
+            self.guarded(
+                self.inner
+                    .renew_lease(run_id, worker_id, generation, now, lease_ms),
+            ),
+        )
     }
     fn release_lease<'a>(
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>> {
-        Box::pin(
-            self.guarded(
-                self.inner
-                    .release_lease(run_id, worker_id, wake_at, seen_event_count),
-            ),
-        )
+        Box::pin(self.guarded(self.inner.release_lease(
+            run_id,
+            worker_id,
+            generation,
+            wake_at,
+            seen_event_count,
+        )))
     }
     fn wake_run<'a>(
         &'a self,

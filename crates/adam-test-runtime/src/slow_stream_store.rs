@@ -57,6 +57,16 @@ impl WorldStore for SlowStreamStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         self.inner.create_event(run_id, request, params)
     }
+    fn create_event_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: CreateEvent,
+        params: CreateEventParams,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        self.inner
+            .create_event_owned(run_id, request, params, owner)
+    }
     fn list_events<'a>(
         &'a self,
         run_id: &'a str,
@@ -135,12 +145,41 @@ impl WorldStore for SlowStreamStore {
             self.inner.stream_write(run_id, name, chunks).await
         })
     }
+    fn stream_write_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(async move {
+            if (self.matches)(run_id, name)
+                && self
+                    .delayed
+                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                tokio::time::sleep(self.delay).await;
+            }
+            self.inner
+                .stream_write_owned(run_id, name, chunks, owner)
+                .await
+        })
+    }
     fn stream_close<'a>(
         &'a self,
         run_id: &'a str,
         name: &'a str,
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner.stream_close(run_id, name)
+    }
+    fn stream_close_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.stream_close_owned(run_id, name, owner)
     }
     fn stream_info<'a>(
         &'a self,
@@ -185,20 +224,23 @@ impl WorldStore for SlowStreamStore {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<bool>> {
-        self.inner.renew_lease(run_id, worker_id, now, lease_ms)
+        self.inner
+            .renew_lease(run_id, worker_id, generation, now, lease_ms)
     }
     fn release_lease<'a>(
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>> {
         self.inner
-            .release_lease(run_id, worker_id, wake_at, seen_event_count)
+            .release_lease(run_id, worker_id, generation, wake_at, seen_event_count)
     }
     fn wake_run<'a>(
         &'a self,

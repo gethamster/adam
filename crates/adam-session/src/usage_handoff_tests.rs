@@ -367,3 +367,6 @@ async fn paid_handoff_unknown_prior_lookup_is_not_an_empty_receipt() {
     assert_eq!(value, "unknown blocks admission");
     assert_eq!(admitted.load(Ordering::SeqCst), 1);
 }
+
+#[path = "usage_handoff_tests/attempt_takeover.rs"]
+mod attempt_takeover;

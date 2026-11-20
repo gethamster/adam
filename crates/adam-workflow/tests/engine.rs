@@ -862,14 +862,24 @@ async fn worker_only_claims_runs_pinned_to_its_deployment() {
         assert!(
             !fixture
                 .store
-                .renew_lease(mine.run_id(), "w", later, 1_000)
+                .renew_lease(mine.run_id(), "w", &claimed[0].generation, later, 1_000)
                 .await
                 .unwrap()
         );
         assert!(
             fixture
                 .store
-                .renew_lease(mine.run_id(), "w3", later, 1_000)
+                .renew_lease(
+                    mine.run_id(),
+                    "w3",
+                    &expired
+                        .iter()
+                        .find(|lease| lease.run_id == mine.run_id())
+                        .unwrap()
+                        .generation,
+                    later,
+                    1_000
+                )
                 .await
                 .unwrap()
         );

@@ -108,10 +108,13 @@ impl SessionStateCursor {
             .transpose()?;
         let input = serde_json::to_value(&event)?;
         self.workflow_ctx()
-            .step(step_name, input, move |_step, input| {
+            .step(step_name, input, move |step, input| {
                 let writable = writable.clone();
                 let delivery_ids = delivery_ids.clone();
                 async move {
+                    let writable = step
+                        .bind_writable(&writable)
+                        .map_err(adam_workflow::StepError::from)?;
                     let event: adam_protocol::StreamEventBody = serde_json::from_value(input)
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
                     let stamped =
@@ -119,7 +122,7 @@ impl SessionStateCursor {
                     writable
                         .write(adam_protocol::encode_message_stream_event(&stamped))
                         .await
-                        .map_err(|error| adam_workflow::StepError::failed(error.to_string()))?;
+                        .map_err(adam_workflow::StepError::from)?;
                     Ok(adam_protocol::JsonValue::Null)
                 }
             })

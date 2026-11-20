@@ -53,9 +53,10 @@ pub(crate) async fn emit_terminal_session_completion_for_turn(
     ctx.step(
         "emitTerminalSessionCompletion",
         serde_json::json!({ "serializedContext": serialized_context, "turn": turn }),
-        move |_step, input| {
+        move |step, input| {
             let writable = writable.clone();
             async move {
+                let writable = step.bind_writable(&writable).map_err(StepError::from)?;
                 let serialized_context = read_serialized_context(&input);
                 let turn: Option<SessionTurn> =
                     serde_json::from_value(input.get("turn").cloned().unwrap_or(JsonValue::Null))
@@ -68,7 +69,14 @@ pub(crate) async fn emit_terminal_session_completion_for_turn(
                     None,
                     turn.as_ref(),
                 )
-                .await;
+                .await
+                .map_err(|error| {
+                    if error.is_execution_ownership_lost() {
+                        StepError::OwnershipLost
+                    } else {
+                        StepError::failed(error.to_string())
+                    }
+                })?;
                 Ok(JsonValue::Null)
             }
         },
@@ -93,9 +101,10 @@ pub async fn emit_terminal_session_failure(
             "serializedContext": serialized_context,
             "turnId": turn_id,
         }),
-        move |_step, input| {
+        move |step, input| {
             let writable = writable.clone();
             async move {
+                let writable = step.bind_writable(&writable).map_err(StepError::from)?;
                 let serialized_context = read_serialized_context(&input);
                 let error = input.get("error").cloned().unwrap_or(JsonValue::Null);
                 let turn_id = input.get("turnId").and_then(JsonValue::as_str);
@@ -106,7 +115,13 @@ pub async fn emit_terminal_session_failure(
                     turn_id,
                 )
                 .await
-                .map_err(|error| StepError::failed(error.to_string()))?;
+                .map_err(|error| {
+                    if error.is_execution_ownership_lost() {
+                        StepError::OwnershipLost
+                    } else {
+                        StepError::failed(error.to_string())
+                    }
+                })?;
                 Ok(JsonValue::Null)
             }
         },
@@ -190,8 +205,7 @@ async fn emit_terminal_session_failure_event(
         &error_id,
         turn_id,
     )
-    .await;
-    Ok(())
+    .await
 }
 
 async fn emit_failure(
@@ -201,7 +215,7 @@ async fn emit_failure(
     session_id: &str,
     error_id: &str,
     turn_id: Option<&str>,
-) {
+) -> SessionResult<()> {
     let failure = build_terminal_session_failure(error, session_id, error_id);
     // Only correlation fields reach provider logs: the raw error stays in the private event.
     tracing::error!(
@@ -218,7 +232,7 @@ async fn emit_failure(
         session_id,
         turn_id,
     )
-    .await;
+    .await
 }
 
 fn read_session_id(serialized_context: &JsonObject) -> String {
@@ -244,7 +258,7 @@ pub async fn emit_terminal_session_event(
     error_id: Option<&str>,
     turn_id: Option<&str>,
 ) {
-    emit_terminal_session_event_for_turn(
+    let _ = emit_terminal_session_event_for_turn(
         serialized_context,
         session_writable,
         event,
@@ -262,10 +276,10 @@ async fn emit_terminal_session_event_for_turn(
     error_id: Option<&str>,
     turn_id: Option<&str>,
     turn: Option<&SessionTurn>,
-) {
+) -> SessionResult<()> {
     let session_id = read_session_id(serialized_context);
     let ctx = restore_context(serialized_context, error_id, event.event_type(), turn).await;
-    deliver_terminal_event(ctx, session_writable, event, error_id, &session_id, turn_id).await;
+    deliver_terminal_event(ctx, session_writable, event, error_id, &session_id, turn_id).await
 }
 
 /// Restores the session's context. A context that no longer deserializes must not stop the
@@ -313,8 +327,7 @@ async fn restore_context(
 }
 
 /// The terminal event's own handler (eve's inner `handleEvent`): the channel adapter first, then
-/// the durable stream, then close after the terminal write succeeds. Neither a throwing adapter
-/// handler nor a failed write/close escapes it.
+/// the durable stream, then close after the terminal write succeeds. Ordinary adapter/write failures remain best effort; native execution ownership loss escapes it.
 fn terminal_event_handler(
     ctx: Option<SharedContext>,
     session_writable: RunWritable,
@@ -351,13 +364,23 @@ fn terminal_event_handler(
                 .write(encode_message_stream_event(&stamped))
                 .await
             {
+                if adam_workflow::is_execution_ownership_lost(&error) {
+                    return Err(adam_harness::HarnessError::SessionStreamWrite(
+                        adam_harness::session_stream_write_error::SessionStreamWriteError::from_writer(Box::new(error)),
+                    ));
+                }
                 tracing::error!(
                     %error,
                     error_id,
                     session_id,
                     "failed to write terminal {event_type} event to durable stream"
                 );
-            } else if session_writable.close().await.is_err() {
+            } else if let Err(error) = session_writable.close().await {
+                if adam_workflow::is_execution_ownership_lost(&error) {
+                    return Err(adam_harness::HarnessError::SessionStreamWrite(
+                        adam_harness::session_stream_write_error::SessionStreamWriteError::from_writer(Box::new(error)),
+                    ));
+                }
                 tracing::error!(
                     error_id,
                     session_id,
@@ -414,7 +437,7 @@ async fn deliver_terminal_event(
     error_id: Option<&str>,
     session_id: &str,
     turn_id: Option<&str>,
-) {
+) -> SessionResult<()> {
     let event_type = event.event_type();
     let handle_event = terminal_event_handler(
         ctx.clone(),
@@ -443,6 +466,9 @@ async fn deliver_terminal_event(
         Some(ctx) => scoped(ctx, async move { emit(event, None).await }).await,
     };
     if let Err(error) = result {
+        if adam_workflow::is_execution_ownership_lost(&error) {
+            return Err(crate::SessionError::from(error));
+        }
         tracing::error!(
             %error,
             error_id,
@@ -453,6 +479,7 @@ async fn deliver_terminal_event(
     if let Some(bound) = bound {
         (bound.flush)().await;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -568,7 +595,7 @@ mod tests {
         async fn run(&self, error: JsonValue, session_id: &str) -> CapturedLogs {
             let logs = CapturedLogs::default();
             let _guard = tracing::subscriber::set_default(logs.clone());
-            emit_failure(
+            let _ = emit_failure(
                 self.restored(),
                 &self.writable,
                 &error,

@@ -26,6 +26,7 @@ pub struct RunWritable {
     store: SharedStore,
     run_id: String,
     name: String,
+    owner: Option<crate::store::ExecutionOwner>,
 }
 
 impl std::fmt::Debug for RunWritable {
@@ -43,7 +44,24 @@ impl RunWritable {
             store,
             run_id,
             name: stream_name(namespace),
+            owner: None,
         }
+    }
+
+    /// Captures native execution authority without changing this transport's run or namespace.
+    pub fn with_owner(&self, owner: crate::store::ExecutionOwner) -> Result<Self, WorldError> {
+        if owner.lease.run_id != self.run_id {
+            return Err(WorldError::ExecutionOwnershipLost);
+        }
+        if let Some(existing) = &self.owner
+            && existing != &owner
+        {
+            return Err(WorldError::ExecutionOwnershipLost);
+        }
+        Ok(Self {
+            owner: Some(owner),
+            ..self.clone()
+        })
     }
 
     pub fn run_id(&self) -> &str {
@@ -56,12 +74,16 @@ impl RunWritable {
 
     /// Appends one chunk; returns its absolute index.
     pub async fn write(&self, chunk: impl Into<Bytes>) -> Result<u64, WorldError> {
-        self.store
-            .stream_write(&self.run_id, &self.name, vec![chunk.into()])
-            .await
+        self.write_many(vec![chunk.into()]).await
     }
 
     pub async fn write_many(&self, chunks: Vec<Bytes>) -> Result<u64, WorldError> {
+        if let Some(owner) = &self.owner {
+            return self
+                .store
+                .stream_write_owned(&self.run_id, &self.name, chunks, owner)
+                .await;
+        }
         if chunks.is_empty() {
             let info = self.store.stream_info(&self.run_id, &self.name).await?;
             return Ok((info.tail_index + 1) as u64);
@@ -72,6 +94,12 @@ impl RunWritable {
     }
 
     pub async fn close(&self) -> Result<(), WorldError> {
+        if let Some(owner) = &self.owner {
+            return self
+                .store
+                .stream_close_owned(&self.run_id, &self.name, owner)
+                .await;
+        }
         self.store.stream_close(&self.run_id, &self.name).await
     }
 

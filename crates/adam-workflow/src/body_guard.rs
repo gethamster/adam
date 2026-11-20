@@ -26,7 +26,8 @@ use tokio::sync::broadcast;
 
 use crate::model::*;
 use crate::store::{
-    ListRunsParams, Page, RunLease, SharedStore, StoreNotice, StoreResult, WorldStore,
+    ExecutionOwner, ListRunsParams, Page, RunLease, SharedStore, StoreNotice, StoreResult,
+    WorldStore,
 };
 
 thread_local! {
@@ -93,6 +94,17 @@ impl WorldStore for GuardedStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         assert_outside_body("create_event");
         self.0.create_event(run_id, request, params)
+    }
+
+    fn create_event_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: CreateEvent,
+        params: CreateEventParams,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        assert_outside_body("create_event_owned");
+        self.0.create_event_owned(run_id, request, params, owner)
     }
 
     fn list_events<'a>(
@@ -188,6 +200,17 @@ impl WorldStore for GuardedStore {
         self.0.stream_write(run_id, name, chunks)
     }
 
+    fn stream_write_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        chunks: Vec<Bytes>,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        assert_outside_body("stream_write_owned");
+        self.0.stream_write_owned(run_id, name, chunks, owner)
+    }
+
     fn stream_close<'a>(
         &'a self,
         run_id: &'a str,
@@ -195,6 +218,16 @@ impl WorldStore for GuardedStore {
     ) -> BoxFuture<'a, StoreResult<()>> {
         assert_outside_body("stream_close");
         self.0.stream_close(run_id, name)
+    }
+
+    fn stream_close_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        name: &'a str,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        assert_outside_body("stream_close_owned");
+        self.0.stream_close_owned(run_id, name, owner)
     }
 
     fn stream_info<'a>(
@@ -250,23 +283,26 @@ impl WorldStore for GuardedStore {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<bool>> {
         assert_outside_body("renew_lease");
-        self.0.renew_lease(run_id, worker_id, now, lease_ms)
+        self.0
+            .renew_lease(run_id, worker_id, generation, now, lease_ms)
     }
 
     fn release_lease<'a>(
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>> {
         assert_outside_body("release_lease");
         self.0
-            .release_lease(run_id, worker_id, wake_at, seen_event_count)
+            .release_lease(run_id, worker_id, generation, wake_at, seen_event_count)
     }
 
     fn wake_run<'a>(

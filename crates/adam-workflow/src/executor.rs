@@ -22,7 +22,76 @@ use crate::model::*;
 #[cfg(test)]
 #[path = "callback_hook_replay_tests.rs"]
 mod callback_hook_replay_tests;
-use crate::store::{RunLease, StoreNotice, load_all_events};
+use crate::store::{
+    ExecutionOwner, RunLease, SharedStore, StepAttempt, StoreNotice, load_all_events,
+};
+
+/// All executor-origin journal mutations retain the acquisition that started this executor.
+/// External control/delivery APIs deliberately do not use this handle.
+struct OwnedEvents {
+    store: SharedStore,
+    owner: ExecutionOwner,
+}
+
+impl OwnedEvents {
+    fn new(engine: &Engine, lease: &RunLease) -> Self {
+        Self {
+            store: engine.store().clone(),
+            owner: ExecutionOwner {
+                lease: lease.clone(),
+                step: None,
+            },
+        }
+    }
+
+    fn for_step(&self, step_id: &str, attempt: u32) -> Self {
+        Self {
+            store: self.store.clone(),
+            owner: ExecutionOwner {
+                lease: self.owner.lease.clone(),
+                step: Some(StepAttempt {
+                    step_id: step_id.into(),
+                    attempt,
+                }),
+            },
+        }
+    }
+
+    async fn create_event(
+        &self,
+        run_id: Option<&str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+    ) -> Result<EventResult, WorldError> {
+        if run_id != Some(self.owner.lease.run_id.as_str()) {
+            return Err(WorldError::ExecutionOwnershipLost);
+        }
+        self.store
+            .create_event_owned(&self.owner.lease.run_id, request, params, &self.owner)
+            .await
+    }
+}
+
+impl std::ops::Deref for OwnedEvents {
+    type Target = SharedStore;
+    fn deref(&self) -> &Self::Target {
+        &self.store
+    }
+}
+
+enum StepTaskResult {
+    Done(String),
+    OwnershipLost,
+    StoreFailed(WorldError),
+}
+
+fn step_append_failure(error: WorldError, correlation: String) -> StepTaskResult {
+    match error {
+        WorldError::ExecutionOwnershipLost => StepTaskResult::OwnershipLost,
+        WorldError::ExecutionFencingUnsupported => StepTaskResult::StoreFailed(error),
+        _ => StepTaskResult::Done(correlation),
+    }
+}
 
 /// Why an execution attempt returned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +121,7 @@ pub async fn execute_run(
     engine: Arc<Engine>,
     lease: RunLease,
 ) -> Result<ExecutionOutcome, WorldError> {
-    execute_run_inner(engine, lease, None).await
+    ownership_outcome(execute_run_inner(engine, lease, None).await)
 }
 
 /// [`execute_run`], but cooperative: at the next natural step boundary (a durable wait, not the
@@ -66,7 +135,16 @@ pub(crate) async fn execute_run_with_stop(
     lease: RunLease,
     stop: watch::Receiver<bool>,
 ) -> Result<ExecutionOutcome, WorldError> {
-    execute_run_inner(engine, lease, Some(stop)).await
+    ownership_outcome(execute_run_inner(engine, lease, Some(stop)).await)
+}
+
+fn ownership_outcome(
+    result: Result<ExecutionOutcome, WorldError>,
+) -> Result<ExecutionOutcome, WorldError> {
+    match result {
+        Err(WorldError::ExecutionOwnershipLost) => Ok(ExecutionOutcome::LeaseLost),
+        other => other,
+    }
 }
 
 async fn execute_run_inner(
@@ -74,21 +152,27 @@ async fn execute_run_inner(
     lease: RunLease,
     stop: Option<watch::Receiver<bool>>,
 ) -> Result<ExecutionOutcome, WorldError> {
-    let store = engine.store().clone();
+    let store = OwnedEvents::new(&engine, &lease);
     let run_id = lease.run_id.clone();
     let run = store.get_run(&run_id).await?;
     if run.is_terminal() {
         store
-            .release_lease(&run_id, &lease.worker_id, None, run.event_count)
+            .release_lease(
+                &run_id,
+                &lease.worker_id,
+                &lease.generation,
+                None,
+                run.event_count,
+            )
             .await?;
         return Ok(ExecutionOutcome::Terminal(run.status));
     }
 
     let Some(workflow) = engine.registry().get(&run.workflow_name) else {
         let error = WorkflowError::NotRegistered(run.workflow_name.clone());
-        fail_run(&engine, &run_id, &error).await?;
+        fail_run(&engine, &lease, &error).await?;
         store
-            .release_lease(&run_id, &lease.worker_id, None, u64::MAX)
+            .release_lease(&run_id, &lease.worker_id, &lease.generation, None, u64::MAX)
             .await?;
         return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
     };
@@ -120,9 +204,9 @@ async fn execute_run_inner(
     let recorded_hook_tokens = match recorded_hook_tokens(&run_id, &events) {
         Ok(tokens) => tokens,
         Err(error) => {
-            fail_run(&engine, &run_id, &error).await?;
+            fail_run(&engine, &lease, &error).await?;
             store
-                .release_lease(&run_id, &lease.worker_id, None, u64::MAX)
+                .release_lease(&run_id, &lease.worker_id, &lease.generation, None, u64::MAX)
                 .await?;
             return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
         }
@@ -150,12 +234,12 @@ async fn execute_run_inner(
             {
                 fail_run(
                     &engine,
-                    &run_id,
+                    &lease,
                     &WorkflowError::ReplayDivergence("Invalid initial hook identity.".into()),
                 )
                 .await?;
                 store
-                    .release_lease(&run_id, &lease.worker_id, None, u64::MAX)
+                    .release_lease(&run_id, &lease.worker_id, &lease.generation, None, u64::MAX)
                     .await?;
                 return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
             }
@@ -181,14 +265,14 @@ async fn execute_run_inner(
         } else {
             fail_run(
                 &engine,
-                &run_id,
+                &lease,
                 &WorkflowError::ReplayDivergence(
                     "Initial hook has no typed creation event.".into(),
                 ),
             )
             .await?;
             store
-                .release_lease(&run_id, &lease.worker_id, None, u64::MAX)
+                .release_lease(&run_id, &lease.worker_id, &lease.generation, None, u64::MAX)
                 .await?;
             return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
         }
@@ -279,11 +363,18 @@ fn recorded_hook_tokens(
     Ok(tokens)
 }
 
-async fn fail_run(engine: &Engine, run_id: &str, error: &WorkflowError) -> Result<(), WorldError> {
+async fn fail_run(
+    engine: &Engine,
+    lease: &RunLease,
+    error: &WorkflowError,
+) -> Result<(), WorldError> {
+    if crate::error::is_execution_ownership_lost(error) {
+        return Err(WorldError::ExecutionOwnershipLost);
+    }
+    let run_id = lease.run_id.as_str();
     let structured = error.to_structured();
     let error_code = structured.code.clone();
-    match engine
-        .store()
+    match OwnedEvents::new(engine, lease)
         .create_event(
             Some(run_id),
             CreateEvent::new(
@@ -311,7 +402,7 @@ struct Executor {
     /// Index into `events` of the next event to deliver.
     next_slot: usize,
     /// Running step attempts; each task resolves to its step's correlation id.
-    step_tasks: JoinSet<String>,
+    step_tasks: JoinSet<StepTaskResult>,
     step_aborts: HashMap<String, AbortHandle>,
     notices: broadcast::Receiver<StoreNotice>,
     flag: Arc<FlagWaker>,
@@ -365,7 +456,7 @@ impl Executor {
     }
 
     async fn drive(&mut self, body: &mut Body) -> Result<ExecutionOutcome, WorldError> {
-        let store = self.engine.store().clone();
+        let store = OwnedEvents::new(&self.engine, &self.lease);
         let lease_ms = self.engine.config().lease_ms;
         let mut lease_tick =
             tokio::time::interval(Duration::from_millis((lease_ms / 3).max(50) as u64));
@@ -393,7 +484,7 @@ impl Executor {
                         return Ok(ExecutionOutcome::Terminal(status));
                     }
                     Err(error) => {
-                        fail_run(&self.engine, &self.lease.run_id.clone(), &error).await?;
+                        fail_run(&self.engine, &self.lease, &error).await?;
                         return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
                     }
                 }
@@ -416,7 +507,7 @@ impl Executor {
                 let error = WorkflowError::ReplayDivergence(
                     "Workflow body suspended without a pending durable operation.".into(),
                 );
-                fail_run(&self.engine, &self.lease.run_id.clone(), &error).await?;
+                fail_run(&self.engine, &self.lease, &error).await?;
                 return Ok(ExecutionOutcome::Terminal(RunStatus::Failed));
             }
 
@@ -429,7 +520,13 @@ impl Executor {
                     let wake_at = if has_timers { next_timer } else { None };
                     let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
                     store
-                        .release_lease(self.run_id(), &self.lease.worker_id, wake_at, seen)
+                        .release_lease(
+                            self.run_id(),
+                            &self.lease.worker_id,
+                            &self.lease.generation,
+                            wake_at,
+                            seen,
+                        )
                         .await?;
                     return Ok(ExecutionOutcome::Parked { wake_at });
                 }
@@ -462,7 +559,7 @@ impl Executor {
                     let now = self.engine.clock().now();
                     let seen = self.events.last().map(|e| e.slot).unwrap_or(0);
                     store
-                        .release_lease(self.run_id(), &self.lease.worker_id, Some(now), seen)
+                        .release_lease(self.run_id(), &self.lease.worker_id, &self.lease.generation, Some(now), seen)
                         .await?;
                     return Ok(ExecutionOutcome::Parked { wake_at: Some(now) });
                 }
@@ -482,7 +579,7 @@ impl Executor {
                 }
                 _ = lease_tick.tick() => {
                     let now = self.engine.clock().now();
-                    if !store.renew_lease(self.run_id(), &self.lease.worker_id, now, lease_ms).await? {
+                    if !store.renew_lease(self.run_id(), &self.lease.worker_id, &self.lease.generation, now, lease_ms).await? {
                         return Ok(ExecutionOutcome::LeaseLost);
                     }
                 }
@@ -490,9 +587,15 @@ impl Executor {
                     // A step attempt ended. If its outcome is not in the log (a lost write or a
                     // panic), the attempt is treated as crashed and the step runs again.
                     self.sync_events().await?;
-                    if let Ok(correlation) = joined {
-                        self.step_aborts.remove(&correlation);
-                        self.respawn_if_unsettled(&correlation);
+                    if let Ok(outcome) = joined {
+                        match outcome {
+                            StepTaskResult::OwnershipLost => return Err(WorldError::ExecutionOwnershipLost),
+                            StepTaskResult::StoreFailed(error) => return Err(error),
+                            StepTaskResult::Done(correlation) => {
+                                self.step_aborts.remove(&correlation);
+                                self.respawn_if_unsettled(&correlation);
+                            }
+                        }
                     } else {
                         let unsettled: Vec<String> = self.unsettled_running_steps();
                         for correlation in unsettled {
@@ -535,14 +638,6 @@ impl Executor {
         if terminal_in_log {
             return;
         }
-        let prior_starts = self
-            .events
-            .iter()
-            .filter(|e| {
-                e.correlation_id.as_deref() == Some(correlation)
-                    && e.event_type() == EventType::StepStarted
-            })
-            .count() as u32;
         let mut state = self.state.lock();
         let workflow_name = state.workflow_name.clone();
         let Some(Op::Step(step)) = state.ops.get_mut(correlation) else {
@@ -558,14 +653,13 @@ impl Executor {
         let abort = spawn_step(
             &mut self.step_tasks,
             Arc::clone(&self.engine),
-            self.lease.run_id.clone(),
+            self.lease.clone(),
             correlation.to_string(),
             step.name.clone(),
             step.input.clone(),
             step.options.max_retries,
             workflow_name,
             body,
-            prior_starts,
         );
         self.step_aborts.insert(correlation.to_string(), abort);
     }
@@ -638,7 +732,7 @@ impl Executor {
     /// Appends creation events for ops the body registered since the last materialization.
     async fn materialize(&mut self) -> Result<bool, WorldError> {
         let run_id = self.lease.run_id.clone();
-        let store = self.engine.store().clone();
+        let store = OwnedEvents::new(&self.engine, &self.lease);
         let mut work = Vec::new();
         {
             let mut state = self.state.lock();
@@ -735,7 +829,7 @@ impl Executor {
                 Err(WorldError::EntityConflict(message))
                 | Err(WorldError::InvalidRequest(message)) => {
                     let error = WorkflowError::failed(message);
-                    fail_run(&self.engine, &run_id, &error).await?;
+                    fail_run(&self.engine, &self.lease, &error).await?;
                     return Ok(true);
                 }
                 Err(error) => return Err(error),
@@ -770,9 +864,7 @@ impl Executor {
             if already {
                 continue;
             }
-            match self
-                .engine
-                .store()
+            match OwnedEvents::new(&self.engine, &self.lease)
                 .create_event(
                     Some(self.run_id()),
                     CreateEvent::new(
@@ -844,25 +936,16 @@ impl Executor {
                     // Live path: the step exists in the log but nobody is running it (fresh
                     // creation, or a crash mid-attempt). Start (or resume) execution.
                     step.running = true;
-                    let prior_starts = self
-                        .events
-                        .iter()
-                        .filter(|e| {
-                            e.correlation_id.as_deref() == Some(correlation)
-                                && e.event_type() == EventType::StepStarted
-                        })
-                        .count() as u32;
                     let abort = spawn_step(
                         &mut self.step_tasks,
                         Arc::clone(&self.engine),
-                        self.lease.run_id.clone(),
+                        self.lease.clone(),
                         correlation.clone(),
                         step.name.clone(),
                         step.input.clone(),
                         step.options.max_retries,
                         workflow_name.clone(),
                         body,
-                        prior_starts,
                     );
                     self.step_aborts.insert(correlation.clone(), abort);
                 }
@@ -985,7 +1068,14 @@ impl Executor {
         &mut self,
         result: Result<JsonValue, WorkflowError>,
     ) -> Result<ExecutionOutcome, WorldError> {
-        let store = self.engine.store().clone();
+        if result
+            .as_ref()
+            .err()
+            .is_some_and(|error| crate::error::is_execution_ownership_lost(error))
+        {
+            return Err(WorldError::ExecutionOwnershipLost);
+        }
+        let store = OwnedEvents::new(&self.engine, &self.lease);
         let run_id = self.lease.run_id.clone();
         // Dispose still-open system hooks so they don't leak tokens for the run's lifetime.
         let system_hooks: Vec<(String, String)> = {
@@ -1007,13 +1097,19 @@ impl Executor {
                 .collect()
         };
         for (id, token) in system_hooks {
-            let _ = store
+            if let Err(
+                error @ (WorldError::ExecutionOwnershipLost
+                | WorldError::ExecutionFencingUnsupported),
+            ) = store
                 .create_event(
                     Some(&run_id),
                     CreateEvent::new(Some(&id), EventData::HookDisposed { token: Some(token) }),
                     CreateEventParams::default(),
                 )
-                .await;
+                .await
+            {
+                return Err(error);
+            }
         }
         let (data, status) = match result {
             Ok(output) => (
@@ -1048,7 +1144,13 @@ impl Executor {
         };
         self.engine.purge_terminal_payloads(&terminal).await?;
         store
-            .release_lease(&run_id, &self.lease.worker_id, None, u64::MAX)
+            .release_lease(
+                &run_id,
+                &self.lease.worker_id,
+                &self.lease.generation,
+                None,
+                u64::MAX,
+            )
             .await?;
         Ok(ExecutionOutcome::Terminal(status))
     }
@@ -1062,134 +1164,112 @@ enum Delivery {
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_step(
-    tasks: &mut JoinSet<String>,
+    tasks: &mut JoinSet<StepTaskResult>,
     engine: Arc<Engine>,
-    run_id: String,
+    lease: RunLease,
     step_id: String,
     step_name: String,
     input: JsonValue,
     max_retries: u32,
     workflow_name: String,
     body: crate::ctx::StepBody,
-    prior_starts: u32,
 ) -> AbortHandle {
     let correlation = step_id.clone();
     tasks.spawn(async move {
-        let store = engine.store().clone();
+        let store = OwnedEvents::new(&engine, &lease);
+        let run_id = lease.run_id.clone();
         let retry_delay = engine.config().step_retry_delay;
-        let mut attempt = prior_starts;
         loop {
-            attempt += 1;
-            // Attempts are bounded before the body runs, so a crash loop cannot retry forever.
-            if attempt > max_retries + 1 {
+            let native = match store.get_step(&run_id, &step_id).await {
+                Ok(step) => step,
+                Err(error) => return step_append_failure(error, correlation),
+            };
+            if native.status.is_terminal() {
+                return StepTaskResult::Done(correlation);
+            }
+            // The native attempt is authoritative. StepStarted compares this predecessor
+            // atomically, so two executors cannot both publish the same new attempt.
+            let attempt = native.attempt.saturating_add(1);
+            if attempt > max_retries.saturating_add(1) {
                 let message = format!(
                     "Step \"{step_name}\" failed after {max_retries} {}: attempt limit exceeded before execution",
                     if max_retries == 1 { "retry" } else { "retries" }
                 );
-                let _ = store
+                let result = store.for_step(&step_id, native.attempt)
                     .create_event(
                         Some(&run_id),
                         CreateEvent::new(Some(&step_id), EventData::StepFailed { step_name: Some(step_name.clone()), error: StructuredError::new(message).with_code("STEP_RETRIES_EXHAUSTED") }),
                         CreateEventParams::default(),
-                    )
-                    .await;
-                return correlation;
+                    ).await;
+                return match result {
+                    Ok(_) => StepTaskResult::Done(correlation),
+                    Err(error) => step_append_failure(error, correlation),
+                };
             }
-            if store
-                .create_event(
-                    Some(&run_id),
-                    CreateEvent::new(
-                        Some(&step_id),
-                        EventData::StepStarted {
-                            step_name: Some(step_name.clone()),
-                            attempt: Some(attempt),
-                            owner_message_id: None,
-                        },
-                    ),
-                    CreateEventParams::default(),
-                )
-                .await
-                .is_err()
-            {
-                // The step is terminal (another attempt finished) or the run ended.
-                return correlation;
+            let attempt_store = store.for_step(&step_id, attempt);
+            if let Err(error) = attempt_store.create_event(
+                Some(&run_id),
+                CreateEvent::new(Some(&step_id), EventData::StepStarted {
+                    step_name: Some(step_name.clone()), attempt: Some(attempt), owner_message_id: None,
+                }),
+                CreateEventParams::default(),
+            ).await {
+                return step_append_failure(error, correlation);
             }
             let ctx = StepCtx {
-                run_id: run_id.clone(),
-                step_id: step_id.clone(),
-                step_name: step_name.clone(),
-                attempt,
-                workflow_name: workflow_name.clone(),
-                engine: Arc::clone(&engine),
+                run_id: run_id.clone(), step_id: step_id.clone(), step_name: step_name.clone(),
+                attempt, workflow_name: workflow_name.clone(), engine: Arc::clone(&engine),
+                owner: Some(attempt_store.owner.clone()),
             };
-            let outcome = crate::ctx::ENCLOSING_STEP
-                .scope(ctx.clone(), body(ctx, input.clone()))
-                .await;
-            match outcome {
+            let outcome = crate::ctx::ENCLOSING_STEP.scope(ctx.clone(), body(ctx, input.clone())).await;
+            let error = match outcome {
                 Ok(result) => {
-                    let _ = store
-                        .create_event(
-                            Some(&run_id),
-                            CreateEvent::new(Some(&step_id), EventData::StepCompleted { step_name: Some(step_name.clone()), result }),
-                            CreateEventParams::default(),
-                        )
-                        .await;
-                    return correlation;
-                }
-                Err(error) if error.is_fatal() => {
-                    let _ = store
-                        .create_event(
-                            Some(&run_id),
-                            CreateEvent::new(Some(&step_id), EventData::StepFailed { step_name: Some(step_name.clone()), error: StructuredError::new(error.message()).with_name("FatalError") }),
-                            CreateEventParams::default(),
-                        )
-                        .await;
-                    return correlation;
-                }
-                Err(error) => {
-                    if attempt > max_retries {
-                        let message = format!(
-                            "Step \"{step_name}\" failed after {max_retries} {}: {}",
-                            if max_retries == 1 { "retry" } else { "retries" },
-                            error.message()
-                        );
-                        let _ = store
-                            .create_event(
-                                Some(&run_id),
-                                CreateEvent::new(Some(&step_id), EventData::StepFailed { step_name: Some(step_name.clone()), error: StructuredError::new(message).with_code("STEP_RETRIES_EXHAUSTED") }),
-                                CreateEventParams::default(),
-                            )
-                            .await;
-                        return correlation;
-                    }
-                    let retry_after = match &error {
-                        StepError::Retryable { retry_after, .. } => *retry_after,
-                        _ => None,
+                    return match attempt_store.create_event(
+                        Some(&run_id),
+                        CreateEvent::new(Some(&step_id), EventData::StepCompleted { step_name: Some(step_name.clone()), result }),
+                        CreateEventParams::default(),
+                    ).await {
+                        Ok(_) => StepTaskResult::Done(correlation),
+                        Err(error) => step_append_failure(error, correlation),
                     };
-                    let _ = store
-                        .create_event(
-                            Some(&run_id),
-                            CreateEvent::new(
-                                Some(&step_id),
-                                EventData::StepRetrying {
-                                    step_name: Some(step_name.clone()),
-                                    error: StructuredError::new(error.message()),
-                                    retry_after,
-                                },
-                            ),
-                            CreateEventParams::default(),
-                        )
-                        .await;
-                    let delay = match retry_after {
-                        Some(at) => {
-                            let now = engine.clock().now();
-                            Duration::from_millis((at - now).num_milliseconds().max(0) as u64)
-                        }
-                        None => retry_delay,
-                    };
-                    tokio::time::sleep(delay).await;
                 }
+                Err(StepError::OwnershipLost) => return StepTaskResult::OwnershipLost,
+                Err(error) => error,
+            };
+            let exhausted = attempt > max_retries;
+            if error.is_fatal() || exhausted {
+                let structured = if error.is_fatal() {
+                    StructuredError::new(error.message()).with_name("FatalError")
+                } else {
+                    StructuredError::new(format!(
+                        "Step \"{step_name}\" failed after {max_retries} {}: {}",
+                        if max_retries == 1 { "retry" } else { "retries" }, error.message()
+                    )).with_code("STEP_RETRIES_EXHAUSTED")
+                };
+                return match attempt_store.create_event(
+                    Some(&run_id),
+                    CreateEvent::new(Some(&step_id), EventData::StepFailed { step_name: Some(step_name.clone()), error: structured }),
+                    CreateEventParams::default(),
+                ).await {
+                    Ok(_) => StepTaskResult::Done(correlation),
+                    Err(error) => step_append_failure(error, correlation),
+                };
             }
+            let retry_after = match &error { StepError::Retryable { retry_after, .. } => *retry_after, _ => None };
+            if let Err(error) = attempt_store.create_event(
+                Some(&run_id),
+                CreateEvent::new(Some(&step_id), EventData::StepRetrying {
+                    step_name: Some(step_name.clone()), error: StructuredError::new(error.message()), retry_after,
+                }),
+                CreateEventParams::default(),
+            ).await {
+                return step_append_failure(error, correlation);
+            }
+            let delay = match retry_after {
+                Some(at) => Duration::from_millis((at - engine.clock().now()).num_milliseconds().max(0) as u64),
+                None => retry_delay,
+            };
+            tokio::time::sleep(delay).await;
         }
     })
 }

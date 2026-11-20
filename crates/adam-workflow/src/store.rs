@@ -37,7 +37,72 @@ pub struct Page<T> {
 pub struct RunLease {
     pub run_id: String,
     pub worker_id: String,
+    /// Stable for one acquisition, including renewals and live same-worker reentry.
+    pub generation: String,
     pub expires_at: DateTime<Utc>,
+}
+
+/// Captured native authority for an executor or one exact step attempt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutionOwner {
+    pub lease: RunLease,
+    pub step: Option<StepAttempt>,
+}
+
+/// The materialized step attempt an owned mutation must still belong to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepAttempt {
+    pub step_id: String,
+    pub attempt: u32,
+}
+
+impl ExecutionOwner {
+    pub(crate) fn validate_step(
+        &self,
+        step: Option<&Step>,
+        request: Option<&CreateEvent>,
+    ) -> StoreResult<()> {
+        let lifecycle = request.is_some_and(|request| {
+            matches!(
+                request.data,
+                EventData::StepStarted { .. }
+                    | EventData::StepCompleted { .. }
+                    | EventData::StepRetrying { .. }
+                    | EventData::StepFailed { .. }
+            )
+        });
+        let Some(owner) = &self.step else {
+            return if lifecycle {
+                Err(WorldError::ExecutionOwnershipLost)
+            } else {
+                Ok(())
+            };
+        };
+        let native = step.ok_or(WorldError::ExecutionOwnershipLost)?;
+        if owner.attempt == 0 || owner.step_id.is_empty() || native.step_id != owner.step_id {
+            return Err(WorldError::ExecutionOwnershipLost);
+        }
+        if let Some(request) = request {
+            if lifecycle && request.correlation_id.as_deref() != Some(owner.step_id.as_str()) {
+                return Err(WorldError::ExecutionOwnershipLost);
+            }
+            if let EventData::StepStarted { attempt, .. } = &request.data {
+                return if *attempt == Some(owner.attempt)
+                    && !native.status.is_terminal()
+                    && native.attempt.checked_add(1) == Some(owner.attempt)
+                {
+                    Ok(())
+                } else {
+                    Err(WorldError::ExecutionOwnershipLost)
+                };
+            }
+        }
+        if native.status == StepStatus::Running && native.attempt == owner.attempt {
+            Ok(())
+        } else {
+            Err(WorldError::ExecutionOwnershipLost)
+        }
+    }
 }
 
 /// Something changed in the store; listeners refresh from the log rather than trusting payloads.
@@ -87,6 +152,18 @@ pub trait WorldStore: Send + Sync + 'static {
         request: CreateEvent,
         params: CreateEventParams,
     ) -> BoxFuture<'a, StoreResult<EventResult>>;
+
+    /// Atomically appends only while the captured native execution owner is current.
+    /// A custom store must implement this atomically; separate reads and writes are insufficient.
+    fn create_event_owned<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _request: CreateEvent,
+        _params: CreateEventParams,
+        _owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
 
     /// Events with slot greater than `after_slot`, in slot order, at most `limit`.
     fn list_events<'a>(
@@ -156,6 +233,25 @@ pub trait WorldStore: Send + Sync + 'static {
     ) -> BoxFuture<'a, StoreResult<u64>>;
     fn stream_close<'a>(&'a self, run_id: &'a str, name: &'a str)
     -> BoxFuture<'a, StoreResult<()>>;
+    /// The owned equivalent of stream_write, validated in the append transaction.
+    fn stream_write_owned<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _name: &'a str,
+        _chunks: Vec<Bytes>,
+        _owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<u64>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+    /// The owned equivalent of stream_close, validated in the close transaction.
+    fn stream_close_owned<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _name: &'a str,
+        _owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
     fn stream_info<'a>(
         &'a self,
         run_id: &'a str,
@@ -199,6 +295,7 @@ pub trait WorldStore: Send + Sync + 'static {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         now: DateTime<Utc>,
         lease_ms: i64,
     ) -> BoxFuture<'a, StoreResult<bool>>;
@@ -209,6 +306,7 @@ pub trait WorldStore: Send + Sync + 'static {
         &'a self,
         run_id: &'a str,
         worker_id: &'a str,
+        generation: &'a str,
         wake_at: Option<DateTime<Utc>>,
         seen_event_count: u64,
     ) -> BoxFuture<'a, StoreResult<()>>;

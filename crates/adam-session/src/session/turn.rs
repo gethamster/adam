@@ -60,6 +60,9 @@ fn turn_step_failure(
     error: &SessionError,
     step: &adam_workflow::StepCtx,
 ) -> adam_workflow::StepError {
+    if error.is_execution_ownership_lost() {
+        return adam_workflow::StepError::OwnershipLost;
+    }
     // These names come from native variants, never an untrusted error's message, serialized
     // name, or source chain. Both retry records and the exhausted failure persist this copy.
     let error_name = match error {
@@ -341,6 +344,9 @@ impl SessionExecution {
                 let session_id = session_id.clone();
                 async move {
                     let deps = TurnStepDependencies {
+                        session_writable: step
+                            .bind_writable(&deps.session_writable)
+                            .map_err(adam_workflow::StepError::from)?,
                         held_request_admission: Some(
                             super::held_request_admission::HeldRequestAdmission::new(
                                 session_id, &step,
@@ -357,10 +363,14 @@ impl SessionExecution {
                         &journal.session_state.session_id,
                     )
                     .await
-                    .map_err(|_| {
-                        adam_workflow::StepError::fatal(
-                            "The prior Session usage handoff could not be verified.",
-                        )
+                    .map_err(|error| {
+                        if error.is_execution_ownership_lost() {
+                            adam_workflow::StepError::OwnershipLost
+                        } else {
+                            adam_workflow::StepError::fatal(
+                                "The prior Session usage handoff could not be verified.",
+                            )
+                        }
                     })?;
                     journal.session_state = handoff.adopt(&journal.session_state)
                         .map_err(|_| adam_workflow::StepError::fatal(
@@ -388,9 +398,19 @@ impl SessionExecution {
                             }
                         })
                         .await;
+                    if result
+                        .as_ref()
+                        .err()
+                        .is_some_and(|error| error.is_execution_ownership_lost())
+                    {
+                        return Err(adam_workflow::StepError::OwnershipLost);
+                    }
                     if let Err(error) = &result
                         && let Err(handoff_error) = handoff.persist_failure().await
                     {
+                        if handoff_error.is_execution_ownership_lost() {
+                            return Err(adam_workflow::StepError::OwnershipLost);
+                        }
                         tracing::error!(original_error = %error, error = %handoff_error,
                             "Session usage handoff could not be confirmed before retry");
                         return Err(adam_workflow::StepError::fatal(
