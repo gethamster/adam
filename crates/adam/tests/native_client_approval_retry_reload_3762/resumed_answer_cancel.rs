@@ -381,7 +381,8 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         Ok(proof) => proof,
         Err(panic) => std::panic::resume_unwind(panic),
     };
-    replay_completed_followup(
+    // Keep the large direct-engine replay orchestration off the native test stack.
+    Box::pin(replay_completed_followup(
         session_id,
         history,
         path,
@@ -389,7 +390,7 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         gate,
         followup_seen,
         drained_results,
-    )
+    ))
     .await;
     drop(directory);
 }
@@ -422,7 +423,7 @@ async fn replay_completed_followup(
     let checked = AssertUnwindSafe(async {
         stage("sqlite_replay_park", async {
             loop {
-                match runtime.engine.drive(&session_id).await.unwrap() {
+                match Box::pin(runtime.engine.drive(&session_id)).await.unwrap() {
                     adam_workflow::ExecutionOutcome::LeaseLost => tokio::task::yield_now().await,
                     adam_workflow::ExecutionOutcome::Parked { .. } => break,
                     other => panic!(
@@ -459,10 +460,9 @@ async fn replay_completed_followup(
             .steps(&session_id)
             .await
             .into_iter()
-            .filter(|step| {
+            .rfind(|step| {
                 step.step_name == "turnStep" && step.status == adam_workflow::StepStatus::Completed
             })
-            .last()
             .expect("actual replayed durable follow-up checkpoint");
         let state = serde_json::from_value::<
             adam_session::session::turn_step_types::DurableStepResult,
