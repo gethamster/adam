@@ -18,7 +18,7 @@ use adam_client::open_stream::{
     StreamReconnectRetryPolicy,
 };
 use adam_client::session::SessionError;
-use adam_client::session_controls::{CancelOptions, ResetOptions, SessionControlError};
+use adam_client::session_controls::{CancelOptions, EndOptions, ResetOptions, SessionControlError};
 use adam_client::session_utils::TurnStatus;
 use adam_client::transport::{
     ByteStream, HttpTransport, Method, RedirectPolicy, TransportError, TransportRequest,
@@ -718,6 +718,74 @@ async fn preserves_the_local_session_when_the_reset_response_names_another_owner
         error
             .to_string()
             .contains("Reset route returned an invalid response"),
+        "{error}"
+    );
+    assert_eq!(session.state().stream_index, 4);
+}
+
+#[tokio::test]
+async fn ends_the_exact_session_while_keeping_the_handle_pinned_to_its_id() {
+    let transport = TestTransport::new(|_, _| {
+        json_response(
+            200,
+            json!({ "ok": true, "previousSessionId": "session_1", "status": "reset" }),
+        )
+    });
+    let session = create_session_with(
+        transport.clone(),
+        4,
+        Setup {
+            headers: Some(counting_headers("authorization", |n| {
+                format!("Bearer token-{n}")
+            })),
+            redirect: Some(RedirectPolicy::Error),
+            ..Default::default()
+        },
+    );
+    let signal = CancelSignal::new();
+    let result = session
+        .end(Some(EndOptions {
+            reason: None,
+            signal: Some(signal.clone()),
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        json!({ "previousSessionId": "session_1", "status": "reset" })
+    );
+    assert_eq!(session.state().session_id, "session_1");
+    assert_eq!(session.state().stream_index, 4);
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(path(&requests[0].url), "/eve/v1/session/session_1/end");
+    assert_eq!(requests[0].method, Method::Post);
+    assert_eq!(
+        header(&requests[0], "authorization"),
+        Some("Bearer token-1")
+    );
+    let forwarded = requests[0].signal.clone().expect("fetch signal");
+    signal.cancel();
+    assert!(forwarded.is_cancelled());
+    let body = body_json(&requests[0]);
+    assert!(body.is_null() || body == json!({}), "{body}");
+}
+
+#[tokio::test]
+async fn preserves_the_local_session_when_the_end_response_names_another_owner() {
+    let transport = TestTransport::new(|_, _| {
+        json_response(
+            200,
+            json!({ "ok": true, "previousSessionId": "another-session", "status": "reset" }),
+        )
+    });
+    let session = create_session(transport, 4);
+    let error = session.end(None).await.unwrap_err();
+    assert!(matches!(error, SessionControlError::Invalid(_)));
+    assert!(
+        error
+            .to_string()
+            .contains("End route returned an invalid response"),
         "{error}"
     );
     assert_eq!(session.state().stream_index, 4);
@@ -1580,5 +1648,21 @@ async fn a_control_aborted_during_headers_does_not_send_after_headers_resolve() 
         ));
         assert_eq!(transport.calls(), 0);
         assert_eq!(session.state().stream_index, 7);
+    }
+}
+
+#[tokio::test]
+async fn end_failure_never_falls_back_to_reset_or_creates_another_session() {
+    for status in [401, 403, 404, 409, 500] {
+        let transport = TestTransport::new(move |_, _| {
+            json_response(status, json!({"ok":false,"error":"end unavailable"}))
+        });
+        let session = create_session(transport.clone(), 4);
+        assert!(session.end(None).await.is_err());
+        assert_eq!(session.state().session_id, "session_1");
+        assert_eq!(session.state().stream_index, 4);
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(path(&requests[0].url), "/eve/v1/session/session_1/end");
     }
 }

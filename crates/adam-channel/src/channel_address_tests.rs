@@ -164,6 +164,7 @@ async fn binds_every_control_directly_to_the_namespaced_continuation_token() {
     address.cancel(Some("turn_1".to_string())).await.unwrap();
     address.compact().await.unwrap();
     address.clear().await.unwrap();
+    address.end(Some("fresh start".to_string())).await.unwrap();
     address
         .reset(Some("fresh start".to_string()))
         .await
@@ -178,6 +179,10 @@ async fn binds_every_control_directly_to_the_namespaced_continuation_token() {
             ),
             ("slack:C1:T1".to_string(), json!({ "kind": "compact" })),
             ("slack:C1:T1".to_string(), json!({ "kind": "clear" })),
+            (
+                "slack:C1:T1".to_string(),
+                json!({ "kind": "reset", "reason": "fresh start" })
+            ),
             (
                 "slack:C1:T1".to_string(),
                 json!({ "kind": "reset", "reason": "fresh start" })

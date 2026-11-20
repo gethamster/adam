@@ -2341,7 +2341,7 @@ impl CreationControl {
         match self {
             Self::Clear => "clear",
             Self::Compact => "compact",
-            Self::End => "reset",
+            Self::End => "end",
         }
     }
     fn expected(self, session: &str) -> Value {
@@ -2392,7 +2392,7 @@ fn answer_controls(mock: &Arc<MockFetch>) {
                     202,
                     json!({"ok":true,"status":"accepted","sessionId":session}),
                 ),
-                Some("reset") => json_response(
+                Some("end") => json_response(
                     200,
                     json!({"ok":true,"status":"reset","previousSessionId":session}),
                 ),

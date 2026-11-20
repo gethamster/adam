@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use adam_protocol::command_results::{
-    CancelTurnResult, ResetSessionResult, SessionMaintenanceResult,
+    CancelTurnResult, EndSessionResult, SessionMaintenanceResult,
 };
 use adam_protocol::input::InputResponse;
 use adam_protocol::message::StreamEvent;
@@ -43,7 +43,7 @@ use crate::open_stream::OpenStreamError;
 use crate::optimistic_message_submissions::{OptimisticMessageSubmissions, SubmissionSettlement};
 use crate::reducer::{ClientInputRespondedEvent, EveAgentReducer, EveAgentReducerEvent};
 use crate::session::{ClientSession, SessionError};
-use crate::session_controls::{CancelOptions, ResetOptions};
+use crate::session_controls::{CancelOptions, EndOptions};
 use crate::session_event_stream::{
     Latch, SessionEventReader, SessionEventStream, SessionEventStreamOptions, SharedStreamError,
     StreamTransportOptions, reader_as_event_stream,
@@ -1271,13 +1271,13 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
     }
 
     /// Terminally retires this exact server session while retaining its terminal stream output.
-    pub async fn end(self: &Arc<Self>) -> Result<ResetSessionResult, StoreError> {
+    pub async fn end(self: &Arc<Self>) -> Result<EndSessionResult, StoreError> {
         let Some(target) = self.control_target().await? else {
-            return Ok(ResetSessionResult::NoActiveSession);
+            return Ok(EndSessionResult::NoActiveSession);
         };
         self.ensure_stream_in_generation(None, None, Some(target.generation))?;
         let result = wait_with_signal(
-            target.session.reset(Some(ResetOptions {
+            target.session.end(Some(EndOptions {
                 reason: None,
                 signal: Some(target.signal.clone()),
             })),

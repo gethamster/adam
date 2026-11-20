@@ -16,6 +16,8 @@ pub const EVE_SESSION_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId";
 pub const EVE_SESSION_CANCEL_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/cancel";
 pub const EVE_SESSION_COMPACT_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/compact";
 pub const EVE_SESSION_CLEAR_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/clear";
+/// Ends one exact Session while retaining the reset compatibility route.
+pub const EVE_SESSION_END_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/end";
 pub const EVE_SESSION_RESET_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/reset";
 pub const EVE_SESSION_STREAM_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/stream";
 pub const EVE_SUBAGENT_STREAM_ROUTE_PATTERN: &str =
@@ -85,6 +87,14 @@ pub fn create_eve_session_clear_route_path(session_id: &str) -> String {
         encode_uri_component(session_id)
     )
 }
+/// Builds the retirement route for a fixed Session ID.
+pub fn create_eve_session_end_route_path(session_id: &str) -> String {
+    format!(
+        "{EVE_SESSION_ROUTE_PATH}/{}/end",
+        encode_uri_component(session_id)
+    )
+}
+/// Compatibility retirement route for older clients and remote-agent cleanup.
 pub fn create_eve_session_reset_route_path(session_id: &str) -> String {
     format!(
         "{EVE_SESSION_ROUTE_PATH}/{}/reset",
@@ -241,6 +251,18 @@ pub fn normalize_public_eve_route_path(path: &str) -> String {
 #[cfg(test)]
 mod route_path_tests {
     use super::*;
+
+    #[test]
+    fn retirement_paths_encode_the_exact_session_id() {
+        assert_eq!(
+            create_eve_session_end_route_path("session/a ?"),
+            "/eve/v1/session/session%2Fa%20%3F/end"
+        );
+        assert_eq!(
+            create_eve_session_reset_route_path("session/a ?"),
+            "/eve/v1/session/session%2Fa%20%3F/reset"
+        );
+    }
 
     #[test]
     fn joins_and_normalizes_named_agent_mounts() {

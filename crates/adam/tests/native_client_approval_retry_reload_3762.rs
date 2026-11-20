@@ -130,9 +130,9 @@ fn tool(observed: Arc<Observations>) -> ToolDefinition {
     tool
 }
 
-fn routes() -> Vec<ResolvedChannelDefinition> {
-    let channel = eve_channel(EveChannelInput::new(vec![AuthFn::new(
-        |request| async move {
+fn routes(enforce_ownership: bool) -> Vec<ResolvedChannelDefinition> {
+    let channel = eve_channel(
+        EveChannelInput::new(vec![AuthFn::new(|request| async move {
             match request.header(HEADER) {
                 Some("alice") => Ok(Some(actor("alice"))),
                 Some("bob") => Ok(Some(actor("bob"))),
@@ -140,8 +140,9 @@ fn routes() -> Vec<ResolvedChannelDefinition> {
                     Default::default(),
                 )),
             }
-        },
-    )]));
+        })])
+        .enforce_session_ownership(enforce_ownership),
+    );
     channel
         .routes
         .iter()
@@ -180,13 +181,46 @@ impl Fixture {
         Self::start_with(|app, _| app).await
     }
     async fn start_with(configure: impl FnOnce(TestApp, Arc<Observations>) -> TestApp) -> Self {
+        Self::start_with_routes(configure, false, None).await
+    }
+    /// Explicit ownership mode; ordinary approval fixtures keep their original policy.
+    async fn start_owned(directory: tempfile::TempDir) -> Self {
+        Self::start_with_routes(
+            |app, _| {
+                use adam_definitions::agent::{
+                    AgentDefinition, Experimental, WorkflowConfig, WorkflowRetention,
+                };
+                let agent = AgentDefinition {
+                    experimental: Some(Experimental {
+                        workflow: Some(WorkflowConfig {
+                            retention: Some(WorkflowRetention::Default),
+                            ..Default::default()
+                        }),
+                    }),
+                    ..AgentDefinition::new(app.model.clone())
+                };
+                app.with_agent(agent)
+            },
+            true,
+            Some(directory),
+        )
+        .await
+    }
+    async fn start_with_routes(
+        configure: impl FnOnce(TestApp, Arc<Observations>) -> TestApp,
+        enforce_ownership: bool,
+        directory: Option<tempfile::TempDir>,
+    ) -> Self {
+        let explicit_directory = directory.is_some();
         let root = std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT");
-        let directory = match root {
+        let directory = directory.unwrap_or_else(|| match root {
             Some(path) => tempfile::tempdir_in(path).unwrap(),
             None => tempfile::tempdir().unwrap(),
-        };
+        });
         let mut directory = Some(directory);
-        let retained = std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT")
+        let retained = (!explicit_directory)
+            .then(|| std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT"))
+            .flatten()
             .map(|_| directory.take().unwrap().keep());
         let path = retained
             .as_deref()
@@ -224,7 +258,19 @@ impl Fixture {
         let app = configure(app, observed.clone());
         let runtime = TestRuntime::start(app).await;
         let shared: SharedRuntime = runtime.runtime.clone();
-        let channels = Arc::new(routes());
+        let channels = Arc::new(routes(enforce_ownership));
+        let config = HostConfig::new(
+            adam_runtime::RuntimeCompiledArtifactsSource::bundled(),
+            shared.clone(),
+            "127.0.0.1:0".parse().unwrap(),
+            Arc::new(adam_workflow::clock::SystemClock),
+        )
+        .with_mode(HostMode::Development);
+        let config = if enforce_ownership {
+            config.with_engine(runtime.engine.clone())
+        } else {
+            config
+        };
         let state = Arc::new(AppState {
             manifest: runtime.artifacts.manifest.clone(),
             module_map: runtime.artifacts.module_map.clone(),
@@ -241,13 +287,7 @@ impl Fixture {
             wait_until_tracker: tokio_util::task::TaskTracker::new(),
             cron_token: "local-fixture-only".into(),
             agent_name: "native-client-3762".into(),
-            config: HostConfig::new(
-                adam_runtime::RuntimeCompiledArtifactsSource::bundled(),
-                shared,
-                "127.0.0.1:0".parse().unwrap(),
-                Arc::new(adam_workflow::clock::SystemClock),
-            )
-            .with_mode(HostMode::Development),
+            config,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("http://{}", listener.local_addr().unwrap());
@@ -679,3 +719,6 @@ mod resumed_answer_cancel;
 
 #[path = "native_client_approval_retry_reload_3762/unread_submission.rs"]
 mod unread_submission;
+
+#[path = "native_client_approval_retry_reload_3762/end_control.rs"]
+mod end_control;

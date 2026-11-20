@@ -205,7 +205,7 @@ mod eve_ports {
         session.compact().await.unwrap();
         session.clear().await.unwrap();
         session
-            .reset(Some(ResetOptions {
+            .end(Some(ResetOptions {
                 reason: Some("fresh start".into()),
                 signal: None,
             }))
@@ -220,7 +220,7 @@ mod eve_ports {
                 "/eve/v1/session/wrun_A/cancel",
                 "/eve/v1/session/wrun_A/compact",
                 "/eve/v1/session/wrun_A/clear",
-                "/eve/v1/session/wrun_A/reset",
+                "/eve/v1/session/wrun_A/end",
             ]
         );
         assert_eq!(body(&requests[0]), json!({"message": "follow-up"}));

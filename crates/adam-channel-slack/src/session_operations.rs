@@ -183,11 +183,19 @@ impl SlackSessionOperations {
     }
 
     /// Retires the current owner without creating a replacement.
+    pub async fn end(
+        &self,
+        reason: Option<String>,
+    ) -> Result<adam_protocol::EndSessionResult, BoxError> {
+        self.source.end(reason).await
+    }
+
+    /// Compatibility entry point for ending the current Session.
     pub async fn reset(
         &self,
         reason: Option<String>,
     ) -> Result<adam_protocol::ResetSessionResult, BoxError> {
-        self.source.reset(reason).await
+        self.end(reason).await
     }
 
     /// Snapshots the session currently owning this thread's address.

@@ -351,10 +351,15 @@ fn routes(input: Arc<EveChannelInput>, upload_policy: Arc<UploadPolicy>) -> Vec<
         let input = input.clone();
         move |request, args| clear_route(input.clone(), request, args)
     }));
-    routes.push(post(EVE_SESSION_RESET_ROUTE_PATTERN, {
-        let input = input.clone();
-        move |request, args| reset_route(input.clone(), request, args)
-    }));
+    for (path, operation) in [
+        (EVE_SESSION_END_ROUTE_PATTERN, "end"),
+        (EVE_SESSION_RESET_ROUTE_PATTERN, "reset"),
+    ] {
+        routes.push(post(path, {
+            let input = input.clone();
+            move |request, args| end_route(input.clone(), request, args, operation)
+        }));
+    }
     routes.push(get(EVE_SESSION_STREAM_ROUTE_PATTERN, {
         let input = input.clone();
         move |request, args| stream_route(input.clone(), request, args)
@@ -805,23 +810,24 @@ fn maintenance_response(response: adam_protocol::SessionMaintenanceResponse) -> 
     no_store(ChannelResponse::json(status, &response))
 }
 
-async fn reset_route(
+async fn end_route(
     input: Arc<EveChannelInput>,
     request: ChannelRequest,
     args: RouteHandlerArgs,
+    operation: &'static str,
 ) -> Result<ChannelResponse, BoxError> {
     let auth_result = try_response!(authenticate(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
     try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
     let reason = try_response!(parse_reset_body(&request));
-    let result: ResetSessionResult = match (args.attach_session)(&session_id).reset(reason).await {
+    let result: ResetSessionResult = match (args.attach_session)(&session_id).end(reason).await {
         Ok(result) => result,
         Err(error) => {
             return Ok(failure(
-                "Failed to reset the session.",
+                &format!("Failed to {operation} the session."),
                 &error,
                 Some(&session_id),
-                "session-reset request failed",
+                &format!("session-{operation} request failed"),
             ));
         }
     };

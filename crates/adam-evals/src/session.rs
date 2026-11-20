@@ -237,15 +237,15 @@ impl EvalSession {
         Ok(self.inner.session.cancel(None).await?)
     }
 
-    /// Terminally retires this session (`reset`), used by the timeout cleanup path.
+    /// Ends this exact session, used by the timeout cleanup path.
     pub async fn cleanup(&self, signal: &EvalSignal) -> Result<(), String> {
-        let options = adam_client::session_controls::ResetOptions {
+        let options = adam_client::session_controls::EndOptions {
             reason: Some("Eval timed out".to_string()),
             signal: signal.cancel_signal(),
         };
         self.inner
             .session
-            .reset(Some(options))
+            .end(Some(options))
             .await
             .map(|_| ())
             .map_err(|error| error.to_string())

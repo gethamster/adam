@@ -197,6 +197,7 @@ async fn dispatches_every_operation_through_the_stable_session_id() {
         .unwrap();
     session.compact().await.unwrap();
     session.clear().await.unwrap();
+    session.end(Some("fresh start".to_string())).await.unwrap();
     session
         .reset(Some("fresh start".to_string()))
         .await
@@ -223,6 +224,7 @@ async fn dispatches_every_operation_through_the_stable_session_id() {
             }),
             json!({ "kind": "compact" }),
             json!({ "kind": "clear" }),
+            json!({ "kind": "reset", "reason": "fresh start" }),
             json!({ "kind": "reset", "reason": "fresh start" }),
         ]
     );

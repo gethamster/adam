@@ -145,8 +145,16 @@ impl ChannelSource {
     }
 
     /// Retires the current owner without creating a replacement.
+    pub async fn end(
+        &self,
+        reason: Option<String>,
+    ) -> Result<adam_protocol::EndSessionResult, BoxError> {
+        self.bound.end(reason).await
+    }
+
+    /// Compatibility entry point for ending the current owner.
     pub async fn reset(&self, reason: Option<String>) -> Result<ResetSessionResult, BoxError> {
-        self.bound.reset(reason).await
+        self.end(reason).await
     }
 
     /// Permissive transport delivery retained below public authoring surfaces

@@ -252,9 +252,17 @@ impl Session {
         self.runtime.clear_session(&self.id).await
     }
 
-    /// Terminally retires this exact session ID.
-    pub async fn reset(&self, reason: Option<String>) -> Result<ResetSessionResult, BoxError> {
+    /// Terminally retires this exact session ID without replacing it.
+    pub async fn end(
+        &self,
+        reason: Option<String>,
+    ) -> Result<adam_protocol::EndSessionResult, BoxError> {
         self.runtime.reset_session(&self.id, reason).await
+    }
+
+    /// Compatibility entry point for ending this exact session ID.
+    pub async fn reset(&self, reason: Option<String>) -> Result<ResetSessionResult, BoxError> {
+        self.end(reason).await
     }
 
     pub async fn get_event_stream(

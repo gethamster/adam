@@ -62,7 +62,7 @@ async fn assert_blocked(h: &Harness, status: StatusCode, history_status: StatusC
             .status,
         status
     );
-    for control in ["cancel", "compact", "clear", "reset"] {
+    for control in ["cancel", "compact", "clear", "end", "reset"] {
         assert_eq!(h.control(control, None).await.status, status, "{control}");
     }
     assert_eq!(h.stream("").await.status, history_status);
@@ -182,6 +182,7 @@ async fn owner_can_use_session_and_on_message_cannot_transfer_ownership() {
     for control in ["compact", "clear"] {
         assert_eq!(h.control(control, None).await.status, StatusCode::ACCEPTED);
     }
+    assert_eq!(h.control("end", None).await.status, StatusCode::OK);
     assert_eq!(h.control("reset", None).await.status, StatusCode::OK);
     assert_eq!(h.stream("").await.status, StatusCode::OK);
 }

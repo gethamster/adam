@@ -956,13 +956,22 @@ impl SlackInboundEventContext {
         self.source_for(target)?.clear().await
     }
 
-    /// Resets the current session for one Slack thread.
+    /// Ends the current session for one Slack thread without creating a replacement.
+    pub async fn end(
+        &self,
+        target: &SlackSessionTarget,
+        reason: Option<String>,
+    ) -> Result<adam_protocol::EndSessionResult, BoxError> {
+        self.source_for(target)?.end(reason).await
+    }
+
+    /// Compatibility entry point for ending the current Session.
     pub async fn reset(
         &self,
         target: &SlackSessionTarget,
         reason: Option<String>,
     ) -> Result<adam_protocol::ResetSessionResult, BoxError> {
-        self.source_for(target)?.reset(reason).await
+        self.end(target, reason).await
     }
 
     /// Resolves the current session for one Slack thread.

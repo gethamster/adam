@@ -65,7 +65,8 @@ controls sessions, and streams events. Its public routes include:
 - `POST /eve/v1/session/:sessionId/cancel` (cancel the in-flight turn)
 - `POST /eve/v1/session/:sessionId/clear` (clear the session's model history)
 - `POST /eve/v1/session/:sessionId/compact` (compact the session's context)
-- `POST /eve/v1/session/:sessionId/reset` (retire the session)
+- `POST /eve/v1/session/:sessionId/end` (retire the session)
+- `POST /eve/v1/session/:sessionId/reset` (compatibility alias for `end`)
 - `GET /eve/v1/session/:sessionId/stream` (stream events as NDJSON)
 
 The session routes use only durable session IDs. Create a session explicitly, then put its
@@ -228,14 +229,22 @@ turn boundary on the stream as `turn.cancelled` followed by `session.waiting`.
 See [Cancel the in-flight turn](../concepts/sessions-runs-and-streaming#cancel-the-in-flight-turn)
 for response statuses, HTTP status codes, subagent cancellation, and race behavior.
 
-### Clear, compact, and reset
+### Clear, compact, and end
 
 - `POST .../clear` removes model-message history while preserving the session ID, system prompt,
   tools, skills, durable state, limits, and sandbox.
 - `POST .../compact` summarizes context without sending a user message; it waits for an active
   turn to settle and reports its result on the stream.
-- `POST .../reset` terminally retires the session. Reset never replaces the ID automatically;
-  create a new session explicitly for a fresh conversation.
+- `POST .../end` terminally retires the exact session. The handle and its stream cursor stay
+  pinned to that ID; create a new session explicitly for a fresh conversation. The `reset`
+  endpoint remains an authenticated compatibility alias and returns the existing `reset`
+  status with `previousSessionId` (or `no_active_session`). Neither route follows a replacement
+  session or accepts a continuation token. Both accept only an optional nonempty `reason`.
+
+`ClientSession::end` and channel/Slack `end` handles use this retirement operation.
+`AgentStore::end` waits for an existing creation attempt, then retains the session's terminal
+stream output. The store's local `reset()` still clears its view; it does not end server work.
+Eval timeout cleanup ends each distinct owned session with its existing bounded deadline.
 
 See [Compact, clear, and reset](../concepts/sessions-runs-and-streaming#compact-clear-and-reset).
 

@@ -129,6 +129,7 @@ async fn targets_every_control_operation_by_raw_channel_local_address() {
     source.cancel(Some("turn_1".to_string())).await.unwrap();
     source.compact().await.unwrap();
     source.clear().await.unwrap();
+    source.end(Some("fresh start".to_string())).await.unwrap();
     source.reset(Some("fresh start".to_string())).await.unwrap();
 
     assert_eq!(
@@ -140,6 +141,10 @@ async fn targets_every_control_operation_by_raw_channel_local_address() {
             ),
             ("slack:C1:T1".to_string(), json!({ "kind": "compact" })),
             ("slack:C1:T1".to_string(), json!({ "kind": "clear" })),
+            (
+                "slack:C1:T1".to_string(),
+                json!({ "kind": "reset", "reason": "fresh start" })
+            ),
             (
                 "slack:C1:T1".to_string(),
                 json!({ "kind": "reset", "reason": "fresh start" })

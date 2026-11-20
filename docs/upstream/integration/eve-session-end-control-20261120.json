@@ -1,0 +1,34 @@
+{
+  "source_commit": "37766ddf0a8fb171fc3b2da7d00513e72ed6b85b",
+  "gap_keys": [
+    "session-end-control"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-end-control-native/native-37766ddf/worker-receipt.json",
+  "worker_receipt_sha256": "04c0c5cebcf0b061d36ed632bd595e179a027f04c27365d2567df22734f0c7f8",
+  "source_manifest_sha256": "b5d08c0222db09aa438380ba269f6c483f220934cb760c142f99a2ab761966c3",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-end-control-native/native-37766ddf/qualified.patch",
+  "source_patch_sha256": "f557b73615d543564ed9073585a4e20248fd1d1a33409cbfa9e29331bba150d8",
+  "artifact_manifest_sha256": "598e96fca9f484acda674b942ae6b3425de928b3d35cd80e026b875e8aa3af4f",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/session-end-control-native/root-native-verification-37766ddf.json",
+  "root_verification_sha256": "63e06f89c35c5e9d331607d7fdbd78ebc44466a10f77df42b035f980996fbd2b",
+  "acceptance_and_limits": {
+    "behavior": "Canonical end route and SDK/channel/Slack/store/eval entrypoints use existing fixed-ID native Reset retirement, preserving reset compatibility, wire encoding and owner policy.",
+    "actual": "Production loopback HTTP/Reqwest plus real file-backed SQLite Engine ownership; Alice-created metadata, Bob/anonymous refusal, pinned inactive A vs explicit B, cold pool/Engine reopening and retained terminal store view. Two original default approval/cancel cases also pass.",
+    "limits": "Scoped owning eval helper tests compose with shared actual client/route proof, no live EvalSession timeout/server claim. No resource cleanup4511, protocol migration, model default, VM, provider or deployment change."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "37766ddf0a8fb171fc3b2da7d00513e72ed6b85b",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1,101 distinct current native tests pass: two new authenticated end-control cases, two original default native approval/cancel cases, and focused Protocol 152, Eve 167, Channel 305, Slack 83, Client library/session/store 257/55/60 and eval cleanup/runner/timeout 3/9/6. Two repeated Eve subprocess inspection PASS lines are unadded. Five scoped strict commands cover seven production libraries plus owning and actual targets; formatting 28 Rust files and whitespace pass. Root verified 127 artifacts, three external references, 29 exact Git source paths/full-index patch/tar and the sole test String identity-conversion/rustfmt bridge; the qualified executable remains bound to compiled 09222 rather than relabelled final 37766. POST /eve/v1/session/:id/end and client/channel/Slack end APIs use the existing native Reset retirement; /reset, reset methods, command kind/status and previousSessionId remain compatible. Only optional reason is accepted, with continuation tokens and unknown caller fields rejected. Existing authenticated actual-session owner checks, fixed-ID dispatch, headers/signal/redirect handling, mismatched-result rejection and error propagation remain; no reset/create/new-token fallback. Real HTTP-created Alice metadata is read through the actual Engine/SQLite owner lookup; Bob and anonymous controls refuse before native Reset admission. Pinned A remains inactive after explicit B creation and file-backed same-process reopen; no implicit replacement/model effect, and AgentStore retains its original terminal view/stream. Existing creation/generation guards and eval deadline/root dedup use the new end helper. Owning eval-helper tests compose with the real client/server proof; no live EvalSession timeout-run claim. The test-only optional authored AgentDefinition defaults to None and preserves standard model/limits; explicit fixture Default retention means backend TTL, with no DB owner/retention-row fabrication. Semantic Reset workflow/inbox/program/runtime owners and accepted compaction eight sources are unchanged. The one first lint failure is preserved, corrected without a waiver; production/helper/docs stay author-exact. Protected lock d34/runtime128/financial/eval state and prior proof classes remain, with no cache deletion or profile changes. No 4511 resource cleanup, v27/protocol migration, provider, VM, deployment or generic stack claim. Original automatic CLI publication pending; no Hamster deployment."
+}

@@ -23,8 +23,8 @@ use crate::open_stream::{
     StreamReconnectPolicy, follow_stream_iterable,
 };
 use crate::session_controls::{
-    CancelOptions, ResetOptions, SessionControlError, cancel_client_session, clear_client_session,
-    compact_client_session, reset_client_session,
+    CancelOptions, EndOptions, ResetOptions, SessionControlError, cancel_client_session,
+    clear_client_session, compact_client_session, end_client_session, reset_client_session,
 };
 use crate::transport::TransportRequest;
 use crate::types::{
@@ -280,7 +280,15 @@ impl ClientSession {
         .await
     }
 
-    /// Terminally retires this exact session ID. The handle remains pinned to it.
+    /// Terminally retires this exact session ID. The handle and cursor stay pinned to it.
+    pub async fn end(
+        &self,
+        options: Option<EndOptions>,
+    ) -> Result<adam_protocol::EndSessionResult, SessionControlError> {
+        end_client_session(&self.context, &self.session_id, options).await
+    }
+
+    /// Compatibility retirement operation for the reset route; keeps this exact ID.
     pub async fn reset(
         &self,
         options: Option<ResetOptions>,

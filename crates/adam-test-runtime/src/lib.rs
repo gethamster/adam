@@ -86,6 +86,8 @@ static PROCESS_LOCK: LazyLock<Arc<tokio::sync::Mutex<()>>> =
 pub struct TestApp {
     pub name: String,
     pub model: String,
+    /// Optional authored root configuration; absent keeps the standard model/limits defaults.
+    pub agent: Option<adam_definitions::agent::AgentDefinition>,
     pub limits: Option<Limits>,
     pub output_schema: Option<JsonObject>,
     /// Authored tools, compiled as `tools/<name>` modules.
@@ -106,6 +108,7 @@ impl TestApp {
         Self {
             name: name.into(),
             model: TEST_DEFAULT_MODEL_ID.to_string(),
+            agent: None,
             limits: None,
             output_schema: None,
             tools: Vec::new(),
@@ -135,6 +138,11 @@ impl TestApp {
 
     pub fn with_output_schema(mut self, schema: JsonValue) -> Self {
         self.output_schema = schema.as_object().cloned();
+        self
+    }
+
+    pub fn with_agent(mut self, agent: adam_definitions::agent::AgentDefinition) -> Self {
+        self.agent = Some(agent);
         self
     }
 
@@ -246,6 +254,7 @@ impl TestRuntime {
         input.name = Some(app.name.clone());
         input.app_root = Some("/virtual/adam-test-app".into());
         input.agent_root = Some("/virtual/adam-test-app/agent".into());
+        input.agent = app.agent;
         input.limits = app.limits;
         input.output_schema = app.output_schema.clone();
         input.grammar = Some(grammar.clone());

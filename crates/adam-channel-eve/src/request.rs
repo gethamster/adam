@@ -240,10 +240,15 @@ pub fn parse_json_request(request: &ChannelRequest) -> Result<JsonObject, Channe
     }
 }
 
-/// Parses `POST .../reset` bodies.
+/// Parses `POST .../end` and compatibility `POST .../reset` bodies.
 pub fn parse_reset_body(request: &ChannelRequest) -> Result<Option<String>, ChannelResponse> {
     let payload = parse_optional_json_request(request)?;
     reject_session_continuation_token(&payload)?;
+    if let Some(field) = payload.keys().find(|field| field.as_str() != "reason") {
+        return Err(bad_request(&format!(
+            "Unexpected session-end field '{field}'. Expected only 'reason'."
+        )));
+    }
     match payload.get("reason") {
         None => Ok(None),
         Some(JsonValue::String(reason)) if !reason.is_empty() => Ok(Some(reason.clone())),

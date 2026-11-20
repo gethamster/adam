@@ -660,7 +660,7 @@ async fn lets_on_app_mention_reset_the_thread_session_before_starting_a_fresh_re
     let server = slack_server().await;
     let channel = slack_channel(SlackChannelConfig {
         on_app_mention: Some(on_mention(|ctx, _message| async move {
-            let _ = ctx.operations.reset(Some("stale".to_string())).await;
+            let _ = ctx.operations.end(Some("stale".to_string())).await;
             Ok(Some(SlackMentionOutcome::default()))
         })),
         ..config(&server)
@@ -2339,11 +2339,11 @@ async fn binds_slack_state_title_and_task_policy_on_a_generic_event_send() {
 }
 
 #[tokio::test]
-async fn resets_a_targeted_slack_thread_from_on_event() {
+async fn ends_a_targeted_slack_thread_from_on_event() {
     let server = slack_server().await;
     let channel = slack_channel(SlackChannelConfig {
         on_event: Some(on_event(|ctx, _event| async move {
-            ctx.reset(
+            ctx.end(
                 &SlackSessionTarget {
                     channel_id: "C01".to_string(),
                     thread_ts: "1700000000.000001".to_string(),

@@ -153,7 +153,7 @@ impl<'de> Deserialize<'de> for SessionMaintenanceResponse {
     }
 }
 
-/// Result of terminally resetting a session.
+/// Result of terminally retiring a session. The reset status stays wire compatible.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ResetSessionResult {
@@ -168,6 +168,11 @@ pub enum ResetSessionResult {
 pub struct ResetResponse {
     pub result: ResetSessionResult,
 }
+
+/// Result of ending a Session; retains the reset wire status and previousSessionId.
+pub type EndSessionResult = ResetSessionResult;
+/// Response of the end route, with the existing reset response encoding.
+pub type EndResponse = ResetResponse;
 
 impl Serialize for ResetResponse {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -308,6 +313,24 @@ mod tests {
         };
         assert!(receipt.belongs_to("child"));
         assert!(!receipt.belongs_to("different-child"));
+    }
+
+    #[test]
+    fn end_keeps_the_retirement_response_encoding() {
+        for value in [
+            json!({"ok":true,"status":"reset","previousSessionId":"session-a"}),
+            json!({"ok":true,"status":"no_active_session"}),
+        ] {
+            let response: EndResponse = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(response).unwrap(), value);
+        }
+        for invalid in [
+            json!({"status":"reset","previousSessionId":"session-a"}),
+            json!({"ok":true,"status":"reset","previousSessionId":""}),
+            json!({"ok":true,"status":"ended","sessionId":"session-a"}),
+        ] {
+            assert!(serde_json::from_value::<EndResponse>(invalid).is_err());
+        }
     }
 
     #[test]

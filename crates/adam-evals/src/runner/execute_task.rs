@@ -511,7 +511,7 @@ mod tests {
         ) -> Result<adam_client::transport::TransportResponse, adam_client::transport::TransportError>
         {
             self.requests.lock().unwrap().push(request.url.clone());
-            if request.url.contains("/reset") {
+            if request.url.contains("/end") {
                 // The cleanup reset request never completes either.
                 return std::future::pending().await;
             }
@@ -568,7 +568,7 @@ mod tests {
         );
         let requests = transport.requests.lock().unwrap().clone();
         assert!(
-            requests.iter().any(|url| url.contains("/reset")),
+            requests.iter().any(|url| url.contains("/end")),
             "cleanup retires the watched session: {requests:?}"
         );
         // The stream follow loop the body started is torn down at the deadline too, rather than

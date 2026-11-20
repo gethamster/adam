@@ -1,4 +1,4 @@
-//! Cancel/clear/compact/reset calls against `/eve/v1/session/:id/*` (`client/session-controls.ts`).
+//! Cancel/clear/compact/end and compatibility reset calls against `/eve/v1/session/:id/*` (`client/session-controls.ts`).
 
 use adam_protocol::command_results::{
     CancelTurnResponse, CancelTurnResult, ResetResponse, ResetSessionResult,
@@ -6,7 +6,8 @@ use adam_protocol::command_results::{
 };
 use adam_protocol::routes::{
     create_eve_session_cancel_route_path, create_eve_session_clear_route_path,
-    create_eve_session_compact_route_path, create_eve_session_reset_route_path,
+    create_eve_session_compact_route_path, create_eve_session_end_route_path,
+    create_eve_session_reset_route_path,
 };
 use bytes::Bytes;
 
@@ -145,35 +146,63 @@ pub struct ResetOptions {
     pub signal: Option<CancelSignal>,
 }
 
+/// End options retain the compatibility reset reason/cancellation shape.
+pub type EndOptions = ResetOptions;
+
+pub async fn end_client_session(
+    ctx: &SessionContext,
+    session_id: &str,
+    options: Option<EndOptions>,
+) -> Result<adam_protocol::EndSessionResult, SessionControlError> {
+    retire_client_session(
+        ctx,
+        session_id,
+        options,
+        "End",
+        &create_eve_session_end_route_path(session_id),
+    )
+    .await
+}
+
 pub async fn reset_client_session(
     ctx: &SessionContext,
     session_id: &str,
     options: Option<ResetOptions>,
+) -> Result<ResetSessionResult, SessionControlError> {
+    retire_client_session(
+        ctx,
+        session_id,
+        options,
+        "Reset",
+        &create_eve_session_reset_route_path(session_id),
+    )
+    .await
+}
+
+async fn retire_client_session(
+    ctx: &SessionContext,
+    session_id: &str,
+    options: Option<ResetOptions>,
+    operation: &str,
+    path: &str,
 ) -> Result<ResetSessionResult, SessionControlError> {
     let mut body = serde_json::Map::new();
     let signal = options.as_ref().and_then(|o| o.signal.clone());
     if let Some(reason) = options.and_then(|o| o.reason) {
         body.insert("reason".into(), serde_json::Value::String(reason));
     }
-    let payload = post_json(
-        ctx,
-        "Reset",
-        &create_eve_session_reset_route_path(session_id),
-        Some(body),
-        signal,
-    )
-    .await?;
+    let payload = post_json(ctx, operation, path, Some(body), signal).await?;
     let response: ResetResponse = serde_json::from_value(payload).map_err(|_| {
-        SessionControlError::Invalid("Reset route returned an invalid response.".into())
+        SessionControlError::Invalid(format!("{operation} route returned an invalid response."))
     })?;
     if let ResetSessionResult::Reset {
         previous_session_id,
     } = &response.result
         && previous_session_id != session_id
     {
-        return Err(SessionControlError::Invalid(
-            "Reset route returned an invalid response.".into(),
-        ));
+        return Err(SessionControlError::Invalid(format!(
+            "{operation} route returned an invalid response."
+        )));
     }
     Ok(response.result)
 }

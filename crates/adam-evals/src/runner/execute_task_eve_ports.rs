@@ -38,7 +38,7 @@ impl CleanupTransport {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, url)| url.contains("/reset"))
+            .filter(|(_, url)| url.contains("/end"))
             .map(|(_, url)| url.clone())
             .collect()
     }
@@ -61,11 +61,11 @@ impl HttpTransport for CleanupTransport {
             .lock()
             .unwrap()
             .push((request.method, request.url.clone()));
-        if request.url.contains("/reset") {
+        if request.url.contains("/end") {
             return Ok(if self.reset_status == 200 {
                 json(
                     200,
-                    serde_json::json!({ "previousSessionId": "ignored-by-runner", "status": "reset" }),
+                    serde_json::json!({ "ok": true, "previousSessionId": "idle-session", "status": "reset" }),
                 )
             } else {
                 json(

@@ -315,10 +315,19 @@ impl ChannelAddress {
             .await
     }
 
-    pub async fn reset(&self, reason: Option<String>) -> Result<ResetSessionResult, BoxError> {
+    /// Retires this address's current owner without creating a replacement.
+    pub async fn end(
+        &self,
+        reason: Option<String>,
+    ) -> Result<adam_protocol::EndSessionResult, BoxError> {
         self.runtime
             .reset_continuation(&self.namespaced_token, reason)
             .await
+    }
+
+    /// Compatibility entry point for ending this address's current owner.
+    pub async fn reset(&self, reason: Option<String>) -> Result<ResetSessionResult, BoxError> {
+        self.end(reason).await
     }
 
     /// Snapshots the session currently owning this address.

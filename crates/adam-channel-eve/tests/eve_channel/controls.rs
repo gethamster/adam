@@ -325,79 +325,95 @@ async fn returns_500_when_the_cancellation_request_fails_unexpectedly() {
 /// "retires the exact session ID and forwards an optional reason"
 #[tokio::test]
 async fn retires_the_exact_session_id_and_forwards_an_optional_reason() {
-    let harness = Harness::new(none_input());
-    let response = harness
-        .control("reset", Some(r#"{"reason":"Start over"}"#))
-        .await;
-    assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(response.header("cache-control"), Some("no-store"));
-    assert_eq!(
-        body_json(&response),
-        json!({ "ok": true, "previousSessionId": SESSION_ID, "status": "reset" })
-    );
-    let commands = harness.runtime.commands();
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].0, SESSION_ID);
-    assert_eq!(
-        serde_json::to_value(&commands[0].1).unwrap()["reason"],
-        "Start over"
-    );
+    for control in ["end", "reset"] {
+        let harness = Harness::new(none_input());
+        let response = harness
+            .control(control, Some(r#"{"reason":"Start over"}"#))
+            .await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(
+            body_json(&response),
+            json!({ "ok": true, "previousSessionId": SESSION_ID, "status": "reset" })
+        );
+        let commands = harness.runtime.commands();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0].0, SESSION_ID);
+        assert_eq!(
+            serde_json::to_value(&commands[0].1).unwrap()["reason"],
+            "Start over"
+        );
+    }
 }
 
 /// "reports an inactive session ID as a successful no-op"
 #[tokio::test]
 async fn reports_an_inactive_session_id_as_a_successful_no_op() {
-    let harness = Harness::new(none_input());
-    harness
-        .runtime
-        .script(Scripted::Result(SessionCommandResult::Reset(
-            ResetSessionResult::NoActiveSession,
-        )));
-    let response = harness.control("reset", Some("{}")).await;
-    assert_eq!(response.status, StatusCode::OK);
-    assert_eq!(
-        body_json(&response),
-        json!({ "ok": true, "status": "no_active_session" })
-    );
-}
-
-/// "rejects unauthenticated reset requests"
-#[tokio::test]
-async fn rejects_unauthenticated_reset_requests() {
-    let harness = Harness::new(EveChannelInput::new(Vec::new()));
-    let response = harness.control("reset", Some("{}")).await;
-    assert_eq!(response.status, StatusCode::UNAUTHORIZED);
-    assert!(harness.runtime.commands().is_empty());
-}
-
-/// "rejects %s with 400" (reset)
-#[tokio::test]
-async fn rejects_malformed_reset_bodies_with_400() {
-    for (description, body) in [
-        ("an empty reason", r#"{"reason":""}"#),
-        ("a non-string reason", r#"{"reason":7}"#),
-        ("a non-object body", r#"["Start over"]"#),
-    ] {
+    for control in ["end", "reset"] {
         let harness = Harness::new(none_input());
-        let response = harness.control("reset", Some(body)).await;
-        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{description}");
-        assert!(harness.runtime.commands().is_empty(), "{description}");
+        harness
+            .runtime
+            .script(Scripted::Result(SessionCommandResult::Reset(
+                ResetSessionResult::NoActiveSession,
+            )));
+        let response = harness.control(control, Some("{}")).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert_eq!(
+            body_json(&response),
+            json!({ "ok": true, "status": "no_active_session" })
+        );
     }
 }
 
-/// "returns 500 when reset fails unexpectedly"
+/// Both retirement names authenticate before dispatch.
+#[tokio::test]
+async fn rejects_unauthenticated_reset_requests() {
+    for control in ["end", "reset"] {
+        let harness = Harness::new(EveChannelInput::new(Vec::new()));
+        let response = harness.control(control, Some("{}")).await;
+        assert_eq!(response.status, StatusCode::UNAUTHORIZED);
+        assert!(harness.runtime.commands().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn rejects_malformed_reset_bodies_with_400() {
+    for control in ["end", "reset"] {
+        for (description, body) in [
+            ("an empty reason", r#"{"reason":""}"#),
+            ("a non-string reason", r#"{"reason":7}"#),
+            ("a continuation token", r#"{"continuationToken":"other"}"#),
+            ("an unknown turn", r#"{"turnId":"other-turn"}"#),
+            ("a claimed caller", r#"{"auth":{"principalId":"alice"}}"#),
+            ("an unknown field", r#"{"extra":true}"#),
+            ("a non-object body", r#"["Start over"]"#),
+        ] {
+            let harness = Harness::new(none_input());
+            let response = harness.control(control, Some(body)).await;
+            assert_eq!(
+                response.status,
+                StatusCode::BAD_REQUEST,
+                "{control}: {description}"
+            );
+            assert!(harness.runtime.commands().is_empty(), "{description}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn returns_500_when_reset_fails_unexpectedly() {
-    let harness = Harness::new(none_input());
-    harness
-        .runtime
-        .script(Scripted::Fail("backing store outage"));
-    let response = harness.control("reset", Some("{}")).await;
-    assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_matches(
-        &body_json(&response),
-        &json!({ "error": "Failed to reset the session.", "ok": false }),
-    );
+    for control in ["end", "reset"] {
+        let harness = Harness::new(none_input());
+        harness
+            .runtime
+            .script(Scripted::Fail("backing store outage"));
+        let response = harness.control(control, Some("{}")).await;
+        assert_eq!(response.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_matches(
+            &body_json(&response),
+            &json!({ "error": format!("Failed to {control} the session."), "ok": false }),
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
