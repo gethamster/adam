@@ -28,7 +28,21 @@
   },
   "source_binding_addendum": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/model-abandoned-native/native-99afc51f/native-model-complete-source-addendum.json",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified",
+    "accepted_source": "eaf79c09a8c5d4d96ff4b03a95f520a047635635",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-model-abandoned/managed-adam-publication-proof.json",
+    "proof_sha256": "20e2ba653e8dfa187c075568a507ee23c2b623f3baf7b676751b0dae35c6af2e",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-eaf79c09.json",
+    "evidence_manifest_sha256": "9e725d1c6fea52a1c1d72578f090d179f8ba5b31ba99256dc55fb034cb87e25e",
+    "build_id": "dc644925ba42af6477500470af35a10db9d4251426e8707ed8703d44f728a742",
+    "publication_generation": 6789,
+    "artifact_sha256": "4ebee41af46977e5bef1c89971a8e3bd6e27320a0e076ae8af9b717062f3e50b",
+    "artifact_bytes": 23178161,
+    "fresh_cli_executed": true,
+    "fresh_cli_smoke_at": "2026-11-20T05:18:26.524705+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 233.524705,
+    "queue_wait_seconds": 5,
+    "build_execution_seconds": 185,
     "runtime_sdk_deployed": false,
     "hamster_deployment": "excluded_by_user"
   },
@@ -38,5 +52,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1826 distinct current native/owning cases pass: Harness1201, Session415 (2ignored), Instrumentation145, InstrumentationRuntime64 and actual Session/SQLite outer1 over eight internal journeys (not added again). Production five-library strict gate plus two scoped test strict gates and rustfmt23 pass. Root verified174 artifacts,26 Git sources, exact full patch and raw named cases. Stable native model keys, pump-shared start bit and ModelCallAbandoned before truthful StepAttemptFailed cover repeated cuts and final retry exhaustion without successor; paid30/6/.375 and independent SQLite reopen are preserved. Combined with prior generic dead-writer/paid receipt and native lease-attempt fencing evidence, original6264 acceptance is complete. CLI publication pending original automatic accepted-source build; no Hamster deployment."
+  "verification": "1826 distinct current native/owning cases pass: Harness1201, Session415 (2ignored), Instrumentation145, InstrumentationRuntime64 and actual Session/SQLite outer1 over eight internal journeys (not added again). Production five-library strict gate plus two scoped test strict gates and rustfmt23 pass. Root verified174 artifacts,26 Git sources, exact full patch and raw named cases. Stable native model keys, pump-shared start bit and ModelCallAbandoned before truthful StepAttemptFailed cover repeated cuts and final retry exhaustion without successor; paid30/6/.375 and independent SQLite reopen are preserved. Combined with prior generic dead-writer/paid receipt and native lease-attempt fencing evidence, original6264 acceptance is complete. Original automatic component publication is qualified through signed6789 and fresh Linux CLI smoke in233.524705s from commit. Root verified16 artifacts and both saved signatures. Native SDK proof and CLI packaging remain separate; no Hamster deployment."
 }

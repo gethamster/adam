@@ -2294,7 +2294,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "99afc51ffd415e0bd667dd5a520184ed0db86a87",
-        "verification": "1826 distinct current native/owning cases pass: Harness1201, Session415 (2ignored), Instrumentation145, InstrumentationRuntime64 and actual Session/SQLite outer1 over eight internal journeys (not added again). Production five-library strict gate plus two scoped test strict gates and rustfmt23 pass. Root verified174 artifacts,26 Git sources, exact full patch and raw named cases. Stable native model keys, pump-shared start bit and ModelCallAbandoned before truthful StepAttemptFailed cover repeated cuts and final retry exhaustion without successor; paid30/6/.375 and independent SQLite reopen are preserved. Combined with prior generic dead-writer/paid receipt and native lease-attempt fencing evidence, original6264 acceptance is complete. CLI publication pending original automatic accepted-source build; no Hamster deployment.",
+        "verification": "1826 distinct current native/owning cases pass: Harness1201, Session415 (2ignored), Instrumentation145, InstrumentationRuntime64 and actual Session/SQLite outer1 over eight internal journeys (not added again). Production five-library strict gate plus two scoped test strict gates and rustfmt23 pass. Root verified174 artifacts,26 Git sources, exact full patch and raw named cases. Stable native model keys, pump-shared start bit and ModelCallAbandoned before truthful StepAttemptFailed cover repeated cuts and final retry exhaustion without successor; paid30/6/.375 and independent SQLite reopen are preserved. Combined with prior generic dead-writer/paid receipt and native lease-attempt fencing evidence, original6264 acceptance is complete. Original automatic component publication is qualified through signed6789 and fresh Linux CLI smoke in233.524705s; native SDK proof remains separate. No Hamster deployment.",
         "evidence": "docs/upstream/integration/eve-native-model-abandoned-20261119.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -23636,7 +23636,7 @@
       "source_base": "8214c9a8f550eedd7ded7064b527dc3435171a44",
       "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-plan-578d/plan.md",
       "plan_sha256": "b8f60de025dc2d2488f8ff2975affacb919e3e3db332ce17b1f12b0072ba8915",
-      "status": "implemented_native_verified_publication_pending",
+      "status": "implemented_native_verified_publication_qualified",
       "scope": "Original6264 is complete: generic cause-chain writer ownership, verified paid handoff, transactional native lease/step-attempt fencing, stable actual native model identity and exact cut-key Abandoned settlement including final exhaustion. Generic completed bare-inline recovery and external handler lost-ACK effects remain separate broader contracts.",
       "source_candidate": "eaa76849512d156f21998560059178caea946e60",
       "native_regression_evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-native/paid-durability-first/actual-outcome.json",
@@ -23646,7 +23646,7 @@
       "source_commit": "99afc51ffd415e0bd667dd5a520184ed0db86a87",
       "evidence": "docs/upstream/integration/eve-native-model-abandoned-20261119.json",
       "gap_closures": 1,
-      "publication_evidence": "docs/upstream/integration/eve-writer-attempt-fence-20261119.json",
+      "publication_evidence": "docs/upstream/integration/eve-native-model-abandoned-20261119.json",
       "fencing_update": {
         "base": "7e59b1c40df1078a4dd6e8cda14376c112f6eaaa",
         "native_source": "63ae7632447f3fc066587ce3c21ba32d3376fae1",
@@ -23663,7 +23663,10 @@
         "distinct_passing_outer_cases": 1826,
         "source_paths": 26,
         "root_verified_artifacts": 174,
-        "publication": "pending_original_automatic_build"
+        "publication": "qualified_original_automatic_build",
+        "publication_generation": 6789,
+        "accepted_source": "eaf79c09a8c5d4d96ff4b03a95f520a047635635",
+        "commit_to_cli_packaging_smoke_seconds": 233.524705
       }
     },
     "git_signed_directory_in_progress": {
