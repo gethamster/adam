@@ -1,0 +1,72 @@
+{
+  "source_commit": "63ae7632447f3fc066587ce3c21ba32d3376fae1",
+  "gap_keys": [],
+  "partial_gap_keys": [
+    "dead-session-stream-step-retry-owner"
+  ],
+  "whole_gap_credit": 0,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/writer-attempt-fence-native/native-63ae7632/worker-receipt.json",
+  "worker_receipt_sha256": "db7b58a48d42500a0ac6cfdb343dd2738bf7dfc62ccdf49fea5d7c3e698d6359",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/writer-attempt-fence-native/native-63ae7632/qualified.patch",
+  "source_patch_sha256": "3a48e5b17ddded4158bd92147169c4afc493ece9fdd4e6163b21b65ca681f37b",
+  "source_manifest_sha256": "69a6a1f9fb132296b95d80c3079af46b289fcab482ce194b9be8fce89fedaf3a",
+  "artifact_manifest_sha256": "932ffa274e9ec5f450d70d84f20cc0ce0305e80e4891b0e2490692e664506e24",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/writer-attempt-fence-native/root-native-verification-63ae7632.json",
+  "acceptance_and_limits": {
+    "qualified_scope": [
+      "native lease generation + exact step-attempt fencing on explicitly bound writes/outcomes",
+      "SQLite final-check rollback, nullable legacy migration, unsupported-store failclosed and legitimate unbound control transport",
+      "actual paid handoff guard race; verified prior SessionTurn totals30/6/.375 preserved",
+      "same-process two-Engine/two-SQLite-pool takeover and legitimate post-loss worker replay",
+      "supported initial typed-inbox delivery racing RunStarted; actual producer/Store group now coherently green"
+    ],
+    "zero_frozen_closure_credit": true,
+    "whole_6264": "OPEN",
+    "proxy": "OPEN; default-stack actual attempt with unaccepted boxing still aborted; boxing reverted before final writer source; no final proxy PASS claim",
+    "limits": [
+      "Only explicitly bound native writers are fenced; raw transport/control authority remains unchanged.",
+      "Mixed old binaries remain unfenced and must be quiesced before relying on the new guard.",
+      "No append lost-ACK idempotency or generic exactly-once stream guarantee.",
+      "No crash-before-handoff/unobserved billing repair; missing prior paid receipt refuses new admission, never synthesized zero.",
+      "No automatic model Abandoned settlement, completed bare-inline recovery or model identity migration.",
+      "Native takeovers/reopens are same-process Engine/pool proofs, not an OS restart claim.",
+      "No deployment/provider/credentials/Docker action or installed SDK claim."
+    ],
+    "source_bridges": [
+      "Pure fixture let-chains preserve predicates/await ordering.",
+      "Unaccepted BEGIN allocation-only boxing was separately reverted; final native/core/prod checks use the original initializer.",
+      "Earlier broad owning proofs are composed with final focused paid/error/runtime/fencing/native controls and exact source maps, not falsely called hash-identical."
+    ],
+    "failure_preservation": [
+      "initial lint, fixture timeout/wrapper detector failures, ownership helper/worker failures",
+      "guard stops are not Cargo PASS or functional RED",
+      "actual original proxy abort and OS report",
+      "unread original/staged warmup timeouts, deterministic actual initial-hook RED and helper diagnostic panics before clean8",
+      "wrong placeholder --list launched no test; corrected exact list/native6 succeeded"
+    ],
+    "baseline_Clippy": "Aggregate Session unit/test lint unclaimed; canonical-equal unused BTreeMap finding retained, no suppression; strict selected targets pass"
+  },
+  "additional_native_findings_fixed": [
+    "native-startup-read-append-input-gap"
+  ],
+  "prior_qualified_evidence": [
+    "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json"
+  ],
+  "remaining_original_6264_acceptance": [
+    "Stable real native model-attempt identity across durable retry.",
+    "Actual instrumentation ModelCallAbandoned for the cut key followed by Completed for the distinct replacement, with verified native facts; legacy paid receipts remain supported."
+  ],
+  "broader_recovery_boundary": "Generic completed bare-inline result recovery and arbitrary instrumentation handler lost-ACK side effects are outside the added original6264 acceptance; no such guarantee is claimed.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "529 distinct composed functional cases pass, scoped strict4 and Rustfmt26. Root independently verified213 artifacts,27 Git source/doc paths, exact full-index delta, raw named cases and source-applicable bridges. Native lease generations/attempt guards prevent stale writes/outcomes; real two-Engine/pool, worker recovery, paid takeover and native HTTP cases pass. A trueRED initial-read→RunStarted event gap is fixed using the actual loaded tail; Memory/SQLite held-start regression and coherent native unread4 pass. Broader6264 remains open for native model identity/Abandoned instrumentation. No Hamster deployment."
+}

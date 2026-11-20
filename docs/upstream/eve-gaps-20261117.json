@@ -22680,10 +22680,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "5b6802b557e1c785e460f1cbe93768152b3147c2",
+    "source_commit": "63ae7632447f3fc066587ce3c21ba32d3376fae1",
     "implemented_gap_entries": 120,
     "open_gap_entries": 528,
-    "evidence": "docs/upstream/integration/eve-unread-submission-settlement-20261119.json",
+    "evidence": "docs/upstream/integration/eve-writer-attempt-fence-20261119.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23495,6 +23495,12 @@
           "eve-4882-176"
         ],
         "evidence": "docs/upstream/integration/eve-unread-submission-settlement-20261119.json"
+      },
+      {
+        "source_commit": "63ae7632447f3fc066587ce3c21ba32d3376fae1",
+        "gap_entries": 0,
+        "gap_keys": [],
+        "evidence": "docs/upstream/integration/eve-writer-attempt-fence-20261119.json"
       }
     ],
     "partial_batches": [
@@ -23613,17 +23619,27 @@
       "source_base": "8214c9a8f550eedd7ded7064b527dc3435171a44",
       "plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-plan-578d/plan.md",
       "plan_sha256": "b8f60de025dc2d2488f8ff2975affacb919e3e3db332ce17b1f12b0072ba8915",
-      "status": "partial_accepted_native_verified_publication_qualified",
-      "scope": "Native writer boundary plus private Session-owned observed usage handoff. Full6264 remains open; explicit abandonment, bare-inline result recovery and stale engine completion fencing excluded.",
+      "status": "partial_accepted_native_verified_publication_pending",
+      "scope": "Native writer ownership, verified paid usage handoff and native lease/step-attempt fencing are implemented. Original #6264 remains open for stable native model-attempt identity and actual Abandoned instrumentation. Generic completed bare-inline recovery remains separate broader work.",
       "source_candidate": "eaa76849512d156f21998560059178caea946e60",
       "native_regression_evidence": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-native/paid-durability-first/actual-outcome.json",
       "native_regression_evidence_sha256": "03f351f4da6642af62b67219d52786e74d3ff89ed0abd13ef8ae752411c87d3e",
       "repair_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/dead-session-writer-source/paid-retry-repair-plan.md",
       "repair_plan_sha256": "3f964f275651a228f2dd87f7a03857a2476c8198762b98ff499c2e7f0197d93e",
-      "source_commit": "eaa76849512d156f21998560059178caea946e60",
-      "evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
+      "source_commit": "63ae7632447f3fc066587ce3c21ba32d3376fae1",
+      "evidence": "docs/upstream/integration/eve-writer-attempt-fence-20261119.json",
       "gap_closures": 0,
-      "publication_evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json"
+      "publication_evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
+      "fencing_update": {
+        "base": "7e59b1c40df1078a4dd6e8cda14376c112f6eaaa",
+        "native_source": "63ae7632447f3fc066587ce3c21ba32d3376fae1",
+        "distinct_composed_cases": 529,
+        "strict_gates": 4,
+        "source_paths": 27,
+        "root_verified_artifacts": 213,
+        "prior_paid_evidence": "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
+        "next_plan": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/writer-abandoned-next-plan-b1614219/model-only-abandoned-refinement.md"
+      }
     },
     "git_signed_directory_in_progress": {
       "gap_key": "brokered-github-shell",
@@ -23829,6 +23845,15 @@
     "scope_corrections": [
       "docs/upstream/integration/eve-raw-channel-answer-scope-correction-20261119.json",
       "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json"
-    ]
+    ],
+    "native_startup_input_gap": {
+      "key": "native-startup-read-append-input-gap",
+      "outside_frozen_review": true,
+      "source_commit": "63ae7632447f3fc066587ce3c21ba32d3376fae1",
+      "status": "implemented_native_verified_publication_pending",
+      "gap_closure_credit": 0,
+      "evidence": "docs/upstream/integration/eve-writer-attempt-fence-20261119.json",
+      "proof": "A real initial journal read ends at slot 2; a native HookReceived then commits at slot 3 before RunStarted at slot 4. Without the loaded cursor, the executor loses slot 3. The actual loaded-tail cursor returns that skipped event; the MemoryStore/SQLite regression and all four native HTTP cases pass."
+    }
   }
 }

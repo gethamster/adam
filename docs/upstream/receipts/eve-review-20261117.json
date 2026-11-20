@@ -21803,8 +21803,10 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native generic model-failure handling detects some workflow HTTP stream errors then attempts another failure emission and parks for user retry; other write errors follow normal model retry/error paths. Current Eve wraps every session writer failure in a distinct cause-chain sentinel and rethrows immediately through model, inline tool, compaction, recovery and steering boundaries so Workflow owns retry with a fresh writer and abandoned prior attempt. The missing foundation is generic writer-error ownership, which covers all transports without needing an exhaustive error-string inventory. Confirmed remaining behavior: Native generic model-failure handling detects some workflow HTTP stream errors then attempts another failure emission and parks for user retry; other write errors follow normal model retry/error paths. Current Eve wraps every session writer failure in a distinct cause-chain sentinel and rethrows immediately through model, inline tool, compaction, recovery and steering boundaries so Workflow owns retry with a fresh writer and abandoned prior attempt. The missing foundation is generic writer-error ownership, which covers all transports without needing an exhaustive error-string inventory.",
+        "reason": "Partial implementation is qualified at 63ae7632: native cause-chain writer ownership and verified paid handoff from the earlier accepted batch, plus native lease/attempt fencing, stale outcome refusal and correct worker recovery. 529 distinct composed cases and scoped strict gates pass. The full reviewed #6264 remains blocked on stable native model-attempt identity and matching-key Abandoned/Completed instrumentation across durable retry. Generic completed bare-inline result recovery is separate broader work, rather than an added acceptance requirement of #6264. Native SDK proof and CLI publication remain separate; Hamster deployment is excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-writer-attempt-fence-20261119.json",
+          "docs/upstream/integration/eve-dead-session-writer-paid-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/workflow_stream_error.rs:17",
           "crates/adam-harness/src/tool_loop.rs:2826",
