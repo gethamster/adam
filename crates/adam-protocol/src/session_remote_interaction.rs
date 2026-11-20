@@ -303,7 +303,6 @@ impl RemoteInteractionSubject {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::HookPayload;
     use serde_json::json;
 
