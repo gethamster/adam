@@ -228,7 +228,7 @@ async fn loads_resolver_only_definitions_and_normalizes_explicit_metadata() {
 
     let definition = load_dynamic_runtime_model_definition(&dynamic_model, &scope).unwrap();
     let resolve_context = crate::lifecycles::resolve_context::build_lifecycle_resolve_context(
-        &state(),
+        &crate::lifecycles::test_support::test_context(),
         vec![ModelMessage::user_text("Hi")],
         Some("slack".into()),
     )
