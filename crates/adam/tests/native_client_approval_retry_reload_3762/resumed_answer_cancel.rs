@@ -87,6 +87,13 @@ fn client(fixture: &Fixture) -> Client {
     )
 }
 
+async fn stage<F: Future>(label: &str, future: F) -> F::Output {
+    eprintln!("native resumed-cancel stage={label} start");
+    let value = bounded(future).await;
+    eprintln!("native resumed-cancel stage={label} completed");
+    value
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires_the_tool_once() {
     let gate = Arc::new(Gate::default());
@@ -117,15 +124,20 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
     .await;
     let checked = AssertUnwindSafe(async {
         let client = client(&fixture);
-        let created = bounded(client.sessions.create(
-            UserContent::text("Prepare an authorized change."),
-            SendTurnOptions::default(),
-        ))
+        let created = stage(
+            "create",
+            client.sessions.create(
+                UserContent::text("Prepare an authorized change."),
+                SendTurnOptions::default(),
+            ),
+        )
         .await
         .unwrap();
         let session = created.session;
         let session_id = session.state().session_id;
-        let first = bounded(created.response.result()).await.unwrap();
+        let first = stage("initial_waiting", created.response.result::<Value>())
+            .await
+            .unwrap();
         assert_eq!(
             first.status,
             adam_client::session_utils::TurnStatus::Waiting
@@ -141,13 +153,16 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
             .unwrap()
             .to_string();
         assert_eq!(gate.started.load(Ordering::SeqCst), 0);
-        let answer = bounded(session.respond(
-            response(&request, "approve"),
-            RespondTurnOptions {
-                headers: Some(vec![(HEADER.into(), "bob".into())]),
-                ..Default::default()
-            },
-        ))
+        let answer = stage(
+            "respond",
+            session.respond(
+                response(&request, "approve"),
+                RespondTurnOptions {
+                    headers: Some(vec![(HEADER.into(), "bob".into())]),
+                    ..Default::default()
+                },
+            ),
+        )
         .await
         .unwrap();
         let delivery = answer
@@ -156,13 +171,13 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
             .expect("actual accepted answer delivery ID");
         let mut stream = answer.events();
         let mut seen = Vec::new();
-        bounded(async {
+        stage("resumed_turn_started", async {
             while let Some(event) = stream.next().await {
                 let event = event.unwrap();
                 let event = serde_json::to_value(event).unwrap();
-                let resolved = event["type"] == "input.resolved";
+                let started = event["type"] == "turn.started";
                 seen.push(event);
-                if resolved {
+                if started {
                     break;
                 }
             }
@@ -183,24 +198,34 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
                 .unwrap()
                 .contains(&json!(delivery))
         );
-        assert!(
-            matching(&seen, "turn.started").is_empty(),
-            "the answer resumes the original turn"
+        let resumed_starts = matching(&seen, "turn.started");
+        assert_eq!(
+            resumed_starts.len(),
+            1,
+            "native Conversation opens the real execution turn after resolving the old approval"
         );
-        bounded(gate.entered.notified()).await;
+        let resumed_turn = resumed_starts[0]["data"]["turnId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(
+            resumed_turn, original_turn,
+            "historical resolution must not identify the new execution turn"
+        );
+        stage("tool_entered", gate.entered.notified()).await;
         assert_eq!(gate.active.load(Ordering::SeqCst), 1);
         assert_eq!(
-            bounded(answer.cancel()).await.unwrap(),
+            stage("cancel_ack", answer.cancel()).await.unwrap(),
             CancelTurnResult::Accepted {
                 session_id: session_id.clone()
             }
         );
         // An accepted command alone is insufficient: keep consuming through actual settlement.
-        let tail = bounded(stream.collect::<Vec<_>>()).await;
+        let tail = stage("stream_boundary", stream.collect::<Vec<_>>()).await;
         for event in tail {
             seen.push(serde_json::to_value(event.unwrap()).unwrap());
         }
-        let ended = bounded(async {
+        let ended = stage("owner_retired", async {
             loop {
                 let all = fixture.history(&session_id).await;
                 if gate.retired.load(Ordering::SeqCst) == 1
@@ -217,10 +242,10 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
         assert!(gate.saw_cancel.load(Ordering::SeqCst));
         assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
-        assert_eq!(matching(&ended, "turn.started").len(), 1);
+        assert_eq!(matching(&ended, "turn.started").len(), 2);
         let cancelled = matching(&ended, "turn.cancelled");
         assert_eq!(cancelled.len(), 1);
-        assert_eq!(cancelled[0]["data"]["turnId"], original_turn);
+        assert_eq!(cancelled[0]["data"]["turnId"], resumed_turn);
         assert!(matching(&ended, "turn.failed").is_empty());
         assert!(matching(&ended, "session.failed").is_empty());
         assert_eq!(matching(&ended, "input.resolved").len(), 1);
@@ -233,7 +258,9 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
                 <= 1
         );
         assert_eq!(
-            bounded(answer.cancel()).await.unwrap(),
+            stage("cancel_after_boundary", answer.cancel())
+                .await
+                .unwrap(),
             CancelTurnResult::NoActiveTurn
         );
         let policies = fixture.observed.policies.lock().unwrap().clone();
@@ -242,22 +269,36 @@ async fn answer_response_cancels_its_genuinely_resumed_approval_turn_and_retires
         assert_eq!(policies[0].requester.as_deref(), Some("alice"));
         assert_eq!(policies[0].responder, "bob");
         assert_eq!(policies[0].decision, ApprovalResponseKind::Approve);
-        let followup = bounded(session.send(
-            UserContent::text("AFTER-CANCEL"),
-            SendTurnOptions::default(),
-        ))
+        let followup = stage(
+            "followup_send",
+            session.send(
+                UserContent::text("AFTER-CANCEL"),
+                SendTurnOptions::default(),
+            ),
+        )
         .await
         .unwrap();
-        let result = bounded(followup.result()).await.unwrap();
+        let result = stage("followup_result", followup.result::<Value>())
+            .await
+            .unwrap();
         assert_eq!(result.message.as_deref(), Some("SESSION-STILL-USABLE"));
         let final_history = fixture.history(&session_id).await;
-        assert_eq!(matching(&final_history, "turn.started").len(), 2);
+        assert_eq!(matching(&final_history, "turn.started").len(), 3);
         assert_eq!(matching(&final_history, "input.requested").len(), 1);
         assert_eq!(gate.started.load(Ordering::SeqCst), 1);
         assert_eq!(gate.retired.load(Ordering::SeqCst), 1);
     })
     .catch_unwind()
     .await;
+    if checked.is_err() {
+        eprintln!(
+            "native resumed-cancel PRE-CLOSE gate started={} active={} retired={} saw_cancel={}",
+            gate.started.load(Ordering::SeqCst),
+            gate.active.load(Ordering::SeqCst),
+            gate.retired.load(Ordering::SeqCst),
+            gate.saw_cancel.load(Ordering::SeqCst)
+        );
+    }
     fixture.close().await;
     if let Err(panic) = checked {
         std::panic::resume_unwind(panic);

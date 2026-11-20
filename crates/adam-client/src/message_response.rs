@@ -70,6 +70,83 @@ impl TurnIdCell {
     }
 }
 
+/// Native turn lifecycle used only to verify an accepted answer's resumed turn.
+#[derive(Default)]
+pub(crate) struct ResumedTurn {
+    initialized: tokio::sync::OnceCell<()>,
+    turn: std::sync::Mutex<Option<String>>,
+}
+
+impl ResumedTurn {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Option<String>>, OpenStreamError> {
+        self.turn.lock().map_err(|_| {
+            OpenStreamError::Other("The resumed turn lifecycle is unavailable.".into())
+        })
+    }
+
+    pub(crate) async fn initialize(&self, mut prefix: EventStream) -> Result<(), OpenStreamError> {
+        self.initialized
+            .get_or_try_init(|| async {
+                let mut active = None;
+                while let Some(event) = prefix.next().await {
+                    let event = event?;
+                    match &event.body {
+                        StreamEventBody::TurnStarted(data) => active = Some(data.turn_id.clone()),
+                        StreamEventBody::TurnCompleted(data)
+                            if active.as_ref() == Some(&data.turn_id) =>
+                        {
+                            active = None
+                        }
+                        StreamEventBody::TurnFailed(data)
+                            if active.as_ref() == Some(&data.turn_id) =>
+                        {
+                            active = None
+                        }
+                        StreamEventBody::TurnCancelled(data)
+                            if active.as_ref() == Some(&data.turn_id) =>
+                        {
+                            active = None
+                        }
+                        StreamEventBody::SessionCompleted | StreamEventBody::SessionFailed(_) => {
+                            active = None
+                        }
+                        _ => {}
+                    }
+                }
+                *self.lock()? = active;
+                Ok::<(), OpenStreamError>(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) fn retire(&self, event: &StreamEvent) -> Result<(), OpenStreamError> {
+        let closed = match &event.body {
+            StreamEventBody::TurnCompleted(data) => Some(&data.turn_id),
+            StreamEventBody::TurnFailed(data) => Some(&data.turn_id),
+            StreamEventBody::TurnCancelled(data) => Some(&data.turn_id),
+            StreamEventBody::SessionCompleted | StreamEventBody::SessionFailed(_) => {
+                *self.lock()? = None;
+                return Ok(());
+            }
+            _ => None,
+        };
+        if let Some(closed) = closed {
+            let mut current = self.lock()?;
+            if current.as_ref() == Some(closed) {
+                *current = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_active(&self, turn_id: &str) -> Result<bool, OpenStreamError> {
+        Ok(self.initialized.get().is_some()
+            && !turn_id.is_empty()
+            && self.lock()?.as_deref() == Some(turn_id))
+    }
+}
+
 #[cfg(test)]
 #[path = "message_response/wakeup_tests.rs"]
 mod wakeup_tests;
@@ -82,8 +159,8 @@ pub struct MessageResponse {
     pub delivery_id: Option<String>,
     cancel_turn: CancelTurnFn,
     create_stream: CreateStreamFn,
-    /// Input answers can identify their existing turn without another turn.started event.
-    resumes_turn: bool,
+    /// An answer may identify only a native turn verified to remain open.
+    resumed_turn: Option<Arc<ResumedTurn>>,
     turn_id: Arc<TurnIdCell>,
     /// eve's `#settled`: set once the stream reaches its current-turn boundary, after which
     /// `cancel()` answers `no_active_turn` without calling the server.
@@ -102,7 +179,7 @@ impl MessageResponse {
         cancel_turn: CancelTurnFn,
         create_stream: CreateStreamFn,
     ) -> Self {
-        Self::new_with_turn_resume(session_id, delivery_id, cancel_turn, create_stream, false)
+        Self::new_with_turn_resume(session_id, delivery_id, cancel_turn, create_stream, None)
     }
 
     pub(crate) fn new_with_turn_resume(
@@ -110,14 +187,14 @@ impl MessageResponse {
         delivery_id: Option<String>,
         cancel_turn: CancelTurnFn,
         create_stream: CreateStreamFn,
-        resumes_turn: bool,
+        resumed_turn: Option<Arc<ResumedTurn>>,
     ) -> Self {
         Self {
             session_id,
             delivery_id,
             cancel_turn,
             create_stream,
-            resumes_turn,
+            resumed_turn,
             turn_id: Arc::new(TurnIdCell::new()),
             settled: Arc::new(AtomicBool::new(false)),
             cancellation: AsyncMutex::new(None),
@@ -128,7 +205,8 @@ impl MessageResponse {
     /// Requests cooperative cancellation of this exact turn.
     ///
     /// Waits for the response stream to identify the turn when necessary. An input answer can
-    /// identify its resumed turn through `input.resolved`, without another `turn.started`. Continue
+    /// identify a verified still-open turn through `input.resolved`, without another
+    /// `turn.started`. Historical resolutions wait for the actual next `turn.started`. Continue
     /// consuming the stream (via [`MessageResponse::events`], [`MessageResponse::consume`], or
     /// [`MessageResponse::result`]) concurrently so that wait can resolve.
     pub async fn cancel(
@@ -193,7 +271,8 @@ impl MessageResponse {
     }
 
     /// Yields stream events one at a time, reading from `source` instead of opening a new
-    /// connection. `source` is typically one subscription of a
+    /// live connection. Input answers additionally read a finite history prefix to verify their
+    /// resumed turn; this does not open another live follower. `source` is typically one subscription of a
     /// [`crate::session_event_stream::SessionEventStream`] already shared with other readers.
     pub fn consume(&self, source: EventStream) -> EventStream {
         self.observe(Some(source))
@@ -213,7 +292,7 @@ impl MessageResponse {
         let create_stream = self.create_stream.clone();
         let turn_id = self.turn_id.clone();
         let settled = self.settled.clone();
-        let resumes_turn = self.resumes_turn;
+        let resumed_turn = self.resumed_turn.clone();
         Box::pin(async_stream::try_stream! {
             let mut inner = create_stream(source);
             // Mirrors eve's `try { ... } finally { this.#turnId.resolve(undefined); }`: the
@@ -225,7 +304,10 @@ impl MessageResponse {
                     Ok(event) => {
                         if let StreamEventBody::TurnStarted(data) = &event.body {
                             turn_id.resolve(Some(data.turn_id.clone())).await;
-                        } else if resumes_turn && let StreamEventBody::InputResolved(data) = &event.body {
+                        } else if let Some(resumed) = &resumed_turn
+                            && let StreamEventBody::InputResolved(data) = &event.body
+                            && resumed.is_active(&data.turn_id)?
+                        {
                             turn_id.resolve(Some(data.turn_id.clone())).await;
                         } else if event.is_current_turn_boundary_event() {
                             settled.store(true, Ordering::SeqCst);

@@ -82,7 +82,12 @@ async fn cancellation_at_guard_release(started: bool, resumed: bool) {
             })
         }),
         Arc::new(move |_| Box::pin(futures::stream::iter([Ok(event.clone())]))),
-        resumed,
+        resumed.then(|| {
+            let candidate = Arc::new(ResumedTurn::default());
+            *candidate.turn.lock().unwrap() = Some("turn-race".into());
+            candidate.initialized.set(()).unwrap();
+            candidate
+        }),
     );
     let held = response.turn_id.decided.lock().await;
     let mut cancel = Box::pin(response.cancel());

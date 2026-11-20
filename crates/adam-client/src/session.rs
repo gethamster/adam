@@ -17,7 +17,7 @@ use futures::StreamExt;
 use crate::cancel::CancelSignal;
 use crate::client::SessionContext;
 use crate::client_error::ClientError;
-use crate::message_response::{EventStream, MessageResponse};
+use crate::message_response::{EventStream, MessageResponse, ResumedTurn};
 use crate::open_stream::{
     CaughtUpCallback, FollowStreamInput, HeaderResolver, OpenStreamError, ReconnectPolicyResolver,
     StreamReconnectPolicy, follow_stream_iterable,
@@ -384,6 +384,10 @@ impl ClientSession {
         delivery_id: Option<String>,
     ) -> MessageResponse {
         let options = payload.options().clone();
+        let resumed_turn = (matches!(payload, SendTurnPayload::InputResponses { .. })
+            && delivery_id.is_some())
+        .then(|| Arc::new(ResumedTurn::default()));
+        let resumed_for_stream = resumed_turn.clone();
         let session_for_stream = self.clone();
         let delivery_id_for_stream = delivery_id.clone();
         let create_stream = Arc::new(move |source: Option<EventStream>| -> EventStream {
@@ -392,6 +396,7 @@ impl ClientSession {
                 options.clone(),
                 delivery_id_for_stream.clone(),
                 source,
+                resumed_for_stream.clone(),
             )
         });
         let session_for_cancel = self.clone();
@@ -416,7 +421,7 @@ impl ClientSession {
             delivery_id,
             cancel_turn,
             create_stream,
-            matches!(payload, SendTurnPayload::InputResponses { .. }),
+            resumed_turn,
         )
     }
 
@@ -433,8 +438,19 @@ impl ClientSession {
         options: SendTurnOptions,
         delivery_id: Option<String>,
         source: Option<EventStream>,
+        resumed_turn: Option<Arc<ResumedTurn>>,
     ) -> EventStream {
         let stream_index = self.stream_index.clone();
+        let prefix: Option<EventStream> = resumed_turn.as_ref().map(|_| {
+            Box::pin(self.read_stream(ReadStreamParams {
+                start_index: 0,
+                follow: Some(false),
+                headers: options.headers.clone().unwrap_or_default(),
+                signal: options.signal.clone(),
+                stream_reconnect_policy: options.stream_reconnect_policy.clone(),
+                ..Default::default()
+            })) as EventStream
+        });
         let inner: EventStream = match source {
             Some(source) => source,
             None => Box::pin(self.read_stream(ReadStreamParams {
@@ -447,6 +463,10 @@ impl ClientSession {
             })),
         };
         Box::pin(async_stream::try_stream! {
+            if let Some(prefix) = prefix {
+                resumed_turn.as_ref().expect("answer prefix has its turn verifier")
+                    .initialize(prefix).await?;
+            }
             futures::pin_mut!(inner);
             let mut event_count: i64 = 0;
             let mut started = delivery_id.is_none();
@@ -455,6 +475,9 @@ impl ClientSession {
             while let Some(event) = inner.next().await {
                 let event = event?;
                 event_count += 1;
+                if let Some(resumed) = &resumed_turn {
+                    resumed.retire(&event)?;
+                }
                 // eve advances the cursor in a `finally`; a dropped Rust generator never resumes
                 // past its `yield`, so advance per event before handing it out.
                 stream_index.fetch_max(initial_stream_index + event_count, Ordering::SeqCst);

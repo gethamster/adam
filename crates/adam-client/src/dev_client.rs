@@ -265,10 +265,16 @@ mod eve_ports {
             .to_string();
             ScriptedResponse::ndjson(
                 200,
-                vec![(
-                    adam_protocol::message::EVE_STREAM_VERSION_HEADER.to_string(),
-                    adam_protocol::message::EVE_MESSAGE_STREAM_VERSION.to_string(),
-                )],
+                vec![
+                    (
+                        adam_protocol::message::EVE_STREAM_VERSION_HEADER.to_string(),
+                        adam_protocol::message::EVE_MESSAGE_STREAM_VERSION.to_string(),
+                    ),
+                    (
+                        adam_protocol::message::EVE_STREAM_TAIL_INDEX_HEADER.into(),
+                        "0".into(),
+                    ),
+                ],
                 vec![&line],
             )
         })

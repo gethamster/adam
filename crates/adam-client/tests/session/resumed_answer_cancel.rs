@@ -34,8 +34,18 @@ async fn input_answer_identifies_only_its_deliverys_resumed_turn_without_another
             assert!(body_json(request).get("inputResponses").is_some());
             return accepted();
         }
+        if query(&request.url, "includeTailIndex").as_deref() == Some("1") {
+            return bounded_stream_response(&[
+                json!({"type":"turn.started","data":{"sequence":0,"turnId":"original-turn"}}),
+                waiting(),
+            ]);
+        }
         stream_body(Box::pin(
             stream::iter(vec![
+                line(&json!({"type":"turn.started","data":{"sequence":0,"turnId":"original-turn"},
+                    "meta":{"at":"fixture","deliveryIds":["original-delivery"]}})),
+                line(&json!({"type":"session.waiting","data":{"continuationToken":"session-id","wait":"next-user-message"},
+                    "meta":{"at":"fixture","deliveryIds":["original-delivery"]}})),
                 line(&resolved("foreign-turn", "another-delivery")),
                 line(&resolved("original-turn", "delivery_1")),
             ])
@@ -74,8 +84,8 @@ async fn input_answer_identifies_only_its_deliverys_resumed_turn_without_another
     );
     assert_eq!(
         session.state().stream_index,
-        2,
-        "foreign event still advances the source cursor without identifying this turn"
+        4,
+        "history and foreign events advance the source cursor without identifying this turn; the finite proof does not advance it again"
     );
 }
 
@@ -129,5 +139,178 @@ async fn ordinary_message_ignores_an_earlier_turns_resolution_until_its_own_turn
             .filter(|r| path(&r.url).ends_with("/cancel"))
             .count(),
         1
+    );
+}
+
+#[tokio::test]
+async fn closed_or_retired_answer_turn_waits_for_its_actual_next_turn() {
+    for raw_close in [false, true] {
+        let transport = TestTransport::new(move |request, _| {
+            if path(&request.url).ends_with("/cancel") {
+                assert_eq!(body_json(request), json!({"turnId":"turn_1"}));
+                return control_accepted();
+            }
+            if is_post(request) {
+                return accepted();
+            }
+            let started =
+                json!({"type":"turn.started","data":{"sequence":0,"turnId":"older-turn"}});
+            let closed = json!({"type":"turn.completed","data":{"sequence":0,"turnId":"older-turn"},
+                "meta":{"at":"fixture","deliveryIds":["other-delivery"]}});
+            if query(&request.url, "includeTailIndex").as_deref() == Some("1") {
+                return bounded_stream_response(&if raw_close {
+                    vec![started]
+                } else {
+                    vec![started, closed]
+                });
+            }
+            let mut events = Vec::new();
+            if raw_close {
+                events.push(line(&closed));
+            }
+            events.push(line(&resolved("older-turn", "delivery_1")));
+            events.push(line(&turn_started()));
+            stream_body(Box::pin(stream::iter(events).chain(stream::pending())))
+        });
+        let session = create_session(transport.clone(), if raw_close { 1 } else { 2 });
+        let response = session
+            .respond(approve(), SendTurnOptions::default())
+            .await
+            .unwrap();
+        let mut events = response.events();
+        assert!(matches!(
+            events.next().await.unwrap().unwrap().body,
+            adam_protocol::StreamEventBody::InputResolved(_)
+        ));
+        let mut cancel = Box::pin(response.cancel());
+        assert!(
+            futures::poll!(&mut cancel).is_pending(),
+            "a closed or retired native turn cannot be borrowed"
+        );
+        assert!(matches!(
+            events.next().await.unwrap().unwrap().body,
+            adam_protocol::StreamEventBody::TurnStarted(_)
+        ));
+        assert!(matches!(
+            cancel.await.unwrap(),
+            adam_protocol::CancelTurnResult::Accepted { .. }
+        ));
+        let requests = transport.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| query(&r.url, "includeTailIndex").as_deref() == Some("1"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn consume_keeps_its_live_source_and_verifies_once_with_answer_headers_and_signal() {
+    let signal = CancelSignal::new();
+    let transport = TestTransport::new(|request, _| {
+        if path(&request.url).ends_with("/cancel") {
+            assert_eq!(body_json(request), json!({"turnId":"original-turn"}));
+            return control_accepted();
+        }
+        assert_eq!(header(request, "x-answer-user"), Some("bob"));
+        assert!(request.signal.is_some());
+        if is_post(request) {
+            return accepted();
+        }
+        assert!(
+            query(&request.url, "startIndex").is_none(),
+            "the wire omits startIndex for the finite read from zero"
+        );
+        assert_eq!(
+            query(&request.url, "includeTailIndex").as_deref(),
+            Some("1"),
+            "no additional live follower is allowed"
+        );
+        bounded_stream_response(&[
+            json!({"type":"turn.started","data":{"sequence":0,"turnId":"original-turn"}}),
+            waiting(),
+        ])
+    });
+    let session = create_session(transport.clone(), 2);
+    let response = session
+        .respond(
+            approve(),
+            SendTurnOptions {
+                headers: Some(vec![("x-answer-user".into(), "bob".into())]),
+                signal: Some(signal.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let source = Box::pin(
+        stream::iter([Ok(serde_json::from_value(resolved(
+            "original-turn",
+            "delivery_1",
+        ))
+        .unwrap())])
+        .chain(stream::pending()),
+    );
+    let mut events = response.consume(source);
+    assert!(events.next().await.unwrap().is_ok());
+    assert!(
+        response.events().next().await.unwrap().is_err(),
+        "the existing single-consumer guard prevents rehydration"
+    );
+    assert!(matches!(
+        bounded_cancel(&response).await,
+        adam_protocol::CancelTurnResult::Accepted { .. }
+    ));
+    let requests = transport.requests();
+    let gets = requests
+        .iter()
+        .filter(|r| r.method == Method::Get)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        gets.len(),
+        1,
+        "only the finite history read opens a connection"
+    );
+    signal.cancel();
+    assert!(
+        gets[0].signal.as_ref().unwrap().is_cancelled(),
+        "the verifier carries the actual answer signal"
+    );
+}
+
+#[tokio::test]
+async fn missing_bounded_prefix_is_an_error_and_never_guesses_a_cancel_target() {
+    let transport = TestTransport::new(|request, _| {
+        assert!(!path(&request.url).ends_with("/cancel"));
+        if is_post(request) {
+            return accepted();
+        }
+        assert_eq!(
+            query(&request.url, "includeTailIndex").as_deref(),
+            Some("1")
+        );
+        stream_response(&[turn_started()])
+    });
+    let session = create_session(transport.clone(), 0);
+    let response = session
+        .respond(approve(), SendTurnOptions::default())
+        .await
+        .unwrap();
+    let mut events = response.events();
+    assert!(matches!(
+        events.next().await.unwrap(),
+        Err(OpenStreamError::MissingTailIndex)
+    ));
+    drop(events);
+    assert_eq!(
+        bounded_cancel(&response).await,
+        adam_protocol::CancelTurnResult::NoActiveTurn
+    );
+    assert_eq!(
+        transport.calls(),
+        2,
+        "accepted POST plus failing finite GET only"
     );
 }

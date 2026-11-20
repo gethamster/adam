@@ -18,14 +18,30 @@ async fn collect_approval_response(
     wire: &[serde_json::Value],
 ) -> (ClientSession, MessageResponse, Vec<StreamEvent>) {
     let lines: Vec<_> = wire.iter().map(serde_json::Value::to_string).collect();
-    let transport = ScriptedTransport::new(vec![
-        ScriptedResponse::json(202, accepted),
-        ScriptedResponse::ndjson(
+    let has_delivery = accepted
+        .get("deliveryId")
+        .and_then(serde_json::Value::as_str)
+        .is_some();
+    let mut responses = vec![ScriptedResponse::json(202, accepted)];
+    if has_delivery {
+        responses.push(ScriptedResponse::ndjson(
             200,
-            vec![("x-eve-stream-version".into(), "25".into())],
+            vec![
+                ("x-eve-stream-version".into(), "25".into()),
+                (
+                    "x-eve-stream-tail-index".into(),
+                    (lines.len() as i64 - 1).to_string(),
+                ),
+            ],
             lines.iter().map(String::as_str).collect(),
-        ),
-    ]);
+        ));
+    }
+    responses.push(ScriptedResponse::ndjson(
+        200,
+        vec![("x-eve-stream-version".into(), "25".into())],
+        lines.iter().map(String::as_str).collect(),
+    ));
+    let transport = ScriptedTransport::new(responses);
     let session = ClientSession::from_state(
         context(transport),
         ClientSessionState {
