@@ -29,13 +29,7 @@ fn event_type(event: &Value) -> &str {
 fn target_index(events: &[Value], target: &str) -> usize {
     events
         .iter()
-        .position(|event| {
-            if target == "content" {
-                event_type(event).starts_with("content.")
-            } else {
-                event_type(event) == target
-            }
-        })
+        .position(|event| event_type(event) == target)
         .unwrap_or_else(|| panic!("the successful native baseline did not produce {target}"))
 }
 
@@ -119,7 +113,16 @@ fn assert_keys_and_settlements(case: &Case, step: &Step, cut: bool) {
             _ => None,
         })
         .collect();
-    assert_eq!(starts.len(), if cut { 2 } else { 1 });
+    assert_eq!(
+        starts.len(),
+        if cut { 2 } else { 1 },
+        "native model start keys={:?}; terminals={:?}",
+        starts
+            .iter()
+            .map(|event| (&event.scope.attempt_id, &event.idempotency_key))
+            .collect::<Vec<_>>(),
+        model_terminals(&events),
+    );
     for (index, started) in starts.iter().enumerate() {
         let durable_attempt = if cut { index as u32 + 1 } else { 2 };
         let expected = adam_harness::usage_handoff::model_attempt_id(
@@ -244,8 +247,10 @@ async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receip
         .iter()
         .map(|event| event_type(event).to_string())
         .collect();
+    eprintln!("MODEL_BASELINE_PUBLIC_TYPES={baseline_types:?}");
+    assert!(baseline_types.iter().any(|kind| kind == "turn.completed"));
     for (index, (target, mode)) in [
-        ("content", Capture::Registered),
+        ("message.appended", Capture::Registered),
         ("step.completed", Capture::Registered),
         ("step.started", Capture::Registered),
         ("step.completed", Capture::Filtered),
@@ -254,13 +259,10 @@ async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receip
     .into_iter()
     .enumerate()
     {
+        eprintln!("MODEL_NATIVE_CASE index={index} target={target}");
         let target_index = target_index(&public, target);
         let expected_target = event_type(&public[target_index]);
-        assert!(if target == "content" {
-            expected_target.starts_with("content.")
-        } else {
-            expected_target == target
-        });
+        assert_eq!(expected_target, target);
         let path = dir.path().join(format!("case-{index}.sqlite"));
         let case = host::run(&path, Some(target_index + 1), mode).await;
         let actual = host::chunks(&case.database, &case.session_id, "default").await;

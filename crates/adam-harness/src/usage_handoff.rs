@@ -256,18 +256,47 @@ pub fn record_model_projection(attempt_id: &str) {
     });
 }
 
+/// Opaque process-local start deduplication for callbacks on the emitter's separate task.
+/// This handle cannot admit a provider or create a native model fact.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct NativeModelStartClaims {
+    state: Arc<Mutex<Capture>>,
+}
+
+impl NativeModelStartClaims {
+    /// Claims only an existing observation's start; unknown ids have no native claim.
+    pub fn claim(&self, attempt_id: &str) -> Option<bool> {
+        claim_model_start(&self.state, attempt_id)
+    }
+}
+
+/// Captured only inside the real native Session step, without propagating ambient context.
+#[doc(hidden)]
+pub fn current_native_model_start_claims() -> Option<NativeModelStartClaims> {
+    CURRENT
+        .try_with(|capture| {
+            capture.native.as_ref().map(|_| NativeModelStartClaims {
+                state: capture.state.clone(),
+            })
+        })
+        .ok()
+        .flatten()
+}
+
+fn claim_model_start(state: &Mutex<Capture>, attempt_id: &str) -> Option<bool> {
+    state
+        .lock()
+        .observations
+        .iter()
+        .find_map(|observation| observation.claim_instrumentation_start(attempt_id))
+}
+
 /// Process-local callback deduplication only; native admission/fact ownership is separate.
 #[doc(hidden)]
 pub fn claim_native_model_start(attempt_id: &str) -> Option<bool> {
     CURRENT
-        .try_with(|capture| {
-            capture
-                .state
-                .lock()
-                .observations
-                .iter()
-                .find_map(|observation| observation.claim_instrumentation_start(attempt_id))
-        })
+        .try_with(|capture| claim_model_start(&capture.state, attempt_id))
         .ok()
         .flatten()
 }

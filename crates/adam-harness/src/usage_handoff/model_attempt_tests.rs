@@ -176,3 +176,38 @@ async fn abort_before_the_polled_provider_branch_does_not_mark_native_admission(
             .await;
     }
 }
+
+#[tokio::test]
+async fn native_start_claim_crosses_the_pump_task_without_granting_admission() {
+    let capture = UsageHandoffCapture::for_step("session", "step-1", 1, vec![], vec![]).unwrap();
+    capture
+        .scope(async {
+            let claims = current_native_model_start_claims().unwrap();
+            let _observation = AttemptUsage::reserve(owner(0)).unwrap();
+            let id = current_model_attempt_id("session", "turn", 0, 0).unwrap();
+            let pump_id = id.clone();
+            let pump = claims.clone();
+            assert_eq!(
+                tokio::spawn(async move {
+                    assert!(current_native_model_start_claims().is_none());
+                    pump.claim(&pump_id)
+                })
+                .await
+                .unwrap(),
+                Some(true)
+            );
+            assert_eq!(claim_native_model_start(&id), Some(false));
+            assert_eq!(claims.claim("foreign"), None);
+            assert!(
+                capture.snapshot().models.is_empty(),
+                "a start claim cannot mint a native model fact"
+            );
+        })
+        .await;
+    UsageHandoffCapture::new("legacy")
+        .unwrap()
+        .scope(async {
+            assert!(current_native_model_start_claims().is_none());
+        })
+        .await;
+}

@@ -16,6 +16,7 @@ use adam_context::{ContextReaderExt, SharedContext};
 use adam_harness::input_request_resolution::ResolvedInputBatch;
 use adam_harness::runtime_action_settlement_state::RUNTIME_ACTION_SETTLEMENT_TIMES_KEY;
 use adam_harness::types::{HandleEventFn, HarnessEmitFn};
+use adam_harness::usage_handoff::NativeModelStartClaims;
 use adam_instrumentation::channel_delivery::settle_channel_deliveries;
 use adam_instrumentation::dispatch::InstrumentationHooks;
 use adam_instrumentation::lifecycle::{
@@ -87,6 +88,8 @@ pub fn create_instrumentation_handle_event(
         session_id: input.session_id.clone(),
         title: input.title.clone(),
     });
+    // The stream pump is a separate task; share only the native observation's start bit.
+    let native_model_starts = adam_harness::usage_handoff::current_native_model_start_claims();
     let published_actions: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
     let published_inputs: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
     let published_attempts: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
@@ -109,6 +112,7 @@ pub fn create_instrumentation_handle_event(
         let published_actions = published_actions.clone();
         let published_inputs = published_inputs.clone();
         let published_attempts = published_attempts.clone();
+        let native_model_starts = native_model_starts.clone();
         let last_model_id = last_model_id.clone();
         let active_turn_id = active_turn_id.clone();
         let get_attempt_scope = get_attempt_scope.clone();
@@ -129,6 +133,7 @@ pub fn create_instrumentation_handle_event(
                 get_attempt_scope.as_ref(),
                 model_id,
                 &published_attempts,
+                native_model_starts.as_ref(),
             )
             .await;
             let turn_id = active_turn_id.lock().clone();
@@ -683,6 +688,7 @@ async fn publish_attempt_start(
     get_attempt_scope: Option<&AttemptScopeSource>,
     model_id: Option<String>,
     published_attempts: &Mutex<HashSet<String>>,
+    native_model_starts: Option<&NativeModelStartClaims>,
 ) {
     let (Some(attempt), Some(model_id)) = (get_attempt_scope.and_then(|source| source()), model_id)
     else {
@@ -692,7 +698,13 @@ async fn publish_attempt_start(
         scope,
         runtime_context,
     } = attempt;
-    if adam_harness::usage_handoff::claim_native_model_start(&scope.attempt_id) == Some(false) {
+    if let Some(claims) = native_model_starts {
+        if claims.claim(&scope.attempt_id) != Some(true) {
+            return;
+        }
+    } else if adam_harness::usage_handoff::claim_native_model_start(&scope.attempt_id)
+        == Some(false)
+    {
         return;
     }
     let attempt_key = attempt_idempotency_key(&scope);
