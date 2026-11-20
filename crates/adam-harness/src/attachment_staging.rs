@@ -11,6 +11,7 @@ use adam_channel::upload_policy::{
 };
 use adam_context::key_names::CHANNEL_CONTEXT_KEY_NAME;
 use adam_context::keys::SANDBOX_KEY;
+use adam_context::sandbox_access::SandboxAccess;
 use adam_context::{ContextReader, ContextReaderExt, SharedContext, current_context};
 use adam_definitions::sandbox::SandboxSession;
 use adam_protocol::attachments::{
@@ -18,8 +19,9 @@ use adam_protocol::attachments::{
     is_sandbox_ref_url, is_serialized_url_file_part,
 };
 use adam_protocol::{
-    FileData, JsonValue, ModelMessage, TaggedFileData, UserContent, UserContentPart,
-    UserMessageContent,
+    AssistantContentPart, AssistantMessageContent, FileData, JsonValue, ModelMessage,
+    TaggedFileData, ToolContentPart, ToolResultContentPart, ToolResultOutput, UserContent,
+    UserContentPart, UserMessageContent,
 };
 use base64::Engine;
 use bytes::Bytes;
@@ -149,8 +151,8 @@ pub async fn stage_attachments_for_adapter(
     Ok(UserContent::Parts(staged))
 }
 
-/// Context-bound variant: returns the input unchanged when there is no active sandbox or no file
-/// parts.
+/// Context-bound staging. Eligible inline files become safe notes when the bound sandbox is
+/// unavailable; external URLs and existing refs keep their existing routing.
 pub async fn stage_attachments_to_sandbox(message: UserContent) -> HarnessResult<UserContent> {
     let UserContent::Parts(parts) = &message else {
         return Ok(message);
@@ -171,19 +173,68 @@ pub async fn stage_attachments_to_sandbox(message: UserContent) -> HarnessResult
             current_channel_adapter(&*guard),
         )
     };
-    let Some(sandbox_access) = sandbox_access else {
-        return Ok(message);
-    };
-    let Some(sandbox) = sandbox_access.get().await.map_err(HarnessError::from_box)? else {
-        return Ok(message);
+    let Some(sandbox) = attachment_sandbox(sandbox_access).await else {
+        let UserContent::Parts(parts) = message else {
+            unreachable!()
+        };
+        return Ok(UserContent::Parts(
+            reconstitute_file_part_urls(parts)
+                .into_iter()
+                .map(|part| match &part {
+                    UserContentPart::File { data, filename, .. } if is_inline_file(data) => {
+                        UserContentPart::Text {
+                            text: format!(
+                                "Attachment {} could not be stored: no sandbox is available.",
+                                attachment_name(filename.as_deref())
+                            ),
+                            provider_options: None,
+                        }
+                    }
+                    _ => part,
+                })
+                .collect(),
+        ));
     };
     stage_attachments_for_adapter(message, &sandbox, adapter.as_ref()).await
 }
 
-/// Hydrates `eve-sandbox:` file refs for a single model call. Small images and PDFs inline as
-/// bytes; larger or unsupported files become text references to their sandbox path.
+/// Acquisition degradation belongs only to attachments. Direct sandbox tools continue to call
+/// the original access and observe its error. Never log the potentially sensitive resume error.
+async fn attachment_sandbox(
+    access: Option<Arc<dyn SandboxAccess>>,
+) -> Option<Arc<dyn SandboxSession>> {
+    match access?.get().await {
+        Ok(sandbox) => sandbox,
+        Err(_) => {
+            tracing::warn!("session sandbox unavailable; degrading attachments to text");
+            None
+        }
+    }
+}
+
+/// Stages only inline model-facing tool files after execution. Raw action results are separate;
+/// an unavailable sandbox becomes an ordinary stored tool note rather than an execution retry.
+pub(crate) async fn stage_tool_result_media(
+    mut messages: Vec<ModelMessage>,
+) -> HarnessResult<Vec<ModelMessage>> {
+    if !messages
+        .iter()
+        .any(|message| tool_message_matches(message, output_has_inline_file))
+    {
+        return Ok(messages);
+    }
+    let access = current_context().and_then(|ctx| ctx.lock().get(&SANDBOX_KEY).cloned());
+    let sandbox = attachment_sandbox(access).await;
+    for message in &mut messages {
+        transform_tool_message(message, sandbox.as_ref(), FileOperation::Stage).await?;
+    }
+    Ok(messages)
+}
+
+/// Hydrates historical refs for a single model call. A bound but unavailable sandbox yields
+/// missing-file notes; an absent framework sandbox binding remains an installation error.
 pub async fn hydrate_sandbox_attachments(
-    messages: Vec<ModelMessage>,
+    mut messages: Vec<ModelMessage>,
 ) -> HarnessResult<Vec<ModelMessage>> {
     if !messages.iter().any(message_contains_sandbox_ref) {
         return Ok(messages);
@@ -193,48 +244,186 @@ pub async fn hydrate_sandbox_attachments(
             "Cannot hydrate sandbox-ref FilePart: no SandboxKey is bound on the active eve context. Hydration must run inside a step scope with the framework sandbox provider installed.",
         )
     })?;
-    let sandbox_access = ctx.lock().get(&SANDBOX_KEY).cloned().ok_or_else(|| {
+    let access = ctx.lock().get(&SANDBOX_KEY).cloned().ok_or_else(|| {
         HarnessError::message(
             "Cannot hydrate sandbox-ref FilePart: no SandboxKey is bound on the active eve context. Hydration must run inside a step scope with the framework sandbox provider installed.",
         )
     })?;
-    let sandbox = sandbox_access
-        .get()
-        .await
-        .map_err(HarnessError::from_box)?
-        .ok_or_else(|| {
-            HarnessError::message(
-                "Cannot hydrate sandbox-ref FilePart: SandboxKey is bound but no active sandbox session is available.",
-            )
-        })?;
-    let mut hydrated = Vec::with_capacity(messages.len());
-    for message in messages {
-        if !message_contains_sandbox_ref(&message) {
-            hydrated.push(message);
-            continue;
-        }
-        let ModelMessage::User {
+    let sandbox = attachment_sandbox(Some(access)).await;
+    for message in &mut messages {
+        if let ModelMessage::User {
             content: UserMessageContent::Parts(parts),
-            kind,
-            metadata,
-            provider_options,
+            ..
         } = message
+        {
+            let mut hydrated = Vec::with_capacity(parts.len());
+            for part in std::mem::take(parts) {
+                hydrated.push(hydrate_part(part, sandbox.as_ref()).await?);
+            }
+            *parts = hydrated;
+        } else {
+            transform_tool_message(message, sandbox.as_ref(), FileOperation::Hydrate).await?;
+        }
+    }
+    Ok(messages)
+}
+
+#[derive(Clone, Copy)]
+enum FileOperation {
+    Stage,
+    Hydrate,
+}
+
+async fn transform_tool_message(
+    message: &mut ModelMessage,
+    sandbox: Option<&Arc<dyn SandboxSession>>,
+    operation: FileOperation,
+) -> HarnessResult<()> {
+    match message {
+        ModelMessage::Tool { content, .. } => {
+            for part in content {
+                if let ToolContentPart::ToolResult { output, .. } = part {
+                    transform_tool_output(output, sandbox, operation).await?;
+                }
+            }
+        }
+        ModelMessage::Assistant {
+            content: AssistantMessageContent::Parts(parts),
+            ..
+        } => {
+            for part in parts {
+                if let AssistantContentPart::ToolResult { output, .. } = part {
+                    transform_tool_output(output, sandbox, operation).await?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn transform_tool_output(
+    output: &mut ToolResultOutput,
+    sandbox: Option<&Arc<dyn SandboxSession>>,
+    operation: FileOperation,
+) -> HarnessResult<()> {
+    let ToolResultOutput::Content { value } = output else {
+        return Ok(());
+    };
+    let mut transformed = Vec::with_capacity(value.len());
+    for part in std::mem::take(value) {
+        let ToolResultContentPart::File {
+            data,
+            filename,
+            media_type,
+            provider_options,
+        } = part
         else {
-            hydrated.push(message);
+            transformed.push(part);
             continue;
         };
-        let mut next_parts = Vec::with_capacity(parts.len());
-        for part in parts {
-            next_parts.push(hydrate_part(part, &sandbox).await?);
-        }
-        hydrated.push(ModelMessage::User {
-            content: UserMessageContent::Parts(next_parts),
-            kind,
-            metadata,
+        let file = UserContentPart::File {
+            data,
+            filename,
+            media_type,
+            provider_options,
+        };
+        let part = match operation {
+            FileOperation::Hydrate => hydrate_part(file, sandbox).await?,
+            FileOperation::Stage => stage_returned_file(file, sandbox).await?,
+        };
+        transformed.push(match part {
+            UserContentPart::File {
+                data,
+                filename,
+                media_type,
+                provider_options,
+            } => ToolResultContentPart::File {
+                data,
+                filename,
+                media_type,
+                provider_options,
+            },
+            UserContentPart::Text {
+                text,
+                provider_options,
+            } => ToolResultContentPart::Text {
+                text,
+                provider_options,
+            },
+            UserContentPart::Image { .. } => {
+                return Err(HarnessError::message(
+                    "Tool file staging produced an invalid image part.",
+                ));
+            }
+        });
+    }
+    *value = transformed;
+    Ok(())
+}
+
+async fn stage_returned_file(
+    part: UserContentPart,
+    sandbox: Option<&Arc<dyn SandboxSession>>,
+) -> HarnessResult<UserContentPart> {
+    let UserContentPart::File {
+        data,
+        filename,
+        media_type,
+        provider_options,
+    } = part
+    else {
+        return Ok(part);
+    };
+    if !is_inline_file(&data) {
+        return Ok(UserContentPart::File {
+            data,
+            filename,
+            media_type,
             provider_options,
         });
     }
-    Ok(hydrated)
+    let Some(sandbox) = sandbox else {
+        return Ok(UserContentPart::Text {
+            text: format!(
+                "Returned file {} ({media_type}) could not be stored.",
+                attachment_name(filename.as_deref())
+            ),
+            provider_options: None,
+        });
+    };
+    stage_file_part(data, filename, media_type, provider_options, sandbox, None).await
+}
+
+fn attachment_name(filename: Option<&str>) -> &str {
+    filename
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("file")
+}
+
+fn is_inline_file(data: &FileData) -> bool {
+    sandbox_ref_of(data).is_none() && file_data_to_bytes(data).is_some()
+}
+
+fn output_has_inline_file(output: &ToolResultOutput) -> bool {
+    matches!(output, ToolResultOutput::Content { value } if value.iter().any(|part|
+        matches!(part, ToolResultContentPart::File { data, .. } if is_inline_file(data))))
+}
+
+fn output_has_sandbox_ref(output: &ToolResultOutput) -> bool {
+    matches!(output, ToolResultOutput::Content { value } if value.iter().any(|part|
+        matches!(part, ToolResultContentPart::File { data, .. } if sandbox_ref_of(data).is_some())))
+}
+
+fn tool_message_matches(message: &ModelMessage, predicate: fn(&ToolResultOutput) -> bool) -> bool {
+    match message {
+        ModelMessage::Tool { content, .. } => content.iter().any(|part|
+            matches!(part, ToolContentPart::ToolResult { output, .. } if predicate(output))),
+        ModelMessage::Assistant { content: AssistantMessageContent::Parts(parts), .. } => parts.iter().any(|part|
+            matches!(part, AssistantContentPart::ToolResult { output, .. } if predicate(output))),
+        _ => false,
+    }
 }
 
 fn sandbox_ref_of(data: &FileData) -> Option<url::Url> {
@@ -249,21 +438,17 @@ fn sandbox_ref_of(data: &FileData) -> Option<url::Url> {
 }
 
 fn message_contains_sandbox_ref(message: &ModelMessage) -> bool {
-    let ModelMessage::User {
-        content: UserMessageContent::Parts(parts),
-        ..
-    } = message
-    else {
-        return false;
-    };
-    parts.iter().any(
-        |part| matches!(part, UserContentPart::File { data, .. } if sandbox_ref_of(data).is_some()),
-    )
+    match message {
+        ModelMessage::User { content: UserMessageContent::Parts(parts), .. } => parts.iter().any(
+            |part| matches!(part, UserContentPart::File { data, .. } if sandbox_ref_of(data).is_some()),
+        ),
+        _ => tool_message_matches(message, output_has_sandbox_ref),
+    }
 }
 
 async fn hydrate_part(
     part: UserContentPart,
-    sandbox: &Arc<dyn SandboxSession>,
+    sandbox: Option<&Arc<dyn SandboxSession>>,
 ) -> HarnessResult<UserContentPart> {
     let UserContentPart::File {
         data,
@@ -281,10 +466,13 @@ async fn hydrate_part(
     if !should_inline_sandbox_ref_as_bytes(&reference) {
         return Ok(render_sandbox_ref_as_text_part(&reference));
     }
-    let bytes = sandbox
-        .read_binary_file(&reference.path)
-        .await
-        .map_err(HarnessError::from_box)?;
+    let bytes = match sandbox {
+        Some(sandbox) => sandbox
+            .read_binary_file(&reference.path)
+            .await
+            .map_err(HarnessError::from_box)?,
+        None => None,
+    };
     let Some(bytes) = bytes else {
         tracing::warn!(
             media_type = %reference.media_type,

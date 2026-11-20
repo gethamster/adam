@@ -5,6 +5,15 @@ description: "How adam manages model context and compaction during an agent turn
 
 The default harness is adam's built-in agent loop. It manages model calls, compaction, and tool execution. Review the model-facing defaults and available opt-ins in [Built-in tools](./built-in-tools). To see how turns checkpoint and resume, read [Execution model and durability](./execution-model-and-durability).
 
+## Quiet completion
+
+A root session can finish a model call with a successful `Stop` and no visible
+text or tool call. The harness records the normal completion and usage without
+retrying or inventing a message. Parent-session and callback-only delegated
+sessions still recover or report an error for an empty response so their caller
+receives an outcome. Output-schema requirements and pending-work gates continue
+to apply in both cases.
+
 ## Pending approvals
 
 By default, a new human message that does not answer an approval steers the

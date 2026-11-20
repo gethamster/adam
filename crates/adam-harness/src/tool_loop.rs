@@ -46,7 +46,9 @@ use crate::approval_delivery_coordinator::{
     ApprovalDeliveryKind, ApprovalPolicyPreparation, coordinate_approval_delivery_with_preparation,
     expired_approval_authorizations, should_prepare_approval_replay_tools,
 };
-use crate::attachment_staging::{hydrate_sandbox_attachments, stage_attachments_to_sandbox};
+use crate::attachment_staging::{
+    hydrate_sandbox_attachments, stage_attachments_to_sandbox, stage_tool_result_media,
+};
 use crate::authorization::{
     AuthorizationChallenge, get_pending_authorization, get_superseded_authorization_challenges,
     set_pending_authorization,
@@ -2243,6 +2245,7 @@ impl<'a> StepExecution<'a> {
             current_history_state: None,
             model_messages_len: 0,
             empty_delivery_enabled: delivery_policy.allows_empty_delivery,
+            has_delegated_caller,
             generation: self.generation.clone(),
             attempt_index: &mut self.attempt_index,
         };
@@ -2917,11 +2920,17 @@ struct ModelCallState<'a> {
     current_history_state: Option<adam_context::keys::HistoryState>,
     model_messages_len: usize,
     empty_delivery_enabled: bool,
+    has_delegated_caller: bool,
     generation: GenerationSteering,
     attempt_index: &'a mut u32,
 }
 
 impl<'a> ModelCallState<'a> {
+    fn is_unusable_empty_response(&self, step: &HarnessStepResult) -> bool {
+        is_empty_model_response(step)
+            && (self.has_delegated_caller || step.finish_reason != adam_model::FinishReason::Stop)
+    }
+
     fn create_model_messages(&self, durable: &[ModelMessage]) -> Vec<ModelMessage> {
         let Some(context) = self
             .turn_client_context
@@ -3472,7 +3481,7 @@ impl<'a> ModelCallState<'a> {
                         ),
                     });
                 }
-                if is_empty_model_response(&step_result)
+                if self.is_unusable_empty_response(&step_result)
                     && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
                     && emitted.inline_authorization_results.is_empty()
                     && emitted.trailing_inline_tool_result_parts.is_empty()
@@ -3537,7 +3546,7 @@ impl<'a> ModelCallState<'a> {
                     ),
                 });
             }
-            if is_empty_model_response(&step_result)
+            if self.is_unusable_empty_response(&step_result)
                 && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
             {
                 return Err(HarnessError::EmptyModelResponse { cause: None });
@@ -4121,6 +4130,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             &result.response_messages,
         )
     };
+    let raw_response_messages = stage_tool_result_media(raw_response_messages).await?;
     let step_output = if empty_delivery {
         None
     } else {

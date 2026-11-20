@@ -255,7 +255,7 @@ async fn passes_user_content_arrays_with_no_file_parts_through_untouched() {
 }
 
 #[tokio::test]
-async fn returns_the_message_unchanged_when_no_sandbox_key_is_bound_on_the_context() {
+async fn replaces_eligible_inline_file_with_a_note_when_no_sandbox_key_is_bound() {
     let content = UserContent::Parts(vec![file(
         FileData::Bytes(b"bytes".to_vec()),
         "orphan.txt",
@@ -269,7 +269,12 @@ async fn returns_the_message_unchanged_when_no_sandbox_key_is_bound_on_the_conte
     .await
     .unwrap();
 
-    assert_eq!(staged, content);
+    assert_eq!(
+        staged,
+        UserContent::Parts(vec![text(
+            "Attachment orphan.txt could not be stored: no sandbox is available."
+        )])
+    );
 }
 
 #[tokio::test]
@@ -825,3 +830,6 @@ mod final_upload_policy;
 
 #[path = "attachment_integrity.rs"]
 mod staged_integrity;
+
+#[path = "attachment_acquisition.rs"]
+mod sandbox_acquisition;

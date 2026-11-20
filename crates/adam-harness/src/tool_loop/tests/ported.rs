@@ -11,6 +11,7 @@ use adam_model::{
 
 mod anthropic_http_recovery;
 mod approval_resume;
+mod attachment_degradation_journey;
 mod attachment_staging_integration;
 mod audit;
 mod background;
@@ -37,6 +38,7 @@ mod prompt_cache_layout;
 mod provider_search;
 mod raw_channel_answer;
 mod recovery;
+mod root_empty_stop;
 mod runtime_context;
 mod signed_compaction;
 mod static_tool_precedence;
@@ -1720,7 +1722,7 @@ async fn reissues_an_empty_other_response_once_within_the_same_step_and_recovers
 }
 
 #[tokio::test]
-async fn reissues_a_blank_stop_response_instead_of_treating_it_as_intentional_silence() {
+async fn reissues_a_delegated_blank_stop_response_instead_of_treating_it_as_intentional_silence() {
     let collector = EventCollector::new();
     let model = empty_then_success(reply(" \n", FinishReason::Stop));
     let mut cfg = scripted_config(
@@ -1732,10 +1734,12 @@ async fn reissues_a_blank_stop_response_instead_of_treating_it_as_intentional_si
     cfg.handle_event = None;
     let harness = ToolLoopHarness::new(cfg);
 
-    let result = harness
-        .run_step(test_session(), Some(user_input("Hi")))
-        .await
-        .unwrap();
+    let result = adam_context::scoped(
+        delegated_context(),
+        harness.run_step(test_session(), Some(user_input("Hi"))),
+    )
+    .await
+    .unwrap();
 
     assert!(result.next.is_park(), "{:?}", result.next);
     assert_eq!(model.calls(), 2);
@@ -5653,7 +5657,11 @@ async fn rechecks_instructions_added_before_an_empty_response_retry() {
     let task = ScriptedModel::new(move |_, index| {
         if index == 0 {
             set_tenant_instructions(&grow, 1_400);
-            Ok(reply("", FinishReason::Stop))
+            // Close without a terminal Finish: this is a real no-output failure, not a
+            // root model choosing a successful quiet Stop.
+            Ok(vec![ModelStreamPart::StreamStart {
+                warnings: Vec::new(),
+            }])
         } else {
             Ok(reply("Recovered after compaction.", FinishReason::Stop))
         }
