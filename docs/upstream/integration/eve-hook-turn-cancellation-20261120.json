@@ -53,9 +53,44 @@
   },
   "scope_complete": true,
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "125f26884baa353adc6213e6e7efff99faad9a76",
+    "product_source": "ced187d27ed569b2579d90b69d57a9d1c943db2e",
+    "build_id": "263d6f808010839f2d2f187940252740e3561e3321915d15d28191bb36c33468",
+    "publication_generation": 6822,
+    "artifact": {
+      "bytes": 23175481,
+      "sha256": "79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/125f26884baa353adc6213e6e7efff99faad9a76/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "d297ac650e2e25ceb4c3a301636dbfecbe930bf3cc103ef7c5e58da389b40c08",
+      "signature_verified": true,
+      "preview_generation": 6822,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "125f26884baa353adc6213e6e7efff99faad9a76",
+        "version": "125f26884baa353adc6213e6e7efff99faad9a76"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "8162740add4c1cfabf5e9913001f794de1bf50863d048989bbcee9e17cdb10ff",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/125f26884baa353adc6213e6e7efff99faad9a76/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-hook-turn-cancellation/managed-adam-publication-proof.json",
+    "proof_sha256": "aff9faded9d933fd6d494341f6f27e6143db9f1514c70aa89af57cfcf808576b",
+    "artifact_manifest_sha256": "b8f02271d3a340398af006773996b404c4e480878e7cf48785eb1d91a7e2309f",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-125f2688.json",
+    "root_verification_sha256": "6d970ce58d9e3ed915c954d0c73e3772a1f03114e32f9bd0a691d06ce925062c",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T12:54:50.333354+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 930.333354,
+    "queue_wait_seconds": 15,
+    "build_execution_seconds": 878,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Fresh CLI packaging/source signatures only; native2468 and conditionalP1 scope separate. No deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -63,5 +98,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "2468 distinct current native tests pass: Harness1236, Session424 (2ignored), Subagents404, Runtime359, actual SQLite/authored-hook outer1, Session input9/turn26, childStep2, Eve6, mounted1. Focused subsets/internal journeys unadded. Eight strict commands, rustfmt38 and whitespace checks pass. Root verified259 artifacts/20external references,38 exact source paths/full patch and six-path test-only compiled bridge. P2 hook command success-only/fanout/late/owner/boundary/start contract accepted. P1 relay remains conditional partial0: real Task/direct, blocking delegated parent, Current3 question/approval/report and ordinary ended-Conversation controls pass; child Conversation workflow may remain live and Current2 v3 callback is negative only. LocalHITL target excluded: candidate and exact canonicalfd414 both default-stack MemoryStore proxy abort; preserved unresolved variant, no regression or identicalSQLite claim. No OSrestart/provider/deployment claim. CLI publication pending exact original automatic build."
+  "verification": "2468 distinct current native tests pass: Harness1236, Session424 (2ignored), Subagents404, Runtime359, actual SQLite/authored-hook outer1, Session input9/turn26, childStep2, Eve6, mounted1. Focused subsets/internal journeys unadded. Eight strict commands, rustfmt38 and whitespace checks pass. Root verified259 artifacts/20external references,38 exact source paths/full patch and six-path test-only compiled bridge. P2 hook command success-only/fanout/late/owner/boundary/start contract accepted. P1 relay remains conditional partial0: real Task/direct, blocking delegated parent, Current3 question/approval/report and ordinary ended-Conversation controls pass; child Conversation workflow may remain live and Current2 v3 callback is negative only. LocalHITL target excluded: candidate and exact canonicalfd414 both default-stack MemoryStore proxy abort; preserved unresolved variant, no regression or identicalSQLite claim. No OSrestart/provider/deployment claim. Original automatic build263d6f80 published signed6822 with new archive79fa6d79; fresh actual Linux CLI version/help passed at12:54:50UTC in930.333354s from commit (15s queue/878s build). Root verified18 artifacts and both saved signatures/trustedkey/exactsource-tree-recipe/archive. No deployment."
 }
