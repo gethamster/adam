@@ -9850,16 +9850,17 @@
       "source_merge_commit": "502390f2d7ce21a58b05e42eea7bd9dd050c8833",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source regression requires staged tool-result references to degrade to text with a warning when sandbox resumption fails. Native attachment hydration propagates sandbox_access.get errors, and its existing loop only handles user file parts; this fallback contract is absent. Confirmed remaining behavior: Turn failed sandbox resumption for attachment hydration into a missing-file note rather than failing the model call.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/attachment_staging.rs:178",
           "crates/adam-harness/src/attachment_staging.rs:194",
           "https://github.com/vercel/eve/commit/502390f2d7ce21a58b05e42eea7bd9dd050c8833.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L216"
         ],
-        "adam_commit": null,
+        "adam_commit": "da02852dc30be106897bcb5b307857ce7712e036",
         "release": null
       }
     },
@@ -9868,16 +9869,17 @@
       "source_merge_commit": "bc4edd9e07e64ecac1a3b12ad6c672d87ee39543",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve catches sandbox resume failure for inbound staging, tool-file staging and historical hydration, replacing media with explanatory notes while keeping direct sandbox tool failures. Adam staging/hydration propagates sandbox_access.get errors and therefore fails the model step rather than degrading attachments. Original includes full reproduction; merge enables it, both read. Confirmed remaining behavior: Degrade attachments to explicit notes when their session sandbox is unavailable without retrying already executed tools.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/attachment_staging.rs:173",
           "crates/adam-harness/src/attachment_staging.rs:197",
           "https://github.com/vercel/eve/commit/bc4edd9e07e64ecac1a3b12ad6c672d87ee39543.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L216"
         ],
-        "adam_commit": null,
+        "adam_commit": "da02852dc30be106897bcb5b307857ce7712e036",
         "release": null
       }
     },
@@ -10138,16 +10140,17 @@
       "source_merge_commit": "a5e33ecabcfb0a3c951e3ca9526045362ef3969d",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve now allows an empty successful stop response in a root session while preserving delegated-session empty-result recovery. Both Adam call paths treat every empty model response as EmptyModelResponse, without a successful-stop/root-caller exemption. Confirmed remaining behavior: Accept intentional successful empty stop in root sessions while retaining delegated failure/retry behavior.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:2556",
           "crates/adam-harness/src/tool_loop.rs:2613",
           "https://github.com/vercel/eve/commit/a5e33ecabcfb0a3c951e3ca9526045362ef3969d.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L486"
         ],
-        "adam_commit": null,
+        "adam_commit": "da02852dc30be106897bcb5b307857ce7712e036",
         "release": null
       }
     },

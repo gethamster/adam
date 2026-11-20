@@ -1,0 +1,49 @@
+{
+  "source_commit": "da02852dc30be106897bcb5b307857ce7712e036",
+  "gap_keys": [
+    "eve-4834-121",
+    "eve-4836-122",
+    "eve-4917-126"
+  ],
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/attachment-empty-stop-native/native-da02852d/worker-receipt.json",
+  "worker_receipt_sha256": "252a8875a43985e579531a38003cb0f70357b932d4b003d4627ccd10787f13f8",
+  "source_manifest_sha256": "2d103c7894d02ed91409e8af46103f0cca8bc2b46bc17fbb6397404fe60c7c6e",
+  "artifact_manifest_sha256": "74deee8c24a6fac7eb9a9d32c3dd16bf87e0fbe710ee2310d791accea6618e79",
+  "external_artifact_manifest_sha256": "fa3eb343b2909a69183ff6892335b45aa1206a3247eee0a094c211f4186e15ee",
+  "qualified_patch_sha256": "c460f7147ef374b897531de8820a39db288393cb3147feabd522e50a96bbc85a",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/attachment-empty-stop-native/root-native-verification-da02852d.json",
+  "root_verification_sha256": "fa057be5dd104d61f2d7193a93e9a8dd6bc21a0381af5bc818fdc6eb7ff5ad99",
+  "distinct_passing_outer_cases": 1215,
+  "new_rust_test_functions": 14,
+  "internal_scenarios_not_added": true,
+  "actual_compiled_head": "10ad5cbddd019560fb1c8e9d47cdc436320f0720",
+  "metadata_source_bridge": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/attachment-empty-stop-native/native-da02852d/raw/docs-only-rebase-bridge.json",
+  "proxy_style_bridge": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/attachment-empty-stop-native/native-da02852d/raw/proxy-item-order-bridge.json",
+  "acceptance_and_limits": {
+    "attachment": "Actual tool executes once; real authored ToolModelOutput normalizes to FileData; post-effect bound get Err degrades to stored safe note, next captured request sees note, raw action result unchanged. Direct sandbox tool error remains ordinary tool error. File/FileData success and unavailable/helper variants preserve IDs/siblings/options, reference routing and read/write/malformed errors.",
+    "quiet_stop": "Actual root Conversation/Task, emission/no emission finish quiet Stop once with usage and ordinary epilogue; no synthetic Assistant/message. Parent/callback delegated callers still share six-call recovery; Other/noFinish/filter/schema/pending/abort controls retained.",
+    "quiet_provider_boundary": "Real successful quiet root model response with old pending provider-result tail invokes existing pure unknown-outcome history repair at completion; queued input/catalog remain withheld in live request, then cold next step releases each once. No action settlement/effect replay or new wire/state marker. Accepted-work-only and delegated/nonStop/error/abort do not get this exemption.",
+    "native_corrections": [
+      "canonical ToolResultContentPart::FileData was initially missed by new staging production",
+      "existing retry-guidance fixture now uses Other while quietStop gains an internal pending-provider control",
+      "completed quiet response now closes its old deferred provider framing without a synthetic Assistant",
+      "canonical proxy helper block moved unchanged before tests to pass actual owning Clippy"
+    ],
+    "failure_provenance": "All first failures and zero matches retained; no false baselinePASS. Original version1 preservation receipt falsely saidhelper8PASS; rawzero and explicit accounting correction are authoritative. Failed owner/quietcontrol raw+source+executables retained.",
+    "scope": "No provider/network/VM/compute/OSrestart/deployment, no generic ACK/authority/model/retry-budget/public API/schema change. Root owns three requested requirement closures.",
+    "docs": "Markdown prose only; no actual snippet/new link changed, so doc-snippet compile not applicable.",
+    "prior_evidence": "Accepted Sandbox535/remote2781 unchanged and unadded; old proxy runtime remains OPEN, not rerun."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_publication",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1215 distinct Harness tests pass, including14 newRust functions; focused8 acquisition/2 realToolLoop/4 root matrices,24rootinternal scenarios and three existingdeferred controls/newquietcold subcase are included, not added. Production and owninglib/tests strict -Dwarnings without suppression, rustfmt9 and docs diff pass. Root verified88 artifacts,12 external preserved outputs,10 exactGit/file/tar paths/fullpatch, actual10ad compiledbody versus finalmetadata-onlyrebase and exact unchanged proxyfunction-block move. Actual authored FileData getErr afterone tool effect becomesstoredsafe note, nextcapturedmodelrequest seesnote and rawactionresult remainsunchanged; directtools stillerror. User/Tool/Assistant refs boundErr/None degrade while missingkey/readwrite/malformed/ref/metadata boundaries remain. ActualrootConversation/Task emit/noemit emptyStop succeeds once withusage/ordinaryepilogue/no fabricatedmessage; parent/callbackdelegatedsixcall recovery/error and noFinish/Other/filter/schema/pending/abort guards remain. A genuine quietresponse witholdprovider tail uses existing unknown-outcome historyrepair onlyaftercompletion, with livewithholding/coldB-catalogreleaseonce and zeroactionsettlement/effectreplay. OriginalFileData omission,zero-match reporting error,1214/1 legacyretryfixture and newquietcold defect are retained and excluded fromPASS counts. SDK535/remote2781 reused separately/unadded. CLI component publication pending; no providercompute/OSrestart/Hamster deployment."
+}

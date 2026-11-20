@@ -2692,7 +2692,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L486"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "da02852dc30be106897bcb5b307857ce7712e036",
+        "verification": "1215 distinct Harness tests pass, including14 newRust functions; focused8 acquisition/2 realToolLoop/4 root matrices,24rootinternal scenarios and three existingdeferred controls/newquietcold subcase are included, not added. Production and owninglib/tests strict -Dwarnings without suppression, rustfmt9 and docs diff pass. Root verified88 artifacts,12 external preserved outputs,10 exactGit/file/tar paths/fullpatch, actual10ad compiledbody versus finalmetadata-onlyrebase and exact unchanged proxyfunction-block move. Actual authored FileData getErr afterone tool effect becomesstoredsafe note, nextcapturedmodelrequest seesnote and rawactionresult remainsunchanged; directtools stillerror. User/Tool/Assistant refs boundErr/None degrade while missingkey/readwrite/malformed/ref/metadata boundaries remain. ActualrootConversation/Task emit/noemit emptyStop succeeds once withusage/ordinaryepilogue/no fabricatedmessage; parent/callbackdelegatedsixcall recovery/error and noFinish/Other/filter/schema/pending/abort guards remain. A genuine quietresponse witholdprovider tail uses existing unknown-outcome historyrepair onlyaftercompletion, with livewithholding/coldB-catalogreleaseonce and zeroactionsettlement/effectreplay. OriginalFileData omission,zero-match reporting error,1214/1 legacyretryfixture and newquietcold defect are retained and excluded fromPASS counts. SDK535/remote2781 reused separately/unadded. CLI component publication pending; no providercompute/OSrestart/Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5283-161",
@@ -4161,7 +4170,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L216"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "da02852dc30be106897bcb5b307857ce7712e036",
+        "verification": "1215 distinct Harness tests pass, including14 newRust functions; focused8 acquisition/2 realToolLoop/4 root matrices,24rootinternal scenarios and three existingdeferred controls/newquietcold subcase are included, not added. Production and owninglib/tests strict -Dwarnings without suppression, rustfmt9 and docs diff pass. Root verified88 artifacts,12 external preserved outputs,10 exactGit/file/tar paths/fullpatch, actual10ad compiledbody versus finalmetadata-onlyrebase and exact unchanged proxyfunction-block move. Actual authored FileData getErr afterone tool effect becomesstoredsafe note, nextcapturedmodelrequest seesnote and rawactionresult remainsunchanged; directtools stillerror. User/Tool/Assistant refs boundErr/None degrade while missingkey/readwrite/malformed/ref/metadata boundaries remain. ActualrootConversation/Task emit/noemit emptyStop succeeds once withusage/ordinaryepilogue/no fabricatedmessage; parent/callbackdelegatedsixcall recovery/error and noFinish/Other/filter/schema/pending/abort guards remain. A genuine quietresponse witholdprovider tail uses existing unknown-outcome historyrepair onlyaftercompletion, with livewithholding/coldB-catalogreleaseonce and zeroactionsettlement/effectreplay. OriginalFileData omission,zero-match reporting error,1214/1 legacyretryfixture and newquietcold defect are retained and excluded fromPASS counts. SDK535/remote2781 reused separately/unadded. CLI component publication pending; no providercompute/OSrestart/Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4836-122",
@@ -4190,7 +4208,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L216"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "da02852dc30be106897bcb5b307857ce7712e036",
+        "verification": "1215 distinct Harness tests pass, including14 newRust functions; focused8 acquisition/2 realToolLoop/4 root matrices,24rootinternal scenarios and three existingdeferred controls/newquietcold subcase are included, not added. Production and owninglib/tests strict -Dwarnings without suppression, rustfmt9 and docs diff pass. Root verified88 artifacts,12 external preserved outputs,10 exactGit/file/tar paths/fullpatch, actual10ad compiledbody versus finalmetadata-onlyrebase and exact unchanged proxyfunction-block move. Actual authored FileData getErr afterone tool effect becomesstoredsafe note, nextcapturedmodelrequest seesnote and rawactionresult remainsunchanged; directtools stillerror. User/Tool/Assistant refs boundErr/None degrade while missingkey/readwrite/malformed/ref/metadata boundaries remain. ActualrootConversation/Task emit/noemit emptyStop succeeds once withusage/ordinaryepilogue/no fabricatedmessage; parent/callbackdelegatedsixcall recovery/error and noFinish/Other/filter/schema/pending/abort guards remain. A genuine quietresponse witholdprovider tail uses existing unknown-outcome historyrepair onlyaftercompletion, with livewithholding/coldB-catalogreleaseonce and zeroactionsettlement/effectreplay. OriginalFileData omission,zero-match reporting error,1214/1 legacyretryfixture and newquietcold defect are retained and excluded fromPASS counts. SDK535/remote2781 reused separately/unadded. CLI component publication pending; no providercompute/OSrestart/Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-6347-239",
@@ -22727,10 +22754,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "1dbe27373c259f10b14231ecbcff58ca5b04172a",
-    "implemented_gap_entries": 124,
-    "open_gap_entries": 524,
-    "evidence": "docs/upstream/integration/eve-current-remote-outbound-20261119.json",
+    "source_commit": "da02852dc30be106897bcb5b307857ce7712e036",
+    "implemented_gap_entries": 127,
+    "open_gap_entries": 521,
+    "evidence": "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23573,6 +23600,16 @@
           "eve-4581-87"
         ],
         "evidence": "docs/upstream/integration/eve-current-remote-outbound-20261119.json"
+      },
+      {
+        "source_commit": "da02852dc30be106897bcb5b307857ce7712e036",
+        "gap_entries": 3,
+        "gap_keys": [
+          "eve-4834-121",
+          "eve-4836-122",
+          "eve-4917-126"
+        ],
+        "evidence": "docs/upstream/integration/eve-attachments-and-root-empty-stop-20261120.json"
       }
     ],
     "partial_batches": [
