@@ -30,6 +30,7 @@ mod historical_approval_continuation;
 mod local_history_repair;
 mod logging;
 mod manual_compaction;
+mod memory_settled_history;
 mod model_call_options;
 mod nested_actions;
 mod open_turn;
