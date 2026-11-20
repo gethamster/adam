@@ -148,6 +148,10 @@ async fn run_faults(
         .unwrap();
     let session_id = handle.session_id;
     drop(handle.events);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "native test host wait, outside workflow bodies"
+    )]
     tokio::time::timeout(Duration::from_secs(20), engine.drive(&session_id))
         .await
         .unwrap()

@@ -2,7 +2,6 @@
 //!
 //! One outer test owns the process-global bundle/model/instrumentation installations and runs
 //! scenarios sequentially. These are in-process engine/store reopens, not new OS processes.
-#![allow(clippy::disallowed_methods)]
 
 #[path = "model_abandoned_retry/bundle.rs"]
 mod bundle;
@@ -197,6 +196,10 @@ async fn assert_reopen_does_not_repeat(case: &Case, path: &std::path::Path) {
     let terminals = model_terminals(&case.events.lock()).len();
     let independent = std::sync::Arc::new(SqliteStore::open(path).await.unwrap());
     let fresh = host::engine(independent.clone());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "native test host wait, outside workflow bodies"
+    )]
     tokio::time::timeout(Duration::from_secs(20), fresh.drive(&case.session_id))
         .await
         .unwrap()
@@ -254,39 +257,42 @@ async fn repeated_cuts_settle_every_started_key(dir: &std::path::Path) {
             case.model.calls.load(Ordering::SeqCst),
             step.attempt as usize
         );
-        let events = case.events.lock();
-        let keys: Vec<_> = events
-            .iter()
-            .filter_map(|event| match event {
-                InstrumentationEvent::ModelCallStarted(data) => Some(data.idempotency_key.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(keys.len(), step.attempt as usize);
-        assert_eq!(
-            keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
-            keys.len()
-        );
-        let expected: Vec<_> = keys
-            .iter()
-            .enumerate()
-            .map(|(index, key)| {
-                (
-                    if !exhausted && index == failures {
-                        "completed"
-                    } else {
-                        "abandoned"
-                    },
-                    *key,
-                )
-            })
-            .collect();
-        assert_eq!(
-            model_terminals(&events),
-            expected,
-            "each cut native key settles exactly once, even without a successor"
-        );
-        drop(events);
+        {
+            let events = case.events.lock();
+            let keys: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    InstrumentationEvent::ModelCallStarted(data) => {
+                        Some(data.idempotency_key.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(keys.len(), step.attempt as usize);
+            assert_eq!(
+                keys.iter().collect::<std::collections::BTreeSet<_>>().len(),
+                keys.len()
+            );
+            let expected: Vec<_> = keys
+                .iter()
+                .enumerate()
+                .map(|(index, key)| {
+                    (
+                        if !exhausted && index == failures {
+                            "completed"
+                        } else {
+                            "abandoned"
+                        },
+                        *key,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                model_terminals(&events),
+                expected,
+                "each cut native key settles exactly once, even without a successor"
+            );
+        }
         let receipts = host::failed_receipts(&case).await;
         assert_eq!(receipts.len(), failures);
         for receipt in receipts {
