@@ -15,7 +15,14 @@ pub async fn install_bundle(gates: Gates) {
             compaction: CompiledAgentCompactionDefinition::default(),
             default_tools: Some(false),
             description: None,
-            experimental: None,
+            experimental: Some(
+                adam_compiler::manifest::CompiledAgentExperimentalDefinition {
+                    workflow: Some(adam_compiler::manifest::CompiledAgentWorkflowDefinition {
+                        retention: Some(adam_definitions::agent::WorkflowRetention::Default),
+                        ..Default::default()
+                    }),
+                },
+            ),
             name: "nested-delegation-completion".into(),
             output_schema: None,
             reasoning: None,
@@ -59,7 +66,8 @@ pub async fn install_bundle(gates: Gates) {
         bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
         let mut tools = Vec::new();
         let mut tool_modules = indexmap::IndexMap::new();
-        for name in ["worker"] {
+        {
+            let name = "worker";
             let logical_path = format!("tools/{name}.rs");
             bindings.insert(name.into(), binding(&logical_path, true));
             tools.push(CompiledToolDefinition {

@@ -282,12 +282,26 @@ async fn run_loop_body(
         if action.is_cancelled() {
             let settled =
                 settle_cancelled_turn_and_apply(&execution.ctx, boot, cursor, None).await?;
-            let caller = progress.caller.take();
-            clear_held_caller(cursor).await?;
-            execution
-                .children
-                .notify_cancelled_task_caller(caller, &boot.session_id, settled)
-                .await?;
+            let held =
+                super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
+                    .is_some();
+            if !(held && queue.has_queued_reset()) {
+                let reported_held = progress.caller.is_some() && held;
+                let settled = if reported_held {
+                    Some(cursor.unreported_session_usage())
+                } else {
+                    settled
+                };
+                let caller = progress.caller.take();
+                clear_held_caller(cursor).await?;
+                execution
+                    .children
+                    .notify_cancelled_task_caller(caller, &boot.session_id, settled)
+                    .await?;
+                if reported_held {
+                    cursor.take_session_usage_delta();
+                }
+            }
         } else if let TurnOutcome::Park {
             settled: Some(settled),
             ..
@@ -404,13 +418,23 @@ async fn run_loop_body(
                 .await?;
                 if super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
                     .is_some()
+                    && !queue.has_queued_reset()
                 {
+                    let reported_held = progress.caller.is_some();
+                    let usage = if reported_held {
+                        Some(cursor.unreported_session_usage())
+                    } else {
+                        usage
+                    };
                     let caller = progress.caller.take();
                     clear_held_caller(cursor).await?;
                     execution
                         .children
                         .notify_cancelled_task_caller(caller, &boot.session_id, usage)
                         .await?;
+                    if reported_held {
+                        cursor.take_session_usage_delta();
+                    }
                 }
                 if let Some(timeout) = progress.timeout.as_mut() {
                     timeout.record_activity();
@@ -606,7 +630,7 @@ async fn await_prewarmed_action(
 
 #[allow(clippy::too_many_arguments)]
 async fn run_turn(
-    _boot: &SessionBoot,
+    boot: &SessionBoot,
     cursor: &mut SessionStateCursor,
     progress: &mut SessionProgress,
     execution: &SessionExecution,
@@ -649,7 +673,19 @@ async fn run_turn(
     }
     progress.turn_id = Some(format!("turn_{turn_index}"));
     *turn_index += 1;
-    let outcome = execution.run_turn(cursor, queue, payload).await?;
+    let mut outcome = execution.run_turn(cursor, queue, payload).await?;
+    if boot.mode == RunMode::Conversation
+        && progress.caller.is_none()
+        && let TurnOutcome::Park {
+            settled: Some(settled),
+            ..
+        } = &mut outcome
+        && settled.notify_caller == Some(false)
+    {
+        // An ordinary root conversation has no unanswered delegated owner to retain usage for.
+        settled.usage = Some(cursor.take_session_usage_delta());
+        settled.notify_caller = Some(true);
+    }
     if let TurnOutcome::Park {
         settled: Some(settled),
         ..

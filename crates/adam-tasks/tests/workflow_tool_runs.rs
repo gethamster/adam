@@ -221,12 +221,25 @@ fn pending_background_predicate_filters_exact_origin_and_ignores_blocking_runs()
 #[test]
 fn a_working_entry_does_not_hide_a_later_corrupt_applicable_outcome() {
     let recorded = register_workflow_tool_run(None, background("working", "turn").into()).unwrap();
-    let mut corrupt = background("corrupt", "turn");
-    corrupt.task.outcome = Some(json!({"status":"completed"}));
-    let recorded = register_workflow_tool_run(recorded.as_ref(), corrupt.into()).unwrap();
-    assert!(has_pending_background_workflow_tool_runs(recorded.as_ref(), Some("turn")).is_err());
+    let mut recorded =
+        register_workflow_tool_run(recorded.as_ref(), background("corrupt", "turn").into())
+            .unwrap()
+            .expect("native registered state");
+    let corrupt = recorded.get_mut("eve.workflowTool").unwrap()["runs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|run| run["callId"] == "call-corrupt")
+        .unwrap();
+    corrupt
+        .get_mut("task")
+        .expect("native registered task payload")
+        .as_object_mut()
+        .unwrap()
+        .insert("outcome".into(), json!({"status":"completed"}));
+    assert!(has_pending_background_workflow_tool_runs(Some(&recorded), Some("turn")).is_err());
     assert!(
-        !has_pending_background_workflow_tool_runs(recorded.as_ref(), Some("unrelated")).unwrap()
+        !has_pending_background_workflow_tool_runs(Some(&recorded), Some("unrelated")).unwrap()
     );
     let invalid = state(json!({"eve.workflowTool":{"version":3,"runs":"invalid"}}));
     assert!(has_pending_background_workflow_tool_runs(Some(&invalid), None).is_err());

@@ -8,11 +8,10 @@ impl Globals {
     }
 }
 
+type CancelledNotices = Arc<Mutex<Vec<(String, Option<adam_protocol::TokenUsage>)>>>;
+
 #[derive(Clone, Default)]
-pub struct Notices(
-    Arc<Mutex<Vec<(String, SettledTurn)>>>,
-    Arc<Mutex<Vec<(String, Option<adam_protocol::TokenUsage>)>>>,
-);
+pub struct Notices(Arc<Mutex<Vec<(String, SettledTurn)>>>, CancelledNotices);
 impl Notices {
     pub fn answers(&self) -> Vec<(String, SettledTurn)> {
         self.0.lock().unwrap().clone()
@@ -94,8 +93,9 @@ impl ModelResolver for MockResolver {
 pub struct Fixture {
     pub runtime: Arc<SessionRuntime>,
     pub engine: Arc<Engine>,
-    pub clock: Arc<adam_workflow::ManualClock>,
+    pub clock: Arc<adam_workflow::SystemClock>,
     store: Arc<SqliteStore>,
+    worker: adam_workflow::WorkerHandle,
 }
 impl Fixture {
     pub async fn open(path: &Path, model: MockModel, notices: Notices) -> Self {
@@ -109,7 +109,7 @@ impl Fixture {
     ) -> Self {
         install_default_model_resolver(Arc::new(MockResolver(model)));
         set_default_child_session_runtime(Arc::new(notices));
-        let clock = Arc::new(adam_workflow::ManualClock::new(chrono::Utc::now()));
+        let clock = Arc::new(adam_workflow::SystemClock);
         let store = Arc::new(
             SqliteStore::open(path)
                 .await
@@ -136,7 +136,9 @@ impl Fixture {
                 ..Default::default()
             },
         );
+        let worker = engine.spawn_worker();
         Self {
+            worker,
             runtime,
             engine,
             clock,
@@ -209,11 +211,13 @@ impl Fixture {
     }
     #[expect(
         clippy::disallowed_methods,
-        reason = "bounded native fixture host drives all real task and session workflows without a worker service"
+        reason = "bounded native host coordination outside workflow bodies"
     )]
     pub async fn settle(&self) {
-        tokio::time::timeout(Duration::from_secs(20), async {
-            for _ in 0..256 {
+        let result = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut last = None;
+            let mut stable = 0;
+            loop {
                 let runs = self
                     .engine
                     .store()
@@ -224,37 +228,178 @@ impl Fixture {
                     .await
                     .unwrap()
                     .data;
-                let before = runs.iter().map(|r| r.event_count).sum::<u64>();
-                for run in runs.iter().filter(|r| !r.status.is_terminal()) {
-                    self.engine
-                        .drive(&run.run_id)
-                        .await
-                        .expect("drive real workflow");
-                }
-                let after = self
-                    .engine
-                    .store()
-                    .list_runs(adam_workflow::store::ListRunsParams {
-                        limit: 1000,
-                        ..Default::default()
-                    })
-                    .await
-                    .unwrap()
-                    .data;
                 assert!(
-                    !after
+                    !runs
                         .iter()
-                        .any(|r| matches!(r.status, adam_workflow::RunStatus::Failed)),
-                    "failed native run: {after:?}"
+                        .any(|run| run.status == adam_workflow::RunStatus::Failed),
+                    "failed native run: {runs:?}"
                 );
-                if before == after.iter().map(|r| r.event_count).sum::<u64>() {
+                let mut active = false;
+                for run in runs.iter().filter(|run| !run.status.is_terminal()) {
+                    active |= run.status == adam_workflow::RunStatus::Pending;
+                    active |= self
+                        .engine
+                        .store()
+                        .list_steps(&run.run_id)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .any(|step| {
+                            matches!(
+                                step.status,
+                                adam_workflow::StepStatus::Pending
+                                    | adam_workflow::StepStatus::Running
+                            )
+                        });
+                }
+                let cut = runs
+                    .iter()
+                    .map(|run| (&run.run_id, run.event_count))
+                    .collect::<Vec<_>>();
+                let cut = serde_json::to_string(&cut).unwrap();
+                if !active && last.as_ref() == Some(&cut) {
+                    stable += 1;
+                    if stable == 3 {
+                        return;
+                    }
+                } else {
+                    stable = 0;
+                }
+                last = Some(cut);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        if result.is_err() {
+            let runs = self
+                .engine
+                .store()
+                .list_runs(adam_workflow::store::ListRunsParams {
+                    limit: 1000,
+                    ..Default::default()
+                })
+                .await
+                .unwrap()
+                .data;
+            for run in runs {
+                let steps = self.engine.store().list_steps(&run.run_id).await.unwrap();
+                eprintln!(
+                    "native settle run={} workflow={} status={:?} steps={:?}",
+                    run.run_id,
+                    run.workflow_name,
+                    run.status,
+                    steps
+                        .iter()
+                        .map(|step| (&step.step_name, step.status, step.attempt))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        result.expect("bounded native task settling");
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
+    pub async fn finish_control<F, Fut>(&self, completed: F)
+    where
+        F: Fn() -> Fut,
+        Fut: std::future::Future<Output = bool>,
+    {
+        let result = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if completed().await {
                     return;
                 }
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            panic!("native workflows did not reach a durable park")
         })
-        .await
-        .expect("bounded native task settling");
+        .await;
+        if result.is_err() {
+            self.log_control_metadata().await;
+        }
+        result.expect("actual native control reaches its completion boundary");
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
+    pub async fn expire_at_recorded_deadline(&self, id: &str) {
+        let runs = self
+            .engine
+            .store()
+            .list_runs(adam_workflow::store::ListRunsParams {
+                limit: 1000,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .data;
+        let deadline = runs
+            .iter()
+            .filter(|run| !run.status.is_terminal())
+            .filter_map(|run| {
+                serde_json::from_value::<
+                    adam_session::session::timeout_workflow::SessionTimeoutWorkflowInput,
+                >(run.input.clone())
+                .ok()
+            })
+            .filter(|input| input.owner_run_id == id)
+            .map(|input| input.deadline)
+            .max()
+            .expect("actual owning session timeout deadline");
+        let remaining = deadline - adam_workflow::Clock::now(self.clock.as_ref());
+        if let Ok(remaining) = remaining.to_std() {
+            tokio::time::sleep(remaining + Duration::from_millis(1)).await;
+        }
+    }
+    pub async fn log_control_metadata(&self) {
+        let runs = self
+            .engine
+            .store()
+            .list_runs(adam_workflow::store::ListRunsParams {
+                limit: 1000,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .data;
+        for run in runs {
+            let lease: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT wake_at, lease_worker, lease_expires_at FROM runs WHERE run_id = ?",
+            )
+            .bind(&run.run_id)
+            .fetch_one(self.store.pool())
+            .await
+            .unwrap();
+            eprintln!(
+                "native lease run={} wake/worker/expiry={lease:?}",
+                run.run_id
+            );
+            let waits = self.engine.store().list_waits(&run.run_id).await.unwrap();
+            eprintln!(
+                "native waiting run={} waits={:?}",
+                run.run_id,
+                waits
+                    .iter()
+                    .filter(|wait| wait.status == adam_workflow::WaitStatus::Waiting)
+                    .map(|wait| (&wait.wait_id, wait.resume_at))
+                    .collect::<Vec<_>>()
+            );
+            let steps = self.engine.store().list_steps(&run.run_id).await.unwrap();
+            eprintln!(
+                "native control run={} workflow={} status={:?} deadline={:?} clock={} steps={:?}",
+                run.run_id,
+                run.workflow_name,
+                run.status,
+                run.input.get("deadline"),
+                adam_workflow::Clock::now(self.clock.as_ref()),
+                steps
+                    .iter()
+                    .map(|step| (&step.step_name, step.status, step.attempt))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
     pub fn assert_gates(&self, gates: &Gates, labels: &[&str]) {
         assert_eq!(
@@ -320,7 +465,14 @@ impl Fixture {
             "{label} must remain live for {id}"
         );
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native host coordination outside workflow bodies"
+    )]
     pub async fn close(self) {
+        tokio::time::timeout(Duration::from_secs(20), self.worker.shutdown())
+            .await
+            .expect("native worker reaches a durable shutdown boundary");
         drop(self.runtime);
         drop(self.engine);
         self.store.pool().close().await;

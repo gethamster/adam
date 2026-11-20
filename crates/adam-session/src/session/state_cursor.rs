@@ -44,6 +44,26 @@ impl SessionStateCursor {
         &self.session_state
     }
 
+    /// Reads the current unreported contribution without advancing its notification watermark.
+    pub(crate) fn unreported_session_usage(&self) -> adam_protocol::TokenUsage {
+        let session = adam_harness::types::HarnessSession {
+            state: self.session_state.session_state().cloned(),
+            ..Default::default()
+        };
+        adam_harness::turn_tag_state::take_session_usage_delta(&session).0
+    }
+
+    /// Advances only the notification watermark, without claiming hooks or adding operations.
+    pub(crate) fn take_session_usage_delta(&mut self) -> adam_protocol::TokenUsage {
+        let session = adam_harness::types::HarnessSession {
+            state: self.session_state.session_state().cloned(),
+            ..Default::default()
+        };
+        let (usage, reported) = adam_harness::turn_tag_state::take_session_usage_delta(&session);
+        self.session_state.snapshot.session.state = reported.state;
+        usage
+    }
+
     /// Consumes the journaled terminal sandbox checkpoint without re-claiming disposed inboxes.
     pub(crate) fn apply_terminal_sandbox_checkpoint(
         &mut self,

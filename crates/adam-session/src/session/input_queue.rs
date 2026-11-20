@@ -301,6 +301,18 @@ impl SessionInputQueue {
         self.cancelled_task_ids.contains(task_id)
     }
 
+    pub(crate) fn has_queued_reset(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            matches!(
+                entry,
+                QueuedSessionInput::Control {
+                    control: SessionControl::Reset,
+                    ..
+                }
+            )
+        })
+    }
+
     pub fn enqueue_control(&mut self, control: SessionControl) {
         let sequence = self.next_sequence;
         self.next_sequence += 1;

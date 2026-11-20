@@ -65,8 +65,13 @@ fn background_tool(gates: Gates) -> ToolDefinition {
                     .lock()
                     .unwrap()
                     .insert(label.clone(), gate.token().into());
-                gate.next().await?;
-                Ok(ToolOutcome::Value(json!(format!("{label}_DONE"))))
+                tokio::select! {
+                    result = gate.next() => {
+                        result?;
+                        Ok(ToolOutcome::Value(json!(format!("{label}_DONE"))))
+                    }
+                    _ = ctx.abort().cancelled() => Err(adam_definitions::ToolError::Cancelled),
+                }
             })
         }),
     };
@@ -282,6 +287,11 @@ async fn an_unrelated_older_real_task_does_not_hold_a_new_delegated_caller() {
     );
     assert_eq!(answers[0].0, "NEW");
     assert_eq!(answers[0].1.output, json!("NEW_CALLER_FINAL"));
+    assert_eq!(
+        answers[0].1.usage.as_ref().unwrap().input_tokens,
+        30,
+        "older callerless usage must not be charged to NEW"
+    );
     fixture.close().await;
 }
 
@@ -291,11 +301,75 @@ async fn cancelling_held_a_notifies_only_a_and_allows_queued_same_principal_b() 
     let directory = tempfile::tempdir().unwrap();
     let gates = Gates::default();
     bundle::install_bundle(gates.clone()).await;
-    let model = scripted(vec![
-        response("", &["FIRST", "SECOND"], 20),
-        response("A yielded", &[], 30),
+    let cancellation_reports = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let reports = cancellation_reports.clone();
+    let known = Arc::new(Mutex::new(std::collections::BTreeSet::<String>::new()));
+    let delivered = Arc::new(Mutex::new(std::collections::BTreeSet::<String>::new()));
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let initial = [
+        response("PREVIOUS_FINAL", &[], 100),
+        response("", &["FIRST", "SECOND"], 60),
+        response("A yielded", &[], 90),
         response("B_FINAL", &[], 10),
-    ]);
+    ];
+    let model = MockModel::respond(move |request| {
+        for result in &request.tool_results {
+            if ["call-FIRST", "call-SECOND"].contains(&result.id.as_str())
+                && result.output["status"] == "working"
+            {
+                known
+                    .lock()
+                    .unwrap()
+                    .insert(result.output["taskId"].as_str().unwrap().to_string());
+            }
+        }
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(response) = initial.get(i) {
+            return response.clone();
+        }
+        assert!(
+            i < 6,
+            "at most two distinct native cancelled-task deliveries"
+        );
+        let known = known.lock().unwrap();
+        assert_eq!(known.len(), 2, "task IDs come from actual producer results");
+        let state: Value = serde_json::from_str(
+            request
+                .user_messages
+                .iter()
+                .rev()
+                .find_map(|text| text.strip_prefix("[Task state]\n"))
+                .expect("native task-state report"),
+        )
+        .unwrap();
+        let rows = state["tasks"].as_array().unwrap();
+        assert!(
+            rows.iter()
+                .all(|row| known.contains(row["taskId"].as_str().unwrap()))
+        );
+        let report = request.user_messages.last().unwrap();
+        let reported = known
+            .iter()
+            .filter(|id| report.contains(&format!("Background task {id} (worker) is cancelled.")))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(
+            !reported.is_empty(),
+            "only a genuine cancelled-task update is allowed"
+        );
+        for id in &reported {
+            assert!(
+                rows.iter()
+                    .any(|row| row["taskId"] == *id && row["status"] == "cancelled")
+            );
+            assert!(
+                delivered.lock().unwrap().insert(id.clone()),
+                "the same task delivery must not wake the model twice"
+            );
+        }
+        reports.lock().unwrap().push(reported);
+        response("<eve-empty-delivery/>", &[], 0)
+    });
     let notices = Notices::default();
     let fixture = Fixture::open(
         &directory.path().join("cancel.db"),
@@ -304,14 +378,26 @@ async fn cancelling_held_a_notifies_only_a_and_allows_queued_same_principal_b() 
     )
     .await;
     let id = fixture
-        .start("A", Some(caller("A")), TaskDeliveryPolicy::Auto)
+        .start(
+            "previous",
+            Some(caller("PREVIOUS")),
+            TaskDeliveryPolicy::Auto,
+        )
         .await;
+    fixture.settle().await;
+    assert_eq!(notices.answers().len(), 1);
+    assert_eq!(notices.answers()[0].0, "PREVIOUS");
+    assert_eq!(
+        notices.answers()[0].1.usage.as_ref().unwrap().input_tokens,
+        100
+    );
+    fixture.send(&id, "A", Some(caller("A"))).await;
     fixture.settle().await;
     fixture.assert_gates(&gates, &["FIRST", "SECOND"]);
     fixture.send(&id, "B", Some(caller("B"))).await;
     fixture.settle().await;
-    assert!(notices.answers().is_empty());
-    fixture
+    assert_eq!(notices.answers().len(), 1);
+    let admission = fixture
         .runtime
         .dispatch_session(
             &id,
@@ -322,7 +408,13 @@ async fn cancelling_held_a_notifies_only_a_and_allows_queued_same_principal_b() 
         )
         .await
         .expect("cancel real held owner");
-    fixture.settle().await;
+    assert!(matches!(
+        admission,
+        SessionCommandResult::Cancel(adam_protocol::CancelTurnResult::Accepted { .. })
+    ));
+    fixture
+        .finish_control(|| async { notices.cancelled().len() == 1 && notices.answers().len() == 2 })
+        .await;
     assert_eq!(
         notices
             .cancelled()
@@ -331,18 +423,28 @@ async fn cancelling_held_a_notifies_only_a_and_allows_queued_same_principal_b() 
             .collect::<Vec<_>>(),
         ["A"]
     );
-    assert_eq!(notices.cancelled()[0].1.as_ref().unwrap().input_tokens, 50);
+    assert_eq!(notices.cancelled()[0].1.as_ref().unwrap().input_tokens, 150);
     let answers = notices.answers();
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0].0, "B");
-    assert_eq!(answers[0].1.output, json!("B_FINAL"));
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0].0, "PREVIOUS");
+    assert_eq!(answers[1].0, "B");
+    assert_eq!(answers[1].1.output, json!("B_FINAL"));
     fixture.settle().await;
     assert_eq!(
         notices.cancelled().len(),
         1,
         "cancel replay cannot notify A twice"
     );
-    assert_eq!(notices.answers().len(), 1);
+    assert_eq!(notices.answers().len(), 2);
+    let reports = cancellation_reports.lock().unwrap().clone();
+    assert!(!reports.is_empty());
+    assert!(reports.len() <= 2);
+    assert_eq!(model.calls().len(), 4 + reports.len());
+    assert_eq!(notices.cancelled()[0].1.as_ref().unwrap().input_tokens, 150);
+    assert_eq!(
+        notices.answers()[1].1.usage.as_ref().unwrap().input_tokens,
+        10
+    );
     fixture.close().await;
 }
 
@@ -365,7 +467,7 @@ async fn terminal_usage_case(expire: bool, leave_a_unanswered: bool) {
         &path,
         model.clone(),
         notices.clone(),
-        expire.then_some(1000),
+        expire.then_some(5000),
     )
     .await;
     let id = fixture
@@ -392,18 +494,38 @@ async fn terminal_usage_case(expire: bool, leave_a_unanswered: bool) {
         );
     }
     if expire {
-        fixture.clock.advance(chrono::Duration::milliseconds(1001));
-    } else {
+        fixture.expire_at_recorded_deadline(&id).await;
         fixture
-            .runtime
-            .dispatch_session(
-                &id,
-                SessionCommand::Reset(adam_protocol::ResetCommand { reason: None }),
-            )
-            .await
-            .expect("reset real parked session");
+            .finish_control(|| async {
+                fixture.engine.get_run(&id).status().await.unwrap()
+                    == adam_workflow::RunStatus::Completed
+            })
+            .await;
+    } else {
+        let reset = tokio::spawn({
+            let runtime = fixture.runtime.clone();
+            let id = id.clone();
+            async move {
+                runtime
+                    .dispatch_session(
+                        &id,
+                        SessionCommand::Reset(adam_protocol::ResetCommand { reason: None }),
+                    )
+                    .await
+            }
+        });
+        fixture
+            .finish_control(|| async {
+                fixture.engine.get_run(&id).status().await.unwrap()
+                    == adam_workflow::RunStatus::Completed
+            })
+            .await;
+        let admission = reset.await.unwrap().expect("reset real parked session");
+        assert!(matches!(
+            admission,
+            SessionCommandResult::Reset(adam_protocol::ResetSessionResult::Reset { .. })
+        ));
     }
-    fixture.settle().await;
     assert_eq!(
         fixture.engine.get_run(&id).status().await.unwrap(),
         adam_workflow::RunStatus::Completed
