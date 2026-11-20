@@ -136,6 +136,7 @@ impl SandboxSession for MockSession {
 /// One created handle's recorded calls.
 #[derive(Default)]
 struct HandleCalls {
+    capture: AtomicUsize,
     delete: AtomicUsize,
     stop: AtomicUsize,
     shutdown: AtomicUsize,
@@ -145,6 +146,7 @@ struct MockHandle {
     session_key: String,
     calls: Arc<HandleCalls>,
     fail_delete: bool,
+    fail_capture: bool,
     delete_gate: Option<Arc<OperationGate>>,
 }
 impl SandboxBackendHandle for MockHandle {
@@ -158,8 +160,13 @@ impl SandboxBackendHandle for MockHandle {
         Box::pin(async { Ok(Arc::new(MockSession) as Arc<dyn SandboxSession>) })
     }
     fn capture_state(&self) -> BoxFuture<'_, Result<SandboxBackendSessionState, BoxError>> {
+        self.calls.capture.fetch_add(1, Ordering::SeqCst);
         let session_key = self.session_key.clone();
+        let fail = self.fail_capture;
         Box::pin(async move {
+            if fail {
+                return Err("capture is uncertain".into());
+            }
             Ok(SandboxBackendSessionState {
                 backend_name: "test".into(),
                 metadata: serde_json::Map::new(),
@@ -207,6 +214,7 @@ struct MockBackend {
     /// Errors the next `create` calls fail with, in order.
     failures: SyncMutex<Vec<BoxError>>,
     fail_delete: bool,
+    fail_capture: bool,
     create_gate: SyncMutex<Option<Arc<OperationGate>>>,
     delete_gate: SyncMutex<Option<Arc<OperationGate>>>,
 }
@@ -231,6 +239,7 @@ impl SandboxBackend for MockBackend {
         let calls = Arc::new(HandleCalls::default());
         self.handles.lock().push(calls.clone());
         let fail_delete = self.fail_delete;
+        let fail_capture = self.fail_capture;
         let gate = self.create_gate.lock().clone();
         let delete_gate = self.delete_gate.lock().clone();
         Box::pin(async move {
@@ -245,6 +254,7 @@ impl SandboxBackend for MockBackend {
                 session_key: input.session_key,
                 calls,
                 fail_delete,
+                fail_capture,
                 delete_gate,
             }) as Box<dyn SandboxBackendHandle>)
         })
