@@ -286,22 +286,20 @@ impl SqliteStore {
         if !columns
             .iter()
             .any(|row| row.get::<String, _>("name") == "lease_generation")
-        {
-            if let Err(error) = sqlx::query("ALTER TABLE runs ADD COLUMN lease_generation TEXT")
+            && let Err(error) = sqlx::query("ALTER TABLE runs ADD COLUMN lease_generation TEXT")
                 .execute(&pool)
                 .await
+        {
+            // Another opener may have migrated the same existing database first.
+            let columns = sqlx::query("PRAGMA table_info(runs)")
+                .fetch_all(&pool)
+                .await
+                .map_err(storage)?;
+            if !columns
+                .iter()
+                .any(|row| row.get::<String, _>("name") == "lease_generation")
             {
-                // Another opener may have migrated the same existing database first.
-                let columns = sqlx::query("PRAGMA table_info(runs)")
-                    .fetch_all(&pool)
-                    .await
-                    .map_err(storage)?;
-                if !columns
-                    .iter()
-                    .any(|row| row.get::<String, _>("name") == "lease_generation")
-                {
-                    return Err(storage(error));
-                }
+                return Err(storage(error));
             }
         }
         let (notices, _) = broadcast::channel(4096);

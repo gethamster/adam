@@ -444,7 +444,7 @@ fn registry(model: Arc<PaidModel>, facts: Arc<Facts>) -> WorkflowRegistry {
                             .unwrap();
                         observe_paid_finish(&handoff, model, &step.run_id).await;
                         let error = handoff.persist_failure().await.unwrap_err();
-                        assert!(adam_workflow::error::is_execution_ownership_lost(&error));
+                        assert!(error.is_execution_ownership_lost());
                         facts.old_refused.notify_one();
                         return Err(adam_workflow::StepError::OwnershipLost);
                     }
@@ -459,7 +459,7 @@ fn registry(model: Arc<PaidModel>, facts: Arc<Facts>) -> WorkflowRegistry {
                         Err(error) => error,
                     };
                     assert!(
-                        !adam_workflow::error::is_execution_ownership_lost(&error),
+                        !error.is_execution_ownership_lost(),
                         "replacement owns the step, but lacks the complete prior receipt"
                     );
                     facts

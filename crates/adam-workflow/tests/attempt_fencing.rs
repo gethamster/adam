@@ -169,12 +169,7 @@ async fn two_engines_refuse_old_actual_body(outcome: LateOutcome, before_replace
         }
     });
     let engine_a = Engine::with_clock(store_a.clone(), registry.clone(), config(), clock.clone());
-    let engine_b = Engine::with_clock(
-        database_b.clone(),
-        registry.clone(),
-        config(),
-        clock.clone(),
-    );
+    let engine_b = Engine::with_clock(store_b, registry.clone(), config(), clock.clone());
     assert_ne!(engine_a.worker_id(), engine_b.worker_id());
     let run = engine_a
         .start(&workflow, json!(null), StartOptions::default())
