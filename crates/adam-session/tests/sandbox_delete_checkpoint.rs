@@ -120,7 +120,6 @@ async fn install(calls: Arc<Calls>) {
                 retention: Some(WorkflowRetention::Default),
                 ..Default::default()
             }),
-            ..Default::default()
         }),
         ..AgentDefinition::new("openai/gpt-5.4")
     });
