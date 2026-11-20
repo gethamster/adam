@@ -82,6 +82,8 @@ pub struct MessageResponse {
     pub delivery_id: Option<String>,
     cancel_turn: CancelTurnFn,
     create_stream: CreateStreamFn,
+    /// Input answers can identify their existing turn without another turn.started event.
+    resumes_turn: bool,
     turn_id: Arc<TurnIdCell>,
     /// eve's `#settled`: set once the stream reaches its current-turn boundary, after which
     /// `cancel()` answers `no_active_turn` without calling the server.
@@ -100,11 +102,22 @@ impl MessageResponse {
         cancel_turn: CancelTurnFn,
         create_stream: CreateStreamFn,
     ) -> Self {
+        Self::new_with_turn_resume(session_id, delivery_id, cancel_turn, create_stream, false)
+    }
+
+    pub(crate) fn new_with_turn_resume(
+        session_id: String,
+        delivery_id: Option<String>,
+        cancel_turn: CancelTurnFn,
+        create_stream: CreateStreamFn,
+        resumes_turn: bool,
+    ) -> Self {
         Self {
             session_id,
             delivery_id,
             cancel_turn,
             create_stream,
+            resumes_turn,
             turn_id: Arc::new(TurnIdCell::new()),
             settled: Arc::new(AtomicBool::new(false)),
             cancellation: AsyncMutex::new(None),
@@ -114,8 +127,8 @@ impl MessageResponse {
 
     /// Requests cooperative cancellation of this exact turn.
     ///
-    /// Waits for the response stream to identify the turn when necessary (matching eve: "If the
-    /// server has not emitted `turn.started` yet, the request waits for that turn ID"). Continue
+    /// Waits for the response stream to identify the turn when necessary. An input answer can
+    /// identify its resumed turn through `input.resolved`, without another `turn.started`. Continue
     /// consuming the stream (via [`MessageResponse::events`], [`MessageResponse::consume`], or
     /// [`MessageResponse::result`]) concurrently so that wait can resolve.
     pub async fn cancel(
@@ -200,6 +213,7 @@ impl MessageResponse {
         let create_stream = self.create_stream.clone();
         let turn_id = self.turn_id.clone();
         let settled = self.settled.clone();
+        let resumes_turn = self.resumes_turn;
         Box::pin(async_stream::try_stream! {
             let mut inner = create_stream(source);
             // Mirrors eve's `try { ... } finally { this.#turnId.resolve(undefined); }`: the
@@ -210,6 +224,8 @@ impl MessageResponse {
                 match item {
                     Ok(event) => {
                         if let StreamEventBody::TurnStarted(data) = &event.body {
+                            turn_id.resolve(Some(data.turn_id.clone())).await;
+                        } else if resumes_turn && let StreamEventBody::InputResolved(data) = &event.body {
                             turn_id.resolve(Some(data.turn_id.clone())).await;
                         } else if event.is_current_turn_boundary_event() {
                             settled.store(true, Ordering::SeqCst);

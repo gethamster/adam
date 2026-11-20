@@ -411,11 +411,12 @@ impl ClientSession {
                     Result<adam_protocol::command_results::CancelTurnResult, SessionControlError>,
                 >
         });
-        MessageResponse::new(
+        MessageResponse::new_with_turn_resume(
             self.session_id.clone(),
             delivery_id,
             cancel_turn,
             create_stream,
+            matches!(payload, SendTurnPayload::InputResponses { .. }),
         )
     }
 
