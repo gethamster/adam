@@ -40,7 +40,7 @@ use crate::eve_agent_projection::EveAgentProjection;
 use crate::eve_agent_store_helpers::{is_settled_session_tail, to_terminal_stream_failure_error};
 use crate::message_response::MessageResponse;
 use crate::open_stream::OpenStreamError;
-use crate::optimistic_message_submissions::{OptimisticMessageSubmissions, Reconciled};
+use crate::optimistic_message_submissions::{OptimisticMessageSubmissions, SubmissionSettlement};
 use crate::reducer::{ClientInputRespondedEvent, EveAgentReducer, EveAgentReducerEvent};
 use crate::session::{ClientSession, SessionError};
 use crate::session_controls::{CancelOptions, ResetOptions};
@@ -498,30 +498,37 @@ impl<TData: Clone> Core<TData> {
     }
 
     /// `#handleReconciliation`.
-    fn handle_reconciliation(&mut self, reconciliation: Option<Reconciled>) -> bool {
+    fn handle_reconciliation(&mut self, reconciliation: Option<SubmissionSettlement>) -> bool {
         let Some(reconciliation) = reconciliation else {
             return false;
         };
+        let (already_projected, event, ids) = match reconciliation {
+            SubmissionSettlement::Received(received) => {
+                (received.already_projected, received.event, received.ids)
+            }
+            SubmissionSettlement::Terminal {
+                already_projected,
+                event,
+                ids,
+            } => (already_projected, event, ids),
+        };
         if let Some(turn) = &self.active_turn {
             let mut counters = turn.counters();
-            let followed = reconciliation
-                .ids
+            let followed = ids
                 .iter()
                 .filter(|id| counters.follow_up_submission_ids.remove(*id))
                 .count() as u64;
             if followed > 0 {
-                if reconciliation.already_projected {
+                if already_projected {
                     counters.received_follow_ups += followed;
                 } else if let Some(entry) = counters
                     .received_follow_up_events
                     .iter_mut()
-                    .find(|(event, _)| *event == reconciliation.event)
+                    .find(|(seen, _)| *seen == event)
                 {
                     entry.1 += followed;
                 } else {
-                    counters
-                        .received_follow_up_events
-                        .push((reconciliation.event, followed));
+                    counters.received_follow_up_events.push((event, followed));
                 }
             }
         }
@@ -966,7 +973,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
                 projection,
                 ..
             } = &mut *core;
-            let reconciliation = submissions.correlate(
+            let reconciliation = submissions.correlate_outcome(
                 projection,
                 submission_id.as_deref(),
                 response.delivery_id.as_deref(),
@@ -1533,7 +1540,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
                 projection,
                 ..
             } = &mut *core;
-            let reconciliation = submissions.correlate(
+            let reconciliation = submissions.correlate_outcome(
                 projection,
                 submission_id,
                 response.delivery_id.as_deref(),
@@ -1751,7 +1758,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
                 projection,
                 ..
             } = &mut *core;
-            let reconciliation = submissions.apply(projection, event.clone());
+            let reconciliation = submissions.apply_outcome(projection, event.clone());
             core.handle_reconciliation(reconciliation);
             was_streaming
         };

@@ -29,6 +29,16 @@ pub struct Reconciled {
     pub ids: Vec<String>,
 }
 
+/// Store-only settlement without manufacturing received-message data for unread deliveries.
+pub(crate) enum SubmissionSettlement {
+    Received(Reconciled),
+    Terminal {
+        already_projected: bool,
+        event: StreamEvent,
+        ids: Vec<String>,
+    },
+}
+
 /// Owns optimistic message projection and server-delivery reconciliation.
 pub struct OptimisticMessageSubmissions {
     optimistic: bool,
@@ -84,20 +94,23 @@ impl OptimisticMessageSubmissions {
         projection: &mut EveAgentProjection<TData, R>,
         event: StreamEvent,
     ) -> Option<Reconciled> {
-        let StreamEventBody::MessageReceived(data) = &event.body else {
-            projection.append(EveAgentReducerEvent::Server(event));
-            return None;
-        };
-        if data.kind.is_some() {
-            projection.append(EveAgentReducerEvent::Server(event));
-            return None;
+        match self.apply_outcome(projection, event) {
+            Some(SubmissionSettlement::Received(received)) => Some(received),
+            _ => None,
         }
-        let matching = self.matching(&event);
+    }
+
+    pub(crate) fn apply_outcome<TData, R: EveAgentReducer<TData>>(
+        &mut self,
+        projection: &mut EveAgentProjection<TData, R>,
+        event: StreamEvent,
+    ) -> Option<SubmissionSettlement> {
+        let matching = self.settling(&event);
         if matching.is_empty() {
             projection.append(EveAgentReducerEvent::Server(event));
             return None;
         }
-        Some(self.reconcile(projection, &matching, event, false))
+        Some(self.settle(projection, &matching, event, false))
     }
 
     pub fn correlate<TData, R: EveAgentReducer<TData>>(
@@ -107,6 +120,19 @@ impl OptimisticMessageSubmissions {
         delivery_id: Option<&str>,
         events: &[StreamEvent],
     ) -> Option<Reconciled> {
+        match self.correlate_outcome(projection, submission_id, delivery_id, events) {
+            Some(SubmissionSettlement::Received(received)) => Some(received),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn correlate_outcome<TData, R: EveAgentReducer<TData>>(
+        &mut self,
+        projection: &mut EveAgentProjection<TData, R>,
+        submission_id: Option<&str>,
+        delivery_id: Option<&str>,
+        events: &[StreamEvent],
+    ) -> Option<SubmissionSettlement> {
         let submission_id = submission_id?;
         for pending in &mut self.pending {
             if pending.id == submission_id {
@@ -116,15 +142,9 @@ impl OptimisticMessageSubmissions {
         }
         let pending = self.pending.iter().find(|p| p.id == submission_id)?.clone();
         for event in events.iter().skip(pending.event_start_index) {
-            let StreamEventBody::MessageReceived(data) = &event.body else {
-                continue;
-            };
-            if data.kind.is_some() {
-                continue;
-            }
-            let matching = self.matching(event);
+            let matching = self.settling(event);
             if matching.iter().any(|c| c.id == submission_id) {
-                return Some(self.reconcile(projection, &matching, event.clone(), true));
+                return Some(self.settle(projection, &matching, event.clone(), true));
             }
         }
         None
@@ -160,6 +180,63 @@ impl OptimisticMessageSubmissions {
     ) {
         for pending in self.pending.clone() {
             self.fail(projection, error_message, Some(&pending.id));
+        }
+    }
+
+    fn settling(&self, event: &StreamEvent) -> Vec<PendingMessageSubmission> {
+        match &event.body {
+            StreamEventBody::MessageReceived(data) if data.kind.is_none() => self.matching(event),
+            StreamEventBody::TurnCancelled(_) | StreamEventBody::TurnFailed(_) => self
+                .pending
+                .iter()
+                .filter(|pending| {
+                    pending.delivery_id.as_ref().is_some_and(|id| {
+                        event
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.delivery_ids.as_ref())
+                            .is_some_and(|ids| ids.contains(id))
+                    })
+                })
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn settle<TData, R: EveAgentReducer<TData>>(
+        &mut self,
+        projection: &mut EveAgentProjection<TData, R>,
+        submissions: &[PendingMessageSubmission],
+        event: StreamEvent,
+        already_projected: bool,
+    ) -> SubmissionSettlement {
+        if matches!(event.body, StreamEventBody::MessageReceived(_)) {
+            return SubmissionSettlement::Received(self.reconcile(
+                projection,
+                submissions,
+                event,
+                already_projected,
+            ));
+        }
+        let ids: Vec<String> = submissions
+            .iter()
+            .map(|pending| pending.id.clone())
+            .collect();
+        for id in &ids {
+            self.fail(
+                projection,
+                "The turn ended before the agent read the message.",
+                Some(id),
+            );
+        }
+        if !already_projected {
+            projection.append(EveAgentReducerEvent::Server(event.clone()));
+        }
+        SubmissionSettlement::Terminal {
+            already_projected,
+            event,
+            ids,
         }
     }
 
