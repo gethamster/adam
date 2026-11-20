@@ -9,6 +9,20 @@ use adam_protocol::{
 use crate::error::{HarnessError, HarnessResult};
 use crate::types::StepInput;
 
+/// Separates a fresh human turn from preceding tool results on providers that merge user roles.
+pub(crate) const TOOL_RESULT_BOUNDARY: &str = "…";
+
+/// Framework user notes do not end a tool-result turn; any other intervening role does.
+pub(crate) fn follows_tool_results(messages: &[ModelMessage]) -> bool {
+    matches!(
+        messages
+            .iter()
+            .rev()
+            .find(|message| !matches!(message, ModelMessage::User { .. })),
+        Some(ModelMessage::Tool { .. })
+    )
+}
+
 /// Builds a classified user-role message for model history (`createUserMessage`).
 pub fn create_user_message(
     kind: UserMessageKind,
@@ -463,6 +477,41 @@ pub fn coalesce_deliveries(items: &[DeliverHookPayload]) -> HarnessResult<Delive
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fresh_input_boundary_follows_the_last_non_user_role_without_skipping_other_roles() {
+        use super::*;
+        let tool = ModelMessage::Tool {
+            content: vec![],
+            provider_options: None,
+        };
+        let framework = create_framework_user_message(UserMessageKind::ContextState, "state");
+        let human = ModelMessage::user_text("new question");
+        assert!(follows_tool_results(std::slice::from_ref(&tool)));
+        assert!(follows_tool_results(&[
+            tool.clone(),
+            framework.clone(),
+            human.clone()
+        ]));
+        assert!(!follows_tool_results(&[
+            tool.clone(),
+            ModelMessage::assistant_text(TOOL_RESULT_BOUNDARY),
+            framework.clone()
+        ]));
+        assert!(!follows_tool_results(&[
+            tool.clone(),
+            ModelMessage::assistant_text("real reply"),
+            human.clone()
+        ]));
+        assert!(!follows_tool_results(&[
+            tool,
+            ModelMessage::system("system boundary"),
+            framework
+        ]));
+        assert!(!follows_tool_results(&[human]));
+        assert!(!follows_tool_results(&[]));
+        assert_eq!(TOOL_RESULT_BOUNDARY, "…");
+    }
+
     #[test]
     fn typed_raw_carrier_follows_one_normalized_message_and_drops_on_ambiguity() {
         use super::*;

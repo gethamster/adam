@@ -102,9 +102,10 @@ use crate::memory_state::{
     canonicalize_memory_records, clear_memory_session_state, should_canonicalize_memory,
 };
 use crate::messages::{
-    create_framework_user_message, create_turn_input_messages, create_user_message,
-    framework_message_kind_for_step_input, normalize_model_messages, normalize_user_content,
-    resolve_assistant_step_text, validate_harness_model_messages,
+    TOOL_RESULT_BOUNDARY, create_framework_user_message, create_turn_input_messages,
+    create_user_message, follows_tool_results, framework_message_kind_for_step_input,
+    normalize_model_messages, normalize_user_content, resolve_assistant_step_text,
+    validate_harness_model_messages,
 };
 use crate::model_call::{
     ModelCallSettings, ModelToolSet, find_approval_resumes, layout_system_instructions,
@@ -1825,6 +1826,7 @@ impl<'a> StepExecution<'a> {
             }
             _ => None,
         };
+        let has_user_message = staged_turn_content.is_some() && framework_message_kind.is_none();
         if let Some(content) = staged_turn_content {
             prepared_turn_input.push(match framework_message_kind {
                 None => create_user_message(UserMessageKind::User, content, None),
@@ -2033,6 +2035,9 @@ impl<'a> StepExecution<'a> {
         }
         if let Some(context) = &turn_client_context {
             session = set_turn_client_context_state(&session, context);
+        }
+        if has_user_message && follows_tool_results(&messages) {
+            messages.push(ModelMessage::assistant_text(TOOL_RESULT_BOUNDARY));
         }
         session =
             crate::turn_input::admit(&session, &turn_id, messages.len(), &prepared_turn_input);
