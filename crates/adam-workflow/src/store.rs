@@ -56,10 +56,61 @@ pub struct StepAttempt {
     pub attempt: u32,
 }
 
+/// Required fields for an owned mutation, without materializing unrelated Step payloads.
+/// This projection checks ownership metadata and JSON syntax, not payload schema or depth.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StepExecutionMetadata<'a> {
+    #[serde(borrow)]
+    run_id: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    step_id: std::borrow::Cow<'a, str>,
+    #[serde(deserialize_with = "deserialize_step_status")]
+    status: StepStatus,
+    attempt: u32,
+}
+
+fn deserialize_step_status<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<StepStatus, D::Error> {
+    let status = <String as serde::Deserialize>::deserialize(deserializer)?;
+    match status.as_str() {
+        "pending" => Ok(StepStatus::Pending),
+        "running" => Ok(StepStatus::Running),
+        "completed" => Ok(StepStatus::Completed),
+        "failed" => Ok(StepStatus::Failed),
+        "cancelled" => Ok(StepStatus::Cancelled),
+        _ => Err(serde::de::Error::unknown_variant(
+            &status,
+            &["pending", "running", "completed", "failed", "cancelled"],
+        )),
+    }
+}
+
+impl<'a> From<&'a Step> for StepExecutionMetadata<'a> {
+    fn from(step: &'a Step) -> Self {
+        Self {
+            run_id: std::borrow::Cow::Borrowed(&step.run_id),
+            step_id: std::borrow::Cow::Borrowed(&step.step_id),
+            status: step.status,
+            attempt: step.attempt,
+        }
+    }
+}
+
 impl ExecutionOwner {
     pub(crate) fn validate_step(
         &self,
         step: Option<&Step>,
+        request: Option<&CreateEvent>,
+    ) -> StoreResult<()> {
+        let metadata = step.map(StepExecutionMetadata::from);
+        self.validate_step_metadata(metadata.as_ref(), request)
+    }
+
+    pub(crate) fn validate_step_metadata(
+        &self,
+        step: Option<&StepExecutionMetadata<'_>>,
         request: Option<&CreateEvent>,
     ) -> StoreResult<()> {
         let lifecycle = request.is_some_and(|request| {
@@ -79,7 +130,11 @@ impl ExecutionOwner {
             };
         };
         let native = step.ok_or(WorldError::ExecutionOwnershipLost)?;
-        if owner.attempt == 0 || owner.step_id.is_empty() || native.step_id != owner.step_id {
+        if owner.attempt == 0
+            || owner.step_id.is_empty()
+            || native.step_id.as_ref() != owner.step_id
+            || native.run_id.as_ref() != self.lease.run_id
+        {
             return Err(WorldError::ExecutionOwnershipLost);
         }
         if let Some(request) = request {
@@ -350,5 +405,137 @@ pub async fn load_all_events(store: &dyn WorldStore, run_id: &str) -> StoreResul
         }
         after = page.last().map(|event| event.slot).unwrap_or(after);
         events.extend(page);
+    }
+}
+
+#[cfg(test)]
+mod ownership_metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn owner(attempt: u32) -> ExecutionOwner {
+        ExecutionOwner {
+            lease: RunLease {
+                run_id: "run".into(),
+                worker_id: "worker".into(),
+                generation: "generation".into(),
+                expires_at: Utc::now(),
+            },
+            step: Some(StepAttempt {
+                step_id: "step".into(),
+                attempt,
+            }),
+        }
+    }
+
+    #[test]
+    fn ownership_metadata_requires_exact_typed_fields_and_valid_json() {
+        let valid = json!({"runId":"run","stepId":"step","status":"running","attempt":1});
+        for field in ["runId", "stepId", "status", "attempt"] {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(field);
+            let missing = serde_json::to_string(&missing).unwrap();
+            assert!(serde_json::from_str::<StepExecutionMetadata<'_>>(&missing).is_err());
+        }
+        for invalid in [
+            r#"{"runId":"run","stepId":"step","stepId":"other","status":"running","attempt":1}"#,
+            r#"{"runId":"run","stepId":"step","status":"running","status":"completed","attempt":1}"#,
+            r#"{"runId":"run","stepId":"step","status":"running","attempt":1,"attempt":2}"#,
+            r#"{"runId":"run","runId":"other","stepId":"step","status":"running","attempt":1}"#,
+            r#"{"runId":1,"stepId":"step","status":"running","attempt":1}"#,
+            r#"{"runId":"run","stepId":null,"status":"running","attempt":1}"#,
+            r#"{"runId":"run","stepId":"step","status":"future","attempt":1}"#,
+            r#"{"runId":"run","stepId":"step","status":1,"attempt":1}"#,
+            r#"{"runId":"run","stepId":"step","status":{"running":null},"attempt":1}"#,
+            r#"{"runId":"run","stepId":"step","status":"running","attempt":4294967296}"#,
+            r#"{"runId":"run","stepId":"step","status":"running","attempt":-1}"#,
+            r#"{"runId":"run","stepId":"step","status":"running","attempt":1.5}"#,
+            r#"{"runId":"run","stepId":"step","status":"running","attempt":1,"input":[}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<StepExecutionMetadata<'_>>(invalid).is_err(),
+                "{invalid}"
+            );
+        }
+        // Ignored payloads are syntax-checked iteratively, not built as a Value tree.
+        let deep = format!("{}0{}", "[".repeat(256), "]".repeat(256));
+        let text = format!(
+            r#"{{"runId":"run","stepId":"step","status":"running","attempt":1,"input":{deep}}}"#
+        );
+        let metadata: StepExecutionMetadata<'_> = serde_json::from_str(&text).unwrap();
+        assert!(
+            owner(1)
+                .validate_step_metadata(Some(&metadata), None)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn ownership_metadata_keeps_lifecycle_correlation_and_checked_attempt_rules() {
+        let owned = owner(2);
+        let start = CreateEvent::new(
+            Some("step".into()),
+            EventData::StepStarted {
+                step_name: Some("turnStep".into()),
+                attempt: Some(2),
+                owner_message_id: None,
+            },
+        );
+        for (status, attempt, allowed) in [
+            ("pending", 1, true),
+            ("running", 1, true),
+            ("running", 2, false),
+            ("completed", 1, false),
+            ("failed", 1, false),
+            ("cancelled", 1, false),
+        ] {
+            let text = format!(
+                r#"{{"runId":"run","stepId":"step","status":"{status}","attempt":{attempt}}}"#
+            );
+            let metadata: StepExecutionMetadata<'_> = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                owned
+                    .validate_step_metadata(Some(&metadata), Some(&start))
+                    .is_ok(),
+                allowed
+            );
+            assert_eq!(
+                owned.validate_step_metadata(Some(&metadata), None).is_ok(),
+                status == "running" && attempt == 2
+            );
+        }
+        let mut wrong = start.clone();
+        wrong.correlation_id = Some("other".into());
+        let text = r#"{"runId":"run","stepId":"step","status":"running","attempt":2}"#;
+        let metadata = serde_json::from_str::<StepExecutionMetadata<'_>>(text).unwrap();
+        assert!(
+            owned
+                .validate_step_metadata(Some(&metadata), Some(&wrong))
+                .is_err()
+        );
+        for text in [
+            r#"{"runId":"foreign","stepId":"step","status":"running","attempt":2}"#,
+            r#"{"runId":"run","stepId":"foreign","status":"running","attempt":2}"#,
+        ] {
+            let metadata = serde_json::from_str::<StepExecutionMetadata<'_>>(text).unwrap();
+            assert!(owned.validate_step_metadata(Some(&metadata), None).is_err());
+        }
+        let text = r#"{"runId":"run","stepId":"step","status":"running","attempt":4294967295}"#;
+        let metadata = serde_json::from_str::<StepExecutionMetadata<'_>>(text).unwrap();
+        let mut overflow_start = start.clone();
+        if let EventData::StepStarted { attempt, .. } = &mut overflow_start.data {
+            *attempt = Some(u32::MAX);
+        }
+        assert!(
+            owner(u32::MAX)
+                .validate_step_metadata(Some(&metadata), Some(&overflow_start))
+                .is_err()
+        );
+        assert!(owned.validate_step_metadata(None, None).is_err());
+        assert!(
+            owner(0)
+                .validate_step_metadata(Some(&metadata), None)
+                .is_err()
+        );
     }
 }

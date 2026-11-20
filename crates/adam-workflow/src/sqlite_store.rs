@@ -439,22 +439,23 @@ impl SqliteStore {
         request: Option<&CreateEvent>,
     ) -> StoreResult<()> {
         self.ensure_lease(tx, run_id, owner, false).await?;
-        let step = match &owner.step {
+        let data = match &owner.step {
             Some(step) => sqlx::query("SELECT data FROM steps WHERE run_id = ? AND step_id = ?")
                 .bind(run_id)
                 .bind(&step.step_id)
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(storage)?
-                .map(|row| {
-                    row.try_get::<String, _>("data")
-                        .map_err(storage)
-                        .and_then(|data| parse::<Step>(&data))
-                })
+                .map(|row| row.try_get::<String, _>("data").map_err(storage))
                 .transpose()?,
             None => None,
         };
-        owner.validate_step(step.as_ref(), request)
+        let step = data
+            .as_deref()
+            .map(serde_json::from_str::<StepExecutionMetadata<'_>>)
+            .transpose()
+            .map_err(|error| WorldError::Storage(error.to_string()))?;
+        owner.validate_step_metadata(step.as_ref(), request)
     }
 
     async fn write_run<'e, E: sqlx::Executor<'e, Database = sqlx::Sqlite>>(
