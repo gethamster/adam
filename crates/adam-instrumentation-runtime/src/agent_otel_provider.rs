@@ -390,6 +390,7 @@ fn build_hook(state: Arc<AgentOtelState>) -> InstrumentationProviderDefinition {
     for kind in [
         InstrumentationEventKind::ModelCallCompleted,
         InstrumentationEventKind::ModelCallFailed,
+        InstrumentationEventKind::ModelCallAbandoned,
     ] {
         events.insert(
             kind,
@@ -1244,6 +1245,9 @@ impl AgentOtelState {
             InstrumentationEvent::ModelCallFailed(e) => {
                 (e.scope.attempt_id.clone(), e.idempotency_key.clone())
             }
+            InstrumentationEvent::ModelCallAbandoned(e) => {
+                (e.scope.attempt_id.clone(), e.idempotency_key.clone())
+            }
             _ => return,
         };
         if let Some(contexts) = self.execution_contexts.lock().get_mut(&attempt_id) {
@@ -1262,6 +1266,9 @@ impl AgentOtelState {
             return;
         };
         match &event {
+            InstrumentationEvent::ModelCallAbandoned(_) => {
+                state.span.add_event("model.abandoned", Vec::new());
+            }
             InstrumentationEvent::ModelCallFailed(e) => {
                 record_span_error(&mut state.span, e.error.as_ref());
             }
@@ -1511,6 +1518,7 @@ fn session_id_for_event(event: &InstrumentationEvent) -> String {
         ModelCallStarted(e) => e.scope.session_id.clone(),
         ModelCallCompleted(e) => e.scope.session_id.clone(),
         ModelCallFailed(e) => e.scope.session_id.clone(),
+        ModelCallAbandoned(e) => e.scope.session_id.clone(),
         MemoryOperationStarted(e) => e.session_id.clone(),
         MemoryOperationCompleted(e) => e.session_id.clone(),
         MemoryOperationFailed(e) => e.session_id.clone(),
@@ -1544,6 +1552,7 @@ fn audience_for_event(
         ModelCallStarted(e) => e.scope.channel_audience,
         ModelCallCompleted(e) => e.scope.channel_audience,
         ModelCallFailed(e) => e.scope.channel_audience,
+        ModelCallAbandoned(e) => e.scope.channel_audience,
         InputRequested(e) => e.scope.channel_audience,
         InputResolved(e) => e.scope.channel_audience,
         ActionStarted(e) => e.scope.channel_audience,
@@ -1692,3 +1701,7 @@ pub fn otel_hook_hooks(hook: InstrumentationProviderDefinition) -> Instrumentati
         Default::default(),
     )
 }
+
+#[cfg(test)]
+#[path = "agent_otel_provider/model_abandoned_tests.rs"]
+mod model_abandoned_tests;

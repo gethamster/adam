@@ -539,6 +539,10 @@ pub struct RuntimeContextInput {
 
 /// One model-call attempt scope.
 pub trait AttemptScope: Send + Sync {
+    /// The native public start was accepted; default keeps existing implementors unchanged.
+    fn start<'a>(&'a self, _model_id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
     fn complete(&self) -> BoxFuture<'_, ()>;
     fn fail(&self, error: &HarnessError) -> BoxFuture<'_, ()>;
     /// Telemetry options attached to the model call.

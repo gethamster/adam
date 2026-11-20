@@ -1272,7 +1272,12 @@ async fn drive(
         () = settings.abort.cancelled() => {
             return Err(HarnessError::from(adam_model::ModelError::Aborted));
         }
-        opened = settings.model.stream(request) => opened.map_err(HarnessError::from),
+        opened = async {
+            if let Some(observation) = &settings.usage_observation {
+                observation.mark_provider_admitted();
+            }
+            settings.model.stream(request).await
+        } => opened.map_err(HarnessError::from),
         () = tokio::time::sleep_until(output_deadline) => {
             provider_abort.cancel();
             Err(HarnessError::ModelStreamStalled)

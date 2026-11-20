@@ -6,6 +6,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use sha2::{Digest, Sha256};
 
 use crate::attempt_usage::AttemptUsage;
 use crate::turn_tag_state::TokenUsageDelta;
@@ -34,18 +35,51 @@ pub struct ObservedUsage {
 pub struct UsageSnapshot {
     pub reserved: u32,
     pub observations: Vec<ObservedUsage>,
+    pub models: Vec<ModelAttemptFact>,
+    pub projected_models: Vec<String>,
+}
+
+/// Native lifecycle facts, independent from a provider's optional paid Finish receipt.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelAttemptFact {
+    pub ordinal: u32,
+    pub attempt_id: String,
+    pub turn_id: String,
+    pub step_index: u64,
+    pub attempt_index: u32,
+    pub outcome: ModelAttemptOutcome,
+}
+
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelAttemptOutcome {
+    Completed,
+    Failed,
+    Abandoned,
+}
+
+#[derive(Clone)]
+struct NativeOwner {
+    step_id: String,
+    attempt: u32,
 }
 
 #[derive(Default)]
 struct Capture {
     observations: Vec<AttemptUsage>,
     snapshot: Option<UsageSnapshot>,
+    projected_models: Vec<String>,
 }
 
 /// Opaque, native, attempt-local collection independent of per-call AppliedSession clearing.
 #[derive(Clone)]
 pub struct UsageHandoffCapture {
     session_id: String,
+    native: Option<NativeOwner>,
+    prior_models: Arc<Vec<ModelAttemptFact>>,
     state: Arc<Mutex<Capture>>,
 }
 
@@ -64,7 +98,35 @@ impl UsageHandoffCapture {
         }
         Ok(Self {
             session_id: session_id.into(),
+            native: None,
+            prior_models: Arc::default(),
             state: Arc::default(),
+        })
+    }
+
+    /// The Session owner supplies this only after validating its actual stored StepCtx/input.
+    #[doc(hidden)]
+    pub fn for_step(
+        session_id: &str,
+        step_id: &str,
+        attempt: u32,
+        prior_models: Vec<ModelAttemptFact>,
+        projected_models: Vec<String>,
+    ) -> HarnessResult<Self> {
+        if step_id.is_empty() || step_id.len() > MAX_OWNER_BYTES || attempt == 0 {
+            return Err(unavailable());
+        }
+        Ok(Self {
+            native: Some(NativeOwner {
+                step_id: step_id.into(),
+                attempt,
+            }),
+            prior_models: Arc::new(prior_models),
+            state: Arc::new(Mutex::new(Capture {
+                projected_models,
+                ..Default::default()
+            })),
+            ..Self::new(session_id)?
         })
     }
 
@@ -86,6 +148,13 @@ impl UsageHandoffCapture {
                 .enumerate()
                 .filter_map(|(ordinal, observation)| observation.handoff_value(ordinal as u32))
                 .collect(),
+            models: state
+                .observations
+                .iter()
+                .enumerate()
+                .filter_map(|(ordinal, observation)| observation.model_fact(ordinal as u32))
+                .collect(),
+            projected_models: state.projected_models.clone(),
         };
         state.snapshot = Some(snapshot.clone());
         snapshot
@@ -105,6 +174,102 @@ impl UsageHandoffCapture {
         state.observations.push(observation.clone());
         Ok(())
     }
+}
+
+/// Unambiguous native identity; the legacy identity remains available outside native Session.
+#[doc(hidden)]
+pub fn model_attempt_id(
+    session_id: &str,
+    step_id: &str,
+    durable_attempt: u32,
+    turn_id: &str,
+    step_index: u64,
+    attempt_index: u32,
+) -> String {
+    let owner = serde_json::to_vec(&(
+        session_id,
+        step_id,
+        durable_attempt,
+        turn_id,
+        step_index,
+        attempt_index,
+    ))
+    .expect("native model identity serializes");
+    format!("native:{:x}", Sha256::digest(owner))
+}
+
+#[doc(hidden)]
+pub fn current_model_attempt_id(
+    session_id: &str,
+    turn_id: &str,
+    step_index: u64,
+    attempt_index: u32,
+) -> Option<String> {
+    CURRENT
+        .try_with(|capture| {
+            let owner = capture.native.as_ref()?;
+            (capture.session_id == session_id).then(|| {
+                model_attempt_id(
+                    session_id,
+                    &owner.step_id,
+                    owner.attempt,
+                    turn_id,
+                    step_index,
+                    attempt_index,
+                )
+            })
+        })
+        .ok()
+        .flatten()
+}
+
+/// Only the native Session handoff installs prior facts, never instrumentation observers.
+#[doc(hidden)]
+pub fn prior_model_attempts() -> Vec<ModelAttemptFact> {
+    CURRENT
+        .try_with(|capture| {
+            let state = capture.state.lock();
+            capture
+                .prior_models
+                .iter()
+                .filter(|fact| !state.projected_models.contains(&fact.attempt_id))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Remembers a native projection's completion in this existing failure handoff, not a provider ACK.
+#[doc(hidden)]
+pub fn record_model_projection(attempt_id: &str) {
+    let _ = CURRENT.try_with(|capture| {
+        let mut state = capture.state.lock();
+        if state.snapshot.is_none()
+            && capture
+                .prior_models
+                .iter()
+                .any(|fact| fact.attempt_id == attempt_id)
+            && !state.projected_models.iter().any(|id| id == attempt_id)
+        {
+            state.projected_models.push(attempt_id.to_string());
+        }
+    });
+}
+
+/// Process-local callback deduplication only; native admission/fact ownership is separate.
+#[doc(hidden)]
+pub fn claim_native_model_start(attempt_id: &str) -> Option<bool> {
+    CURRENT
+        .try_with(|capture| {
+            capture
+                .state
+                .lock()
+                .observations
+                .iter()
+                .find_map(|observation| observation.claim_instrumentation_start(attempt_id))
+        })
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn reserve(observation: &AttemptUsage) -> HarnessResult<()> {

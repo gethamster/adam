@@ -3424,6 +3424,14 @@ impl<'a> ModelCallState<'a> {
                     )
                     .await?;
                 }
+                if let Some(observation) = &usage_observation {
+                    observation.mark_public_start();
+                }
+                if !opts.accepted_work_only
+                    && let Some(attempt) = &attempt
+                {
+                    attempt.start(model_reference.id()).await;
+                }
                 let hidden_runtime_action_tool_names: Vec<String> = config
                     .tools
                     .iter()
@@ -3483,6 +3491,11 @@ impl<'a> ModelCallState<'a> {
                         &advertised_harness_tools,
                     )
                     .await?;
+                    if let Some(observation) = &usage_observation {
+                        observation.mark_model_terminal(
+                            crate::usage_handoff::ModelAttemptOutcome::Completed,
+                        );
+                    }
                 }
                 let mut result = step_result;
                 for authorization in emitted.inline_authorization_results {
@@ -3528,6 +3541,10 @@ impl<'a> ModelCallState<'a> {
                 && extract_tool_result_call_ids(&step_result.response_messages).is_empty()
             {
                 return Err(HarnessError::EmptyModelResponse { cause: None });
+            }
+            if let Some(observation) = &usage_observation {
+                observation
+                    .mark_model_terminal(crate::usage_handoff::ModelAttemptOutcome::Completed);
             }
             Ok(step_result)
         }
@@ -3586,6 +3603,10 @@ impl<'a> ModelCallState<'a> {
                 Ok(result)
             }
             Err(error) => {
+                if let Some(observation) = &usage_observation {
+                    observation
+                        .mark_model_terminal(crate::usage_handoff::ModelAttemptOutcome::Failed);
+                }
                 if let Some(attempt) = &attempt {
                     if self.generation.interrupted() {
                         attempt.complete().await;

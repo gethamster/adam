@@ -15,9 +15,12 @@ use adam_harness::types::{HandleEventFn, HarnessEmitFn};
 use adam_instrumentation::channel_delivery::{ChannelDeliveryMetadata, start_channel_deliveries};
 use adam_instrumentation::dispatch::{InstrumentationHooks, InstrumentationTraceBindingOptions};
 use adam_instrumentation::lifecycle::{
-    InstrumentationAttemptScope, InstrumentationEvent, InstrumentationSessionStartedEvent,
-    InstrumentationStepAttemptCompletedEvent, InstrumentationStepAttemptFailedEvent,
+    InstrumentationAttemptScope, InstrumentationEvent, InstrumentationModelCallAbandonedEvent,
+    InstrumentationModelCallStartedEvent, InstrumentationModelRef, InstrumentationOperationRef,
+    InstrumentationSessionStartedEvent, InstrumentationStepAttemptCompletedEvent,
+    InstrumentationStepAttemptFailedEvent, InstrumentationStepAttemptStartedEvent,
     InstrumentationTraceSeed, InstrumentationTurnStartedEvent, attempt_idempotency_key,
+    model_call_idempotency_key,
 };
 use adam_instrumentation::memory::MemoryInstrumentation;
 use adam_instrumentation::trace_policy::{
@@ -716,7 +719,7 @@ impl SessionInstrumentation {
                     .unwrap_or(false),
         };
 
-        Arc::new(InstrumentationStepScope {
+        let scope = Arc::new(InstrumentationStepScope {
             execution: execution.clone(),
             hooks,
             session_context,
@@ -732,7 +735,9 @@ impl SessionInstrumentation {
             parent_context,
             span_context,
             attempt: Mutex::new(None),
-        })
+        });
+        scope.publish_prior_abandoned_models().await;
+        scope
     }
 }
 
@@ -832,10 +837,18 @@ impl InstrumentationStepScope {
         attempt_index: u32,
     ) -> InstrumentationAttemptScope {
         InstrumentationAttemptScope {
-            attempt_id: format!(
-                "{}:{turn_id}:{step_index}:{attempt_index}",
-                self.execution.bound.session_id
-            ),
+            attempt_id: adam_harness::usage_handoff::current_model_attempt_id(
+                &self.execution.bound.session_id,
+                turn_id,
+                step_index,
+                attempt_index,
+            )
+            .unwrap_or_else(|| {
+                format!(
+                    "{}:{turn_id}:{step_index}:{attempt_index}",
+                    self.execution.bound.session_id
+                )
+            }),
             attempt_index,
             channel_audience: Some(self.session_context.conversation.audience),
             function_id: Some(self.function_id.clone()),
@@ -850,6 +863,73 @@ impl InstrumentationStepScope {
             step_index: step_index as u32,
             turn_id: turn_id.to_string(),
         }
+    }
+
+    async fn publish_prior_abandoned_models(&self) {
+        for fact in adam_harness::usage_handoff::prior_model_attempts() {
+            if fact.outcome != adam_harness::usage_handoff::ModelAttemptOutcome::Abandoned {
+                continue;
+            }
+            let mut scope =
+                self.build_attempt_scope(&fact.turn_id, fact.step_index, fact.attempt_index);
+            scope.attempt_id = fact.attempt_id;
+            self.hooks
+                .publish(InstrumentationEvent::ModelCallAbandoned(
+                    InstrumentationModelCallAbandonedEvent {
+                        idempotency_key: model_call_idempotency_key(&scope, scope.step_index),
+                        scope: scope.clone(),
+                    },
+                ))
+                .await;
+            self.publish_attempt_failed(&scope, Some(serde_json::json!({
+                "name": "NativeStepFailed",
+                "message": "The prior native Session step failed before model completion was accepted."
+            }))).await;
+            adam_harness::usage_handoff::record_model_projection(&scope.attempt_id);
+        }
+    }
+
+    pub(crate) async fn publish_native_attempt_start(
+        &self,
+        scope: &InstrumentationAttemptScope,
+        model_id: &str,
+    ) {
+        let provider = crate::native_events::model_provider(model_id);
+        let runtime_context = self
+            .attempt
+            .lock()
+            .as_ref()
+            .filter(|active| active.scope.attempt_id == scope.attempt_id)
+            .map(|active| active.runtime_context.clone())
+            .filter(|context| !context.is_empty());
+        self.hooks
+            .publish(InstrumentationEvent::StepAttemptStarted(
+                InstrumentationStepAttemptStartedEvent {
+                    idempotency_key: attempt_idempotency_key(scope),
+                    scope: scope.clone(),
+                    operation: InstrumentationOperationRef {
+                        model_id: model_id.to_string(),
+                        provider: provider.clone(),
+                        operation_id: "ai.streamText".into(),
+                    },
+                    runtime_context: runtime_context.clone(),
+                },
+            ))
+            .await;
+        self.hooks
+            .publish(InstrumentationEvent::ModelCallStarted(
+                InstrumentationModelCallStartedEvent {
+                    idempotency_key: model_call_idempotency_key(scope, scope.step_index),
+                    scope: scope.clone(),
+                    model: InstrumentationModelRef {
+                        model_id: model_id.to_string(),
+                        provider,
+                    },
+                    input: None,
+                    runtime_context,
+                },
+            ))
+            .await;
     }
 
     pub(crate) async fn publish_attempt_completed(&self, scope: &InstrumentationAttemptScope) {

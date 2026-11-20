@@ -40,14 +40,95 @@ struct Observation {
     call_taken: bool,
     applied_taken: bool,
     checkpoint_taken: bool,
+    model: ModelLifecycle,
+}
+
+#[derive(Default)]
+struct ModelLifecycle {
+    attempt_id: Option<String>,
+    public_started: bool,
+    admitted: bool,
+    terminal: Option<crate::usage_handoff::ModelAttemptOutcome>,
+    sealed: bool,
+    instrumentation_started: bool,
 }
 
 impl AttemptUsage {
     pub(crate) fn new(owner: AttemptUsageOwner) -> Self {
+        let attempt_id = (owner.purpose == AttemptUsagePurpose::Model)
+            .then(|| {
+                crate::usage_handoff::current_model_attempt_id(
+                    &owner.session_id,
+                    &owner.turn_id,
+                    owner.step_index,
+                    owner.attempt_index,
+                )
+            })
+            .flatten();
         Self {
             owner: Arc::new(owner),
-            state: Arc::default(),
+            state: Arc::new(Mutex::new(Observation {
+                model: ModelLifecycle {
+                    attempt_id,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
         }
+    }
+
+    pub(crate) fn mark_public_start(&self) {
+        let mut state = self.state.lock();
+        if !state.model.sealed {
+            state.model.public_started = true;
+        }
+    }
+
+    pub(crate) fn mark_provider_admitted(&self) {
+        let mut state = self.state.lock();
+        if !state.model.sealed {
+            state.model.admitted = true;
+        }
+    }
+
+    pub(crate) fn mark_model_terminal(&self, outcome: crate::usage_handoff::ModelAttemptOutcome) {
+        let mut state = self.state.lock();
+        if !state.model.sealed && state.model.terminal.is_none() {
+            state.model.terminal = Some(outcome);
+        }
+    }
+
+    pub(crate) fn model_fact(
+        &self,
+        ordinal: u32,
+    ) -> Option<crate::usage_handoff::ModelAttemptFact> {
+        let mut state = self.state.lock();
+        let model = &mut state.model;
+        model.sealed = true;
+        if !model.public_started || !model.admitted {
+            return None;
+        }
+        Some(crate::usage_handoff::ModelAttemptFact {
+            ordinal,
+            attempt_id: model.attempt_id.clone()?,
+            turn_id: self.owner.turn_id.clone(),
+            step_index: self.owner.step_index,
+            attempt_index: self.owner.attempt_index,
+            outcome: model
+                .terminal
+                .unwrap_or(crate::usage_handoff::ModelAttemptOutcome::Abandoned),
+        })
+    }
+
+    pub(crate) fn claim_instrumentation_start(&self, attempt_id: &str) -> Option<bool> {
+        let mut state = self.state.lock();
+        if state.model.attempt_id.as_deref() != Some(attempt_id) {
+            return None;
+        }
+        Some(!std::mem::replace(
+            &mut state.model.instrumentation_started,
+            true,
+        ))
     }
 
     /// Reserve durable handoff capacity before any provider can report billable usage.

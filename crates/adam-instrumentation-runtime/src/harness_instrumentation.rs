@@ -138,6 +138,19 @@ struct PreparedAttempt {
 }
 
 impl AttemptScope for PreparedAttempt {
+    fn start<'a>(&'a self, model_id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // Direct Harness users retain the legacy event-wrapper start projection.
+            if adam_harness::usage_handoff::claim_native_model_start(&self.scope.attempt_id)
+                != Some(true)
+            {
+                return;
+            }
+            self.step
+                .publish_native_attempt_start(&self.scope, model_id)
+                .await;
+        })
+    }
     fn complete(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.step.publish_attempt_completed(&self.scope).await;

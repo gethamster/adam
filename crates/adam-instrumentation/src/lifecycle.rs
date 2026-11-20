@@ -644,6 +644,14 @@ pub struct InstrumentationModelCallFailedEvent {
     pub scope: InstrumentationAttemptScope,
 }
 
+/// A started model call cut by a failed native step before its lifecycle completed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstrumentationModelCallAbandonedEvent {
+    pub idempotency_key: String,
+    pub scope: InstrumentationAttemptScope,
+}
+
 // ---------------------------------------------------------------------------------------------
 // Tool calls
 // ---------------------------------------------------------------------------------------------
@@ -759,11 +767,11 @@ pub struct InstrumentationActionFailedEvent {
 // The union
 // ---------------------------------------------------------------------------------------------
 
-/// The 28-event wire vocabulary eve's instrumentation bus publishes
+/// The instrumentation event vocabulary, including native abandoned model calls
 /// (`InstrumentationEvent` in `instrumentation/lifecycle.ts`).
 ///
-/// `#[serde(tag = "type")]` reproduces eve's discriminated union: every variant serializes with
-/// exactly the `type` string eve publishes (see [`InstrumentationEvent::kind`]).
+/// Existing tags retain eve's discriminated union; `model.call.abandoned` adds the native
+/// cut-attempt terminal without changing Session stream events (see [`InstrumentationEvent::kind`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum InstrumentationEvent {
@@ -789,6 +797,8 @@ pub enum InstrumentationEvent {
     ModelCallCompleted(InstrumentationModelCallCompletedEvent),
     #[serde(rename = "model.call.failed")]
     ModelCallFailed(InstrumentationModelCallFailedEvent),
+    #[serde(rename = "model.call.abandoned")]
+    ModelCallAbandoned(InstrumentationModelCallAbandonedEvent),
     #[serde(rename = "memory.operation.started")]
     MemoryOperationStarted(InstrumentationMemoryOperationStartedEvent),
     #[serde(rename = "memory.operation.completed")]
@@ -856,6 +866,8 @@ pub enum InstrumentationEventKind {
     ModelCallCompleted,
     #[serde(rename = "model.call.failed")]
     ModelCallFailed,
+    #[serde(rename = "model.call.abandoned")]
+    ModelCallAbandoned,
     #[serde(rename = "memory.operation.started")]
     MemoryOperationStarted,
     #[serde(rename = "memory.operation.completed")]
@@ -912,6 +924,7 @@ impl InstrumentationEventKind {
             ModelCallStarted => "model.call.started",
             ModelCallCompleted => "model.call.completed",
             ModelCallFailed => "model.call.failed",
+            ModelCallAbandoned => "model.call.abandoned",
             MemoryOperationStarted => "memory.operation.started",
             MemoryOperationCompleted => "memory.operation.completed",
             MemoryOperationFailed => "memory.operation.failed",
@@ -936,7 +949,7 @@ impl InstrumentationEventKind {
 
     /// Every event kind, in publication-neutral order. Used to build the derived
     /// [`InstrumentationProviderDefinition::events`] map.
-    pub const ALL: [InstrumentationEventKind; 30] = {
+    pub const ALL: [InstrumentationEventKind; 31] = {
         use InstrumentationEventKind::*;
         [
             ChannelDeliveryStarted,
@@ -950,6 +963,7 @@ impl InstrumentationEventKind {
             ModelCallStarted,
             ModelCallCompleted,
             ModelCallFailed,
+            ModelCallAbandoned,
             MemoryOperationStarted,
             MemoryOperationCompleted,
             MemoryOperationFailed,
@@ -989,6 +1003,7 @@ impl InstrumentationEvent {
             ModelCallStarted(_) => InstrumentationEventKind::ModelCallStarted,
             ModelCallCompleted(_) => InstrumentationEventKind::ModelCallCompleted,
             ModelCallFailed(_) => InstrumentationEventKind::ModelCallFailed,
+            ModelCallAbandoned(_) => InstrumentationEventKind::ModelCallAbandoned,
             MemoryOperationStarted(_) => InstrumentationEventKind::MemoryOperationStarted,
             MemoryOperationCompleted(_) => InstrumentationEventKind::MemoryOperationCompleted,
             MemoryOperationFailed(_) => InstrumentationEventKind::MemoryOperationFailed,
@@ -1026,6 +1041,7 @@ impl InstrumentationEvent {
             ModelCallStarted(e) => &e.idempotency_key,
             ModelCallCompleted(e) => &e.idempotency_key,
             ModelCallFailed(e) => &e.idempotency_key,
+            ModelCallAbandoned(e) => &e.idempotency_key,
             MemoryOperationStarted(e) => &e.idempotency_key,
             MemoryOperationCompleted(e) => &e.idempotency_key,
             MemoryOperationFailed(e) => &e.idempotency_key,
@@ -1059,6 +1075,7 @@ impl InstrumentationEvent {
                 | StepAttemptFailed
                 | ModelCallCompleted
                 | ModelCallFailed
+                | ModelCallAbandoned
                 | MemoryOperationCompleted
                 | MemoryOperationFailed
                 | InputResolved
@@ -1194,3 +1211,7 @@ mod tests {
         assert!(serde_json::from_value::<InstrumentationEvent>(failed).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "model_abandoned_lifecycle_tests.rs"]
+mod model_abandoned_tests;

@@ -670,7 +670,7 @@ fn now_ms() -> f64 {
 // -------------------------------------------------------------------------------------------
 
 /// The provider half of a model id (`anthropic/claude-sonnet-4` -> `anthropic`).
-fn model_provider(model_id: &str) -> String {
+pub(crate) fn model_provider(model_id: &str) -> String {
     match model_id.split_once('/') {
         Some((provider, _)) if !provider.is_empty() => provider.to_string(),
         _ => "unknown".to_string(),
@@ -692,6 +692,9 @@ async fn publish_attempt_start(
         scope,
         runtime_context,
     } = attempt;
+    if adam_harness::usage_handoff::claim_native_model_start(&scope.attempt_id) == Some(false) {
+        return;
+    }
     let attempt_key = attempt_idempotency_key(&scope);
     if !published_attempts.lock().insert(attempt_key.clone()) {
         return;

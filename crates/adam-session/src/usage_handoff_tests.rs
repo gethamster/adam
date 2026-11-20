@@ -259,6 +259,23 @@ fn paid_handoff_reserved_envelope_fits_the_encoded_bound_before_receipts_arrive(
                 cost_usd: Some(f64::MAX),
             })
             .collect(),
+        models: Some(
+            (0..MAX_CONTRIBUTIONS)
+                .map(|ordinal| ModelAttemptFact {
+                    ordinal: ordinal as u32,
+                    attempt_id: format!("native:{}", "f".repeat(64)),
+                    turn_id: owner.clone(),
+                    step_index: u64::MAX,
+                    attempt_index: u32::MAX,
+                    outcome: ModelAttemptOutcome::Abandoned,
+                })
+                .collect(),
+        ),
+        projected_models: Some(
+            (0..MAX_CONTRIBUTIONS * MAX_ATTEMPTS as usize)
+                .map(|_| format!("native:{}", "f".repeat(64)))
+                .collect(),
+        ),
     };
     assert!(serde_json::to_vec(&record).unwrap().len() <= MAX_RECORD_BYTES);
 }

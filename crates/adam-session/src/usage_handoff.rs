@@ -9,7 +9,8 @@ use adam_harness::turn_tag_state::{
 };
 use adam_harness::types::HarnessSession;
 use adam_harness::usage_handoff::{
-    MAX_CONTRIBUTIONS, MAX_OWNER_BYTES, MAX_RECORD_BYTES, UsageHandoffCapture,
+    MAX_CONTRIBUTIONS, MAX_OWNER_BYTES, MAX_RECORD_BYTES, ModelAttemptFact, ModelAttemptOutcome,
+    UsageHandoffCapture,
 };
 use adam_protocol::JsonValue;
 use adam_workflow::{DEFAULT_STEP_MAX_RETRIES, RunWritable, StepCtx, StepStatus, WorkflowCtx};
@@ -21,7 +22,8 @@ use crate::durable_session_store::{
 };
 use crate::error::{SessionError, SessionResult};
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+const LEGACY_VERSION: u32 = 1;
 const MAX_ATTEMPTS: u32 = DEFAULT_STEP_MAX_RETRIES + 1;
 const MAX_CHUNKS: usize = MAX_ATTEMPTS as usize * 2;
 const NAMESPACE: &str = "eve.internal.session-usage-handoff.v1";
@@ -70,6 +72,10 @@ struct Record {
     attempt: u32,
     reserved: u32,
     observations: Vec<Observation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<ModelAttemptFact>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    projected_models: Option<Vec<String>>,
 }
 
 /// Only the native Session owner creates a handoff, after verifying the actual stored step.
@@ -137,6 +143,25 @@ impl UsageHandoff {
             return Err(invalid());
         }
         handoff.prior = records;
+        let prior_models = handoff
+            .prior
+            .values()
+            .flat_map(|record| record.models.iter().flatten().cloned())
+            .collect();
+        let projected_models = handoff
+            .prior
+            .values()
+            .flat_map(|record| record.projected_models.iter().flatten().cloned())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        handoff.capture = UsageHandoffCapture::for_step(
+            session_id,
+            &step.step_id,
+            step.attempt,
+            prior_models,
+            projected_models,
+        )?;
         Ok(handoff)
     }
 
@@ -197,6 +222,8 @@ impl UsageHandoff {
                     cost_usd: value.delta.cost_usd,
                 })
                 .collect(),
+            models: Some(snapshot.models),
+            projected_models: Some(snapshot.projected_models),
         };
         self.validate(&record)?;
         let bytes = serde_json::to_vec(&record)?;
@@ -272,11 +299,24 @@ impl UsageHandoff {
                 }
             }
         }
+        for record in result.values() {
+            for id in record.projected_models.iter().flatten() {
+                if !result.values().any(|prior| {
+                    prior.attempt < record.attempt
+                        && prior.models.iter().flatten().any(|model| {
+                            model.attempt_id == *id
+                                && model.outcome == ModelAttemptOutcome::Abandoned
+                        })
+                }) {
+                    return Err(invalid());
+                }
+            }
+        }
         Ok(result)
     }
 
     fn validate(&self, record: &Record) -> SessionResult<()> {
-        if record.version != VERSION
+        if !matches!(record.version, LEGACY_VERSION | VERSION)
             || record.run_id != self.step.run_id
             || record.session_id != self.step.run_id
             || record.step_id != self.step.step_id
@@ -286,6 +326,61 @@ impl UsageHandoff {
             || record.observations.len() > record.reserved as usize
         {
             return Err(invalid());
+        }
+        match record.version {
+            LEGACY_VERSION if record.models.is_some() || record.projected_models.is_some() => {
+                return Err(invalid());
+            }
+            VERSION if record.models.is_none() || record.projected_models.is_none() => {
+                return Err(invalid());
+            }
+            _ => {}
+        }
+        if let Some(models) = &record.models {
+            if models.len() > record.reserved as usize
+                || models
+                    .iter()
+                    .map(|model| &model.attempt_id)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != models.len()
+            {
+                return Err(invalid());
+            }
+            let mut previous = None;
+            for model in models {
+                if model.ordinal >= record.reserved
+                    || previous.is_some_and(|old| old >= model.ordinal)
+                    || model.turn_id.is_empty()
+                    || model.turn_id.len() > MAX_OWNER_BYTES
+                    || model.attempt_id
+                        != adam_harness::usage_handoff::model_attempt_id(
+                            &record.session_id,
+                            &record.step_id,
+                            record.attempt,
+                            &model.turn_id,
+                            model.step_index,
+                            model.attempt_index,
+                        )
+                {
+                    return Err(invalid());
+                }
+                previous = Some(model.ordinal);
+            }
+        }
+        if let Some(projected) = &record.projected_models {
+            if projected.len() > MAX_CONTRIBUTIONS * MAX_ATTEMPTS as usize
+                || projected
+                    .iter()
+                    .any(|id| id.len() != 71 || !id.starts_with("native:"))
+                || projected
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+                    != projected.len()
+            {
+                return Err(invalid());
+            }
         }
         let mut previous = None;
         for value in &record.observations {

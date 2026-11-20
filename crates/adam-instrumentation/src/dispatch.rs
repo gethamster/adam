@@ -485,6 +485,10 @@ fn state_owner(event: &InstrumentationEvent) -> InstrumentationStateOwner {
             attempt_id: Some(e.scope.attempt_id.clone()),
             ..Default::default()
         },
+        ModelCallAbandoned(e) => InstrumentationStateOwner {
+            attempt_id: Some(e.scope.attempt_id.clone()),
+            ..Default::default()
+        },
         ToolCallStarted(e) => InstrumentationStateOwner {
             attempt_id: Some(e.scope.attempt_id.clone()),
             ..Default::default()
@@ -622,3 +626,7 @@ fn normalize_dispatch_groups(input: InstrumentationHooksInput) -> Instrumentatio
 #[cfg(test)]
 #[path = "tool_error_content_tests.rs"]
 mod tool_error_content_tests;
+
+#[cfg(test)]
+#[path = "model_abandoned_dispatch_tests.rs"]
+mod model_abandoned_tests;
