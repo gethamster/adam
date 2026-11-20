@@ -362,9 +362,7 @@ impl SqliteStore {
         // to the pool. The owned task retains the FIFO permit until it publishes a guarded
         // transaction; an abandoned task result drops the transaction before the permit.
         tokio::spawn(async move {
-            let tx = Box::pin(pool.begin_with("BEGIN IMMEDIATE"))
-                .await
-                .map_err(storage)?;
+            let tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)?;
             Ok::<_, WorldError>((tx, permit))
         })
         .await
