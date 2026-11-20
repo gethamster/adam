@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "source_commit": "dd15e4e0242b7c1effb8ee0298ffcadd6224cec6",
+  "gap_keys": [
+    "eve-4511-80"
+  ],
+  "closed_gap_entries": 0,
+  "status": "partial_native_verified_publication_pending",
+  "verification": "535 distinct cases pass: fullSandbox119, fullSession415 (2ignored excluded), and actual SessionRuntime/SQLite/Worker outer1 overDone/Reset/TaskError subjourneys (unadded). Lifecycle7 is a subset. StrictContext/Sandbox/Session production and actualfixture -Dwarnings, rustfmt7 and diff checks pass. Root verified68 artifacts,15 external preserved outputs,7 exactGit/file/tar paths,full-index patch,compiled one-line fixture-style bridge and535 rawnamed PASS cases. A real earlier open persistsSome, later successful owning delete commitsNone and freshpool/runtimeSQLite reopen retainsNone withzero stale-target backend/cleanup effects. TaskError is explicitly RunCompleted with typed is_error true/exact error; no newRunFailed/fail_session/OSrestart/compute/deployment claim. No whole4511credit; preACK/uncertain deletion, default/nonshared creation authority and legacy unknown targets remainopen.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-delete-checkpoint-native/native-dd15e4e0/worker-receipt.json",
+  "worker_receipt_sha256": "97d7e2abe6b7de725808087b346c0c7dce1a75bcaeccbe93e9a4ffd23a499810",
+  "source_manifest_sha256": "e5a408dbc0688728de4f94a1d2140f6de6053e1a4f9b02bbb0b50bff04574f64",
+  "artifact_manifest_sha256": "69b17a1a1b8bfb9275abc8a5eb3d6f447b6facb50b61a63c8f6adf3d5d846f90",
+  "external_artifact_manifest_sha256": "549a361af00940e27bbd2d28c0f47ae117e56fe81fbe7faff1a39326341b2964",
+  "qualified_patch_sha256": "3ab9ffe3b8bff4132cb3934711d5df44234124c4273e2dc01a10a5cd50a0ac05",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-delete-checkpoint-native/root-native-verification-dd15e4e0.json",
+  "root_verification_sha256": "a67d4c45d2e996845122696b04ecfa39c60ced2104b19198b3c0fce3b4055272",
+  "compiled_source_bridge": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-delete-checkpoint-native/native-dd15e4e0/compiled-source-bridge.json",
+  "distinct_passing_outer_cases": 535,
+  "ignored": 2,
+  "acceptance_and_limits": {
+    "current_qualified": "Acknowledged owned sandbox delete changes a later native checkpoint from Some(original target) to None and cold SessionRuntime/SQLite replay does not resurrect it.",
+    "actual_SQLite_journeys": [
+      "Done: RunCompleted nonerror TASK-FINISHED",
+      "Actual Reset: RunCompleted nonerror empty output",
+      "TaskError: RunCompleted is_error Some(true), exact fixture terminal boundary failure output"
+    ],
+    "backend": "Recording in-process real SandboxBackend only; no compute/provider or OS restart proof.",
+    "failure_finalizer": "RunFailed/fail_session NOT newly executed; unchanged common None guard/finalizer covered only by separately reused source-applicable prior209.",
+    "credit": "Zero whole4511 closure; uncertain/pre-ACK/default/nonshared/legacy remain OPEN.",
+    "failures": "First undeclared fixture grammar symbol/compiler error, framework loader precondition, retention expiry, unsound RunFailed assumption and diagnostic4 preserved. Earlier failed TempDir SQLite databases auto-dropped; unavailable. v5 success explicitly closes worker/pool and removes owned temporary journals.",
+    "reused_unadded": [
+      "Harness1201",
+      "remote2781",
+      "terminalSandbox209"
+    ],
+    "lock": "unchanged",
+    "protocol_or_policy_changes": false
+  },
+  "prior_reused_unadded_evidence": [
+    "docs/upstream/integration/eve-terminal-sandbox-cleanup-20261119.json",
+    "docs/upstream/integration/eve-current-remote-outbound-20261119.json"
+  ],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_publication",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  }
+}

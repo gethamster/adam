@@ -57,7 +57,23 @@
     "docs/upstream/integration/eve-named-unconfirmed-remote-outcomes-20261119.json"
   ],
   "cli_component_publication": {
-    "status": "pending_original_automatic_publication",
+    "status": "qualified",
+    "accepted_source": "b4c7f44c19c8d6b0542eb816e3b1dcabef54a938",
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-current-remote-outbound/managed-adam-publication-proof.json",
+    "proof_sha256": "27e6c261cdb9c31e13c8f9618dfaa881378585cfdb2c3f2fb5ececec67c0c4dd",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-b4c7f44c.json",
+    "root_verification_sha256": "a3beaae9552494d2b0d351287a4ff763215f93074068109056bce162019c1dfd",
+    "evidence_manifest_sha256": "9b525ce40b239dc178326f90c1a32385143454e4e2c2d1d3ec38356aab92e2d0",
+    "build_id": "ba325f2a38ef65735ba2c657c00a0fbaa15d5eb80126834731a268c370aad4e0",
+    "publication_generation": 6807,
+    "artifact_sha256": "d7484b24e6f44ef9deafa72efaf0f428613bcf96aac570cd977b4de7fb6ac301",
+    "artifact_bytes": 23174256,
+    "same_cli_archive_as_prior": false,
+    "fresh_cli_executed": true,
+    "fresh_cli_smoke_at": "2026-11-20T08:06:28.270693+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1698.270693,
+    "queue_wait_seconds": 15,
+    "build_execution_seconds": 1638,
     "runtime_sdk_deployed": false,
     "hamster_deployment": "excluded_by_user"
   },
@@ -67,5 +83,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "2781 distinct passing cases: actual authored native SessionRuntime/SQLite/Worker outbound7, Harness1201, Session415 (2 ignored excluded), Subagents400, Compiler47, Context27, Definitions78, Macros48, Protocol150, Runtime355, Compiler integrations26, Session parent proxy9, Eve workflow answers6 and Workflow metadata/fencing12. Strict production10 libraries/native fixture/Compiler integrations, locked offline docs-snippets and rustfmt76 pass. Root verified115 sealed artifacts,44 external preserved outputs,77 exact Git/tar paths,full-index patch,compiled-source bridge and2781 raw names. Only outbound4463/4581 are closed; inbound4042/current-client/publicstream27 and old proxy stack finding remain open. Native SDK proof is separate from CLI publication, currently pending; no Hamster deployment."
+  "verification": "2781 distinct passing cases: actual authored native SessionRuntime/SQLite/Worker outbound7, Harness1201, Session415 (2 ignored excluded), Subagents400, Compiler47, Context27, Definitions78, Macros48, Protocol150, Runtime355, Compiler integrations26, Session parent proxy9, Eve workflow answers6 and Workflow metadata/fencing12. Strict production10 libraries/native fixture/Compiler integrations, locked offline docs-snippets and rustfmt76 pass. Root verified115 sealed artifacts,44 external preserved outputs,77 exact Git/tar paths,full-index patch,compiled-source bridge and2781 raw names. Only outbound4463/4581 are closed; inbound4042/current-client/publicstream27 and old proxy stack finding remain open. Original automatic component publication is qualified through signed6807 and a fresh Linux CLI smoke in1698.270693s from commit (queue15s/build1638s). Root verified18 artifacts, both signatures/trusted prior key, source/tree/recipe and new archive. Native SDK behavior remains separate from CLI packaging; no SDK consumer or Hamster deployment."
 }
