@@ -311,15 +311,36 @@ async fn repeated_cuts_settle_every_started_key(dir: &std::path::Path) {
 #[tokio::test]
 async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receipts() {
     bundle::install_bundle().await;
-    let dir = tempfile::tempdir().unwrap();
-    let baseline_path = dir.path().join("baseline.sqlite");
+    // Retain a failed native journal until the quiescent process can preserve it; successful
+    // runs retire only this fresh fixture-owned directory after every pool is closed.
+    let dir = tempfile::tempdir().unwrap().keep();
+    eprintln!("MODEL_NATIVE_SQLITE_DIR={}", dir.display());
+    let baseline_path = dir.join("baseline.sqlite");
     let baseline = host::run(&baseline_path, None, Capture::Registered).await;
     let public = host::chunks(&baseline.database, &baseline.session_id, "default").await;
     assert_eq!(baseline.model.calls.load(Ordering::SeqCst), 1);
+    // Active native sinks also issue empty owned-writer probes. Faults below select a real
+    // JSON event type, never the raw probe/write ordinal. These are committed root chunks.
+    assert!(!public.is_empty());
+    let ids: std::collections::HashSet<_> = public
+        .iter()
+        .map(|event| {
+            let id = event["meta"]["id"]
+                .as_str()
+                .expect("actual stamped root event id");
+            assert!(!id.is_empty());
+            assert!(
+                event["meta"]["at"]
+                    .as_str()
+                    .is_some_and(|at| !at.is_empty())
+            );
+            id
+        })
+        .collect();
     assert_eq!(
-        baseline.chaos.stream_write_calls(),
+        ids.len(),
         public.len(),
-        "each physical append is one actual event"
+        "each committed root event has one identity"
     );
     assert_eq!(baseline.chaos.failures(), 0);
     let baseline_types: Vec<_> = public
@@ -342,8 +363,8 @@ async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receip
         let target_index = target_index(&public, target);
         let expected_target = event_type(&public[target_index]);
         assert_eq!(expected_target, target);
-        let path = dir.path().join(format!("case-{index}.sqlite"));
-        let case = host::run(&path, Some(target_index + 1), mode).await;
+        let path = dir.join(format!("case-{index}.sqlite"));
+        let case = host::run(&path, Some(expected_target), mode).await;
         let actual = host::chunks(&case.database, &case.session_id, "default").await;
         let prefix: Vec<_> = actual
             .iter()
@@ -378,11 +399,12 @@ async fn actual_native_writer_retry_settles_cut_models_and_preserves_paid_receip
         drop(case.engine);
         case.database.pool().close().await;
     }
-    repeated_cuts_settle_every_started_key(dir.path()).await;
-    model_abandoned_retry::provider_failure::run_all(dir.path()).await;
+    repeated_cuts_settle_every_started_key(&dir).await;
+    model_abandoned_retry::provider_failure::run_all(&dir).await;
     drop(baseline.runtime);
     drop(baseline.engine);
     baseline.database.pool().close().await;
     adam_instrumentation_runtime::reset_instrumentation_runtime();
     adam_session::reset_session_instrumentation();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

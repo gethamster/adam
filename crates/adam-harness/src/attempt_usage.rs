@@ -363,6 +363,11 @@ pub(crate) struct UsageContribution {
 }
 
 impl UsageContribution {
+    /// Read-only observed dimensions; projecting a stream boundary does not consume or bill it.
+    pub(crate) fn delta(&self) -> TokenUsageDelta {
+        self.delta
+    }
+
     /// Only the usage slot crosses adoption; a different session never inherits the spend.
     pub(crate) fn apply(&self, session: &HarnessSession) -> HarnessSession {
         if session.session_id != self.owner.session_id() {

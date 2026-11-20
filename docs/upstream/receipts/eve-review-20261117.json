@@ -4891,15 +4891,16 @@
       "source_merge_commit": "ff52abdeb25e79906ea94f4eb862d8bd1664545f",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve emits step.completed with finishReason other and interrupted usage before continuing a steered step. Adam finish_steered_step advances state and returns Continue without emitting a completion event. Current Eve retains the semantic close through a completed model-run fact with finishReason other; the old step.completed event spelling has been superseded. Confirmed remaining behavior: Close the interrupted step in the event stream before the next steered step.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-steered-step-completion-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-steered-step-completion-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:2229",
           "https://github.com/vercel/eve/commit/ff52abdeb25e79906ea94f4eb862d8bd1664545f.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L235"
         ],
-        "adam_commit": null,
+        "adam_commit": "6e480e01b3158119dfa04b73cc0604b09bf45594",
         "release": null
       }
     },
@@ -5018,16 +5019,17 @@
       "source_merge_commit": "0c0c1e5a17a0d0a03790de95edabb73187c2ab6b",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The historical source closed steered model steps; current Eve preserves the behavior as a completed run.settled fact with finishReason other through discardAttempt(ending:steered). Adam consumes the steered step and advances its index without publishing a terminal step event, leaving native stream observers without an ending for that announced step. Confirmed remaining behavior: Emit a terminal step.completed event with other finish reason and observed usage when steering supersedes generation.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-steered-step-completion-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-steered-step-completion-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:2229",
           "https://github.com/vercel/eve/commit/0c0c1e5a17a0d0a03790de95edabb73187c2ab6b.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/model-call/call.ts#L200",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L232"
         ],
-        "adam_commit": null,
+        "adam_commit": "6e480e01b3158119dfa04b73cc0604b09bf45594",
         "release": null
       }
     },

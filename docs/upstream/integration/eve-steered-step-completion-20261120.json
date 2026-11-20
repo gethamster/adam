@@ -1,0 +1,35 @@
+{
+  "source_commit": "6e480e01b3158119dfa04b73cc0604b09bf45594",
+  "gap_keys": [
+    "eve-4283-55"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/steered-step-completion-native/native-6e480e01/worker-receipt.json",
+  "worker_receipt_sha256": "67b4919c5688ed2f394245b2a2d9f769fdf78750445a6bbf26ba67d764322a34",
+  "source_manifest_sha256": "6781d2b61b5ae59df9c78f1958f73f548d8762d423159926e5620a42b01131aa",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/steered-step-completion-native/native-6e480e01/qualified.patch",
+  "source_patch_sha256": "52339af5cc3c3f92f2f95e0d946b553c252cce9ecfb6c79f214486d77c0a48b4",
+  "artifact_manifest_sha256": "c878a10b18e5d6b08ad695b999efebc98af1f7e652f57f74d28c8ee1ebc635d8",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/steered-step-completion-native/root-native-verification-6e480e01.json",
+  "root_verification_sha256": "66cecb28293eb39f76ef8e1e3f101a838c50982f07f85c2771a49edfda2bc41a",
+  "acceptance_and_limits": {
+    "feature": "A truly announced current open step interrupted by steering publishes one existing StepCompleted/Other on original instrumented native sink, only bypassing obsolete generation admission, before correction and advance. Optional usage is copied from latest observed current attempt; absent/unknown dimensions remain absent, no duplicate payment/cross-attempt totals.",
+    "actual": "Real SQLite Session/model stream gates prove no-Finish, observed typed Finish39/17/cache5/3, later no-Finish on same Session without borrowed old totals, original coordinates/event ordering/sameT0, explicit cancel no Other. Consumer actual cuts, fresh reopens, repeated/exhausted writer cuts, no-public-start refusal, filtered/unregistered native facts and ordinary503/missingFinish/unknown-six-call/actual-inline-effect remain asserted in final67.22s PASS. Session17 independently cover paid30/6/.375, summary, original attribution, takeover, v1 and memoized-before-cursor adoption. Canonical6257 actual once-tool/correction/input/explicit-cancel is preservation PASS.",
+    "error_race": "Genuine normal terminal callback recorded then steering+error reproduces Stop+Other RED; final rejects duplicate/continuation and returns identical original error, without treating failed full sink response as ACK.",
+    "limits": "In-process independent SQLite/Engine reopens, not OS restart; no live provider/VM/deployment/publication/SDK consumer changes; no generic stack or unrelated4855/4283-byproduct claims. Whole ledger decisions remain Root-owned. Delegated/sign-in lifetime and existing other gap debts not broadened."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "product_source": "6e480e01b3158119dfa04b73cc0604b09bf45594",
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1,291 distinct current native tests pass: coherent full Harness 1,271, Session usage handoff 17, actual steered SQLite outer 1 (4.32 seconds), full instrumentation consumer 1 (67.22 seconds), and prior streamed-input actual 1. Focused subsets and internal journeys are unadded. Three strict commands, formatting seven files and whitespace pass. Root verified 147 artifacts, 89 external references and seven exact Git source paths/full-index patch/tar; every final gate binds the final source bytes. An actually announced current open step interrupted by steering emits one existing StepCompleted/Other on its original instrumented sink before correction/advance. Only generation admission is bypassed; native caller, hooks, fencing and explicit abort remain. Optional usage copies the latest actual typed observation, preserving absent dimensions without aggregate inference or another charge. Real SQLite journeys cover no Finish, observed Finish, later no Finish on the same session and explicit cancellation. A genuine normal-terminal hook-error/steering race first reproduced duplicate Stop+Other; the retained regression now preserves the original error and prevents retry, continuation and duplicate terminal without claiming failed sink ACK. The new asynchronous publication returns Unit before existing synchronous result construction, avoiding this batch’s stack regression. Existing consumer fault fixtures now target actual JSON event types rather than counting three legitimate empty ownership probes per event; retry, prefix, paid usage, native facts, exhaustion and reopen assertions remain. Four failed stack candidates, canonical count failure, initial preamble oracle and RED are preserved and excluded; no canonical baseline PASS/exception or generic proxy/MemoryStore/SQLite stack closure. Inherited lock d34 and protected state remain unchanged. No v27, provider identity, sign-in lifetime, live provider, VM or deployment claim. Original automatic CLI publication pending; no Hamster deployment."
+}

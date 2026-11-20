@@ -102,8 +102,8 @@ pub struct Case {
     pub session_id: String,
 }
 
-pub async fn run(path: &Path, fault_call: Option<usize>, capture: Capture) -> Case {
-    run_faults(path, fault_call, None, capture).await
+pub async fn run(path: &Path, fault_event: Option<&str>, capture: Capture) -> Case {
+    run_faults(path, fault_event, None, capture).await
 }
 
 pub async fn run_repeated(path: &Path, failures: usize) -> Case {
@@ -112,7 +112,7 @@ pub async fn run_repeated(path: &Path, failures: usize) -> Case {
 
 async fn run_faults(
     path: &Path,
-    fault_call: Option<usize>,
+    fault_event: Option<&str>,
     repeated: Option<usize>,
     capture: Capture,
 ) -> Case {
@@ -123,7 +123,10 @@ async fn run_faults(
     let chaos = ChaosStore::new(database.clone(), usize::MAX, ChaosMode::BeforeCommit);
     let chaos = Arc::new(match repeated {
         Some(count) => chaos.with_stream_event_failures("default", "message.appended", count),
-        None => chaos.with_stream_write_failure("default", fault_call.unwrap_or(usize::MAX)),
+        None => match fault_event {
+            Some(event_type) => chaos.with_stream_event_failures("default", event_type, 1),
+            None => chaos,
+        },
     });
     let engine = engine(chaos.clone());
     let runtime = SessionRuntime::new(

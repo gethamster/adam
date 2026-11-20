@@ -44,6 +44,7 @@ mod root_empty_stop;
 mod runtime_context;
 mod signed_compaction;
 mod static_tool_precedence;
+mod steered_step_completion;
 mod steering;
 mod stream_ordering;
 mod streamed_tool_input;

@@ -27,8 +27,8 @@ use adam_protocol::{
     AuthorizationRequiredData, CompactionCompletedData, CompactionRequestedData,
     ContextClearedData, InputRequestedData, InputResolution, InputResolutionOutcome,
     InputResolvedData, JsonObject, JsonValue, ModelMessage, ResultCompletedData, RunMode,
-    StepStartedData, StreamEventBody, ToolContentPart, UserContent, UserMessageKind,
-    create_message_completed_event,
+    StepCompletedData, StepStartedData, StepUsage, StreamEventBody, ToolContentPart, UserContent,
+    UserMessageKind, create_message_completed_event,
 };
 use adam_tasks::{
     ResolveDeliveryPolicyInput, TaskDeliveryPhase, resolve_delivery_policy,
@@ -985,6 +985,114 @@ struct PreparedModelTools {
     advertised_harness_tools: HarnessToolMap,
 }
 
+/// Only the identity of a step boundary is retained across the sink await.
+enum StepPublicationBoundaryKind {
+    Started,
+    Terminal,
+}
+
+struct StepPublicationBoundary {
+    sequence: u64,
+    step_index: u64,
+    turn_id: String,
+    kind: StepPublicationBoundaryKind,
+}
+
+impl StepPublicationBoundary {
+    fn from_event(event: &StreamEventBody) -> Option<Self> {
+        let (sequence, step_index, turn_id, kind) = match event {
+            StreamEventBody::StepStarted(data) => (
+                data.sequence,
+                data.step_index,
+                &data.turn_id,
+                StepPublicationBoundaryKind::Started,
+            ),
+            StreamEventBody::StepCompleted(data) => (
+                data.sequence,
+                data.step_index,
+                &data.turn_id,
+                StepPublicationBoundaryKind::Terminal,
+            ),
+            StreamEventBody::StepFailed(data) => (
+                data.sequence,
+                data.step_index,
+                &data.turn_id,
+                StepPublicationBoundaryKind::Terminal,
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            sequence,
+            step_index,
+            turn_id: turn_id.clone(),
+            kind,
+        })
+    }
+}
+
+/// Successful publications for this native step invocation, never restored authority.
+struct StepPublication {
+    sequence: u64,
+    step_index: u64,
+    turn_id: String,
+    announced: bool,
+    closed: bool,
+    terminal_rejected: bool,
+}
+
+impl StepPublication {
+    fn new(state: &HarnessEmissionState) -> Self {
+        Self {
+            sequence: state.sequence,
+            step_index: state.step_index,
+            turn_id: active_turn_id(state),
+            announced: false,
+            closed: false,
+            terminal_rejected: false,
+        }
+    }
+
+    fn matches(&self, sequence: u64, step_index: u64, turn_id: &str) -> bool {
+        self.sequence == sequence && self.step_index == step_index && self.turn_id == turn_id
+    }
+
+    fn observe_boundary(&mut self, boundary: &StepPublicationBoundary) {
+        if !self.matches(boundary.sequence, boundary.step_index, &boundary.turn_id) {
+            return;
+        }
+        match boundary.kind {
+            StepPublicationBoundaryKind::Started => self.announced = true,
+            StepPublicationBoundaryKind::Terminal if self.announced => self.closed = true,
+            _ => {}
+        }
+    }
+
+    fn reject_boundary(&mut self, boundary: &StepPublicationBoundary) {
+        if self.announced
+            && self.matches(boundary.sequence, boundary.step_index, &boundary.turn_id)
+            && matches!(boundary.kind, StepPublicationBoundaryKind::Terminal)
+        {
+            // A rejected sink response is not an acknowledgement, but cannot be retried as
+            // a fresh terminal or a corrected provider continuation.
+            self.terminal_rejected = true;
+        }
+    }
+
+    #[cfg(test)]
+    fn observe(&mut self, event: &StreamEventBody) {
+        if let Some(boundary) = StepPublicationBoundary::from_event(event) {
+            self.observe_boundary(&boundary);
+        }
+    }
+
+    fn open_for(&self, state: &HarnessEmissionState) -> bool {
+        self.announced
+            && !self.closed
+            && !self.terminal_rejected
+            && self.matches(state.sequence, state.step_index, &state.turn_id)
+    }
+}
+
 struct StepExecution<'a> {
     inline_completion_journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     config: &'a ToolLoopHarnessConfig,
@@ -1012,21 +1120,39 @@ struct CompactionOutcome {
 }
 
 impl<'a> StepExecution<'a> {
-    fn emit_fn(&self, emission_state: &HarnessEmissionState) -> Option<HarnessEmitFn> {
+    fn instrumented_emit_fn(&self, emission_state: &HarnessEmissionState) -> Option<HarnessEmitFn> {
         let base = self.config.handle_event.clone()?;
-        let instrumented = match &self.config.instrumentation {
+        Some(match &self.config.instrumentation {
             Some(instrumentation) => {
                 instrumentation.wrap_handle_event(base, &active_turn_id(emission_state))
             }
             None => base,
-        };
+        })
+    }
+
+    fn emit_fn(
+        &self,
+        instrumented: Option<HarnessEmitFn>,
+        publication: Arc<parking_lot::Mutex<StepPublication>>,
+    ) -> Option<HarnessEmitFn> {
+        let instrumented = instrumented?;
         let generation = self.generation.clone();
         Some(Arc::new(move |event, messages| {
-            let instrumented = instrumented.clone();
+            let (instrumented, publication) = (instrumented.clone(), publication.clone());
             let generation = generation.clone();
             Box::pin(async move {
                 generation.before_event(&event)?;
-                instrumented(event, messages).await
+                let boundary = StepPublicationBoundary::from_event(&event);
+                if let Err(error) = instrumented(event, messages).await {
+                    if let Some(boundary) = &boundary {
+                        publication.lock().reject_boundary(boundary);
+                    }
+                    return Err(error);
+                }
+                if let Some(boundary) = boundary {
+                    publication.lock().observe_boundary(&boundary);
+                }
+                Ok(())
             })
         }))
     }
@@ -1063,7 +1189,11 @@ impl<'a> StepExecution<'a> {
             let guard = store.lock();
             guard.has(&PARENT_SESSION_KEY) || guard.has(&SESSION_CALLBACK_KEY)
         });
-        let emit = self.emit_fn(&emission_state);
+        let step_publication = Arc::new(parking_lot::Mutex::new(StepPublication::new(
+            &emission_state,
+        )));
+        let terminal_emit = self.instrumented_emit_fn(&emission_state);
+        let emit = self.emit_fn(terminal_emit.clone(), step_publication.clone());
 
         // --- clear / compact only --------------------------------------------------------
         if config.clear_only {
@@ -2350,6 +2480,9 @@ impl<'a> StepExecution<'a> {
             inline_completion_journal: self.inline_completion_journal.clone(),
             config,
             emit: emit.clone(),
+            terminal_emit,
+            step_publication,
+            interrupted_usage: None,
             store: store.clone(),
             session: session.clone(),
             messages: messages.clone(),
@@ -2421,6 +2554,9 @@ impl<'a> StepExecution<'a> {
             let result = match outcome {
                 Ok(result) => result,
                 Err(error) => {
+                    if call.terminal_publication_rejected() {
+                        return Err(error);
+                    }
                     throw_if_session_stream_dead(&error)?;
                     if error.is_boundary_hook() {
                         let failed = call.fail_model_call(error).await?;
@@ -2431,6 +2567,7 @@ impl<'a> StepExecution<'a> {
                     }
                     throw_if_turn_aborted(config.abort.as_ref())?;
                     if self.generation.interrupted() {
+                        call.publish_steered_step_terminal().await?;
                         return call.finish_steered_step();
                     }
                     return Err(error);
@@ -2494,6 +2631,9 @@ impl<'a> StepExecution<'a> {
                 Ok(result) => break result,
                 Err(error) => error,
             };
+            if call.terminal_publication_rejected() {
+                return Err(error);
+            }
             throw_if_session_stream_dead(&error)?;
             if error.is_boundary_hook() {
                 let failed = call.fail_model_call(error).await?;
@@ -2507,6 +2647,7 @@ impl<'a> StepExecution<'a> {
                 return call.fail_model_call(compaction_error).await;
             }
             if self.generation.interrupted() {
+                call.publish_steered_step_terminal().await?;
                 return call.finish_steered_step();
             }
             if is_turn_cancellation(&error) {
@@ -2539,6 +2680,7 @@ impl<'a> StepExecution<'a> {
             }
             throw_if_turn_aborted(config.abort.as_ref())?;
             if self.generation.interrupted() {
+                call.publish_steered_step_terminal().await?;
                 return call.finish_steered_step();
             }
             call_options = ModelCallOptions {
@@ -2640,6 +2782,7 @@ impl<'a> StepExecution<'a> {
                 throw_if_session_stream_dead(&error)?;
                 throw_if_turn_aborted(config.abort.as_ref())?;
                 if self.generation.interrupted() {
+                    call.publish_steered_step_terminal().await?;
                     return call.finish_steered_step();
                 }
                 Err(error)
@@ -3030,6 +3173,10 @@ struct ModelCallState<'a> {
     inline_completion_journal: Option<Arc<dyn crate::inline_completion::InlineCompletionJournal>>,
     config: &'a ToolLoopHarnessConfig,
     emit: Option<HarnessEmitFn>,
+    /// Same native instrumented sink, before its generation-admission wrapper.
+    terminal_emit: Option<HarnessEmitFn>,
+    step_publication: Arc<parking_lot::Mutex<StepPublication>>,
+    interrupted_usage: Option<crate::turn_tag_state::TokenUsageDelta>,
     store: Option<SharedContext>,
     session: HarnessSession,
     messages: Vec<ModelMessage>,
@@ -3198,11 +3345,55 @@ impl<'a> ModelCallState<'a> {
         (instructions, messages)
     }
 
+    fn terminal_publication_rejected(&self) -> bool {
+        self.step_publication.lock().terminal_rejected
+    }
+
+    fn publish_steered_step_terminal(
+        &mut self,
+    ) -> adam_definitions::BoxFuture<'_, HarnessResult<()>> {
+        Box::pin(async move {
+            throw_if_turn_aborted(self.config.abort.as_ref())?;
+            if let (Some(store), Some(history_state)) = (&self.store, &self.current_history_state) {
+                store.lock().set(&HISTORY_STATE_KEY, history_state.clone());
+            }
+            let announced_open_step = self.step_publication.lock().open_for(&self.emission_state);
+            if announced_open_step && let Some(emit) = &self.terminal_emit {
+                // Close only the announced native step. Keep the original sink's hooks, fencing
+                // and instrumentation, bypassing only the generation guard that now rejects output.
+                let usage = self.interrupted_usage.map(|delta| StepUsage {
+                    cost_usd: delta.cost_usd,
+                    input_tokens: delta.input_tokens,
+                    output_tokens: delta.output_tokens,
+                    cache_read_tokens: delta.cache_read_tokens,
+                    cache_write_tokens: delta.cache_write_tokens,
+                });
+                let boundary = StepPublicationBoundary {
+                    sequence: self.emission_state.sequence,
+                    step_index: self.emission_state.step_index,
+                    turn_id: self.emission_state.turn_id.clone(),
+                    kind: StepPublicationBoundaryKind::Terminal,
+                };
+                emit(
+                    StreamEventBody::StepCompleted(StepCompletedData {
+                        finish_reason: adam_protocol::AssistantStepFinishReason::Other,
+                        sequence: self.emission_state.sequence,
+                        step_index: self.emission_state.step_index,
+                        turn_id: self.emission_state.turn_id.clone(),
+                        usage,
+                        provider_metadata: None,
+                    }),
+                    None,
+                )
+                .await?;
+                self.step_publication.lock().observe_boundary(&boundary);
+            }
+            throw_if_turn_aborted(self.config.abort.as_ref())?;
+            Ok(())
+        })
+    }
+
     fn finish_steered_step(&mut self) -> HarnessResult<StepResult> {
-        throw_if_turn_aborted(self.config.abort.as_ref())?;
-        if let (Some(store), Some(history_state)) = (&self.store, &self.current_history_state) {
-            store.lock().set(&HISTORY_STATE_KEY, history_state.clone());
-        }
         let session = set_harness_emission_state(
             &self.session.with_history(self.current_history.clone()),
             &advance_step(&self.emission_state),
@@ -3518,6 +3709,10 @@ impl<'a> ModelCallState<'a> {
                 )
             })
             .transpose()?;
+        if usage_observation.is_some() {
+            // A new actual model attempt must not inherit an earlier attempt/summary's usage.
+            self.interrupted_usage = None;
+        }
         let applied = crate::applied_session::current();
         if let (Some(applied), Some(observation)) = (&applied, &usage_observation) {
             applied.observe_usage(observation.clone());
@@ -3716,6 +3911,7 @@ impl<'a> ModelCallState<'a> {
             .as_ref()
             .and_then(|observation| observation.take_for_call())
         {
+            self.interrupted_usage = Some(usage.delta());
             self.session = usage.apply(&self.session);
         }
         if let Some(applied) = &applied {
@@ -3770,16 +3966,20 @@ impl<'a> ModelCallState<'a> {
                 Ok(result)
             }
             Err(error) => {
+                let terminal_rejected = self.terminal_publication_rejected();
                 if let Some(observation) = &usage_observation {
                     observation
                         .mark_model_terminal(crate::usage_handoff::ModelAttemptOutcome::Failed);
                 }
                 if let Some(attempt) = &attempt {
-                    if self.generation.interrupted() {
+                    if self.generation.interrupted() && !terminal_rejected {
                         attempt.complete().await;
                     } else {
                         attempt.fail(&error).await;
                     }
+                }
+                if terminal_rejected {
+                    return Err(error);
                 }
                 self.generation.check()?;
                 Err(rethrow_no_output_as_empty_response(error))
@@ -3840,6 +4040,9 @@ impl<'a> ModelCallState<'a> {
             match self.run_single_model_call(&call_opts, attempt_index).await {
                 Ok(result) => return Ok(result),
                 Err(error) => {
+                    if self.terminal_publication_rejected() {
+                        return Err(error);
+                    }
                     throw_if_session_stream_dead(&error)?;
                     if signal.is_cancelled() {
                         return Err(error);
