@@ -67,10 +67,14 @@ pub fn succeeded() -> RunAssertion {
             return failure;
         }
         if result.derived.parked {
-            return fail(format!(
-                "run parked on {} unanswered input request(s)",
-                result.derived.input_requests.len()
-            ));
+            let pending = crate::pending_inputs::project_pending_inputs(&result.events).len();
+            // A response-turn assertion retains only that segment's events, while its parked
+            // snapshot can refer to an older request. Do not report historical/unknown as zero.
+            return fail(if pending == 0 {
+                "run parked on unanswered input request(s)".to_string()
+            } else {
+                format!("run parked on {pending} unanswered input request(s)")
+            });
         }
         pass()
     })

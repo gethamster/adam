@@ -58,6 +58,7 @@ pub mod loaders;
 pub mod r#match;
 pub mod mock_evaluation_model;
 pub mod mock_model;
+mod pending_inputs;
 pub mod registry;
 pub mod runner;
 pub mod session;

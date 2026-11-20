@@ -26,11 +26,6 @@ impl DeriveRunFactsOptions {
     }
 }
 
-/// Event types that only close out a turn. When the last meaningful event before this epilogue
-/// is `input.requested`, the run ended parked on unanswered HITL input.
-const TURN_EPILOGUE_EVENT_TYPES: [&str; 3] =
-    ["turn.completed", "session.waiting", "session.completed"];
-
 /// Extracts derived execution facts from a completed run's stream events.
 ///
 /// Tool calls pair each `actions.requested` entry with its matching `action.result` by call id;
@@ -243,7 +238,7 @@ pub fn derive_run_facts(events: &[StreamEvent], options: &DeriveRunFactsOptions)
         subagent_call_count: subagent_calls.len(),
         tool_calls,
         subagent_calls,
-        parked: ended_parked_on_input(events),
+        parked: !crate::pending_inputs::project_pending_inputs(events).is_empty(),
         input_requests,
         message_count,
         reasoning_block_count,
@@ -274,19 +269,6 @@ fn is_working_task_receipt(output: &JsonValue) -> bool {
     map.get("status").and_then(JsonValue::as_str) == Some("working")
         && map.get("taskId").is_some_and(JsonValue::is_string)
         && map.get("agentId").is_some_and(JsonValue::is_string)
-}
-
-/// A run ended parked when the last event before the turn epilogue (`turn.completed` →
-/// `session.waiting`) is `input.requested`: the harness surfaced HITL requests and stopped
-/// without resolving them.
-fn ended_parked_on_input(events: &[StreamEvent]) -> bool {
-    for event in events.iter().rev() {
-        if TURN_EPILOGUE_EVENT_TYPES.contains(&event.event_type()) {
-            continue;
-        }
-        return event.event_type() == "input.requested";
-    }
-    false
 }
 
 #[cfg(test)]

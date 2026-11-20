@@ -486,25 +486,27 @@ impl EvalSession {
         };
         let data: Option<JsonValue> = adam_client::output_schema::extract_completed_result(&events);
 
-        let derived = derive_run_facts(&events, &DeriveRunFactsOptions::for_session(session_id));
-        {
+        let mut derived =
+            derive_run_facts(&events, &DeriveRunFactsOptions::for_session(session_id));
+        let pending = {
             let mut state = self.state();
             state.events.extend(events.iter().cloned());
-            state.pending_input_requests = if status == EvalOutcome::Waiting {
-                summary.input_requests.clone()
-            } else {
-                Vec::new()
-            };
+            let pending = crate::pending_inputs::project_pending_inputs(&state.events);
+            state.pending_input_requests = pending.clone();
             state.last_turn = Some(LastTurn {
                 data: data.clone(),
                 message: summary.message.clone(),
                 status: Some(status),
             });
-        }
+            pending
+        };
+        // Tool calls/events remain this segment's public summary. Parking is session-wide:
+        // a partial response need not reannounce an older unanswered request.
+        derived.parked = !pending.is_empty();
         let turn = EvalTurn {
             data,
             events,
-            input_requests: summary.input_requests,
+            input_requests: pending,
             message: summary.message,
             session: self.clone(),
             session_id: session_id.to_string(),
