@@ -183,7 +183,10 @@ async fn execute_run_inner(
             .create_event(
                 Some(&run_id),
                 CreateEvent::new(None, EventData::RunStarted {}),
-                CreateEventParams::default(),
+                CreateEventParams {
+                    event_count: Some(events.last().map(|event| event.slot).unwrap_or(0)),
+                    ..Default::default()
+                },
             )
             .await?;
         merge_event(&mut events, result.event);

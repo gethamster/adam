@@ -69,6 +69,7 @@ async fn two_engines_refuse_old_actual_body(outcome: LateOutcome, before_replace
         inner: database_a.clone(),
         renewal: Some(renewal.clone()),
         replacement_start: None,
+        initial_start: None,
         queued_write: Some(queued_write.clone()),
         old_outcome_rejected: tokio::sync::Notify::new(),
     });
@@ -77,6 +78,7 @@ async fn two_engines_refuse_old_actual_body(outcome: LateOutcome, before_replace
         inner: database_b.clone(),
         renewal: None,
         replacement_start: before_replacement_start.then(|| replacement_start.clone()),
+        initial_start: None,
         queued_write: None,
         old_outcome_rejected: tokio::sync::Notify::new(),
     });
@@ -610,6 +612,7 @@ async fn control_cancel_without_execution_lease_fences_live_body_and_its_late_ou
         inner: database.clone(),
         renewal: Some(renewal.clone()),
         replacement_start: None,
+        initial_start: None,
         queued_write: None,
         old_outcome_rejected: tokio::sync::Notify::new(),
     });

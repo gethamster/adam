@@ -139,6 +139,53 @@ async fn committed_warm_capture(fixture: &Fixture, session: &str, expected: Opti
     );
 }
 
+async fn wait_for<T>(stage: &'static str, future: impl Future<Output = T>) -> T {
+    eprintln!("UNREAD_WAIT_ENTER={stage}");
+    let result = bounded(future).await;
+    eprintln!("UNREAD_WAIT_EXIT={stage}");
+    result
+}
+
+async fn failure_metadata(fixture: &Fixture, session: Option<&str>, gate: &ResolverGate) {
+    let mut snapshot = json!({
+        "session": session,
+        "gateActive": gate.active.load(Ordering::SeqCst),
+        "gateRetired": gate.retired.load(Ordering::SeqCst),
+        "gateArmed": gate.armed.load(Ordering::SeqCst),
+        "models": fixture.observed.models.load(Ordering::SeqCst),
+        "effects": fixture.observed.effects.load(Ordering::SeqCst),
+    });
+    if let Some(session) = session {
+        // Bypass InterruptStore: diagnostic reads must never supply its executor witness.
+        if let Ok(run) = fixture.database.get_run(session).await {
+            snapshot["runStatus"] = json!(run.status);
+        }
+        if let Ok(steps) = fixture.database.list_steps(session).await {
+            snapshot["steps"] = json!(
+                steps
+                    .iter()
+                    .map(|step| json!({
+                        "id": step.step_id, "name": step.step_name,
+                        "status": step.status, "attempt": step.attempt,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Ok(events) = adam_workflow::load_all_events(fixture.database.as_ref(), session).await
+        {
+            snapshot["journal"] = json!(
+                events
+                    .iter()
+                    .map(|event| json!({
+                        "slot": event.slot, "kind": event.event_type(),
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    eprintln!("UNREAD_FAILURE_PRE_CLOSE={snapshot}");
+}
+
 async fn probe(cancel: bool, queued_control: bool) {
     let barrier = Arc::new(InterruptBarrier::default());
     let configured_barrier = barrier.clone();
@@ -167,38 +214,52 @@ async fn probe(cancel: bool, queued_control: bool) {
             .with_model(Arc::new(model) as SharedModel)
     })
     .await;
+    let mut diagnostic_session = None;
     let checked = AssertUnwindSafe(async {
         let client = client(&fixture);
         // Native creation has no delivery receipt; prewarm, then submit through the
         // existing fixed-session route that actually assigns a delivery identity.
-        let session = bounded(client.sessions.prewarm(Default::default()))
+        let session = wait_for("prewarm", client.sessions.prewarm(Default::default()))
             .await
             .unwrap();
         assert_eq!(gate.active.load(Ordering::SeqCst), 0);
         assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
         let id = session.state().session_id;
-        let warm = bounded(session.send(UserContent::text(WARMUP), SendTurnOptions::default()))
+        diagnostic_session = Some(id.clone());
+        let warm = wait_for(
+            "warm-send",
+            session.send(UserContent::text(WARMUP), SendTurnOptions::default()),
+        )
+        .await
+        .unwrap();
+        let warm_delivery = warm.delivery_id.clone().expect("actual warmup delivery");
+        wait_for("warm-result", warm.result::<Value>())
             .await
             .unwrap();
-        let warm_delivery = warm.delivery_id.clone().expect("actual warmup delivery");
-        bounded(warm.result::<Value>()).await.unwrap();
-        committed_warm_capture(&fixture, &id, Some(&warm_delivery)).await;
+        wait_for(
+            "warm-checkpoint",
+            committed_warm_capture(&fixture, &id, Some(&warm_delivery)),
+        )
+        .await;
         let baseline = fixture.observed.models.load(Ordering::SeqCst);
         assert_eq!(baseline, 1);
         gate.armed.store(true, Ordering::SeqCst);
-        let response = bounded(session.send(UserContent::text(UNREAD), SendTurnOptions::default()))
-            .await
-            .unwrap();
+        let response = wait_for(
+            "selected-send",
+            session.send(UserContent::text(UNREAD), SendTurnOptions::default()),
+        )
+        .await
+        .unwrap();
         let unread = response
             .delivery_id
             .clone()
             .expect("real accepted unread delivery");
-        bounded(gate.entered.notified()).await;
+        wait_for("resolver-entry", gate.entered.notified()).await;
         assert_eq!(gate.owner.lock().unwrap().as_deref(), Some(id.as_str()));
         assert_eq!(gate.active.load(Ordering::SeqCst), 1);
         assert_eq!(gate.retired.load(Ordering::SeqCst), 0);
         assert_eq!(fixture.observed.models.load(Ordering::SeqCst), baseline);
-        let before = fixture.history(&id).await;
+        let before = wait_for("history-before-control", fixture.history(&id)).await;
         assert!(
             !before
                 .iter()
@@ -206,13 +267,16 @@ async fn probe(cancel: bool, queued_control: bool) {
         );
         let queued = if queued_control {
             Some(
-                bounded(session.send(
-                    UserContent::text(QUEUED),
-                    SendTurnOptions {
-                        turn_policy: Some(adam_client::types::TurnPolicy::Queue),
-                        ..Default::default()
-                    },
-                ))
+                wait_for(
+                    "queued-send",
+                    session.send(
+                        UserContent::text(QUEUED),
+                        SendTurnOptions {
+                            turn_policy: Some(adam_client::types::TurnPolicy::Queue),
+                            ..Default::default()
+                        },
+                    ),
+                )
                 .await
                 .unwrap(),
             )
@@ -243,23 +307,27 @@ async fn probe(cancel: bool, queued_control: bool) {
             // The response has no announced turn ID yet. Use the existing current-session
             // control from another view, never a guessed turn ID or a fabricated event.
             assert_eq!(
-                bounded(session.cancel(None)).await.unwrap(),
+                wait_for("cancel-accepted", session.cancel(None))
+                    .await
+                    .unwrap(),
                 CancelTurnResult::Accepted {
                     session_id: id.clone()
                 }
             );
             // Exact executor cursor after real Cancel delivery/body repoll, not transport ACK.
             // All fixture inspection while armed uses raw SQLite, outside this observer.
-            bounded(barrier.applied()).await;
+            wait_for("cancel-applied", barrier.applied()).await;
         }
         gate.release.notify_one();
-        let _result = bounded(response.result::<Value>()).await.unwrap();
+        let _result = wait_for("selected-result", response.result::<Value>())
+            .await
+            .unwrap();
         let kind = if cancel {
             "turn.cancelled"
         } else {
             "turn.failed"
         };
-        let ended = bounded(async {
+        let ended = wait_for("native-terminal-and-retirement", async {
             loop {
                 let events = fixture.history(&id).await;
                 if gate.retired.load(Ordering::SeqCst) == 1
@@ -310,7 +378,9 @@ async fn probe(cancel: bool, queued_control: bool) {
                 !names(terminal[0], &queued_id),
                 "generic cancellation does not end unrelated queued work"
             );
-            bounded(queued.result::<Value>()).await.unwrap();
+            wait_for("queued-result", queued.result::<Value>())
+                .await
+                .unwrap();
             let after = fixture.history(&id).await;
             assert_eq!(
                 after
@@ -330,14 +400,17 @@ async fn probe(cancel: bool, queued_control: bool) {
                 baseline,
                 "unread terminal made no provider call"
             );
-            let next = bounded(session.send(
-                UserContent::text("RECOVER-AFTER-UNREAD"),
-                SendTurnOptions::default(),
-            ))
+            let next = wait_for(
+                "recovery-send",
+                session.send(
+                    UserContent::text("RECOVER-AFTER-UNREAD"),
+                    SendTurnOptions::default(),
+                ),
+            )
             .await
             .unwrap();
             assert_eq!(
-                bounded(next.result::<Value>())
+                wait_for("recovery-result", next.result::<Value>())
                     .await
                     .unwrap()
                     .message
@@ -350,6 +423,9 @@ async fn probe(cancel: bool, queued_control: bool) {
     })
     .catch_unwind()
     .await;
+    if checked.is_err() {
+        failure_metadata(&fixture, diagnostic_session.as_deref(), &gate).await;
+    }
     fixture.close().await;
     if let Err(panic) = checked {
         std::panic::resume_unwind(panic);

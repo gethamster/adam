@@ -1,4 +1,4 @@
-//! Pauses only Engine A's renewal so its actual step can race an expired lease.
+//! Native store barriers for acquisition and initial-hook delivery races.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +40,7 @@ pub(super) struct GatedStore {
     pub inner: SharedStore,
     pub renewal: Option<Arc<Pause>>,
     pub replacement_start: Option<Arc<Pause>>,
+    pub initial_start: Option<Arc<Pause>>,
     pub queued_write: Option<Arc<Pause>>,
     pub old_outcome_rejected: Notify,
 }
@@ -245,6 +246,12 @@ impl WorldStore for GatedStore {
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
+            if matches!(&request.data, EventData::RunStarted {})
+                && let Some(start) = &self.initial_start
+            {
+                eprintln!("INITIAL_HOOK_START_APPEND_CURSOR={:?}", params.event_count);
+                start.stop().await;
+            }
             if matches!(
                 &request.data,
                 EventData::StepStarted {
@@ -255,7 +262,8 @@ impl WorldStore for GatedStore {
             {
                 start.stop().await;
             }
-            let is_old_outcome = owner.step.as_ref().is_some_and(|step| step.attempt == 1)
+            let is_old_outcome = self.renewal.is_some()
+                && owner.step.as_ref().is_some_and(|step| step.attempt == 1)
                 && matches!(
                     &request.data,
                     EventData::StepCompleted { .. }
@@ -344,5 +352,138 @@ impl WorldStore for UnfencedStore {
     ) -> BoxFuture<'a, StoreResult<bool>> {
         self.inner
             .renew_lease(run_id, worker_id, generation, now, lease_ms)
+    }
+}
+
+#[tokio::test]
+async fn initial_hook_delivery_between_snapshot_and_run_started_is_not_skipped() {
+    use super::{bounded, clock, config};
+    use adam_workflow::*;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let directory = tempfile::tempdir().unwrap();
+    let clock = clock();
+    let stores: Vec<SharedStore> = vec![
+        Arc::new(MemoryStore::with_clock(clock.clone())),
+        Arc::new(
+            SqliteStore::open(directory.path().join("initial-hook.sqlite"))
+                .await
+                .unwrap()
+                .with_clock(clock.clone()),
+        ),
+    ];
+    for database in stores {
+        let start = Arc::new(Pause::default());
+        let store = Arc::new(GatedStore {
+            inner: database.clone(),
+            renewal: None,
+            replacement_start: None,
+            initial_start: Some(start.clone()),
+            queued_write: None,
+            old_outcome_rejected: Notify::new(),
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let registry = WorkflowRegistry::new();
+        registry.register_fn("initial-hook-race", {
+            let calls = calls.clone();
+            move |ctx, _| {
+                let calls = calls.clone();
+                Box::pin(async move {
+                    let hook = ctx.adopt_start_hook("actual-inbox", HookPurpose::SessionInbox)?;
+                    let receipt = hook.next_received().await?;
+                    ctx.step("effect", receipt.payload().clone(), move |_, input| {
+                        let calls = calls.clone();
+                        async move {
+                            calls.fetch_add(1, Ordering::SeqCst);
+                            Ok(input)
+                        }
+                    }).await?;
+                    Ok(json!({"eventId":receipt.event_id(),"original":receipt.hook_metadata(),"payload":receipt.payload()}))
+                })
+            }
+        });
+        let engine = Engine::with_clock(store, registry, config(), clock.clone());
+        let run = engine
+            .start(
+                "initial-hook-race",
+                json!(null),
+                StartOptions {
+                    start_hook: Some(StartHook {
+                        token: "actual-inbox".into(),
+                        purpose: HookPurpose::SessionInbox,
+                        metadata: Some(json!({"original":"alice"})),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let running = tokio::spawn({
+            let engine = engine.clone();
+            let id = run.run_id().to_owned();
+            async move { engine.execute_once(&id).await }
+        });
+        bounded(start.entered.notified()).await;
+        let before = load_all_events(database.as_ref(), run.run_id())
+            .await
+            .unwrap();
+        assert_eq!(before.last().unwrap().slot, 2);
+        let payload = json!({"message":"real warmup","receiptId":"forged"});
+        let receipt = engine
+            .resume_hook_by_id_for_purpose(
+                run.run_id(),
+                &start_hook_id(run.run_id()),
+                "actual-inbox",
+                payload.clone(),
+                HookPurpose::SessionInbox,
+            )
+            .await
+            .unwrap();
+        assert_eq!(receipt.event.slot, 3);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        start.release();
+        assert_eq!(
+            bounded(running).await.unwrap().unwrap(),
+            ExecutionOutcome::Terminal(RunStatus::Completed)
+        );
+        let output = run.return_value().await.unwrap();
+        assert_eq!(output["eventId"], receipt.event.event_id);
+        assert_eq!(output["original"], json!({"original":"alice"}));
+        assert_eq!(output["payload"], payload);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let events = load_all_events(database.as_ref(), run.run_id())
+            .await
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .find(|e| matches!(e.data, EventData::RunStarted {}))
+                .unwrap()
+                .slot,
+            4
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e.data, EventData::HookReceived { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e.data, EventData::StepCompleted { .. }))
+                .count(),
+            1
+        );
+        engine.execute_once(run.run_id()).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            load_all_events(database.as_ref(), run.run_id())
+                .await
+                .unwrap(),
+            events
+        );
     }
 }
