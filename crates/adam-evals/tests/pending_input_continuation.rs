@@ -2,7 +2,6 @@
 //!
 //! This uses a private scripted HTTP target speaking native v25 Session events. It verifies
 //! real eval/client parsing, correlation and assertion scopes, not a Session backend producer.
-#![allow(clippy::disallowed_methods)]
 
 #[path = "pending_input_continuation/transport.rs"]
 mod transport;
@@ -110,6 +109,10 @@ async fn assert_turn_assertions(context: &EvalContext, turn: &EvalTurn, pending:
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded native host wait outside workflow bodies"
+)]
 async fn reached(gate: &Gate) {
     tokio::time::timeout(Duration::from_secs(5), gate.reached.notified())
         .await
@@ -117,6 +120,10 @@ async fn reached(gate: &Gate) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded native host waits outside workflow bodies"
+)]
 async fn partial_answers_keep_cumulative_requests_until_their_native_resolution() {
     let initial = vec![
         session_started(),

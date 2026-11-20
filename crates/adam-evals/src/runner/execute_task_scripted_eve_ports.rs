@@ -19,7 +19,8 @@ use adam_client::types::{
 };
 use adam_protocol::StreamEventBody;
 use adam_protocol::message::{
-    EVE_STREAM_VERSION_HEADER, StreamEvent, encode_message_stream_event, stamp_test_events,
+    EVE_STREAM_TAIL_INDEX_HEADER, EVE_STREAM_VERSION_HEADER, StreamEvent,
+    encode_message_stream_event, stamp_test_event,
 };
 use adam_protocol::stream_version::MessageStreamVersion;
 use bytes::Bytes;
@@ -64,6 +65,7 @@ struct ServerState {
     pending_turns: VecDeque<ScriptedTurn>,
     stream_queues: HashMap<String, VecDeque<(Vec<Value>, Option<String>)>>,
     posts: Vec<Post>,
+    history: HashMap<String, Vec<StreamEvent>>,
     cancels: Vec<String>,
     /// Every request's headers, in order (eve's `fetch` spy).
     requests: Vec<TransportRequest>,
@@ -133,13 +135,15 @@ fn json_response(status: u16, body: Value) -> TransportResponse {
     }
 }
 
-fn stream_events(events: &[Value], delivery_id: Option<&str>) -> Vec<StreamEvent> {
-    let bodies = events
+fn stream_events(events: &[Value], delivery_id: Option<&str>, offset: usize) -> Vec<StreamEvent> {
+    let bodies: Vec<_> = events
         .iter()
         .map(|event| serde_json::from_value::<StreamEventBody>(event.clone()).expect("eve event"))
         .collect();
-    stamp_test_events(bodies)
+    bodies
         .into_iter()
+        .enumerate()
+        .map(|(index, body)| stamp_test_event(body, offset + index))
         .map(|mut event| {
             if let (Some(id), Some(meta)) = (delivery_id, event.meta.as_mut()) {
                 meta.delivery_ids = Some(vec![id.to_string()]);
@@ -149,8 +153,8 @@ fn stream_events(events: &[Value], delivery_id: Option<&str>) -> Vec<StreamEvent
         .collect()
 }
 
-fn stream_response(events: &[Value], delivery_id: Option<&str>) -> TransportResponse {
-    let chunks: Vec<Result<Bytes, TransportError>> = stream_events(events, delivery_id)
+fn native_stream_response(events: &[StreamEvent]) -> TransportResponse {
+    let chunks: Vec<Result<Bytes, TransportError>> = events
         .iter()
         .map(|event| Ok(encode_message_stream_event(event)))
         .collect();
@@ -233,12 +237,26 @@ impl HttpTransport for ScriptedServer {
             .checked_sub(2)
             .map(|index| segments[index])
             .unwrap_or_default();
+        if request.url.contains("includeTailIndex=1") {
+            let history = state.history.get(session_id).cloned().unwrap_or_default();
+            let mut response = native_stream_response(&history);
+            response.headers.push((
+                EVE_STREAM_TAIL_INDEX_HEADER.into(),
+                (history.len() as i64 - 1).to_string(),
+            ));
+            return Ok(response);
+        }
         match state
             .stream_queues
             .get_mut(session_id)
             .and_then(VecDeque::pop_front)
         {
-            Some((events, delivery_id)) => Ok(stream_response(&events, delivery_id.as_deref())),
+            Some((events, delivery_id)) => {
+                let history = state.history.entry(session_id.to_string()).or_default();
+                let events = stream_events(&events, delivery_id.as_deref(), history.len());
+                history.extend(events.iter().cloned());
+                Ok(native_stream_response(&events))
+            }
             None => Ok(json_response(
                 404,
                 json!({ "error": "No stream.", "ok": false }),
@@ -632,6 +650,7 @@ async fn runs_a_scripted_eval_with_hitl_helpers() {
         turn(
             "session_1",
             vec![
+                json!({ "type": "input.resolved", "data": { "turnId": "turn_1", "sequence": 1, "stepIndex": 0, "resolutions": [{ "kind": "tool-approval", "requestId": "approval_1", "outcome": "approved" }] } }),
                 turn_started("turn_2", None),
                 action_result("turn_2", "bash", "approved"),
                 message_completed("approved", "turn_2"),

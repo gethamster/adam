@@ -28,17 +28,24 @@ struct Setup {
 }
 
 async fn setup() -> Setup {
-    let transport = Arc::new(ScriptedTransport::with_handler(|request| {
+    let history = Mutex::new(Vec::new());
+    let transport = Arc::new(ScriptedTransport::with_handler(move |request| {
         if request.url.contains("/stream") {
-            stream_response_for(
-                &[
-                    turn_started(0),
-                    message_completed("Done."),
-                    turn_completed(0),
-                    session_waiting(),
-                ],
-                SCRIPTED_DELIVERY_ID,
-            )
+            if request.url.contains("includeTailIndex=1") {
+                let history = history.lock().unwrap();
+                return stream_response_for(&history, SCRIPTED_DELIVERY_ID).header(
+                    adam_protocol::message::EVE_STREAM_TAIL_INDEX_HEADER,
+                    (history.len() as i64 - 1).to_string(),
+                );
+            }
+            let events = [
+                turn_started(0),
+                message_completed("Done."),
+                turn_completed(0),
+                session_waiting(),
+            ];
+            history.lock().unwrap().extend(events.iter().cloned());
+            stream_response_for(&events, SCRIPTED_DELIVERY_ID)
         } else {
             accepted_response("session_1", SCRIPTED_DELIVERY_ID)
         }

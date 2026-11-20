@@ -504,6 +504,7 @@ fn does_not_mark_the_run_parked_when_the_turn_continued_past_the_input_request()
     let facts = derive(vec![
         turn_started("t1", 0),
         input_requested(&["r1"]),
+        json!({ "type": "input.resolved", "data": { "turnId": "t1", "sequence": 1, "stepIndex": 0, "resolutions": [{ "kind": "tool-approval", "requestId": "r1", "outcome": "approved" }] } }),
         json!({ "type": "message.completed", "data": { "finishReason": "stop", "message": "done", "stepIndex": 1, "turnId": "t1", "sequence": 2 } }),
         turn_completed(3),
         waiting(),
