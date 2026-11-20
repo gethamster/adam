@@ -50,3 +50,7 @@ pub(crate) fn project_pending_inputs(events: &[StreamEvent]) -> Vec<InputRequest
     }
     pending.into_iter().map(|(_, request)| request).collect()
 }
+
+#[cfg(test)]
+#[path = "pending_inputs_tests.rs"]
+mod tests;

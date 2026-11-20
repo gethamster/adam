@@ -213,7 +213,7 @@ impl EvalSession {
         self.state().last_turn.as_ref().and_then(|t| t.status)
     }
 
-    /// Input requests left pending by the last parked turn.
+    /// Native input requests still pending across the observed turn segments.
     pub fn pending_input_requests(&self) -> Vec<InputRequest> {
         self.state().pending_input_requests.clone()
     }
@@ -856,6 +856,7 @@ fn close_waiters(shared: &LiveTurnShared, error: String) {
 pub struct EvalTurn {
     pub data: Option<JsonValue>,
     pub events: Vec<StreamEvent>,
+    /// Requests still pending when this response segment ended, including older requests.
     pub input_requests: Vec<InputRequest>,
     pub message: Option<String>,
     /// Session that owns this turn; use it for follow-up messages.
@@ -950,7 +951,7 @@ pub fn build_turn_for_tests(
     let summary = adam_client::session_utils::summarize_turn_events(&events);
     EvalTurn {
         data: adam_client::output_schema::extract_completed_result(&events),
-        input_requests: summary.input_requests,
+        input_requests: crate::pending_inputs::project_pending_inputs(&events),
         message: summary.message,
         collector: Arc::clone(&session.inner.collector),
         tool_calls: derived.tool_calls.clone(),
