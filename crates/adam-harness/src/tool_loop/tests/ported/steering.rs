@@ -364,6 +364,31 @@ async fn interrupts_before_provider_search_drops_late_output_and_resumes_the_sam
 
 #[tokio::test]
 async fn finishes_a_local_tool_once_and_preserves_its_result_for_the_corrected_model_call() {
+    corrected_tool_request_has_a_provider_turn_boundary(Followup::Human(false)).await;
+}
+
+#[tokio::test]
+async fn separates_a_fresh_question_after_real_tool_result_and_framework_state_note() {
+    corrected_tool_request_has_a_provider_turn_boundary(Followup::Human(true)).await;
+}
+
+#[derive(Clone, Copy)]
+enum Followup {
+    Human(bool),
+    NoInput,
+    Blank,
+    Framework,
+}
+
+#[tokio::test]
+async fn continuation_blank_and_framework_only_inputs_do_not_insert_a_human_boundary() {
+    for input in [Followup::NoInput, Followup::Blank, Followup::Framework] {
+        corrected_tool_request_has_a_provider_turn_boundary(input).await;
+    }
+}
+
+async fn corrected_tool_request_has_a_provider_turn_boundary(followup: Followup) {
+    let framework_note = matches!(followup, Followup::Human(true));
     let steering = CancelToken::new();
     let executing = StdArc::new(tokio::sync::Notify::new());
     let release = StdArc::new(tokio::sync::Notify::new());
@@ -404,9 +429,16 @@ async fn finishes_a_local_tool_once_and_preserves_its_result_for_the_corrected_m
     config.steering = Some(steering.clone());
     let harness = ToolLoopHarness::new(config);
 
+    let mut session = steering_session();
+    session.history.push(ModelMessage::System {
+        content: "Retained steering system policy".into(),
+        provider_options: Some(object(
+            json!({"anthropic":{"cacheControl":{"type":"ephemeral"}}}),
+        )),
+    });
     let (completed, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
         tokio::join!(
-            harness.run_step(steering_session(), Some(user_input("Save this"))),
+            harness.run_step(session, Some(user_input("Save this"))),
             async {
                 executing.notified().await;
                 steering.cancel();
@@ -416,21 +448,208 @@ async fn finishes_a_local_tool_once_and_preserves_its_result_for_the_corrected_m
     })
     .await
     .expect("the tool finishes");
-    let completed = completed.unwrap();
+    let mut completed = completed.unwrap();
     assert!(!completed.steered);
+    if framework_note {
+        completed.session.history.push(ModelMessage::framework_user(
+            adam_protocol::UserMessageKind::ContextState,
+            "Framework state after the completed save",
+        ));
+    }
+    let human = if framework_note {
+        "What should I do next?"
+    } else {
+        "Use the corrected year"
+    };
 
-    ToolLoopHarness::new(streaming_config(tools, &model, collector.emit_fn()))
-        .run_step(
-            completed.session,
-            Some(user_input("Use the corrected year")),
-        )
+    let input = match followup {
+        Followup::Human(_) => Some(user_input(human)),
+        Followup::NoInput => None,
+        Followup::Blank => Some(user_input(" \n\t")),
+        Followup::Framework => Some(StepInput {
+            framework_message_kind: Some(adam_protocol::UserMessageKind::ContextState),
+            ..user_input("Framework-only step note")
+        }),
+    };
+    let corrected = ToolLoopHarness::new(streaming_config(tools, &model, collector.emit_fn()))
+        .run_step(completed.session, input)
         .await
         .unwrap();
 
     assert_eq!(executions.load(Ordering::SeqCst), 1);
-    let prompt = model.prompt(1);
-    assert!(prompt.contains("saved"), "{prompt}");
-    assert!(prompt.contains("Use the corrected year"), "{prompt}");
+    assert_eq!(model.calls(), 2);
+    assert!(corrected.next.is_park());
+    let request = model.requests.lock()[1].clone();
+    if matches!(followup, Followup::Human(_)) {
+        assert_provider_turn_boundary(&request, human, framework_note);
+    } else {
+        assert!(!request.messages.iter().any(|message| matches!(message,
+            ModelMessage::Assistant { content: adam_protocol::AssistantMessageContent::Text(text), .. }
+                if text == crate::messages::TOOL_RESULT_BOUNDARY)));
+        let body =
+            adam_model::providers::AnthropicModel::new("claude-opus-4-6", "unused-fixture-key")
+                .build_body(&request)
+                .unwrap();
+        assert_eq!(
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["role"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["user", "assistant", "user"]
+        );
+    }
+    assert_eq!(count(&collector, "turn.started"), 1);
+    assert_eq!(count(&collector, "turn.completed"), 1);
+    assert_eq!(count(&collector, "message.completed"), 1);
+    let visible: String = collector
+        .events
+        .lock()
+        .iter()
+        .filter_map(|event| match event {
+            StreamEventBody::MessageAppended(data) => Some(data.message_delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        visible, "Corrected",
+        "the internal ellipsis is not a visible generated reply"
+    );
+    let events = collector.events.lock();
+    let results = events
+        .iter()
+        .filter_map(|event| match event {
+            StreamEventBody::ActionResult(data) if data.result.call_id() == "save-1" => Some(data),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 1);
+    assert_eq!(*results[0].result.output(), json!("saved"));
+    drop(events);
+    if !matches!(followup, Followup::Human(_)) {
+        return;
+    }
+    // Exercise the production digest/index consumer on the actual returned session. A marker
+    // inserted after admission would leave the fresh input at the wrong owned slot.
+    let refused = crate::turn_input::without_refused_input(&corrected.session, "turn_0");
+    assert!(!refused.history.iter().any(|message| matches!(message,
+        ModelMessage::User { content: adam_protocol::UserMessageContent::Text(text), .. } if text == human)));
+    assert!(refused.history.iter().any(|message| matches!(message,
+        ModelMessage::Assistant { content: adam_protocol::AssistantMessageContent::Text(text), .. }
+            if text == crate::messages::TOOL_RESULT_BOUNDARY)));
+    assert!(
+        serde_json::to_string(&refused.history)
+            .unwrap()
+            .contains("save-1")
+    );
+    assert!(
+        serde_json::to_string(&refused.history)
+            .unwrap()
+            .contains("saved")
+    );
+}
+
+fn assert_provider_turn_boundary(request: &ModelRequest, human: &str, framework_note: bool) {
+    let messages = &request.messages;
+    let roles = messages.iter().map(ModelMessage::role).collect::<Vec<_>>();
+    let expected = if framework_note {
+        vec!["user", "assistant", "tool", "user", "assistant", "user"]
+    } else {
+        vec!["user", "assistant", "tool", "assistant", "user"]
+    };
+    assert_eq!(roles, expected);
+    let tool = messages
+        .iter()
+        .position(|message| matches!(message, ModelMessage::Tool { .. }))
+        .unwrap();
+    let boundary = tool + 1 + usize::from(framework_note);
+    assert!(matches!(&messages[boundary], ModelMessage::Assistant {
+        content: adam_protocol::AssistantMessageContent::Text(text), provider_options: None,
+    } if text == crate::messages::TOOL_RESULT_BOUNDARY && text == "…"));
+    let ModelMessage::Tool { content, .. } = &messages[tool] else {
+        unreachable!()
+    };
+    assert_eq!(content.len(), 1);
+    assert!(
+        matches!(&content[0], adam_protocol::ToolContentPart::ToolResult {
+        tool_call_id, tool_name, output, ..
+    } if tool_call_id == "save-1" && tool_name == "save" && serde_json::to_string(output).unwrap().contains("saved"))
+    );
+    assert!(matches!(&messages[boundary + 1], ModelMessage::User {
+        content: adam_protocol::UserMessageContent::Text(text), kind: Some(adam_protocol::UserMessageKind::User), ..
+    } if text == human));
+    if framework_note {
+        assert!(matches!(&messages[tool+1], ModelMessage::User {
+            content: adam_protocol::UserMessageContent::Text(text), kind: Some(adam_protocol::UserMessageKind::ContextState), ..
+        } if text == "Framework state after the completed save"));
+    }
+    let policy = request
+        .system
+        .iter()
+        .find(|message| message.content == "Retained steering system policy")
+        .unwrap();
+    assert_eq!(
+        policy.provider_options,
+        Some(object(
+            json!({"anthropic":{"cacheControl":{"type":"ephemeral"}}})
+        ))
+    );
+    // Serialize the exact request captured from the SECOND real provider invocation. No
+    // network is involved; this is the production adapter's ordinary request-body method.
+    let body = adam_model::providers::AnthropicModel::new("claude-opus-4-6", "unused-fixture-key")
+        .build_body(request)
+        .unwrap();
+    let wire = body["messages"].as_array().unwrap();
+    assert_eq!(
+        wire.iter()
+            .map(|message| message["role"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["user", "assistant", "user", "assistant", "user"]
+    );
+    let result = wire
+        .iter()
+        .position(|message| {
+            message["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|part| part["type"] == "tool_result" && part["tool_use_id"] == "save-1")
+        })
+        .unwrap();
+    assert!(wire[result]["content"].to_string().contains("saved"));
+    assert!(
+        !wire[result]["content"].to_string().contains(human),
+        "tool output and new human input must not merge into one Anthropic user turn"
+    );
+    assert_eq!(
+        wire[result + 1],
+        json!({"role":"assistant","content":[{"type":"text","text":"…"}]})
+    );
+    assert_eq!(
+        wire[result + 2],
+        json!({"role":"user","content":[{"type":"text","text":human}]})
+    );
+    if framework_note {
+        assert!(
+            wire[result]["content"]
+                .to_string()
+                .contains("Framework state after the completed save")
+        );
+    }
+    let wire_system = body["system"].as_array().unwrap();
+    assert!(wire_system.iter().any(|part| part == &json!({"type":"text","text":"Retained steering system policy","cache_control":{"type":"ephemeral"}})));
+    assert_eq!(
+        wire_system
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>(),
+        request
+            .system
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
