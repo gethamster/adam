@@ -43,10 +43,45 @@
     "runtime_sdk_deployed": false
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "e8a84d2cbc4f2595523238beebdcc99d60cba571",
     "product_source": "f079abaefc7cd46f6818f4ae1285d214cfeed8fb",
+    "build_id": "0836889ae0ed4a1a98347aa2f26f7642145cc3ee2c3f14ea172d3b1a860c1645",
+    "publication_generation": 6828,
+    "artifact": {
+      "bytes": 23175481,
+      "sha256": "79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/e8a84d2cbc4f2595523238beebdcc99d60cba571/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "2928fedbc99feb8562448ad5f549ae3ad551b5d98c394fe2ebc341a398b1e28d",
+      "signature_verified": true,
+      "preview_generation": 6828,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "e8a84d2cbc4f2595523238beebdcc99d60cba571",
+        "version": "e8a84d2cbc4f2595523238beebdcc99d60cba571"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "6209a547d094e27feabea3d5da99ce0582acb07f1b1ccbb2607d820479370531",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/e8a84d2cbc4f2595523238beebdcc99d60cba571/79fa6d79984db95a14f781a287640c4c1443ac3b6211be9eba97b7e2a15017f1.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-held-question-lifecycle/managed-adam-publication-proof.json",
+    "proof_sha256": "9c88eb4f014088a298f689c72315d435c5beae8235c0188ce32523b81b98d145",
+    "artifact_manifest_sha256": "75f6f86a881d564473e6fc2c8e592e85378705f86a87da50e66354ec9065beb9",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-verification-e8a84d2c.json",
+    "root_verification_sha256": "680c7e9ca2a55861566652c15d0624684cd94ae4ca86a269d0b16acfeaf96cf5",
+    "fresh_packaging_smoke_completed_at": "2026-11-20T14:22:20.455697+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 578.455697,
+    "queue_wait_seconds": 15,
+    "build_execution_seconds": 525,
     "runtime_sdk_deployed": false,
-    "hamster_deployment": "excluded_by_user"
+    "hamster_deployment": "excluded_by_user",
+    "whole_gap_credit": 0,
+    "limits": "Fresh actual CLI packaging/signatures only; native2132 separate. Same archive bytes have fresh execution/new signed source binding. Broader relay report qualification remains open; no deployment."
   },
-  "verification": "2132 distinct native tests pass: Harness1257, Session432 (2ignored), Subagents405, Session input9/turn26, fresh runtime outer1 (94.35s), authentic legacy outer1 and manual compaction usage outer1. Four strict commands, rustfmt24 and whitespace pass. Root verified180 artifacts/50external references,24 exact Git source paths/full-index patch/tar and captured-source bridges. Final production is exact to compiled b41; four test-only clone-to-from_ref edits and docs-only canonical linearization are explicit. Fresh Question holds preserve original turn/call and verified owner cuts; pre-resolution text publication can cancel before forwarding, direct/local live-child retirement and Current3 HTTP cancellation/control pass. Configured Join older denial parks fresh Question without model admission and retains audit/history; approved/mixed replay preserved. Root-owned blocking report cancellation and task-owned background ineligibility pass. Authentic old completed child remains unchanged/no hold/backfill/model. Further partial relay work only: delegated/remote child-own workflow-report cancellation remains unproved; no whole3840/4135/generic stack closure. No real provider, OS restart or deployment."
+  "verification": "2132 distinct native tests pass: Harness1257, Session432 (2ignored), Subagents405, Session input9/turn26, fresh runtime outer1 (94.35s), authentic legacy outer1 and manual compaction usage outer1. Four strict commands, rustfmt24 and whitespace pass. Root verified180 artifacts/50external references,24 exact Git source paths/full-index patch/tar and captured-source bridges. Final production is exact to compiled b41; four test-only clone-to-from_ref edits and docs-only canonical linearization are explicit. Fresh Question holds preserve original turn/call and verified owner cuts; pre-resolution text publication can cancel before forwarding, direct/local live-child retirement and Current3 HTTP cancellation/control pass. Configured Join older denial parks fresh Question without model admission and retains audit/history; approved/mixed replay preserved. Root-owned blocking report cancellation and task-owned background ineligibility pass. Authentic old completed child remains unchanged/no hold/backfill/model. Further partial relay work only: delegated/remote child-own workflow-report cancellation remains unproved; no whole3840/4135/generic stack closure. No real provider, OS restart or deployment. Original automatic build0836889a published signed6828; fresh Linux CLI version/help at14:22:20UTC,578.455697s from commit (15s queue/525s build). Root verified18 sealed publication artifacts and both saved signatures/trustedkey/source-tree/recipe/archive. No additional whole-gap credit or deployment."
 }

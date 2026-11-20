@@ -23820,9 +23820,10 @@
           "cancellable-relayed-answer-and-report-hooks"
         ],
         "evidence": "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
-        "status": "further_partial_native_verified_publication_pending",
+        "status": "further_partial_native_verified_publication_qualified",
         "closed_gap_entries": 0,
-        "limits": "Fresh Question lifecycle and answer cancellation now verified. Delegated/remote child-own workflow-report qualification remains unproved; ancestor callbacks remain ineligible. No3840/4135/generic stack closure."
+        "limits": "Fresh Question lifecycle and answer cancellation now verified. Delegated/remote child-own workflow-report qualification remains unproved; ancestor callbacks remain ineligible. No3840/4135/generic stack closure.",
+        "publication_generation": 6828
       }
     ],
     "git_working_directory_in_progress": {
