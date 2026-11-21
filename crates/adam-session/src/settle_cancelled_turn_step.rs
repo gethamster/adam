@@ -201,10 +201,17 @@ async fn settle_cancelled_turn_with_log(
     }
 
     let mut emission_state = session_state.emission_state.clone();
+    let workflow_turn = if is_harness_between_turns(&session) {
+        adam_tasks::workflow_tool_runs::get_unique_blocking_workflow_turn(session.state.as_ref())
+            .map_err(|error| SessionError::message(error.to_string()))?
+    } else {
+        None
+    };
     // A descendant HITL wait already streamed this turn's waiting boundary (the proxy epilogue
     // clears the turn id); re-emitting would fabricate a turn id and duplicate the boundary.
     let already_epilogued = is_harness_between_turns(&session)
         && (held_signin_turn_id.is_some()
+            || workflow_turn.is_some()
             || has_proxy_input_requests(durable_session.state.as_ref()));
     let owning_turn_id = if let Some(selected) = held_signin_turn_id {
         adam_harness::clear_context::held_signin_cancel_turn(&session, Some(selected))?.ok_or_else(
@@ -213,6 +220,7 @@ async fn settle_cancelled_turn_with_log(
     } else {
         get_pending_coordination_batch(session.state.as_ref())
             .map(|batch| batch.event.turn_id)
+            .or(workflow_turn)
             .unwrap_or_else(|| session_state.emission_state.turn_id.clone())
     };
     // Recheck the exact budget publication inside this journaled, owner-bound settlement.

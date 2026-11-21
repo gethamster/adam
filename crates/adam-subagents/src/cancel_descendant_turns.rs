@@ -175,6 +175,18 @@ fn running_handles(session_state: &DurableSessionState, strict: bool) -> Vec<Age
     let state = session_state.session_state();
     let turn_id = get_pending_coordination_batch(state)
         .map(|batch| batch.event.turn_id)
+        .or_else(|| {
+            session_state
+                .emission_state
+                .turn_id
+                .is_empty()
+                .then(|| {
+                    adam_tasks::workflow_tool_runs::get_unique_blocking_workflow_turn(state)
+                        .ok()
+                        .flatten()
+                })
+                .flatten()
+        })
         .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
     let workflow_owner_ids: HashSet<String> =
         get_blocking_workflow_tool_runs(state, if strict { None } else { Some(&turn_id) })

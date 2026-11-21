@@ -433,3 +433,36 @@ fn keeps_additive_origin_and_address_fields_through_parse_and_replay() {
         })
     );
 }
+
+#[test]
+fn selects_one_original_blocking_turn_and_refuses_ambiguous_owners() {
+    use adam_tasks::workflow_tool_runs::get_unique_blocking_workflow_turn;
+    assert_eq!(get_unique_blocking_workflow_turn(None).unwrap(), None);
+    let first = register_workflow_tool_run(None, record()).unwrap();
+    assert_eq!(
+        get_unique_blocking_workflow_turn(first.as_ref())
+            .unwrap()
+            .as_deref(),
+        Some("turn-1")
+    );
+    let mut another = blocking(record());
+    another.call_id = "call_2".into();
+    another.address.run_id = "wrun_2".into();
+    another.address.hook_token = "eve:workflow-tool-run:second".into();
+    let same =
+        register_workflow_tool_run(first.as_ref(), WorkflowToolRun::Blocking(another.clone()))
+            .unwrap();
+    assert_eq!(
+        get_unique_blocking_workflow_turn(same.as_ref())
+            .unwrap()
+            .as_deref(),
+        Some("turn-1")
+    );
+    another.origin.turn_id = "turn-2".into();
+    let different =
+        register_workflow_tool_run(first.as_ref(), WorkflowToolRun::Blocking(another)).unwrap();
+    assert_eq!(
+        get_unique_blocking_workflow_turn(different.as_ref()).unwrap(),
+        None
+    );
+}

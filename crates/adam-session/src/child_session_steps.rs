@@ -196,6 +196,20 @@ fn blocking_workflow_tool_runs_to_cancel(
     let turn_id =
         adam_harness::coordination::get_pending_coordination_batch(session.state.as_ref())
             .map(|batch| batch.event.turn_id)
+            .or_else(|| {
+                session_state
+                    .emission_state
+                    .turn_id
+                    .is_empty()
+                    .then(|| {
+                        adam_tasks::workflow_tool_runs::get_unique_blocking_workflow_turn(
+                            session.state.as_ref(),
+                        )
+                        .ok()
+                        .flatten()
+                    })
+                    .flatten()
+            })
             .unwrap_or_else(|| session_state.emission_state.turn_id.clone());
     adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
         session.state.as_ref(),

@@ -296,3 +296,6 @@ async fn runs_an_authored_workflow_tool_through_the_development_server() {
 
 #[path = "dev_server_workflow_tool_scenario/tool_channels.rs"]
 mod tool_channels;
+
+#[path = "dev_server_workflow_tool_scenario/request_owner_liveness.rs"]
+mod request_owner_liveness;

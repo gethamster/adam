@@ -18315,8 +18315,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: workflow-request-owner-liveness shipped at 428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011, with focused behavior verification in docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json. This source still contributes open gaps: live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json",
           "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",
@@ -18450,8 +18451,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: workflow-request-owner-liveness shipped at 428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011, with focused behavior verification in docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json. This source still contributes open gaps: live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json",
           "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",
@@ -18586,8 +18588,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: workflow-request-owner-liveness shipped at 428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011, with focused behavior verification in docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json. This source still contributes open gaps: live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json",
           "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",
@@ -19041,8 +19044,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: turn-input-commit-before-model, failed-model-call-retains-input, eve-5772-220 shipped at 80656a4c301da95c423a5e84c93c33c7753b8aa9, with focused behavior verification in docs/upstream/integration/eve-input-retention-refusal-20261118.json. This source still contributes open gaps: workflow-request-owner-liveness, live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: workflow-request-owner-liveness shipped at 428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011, with focused behavior verification in docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json. This source still contributes open gaps: live-pending-approval-model-context, auxiliary-session-usage-accounting, session-fact-write-validation, announcement-history-retention, between-turn-compaction-no-request-replay, compaction-model-call-execution-accounting, history-answer-order-validation, deferred-callable-catalog, hook-failure-isolation, static-tool-name-ownership, memory-recall-outside-durable-history. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json",
           "docs/upstream/integration/eve-input-retention-refusal-20261118.json",
           "docs/upstream/integration/eve-dynamic-child-binding-20261118.json",
           "docs/upstream/eve-review-20261117.json",

@@ -250,6 +250,22 @@ pub async fn next_turn_delivery(
                             .as_ref()
                             .is_none_or(|turn_id| held.contributing_turn_ids.contains(turn_id))
                     });
+                let workflow_turn =
+                    adam_tasks::workflow_tool_runs::get_unique_blocking_workflow_turn(
+                        session.state.as_ref(),
+                    )
+                    .map_err(|error| crate::error::SessionError::message(error.to_string()))?;
+                let cancels_workflow = command.task_id.is_none()
+                    && workflow_turn.as_ref().is_some_and(|turn| {
+                        command
+                            .turn_id
+                            .as_ref()
+                            .is_none_or(|requested| requested == turn)
+                            && adam_harness::coordination::get_pending_coordination_batch(
+                                session.state.as_ref(),
+                            )
+                            .is_none_or(|batch| batch.event.turn_id == *turn)
+                    });
                 apply_session_cancellation(&command, &mut input).await?;
                 if let Some(receipt) = payload.receipt() {
                     super::delivery_publication::settle_cancel_command(
@@ -261,11 +277,16 @@ pub async fn next_turn_delivery(
                             || command.task_id.is_some()
                             || cancels_budget
                             || held_signin_turn_id.is_some()
-                            || cancels_held_caller,
+                            || cancels_held_caller
+                            || cancels_workflow,
                     )
                     .await?;
                 }
-                if cancels_budget || held_signin_turn_id.is_some() || cancels_held_caller {
+                if cancels_budget
+                    || held_signin_turn_id.is_some()
+                    || cancels_held_caller
+                    || cancels_workflow
+                {
                     return Ok(NextTurnInstruction::CancelTurn {
                         held_signin_turn_id,
                     });

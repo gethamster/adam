@@ -3988,7 +3988,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L415",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L442"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011",
+        "verification": "915 distinct passes across nine complete targets: eight Native cases in40.34s, Session452 (+2 preexisting ignored), Subagents401, Tasks6, plus Session next-input9/workflow7/cancellation6/proxy12 and workflow-run registry14. Both strict groups and ten-file formatting pass. Real parked blocking producer cancellation reaches its exact original owner; stale callback refuses and next user input completes. Real live task relays two questions after original and later calls settle and further committed turn cleanup; both task outcome aliases retain original ownership, and an unconsumed callback refuses after producer end. Existing exact run/call/tool/turn and terminal-task admission controls remain unchanged. No new journal input/wire/schema/dependency/lock/model change. Baseline cohort and stale-budget fixture failures reproduce on canonical main and are corrected; consumed budget answer adds no call or usage. Native/library production evidence is reused with unchanged five production files; only fixture repairs and equivalent let-chain lint cleanup followed. Exact source, three images and two new native cases SQLite preserved, manifest sealed and verified by Root. No SDK consumer or Hamster deployment; CLI publication pending.",
+        "evidence": "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4511-80",
@@ -23006,10 +23015,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "6afde6ef4b8833c6f72dbc751b8b458b79cc490f",
-    "implemented_gap_entries": 155,
-    "open_gap_entries": 493,
-    "evidence": "docs/upstream/integration/eve-tool-channel-context-20261121.json",
+    "source_commit": "428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011",
+    "implemented_gap_entries": 156,
+    "open_gap_entries": 492,
+    "evidence": "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24089,6 +24098,14 @@
           "tool-cross-channel-send-context"
         ],
         "evidence": "docs/upstream/integration/eve-tool-channel-context-20261121.json"
+      },
+      {
+        "source_commit": "428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011",
+        "gap_entries": 1,
+        "gap_keys": [
+          "workflow-request-owner-liveness"
+        ],
+        "evidence": "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json"
       }
     ],
     "partial_batches": [

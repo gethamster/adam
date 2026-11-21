@@ -762,6 +762,19 @@ pub fn get_blocking_workflow_tool_runs(
         .collect())
 }
 
+/// The original turn when every recorded blocking run has the same native owner.
+/// No owner is inferred from public history, a later turn, or a background task.
+pub fn get_unique_blocking_workflow_turn(
+    state: Option<&SessionStateMap>,
+) -> TaskResult<Option<String>> {
+    let mut runs = get_blocking_workflow_tool_runs(state, None)?.into_iter();
+    let Some(first) = runs.next() else {
+        return Ok(None);
+    };
+    let turn = first.origin.turn_id;
+    Ok((!turn.is_empty() && runs.all(|run| run.origin.turn_id == turn)).then_some(turn))
+}
+
 pub fn find_background_workflow_tool_run(
     state: Option<&SessionStateMap>,
     task_id: &str,

@@ -348,9 +348,8 @@ async fn repeated_budget_prompt_identity_survives_cold_stop_new_turn_and_stale_a
     .await
     .unwrap();
     assert!(duplicate.next.is_park());
-    // Direct Harness steps may run without new input; Session admission owns whether to run.
-    // The stale answer must grant nothing, regardless of that ordinary model invocation.
-    assert_eq!(model.calls().len(), 2);
+    // Replaying the consumed answer neither grants budget nor starts another model call.
+    assert_eq!(model.calls().len(), 1);
     assert_eq!(
         get_turn_usage_state(duplicate.session.state.as_ref())
             .unwrap()
@@ -360,14 +359,7 @@ async fn repeated_budget_prompt_identity_survives_cold_stop_new_turn_and_stale_a
     );
     assert!(get_pending_input_batches(duplicate.session.state.as_ref()).is_empty());
     let after_duplicate_usage = get_session_token_usage(&duplicate.session);
-    assert_eq!(
-        after_duplicate_usage.input_tokens,
-        before_duplicate_usage.input_tokens + 1
-    );
-    assert_eq!(
-        after_duplicate_usage.output_tokens,
-        before_duplicate_usage.output_tokens + 1
-    );
+    assert_eq!(after_duplicate_usage, before_duplicate_usage);
     assert!(
         !events.lock()[before_duplicate_events..]
             .iter()

@@ -22,7 +22,6 @@ mod support;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use adam_protocol::inbox::session_inbox_hook_token;
 use adam_protocol::{
     AgentTurnOutcome, AgentTurnResult, DeliverHookPayload, DeliverPayload, DeliverTaskEnvelope,
     JsonObject, JsonValue, SubagentChildResult, TaskAgentRequestDelivery, TokenUsage, UserContent,
@@ -433,7 +432,20 @@ async fn keeps_the_cohort_across_a_user_turn(cross_turn: bool) {
             let mut queue = SessionInputQueue::new();
             queue.enqueue_delivery(completion("task_0"));
             let children = Children::default();
-
+            // This queue-only fixture has no native Session ingress journal. Feed
+            // restored JSON rather than fabricating native delivery receipts.
+            let feed = ctx.create_hook(adam_workflow::HookOptions {
+                token: Some("unit-cohort-delivery".into()), ..Default::default()
+            });
+            let restored = async {
+                loop {
+                    let payload = feed.next().await?;
+                    inbox.restore(vec![payload]).map_err(|error| WorkflowError::failed(error.to_string()))?;
+                }
+                #[allow(unreachable_code)]
+                Ok::<(), WorkflowError>(())
+            };
+            let scenario = async {
             let first = inbox
                 .with_pump(next_turn_delivery(
                     &ctx,
@@ -475,9 +487,7 @@ async fn keeps_the_cohort_across_a_user_turn(cross_turn: bool) {
             };
             let calls_after_second = children.route_call_count();
             let pending_after_second = queue.pending_count();
-            inbox.dispose();
-
-            Ok(json!({
+            Ok::<_, WorkflowError>(json!({
                 "firstDelivery": first_delivery,
                 "callsAfterFirst": calls_after_first,
                 "pendingAfterFirst": pending_after_first,
@@ -485,6 +495,14 @@ async fn keeps_the_cohort_across_a_user_turn(cross_turn: bool) {
                 "callsAfterSecond": calls_after_second,
                 "pendingAfterSecond": pending_after_second,
             }))
+            };
+            let result = tokio::select! {
+                result = scenario => result,
+                result = restored => result.and_then(|()| Err(WorkflowError::failed("unit delivery feed ended"))),
+            };
+            feed.dispose();
+            inbox.dispose();
+            result
         }
     })
     .await;
@@ -492,22 +510,25 @@ async fn keeps_the_cohort_across_a_user_turn(cross_turn: bool) {
     world.drive("owner-1", 20).await;
     world
         .engine
-        .resume_hook(&session_inbox_hook_token(TOKEN), completion_value("task_1"))
+        .resume_hook("unit-cohort-delivery", completion_value("task_1"))
         .await
         .expect("resume with task_1's completion");
     world.drive("owner-1", 20).await;
+    let observed = world.engine.store().get_run("owner-1").await.unwrap();
+    assert!(
+        !observed.status.is_terminal(),
+        "cohort owner stopped before the next user input: {:?}",
+        observed.error
+    );
     world
         .engine
-        .resume_hook(
-            &session_inbox_hook_token(TOKEN),
-            send_message_value("user question"),
-        )
+        .resume_hook("unit-cohort-delivery", send_message_value("user question"))
         .await
         .expect("resume with the user's question");
     world.drive("owner-1", 20).await;
     world
         .engine
-        .resume_hook(&session_inbox_hook_token(TOKEN), completion_value("task_2"))
+        .resume_hook("unit-cohort-delivery", completion_value("task_2"))
         .await
         .expect("resume with task_2's completion");
     world.drive("owner-1", 50).await;
