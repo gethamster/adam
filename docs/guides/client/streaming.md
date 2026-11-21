@@ -3,6 +3,35 @@ title: "Streaming"
 description: "Cancel, compact, and clear; render live events vs. aggregated results; reconnect and catch up."
 ---
 
+## Delivery streams and saved positions
+
+The delivery API explicitly selects session stream version 27. Each durable line contains a
+complete commit with its facts, or a progress record. A fact's position is `(line, index)`;
+`next_line` advances only after the complete line has been consumed. This includes facts after
+`delivery.settled` on the same line, such as `session.ended` or the final output.
+
+Persist `DeliverySessionState` for this API. Its versioned line cursor is distinct from the
+legacy `ClientSessionState.stream_index` used below. Reinterpreting a legacy event offset as a
+line offset can skip facts. Unknown durable lines still occupy positions; transport heartbeats
+and lease notices do not. An interrupted partial line resumes from that line.
+
+Restore saved state through its versioned type:
+
+```rust
+pub fn restore_delivery_cursor(
+    saved: &str,
+) -> Result<adam_protocol::DeliverySessionState, serde_json::Error> {
+    serde_json::from_str(saved)
+}
+```
+
+(Compiled version: `docs/snippets/src/guides/client/streaming.rs`, function
+`restore_delivery_cursor`.) A saved legacy cursor does not deserialize into this type.
+
+A delivery reader starts from its own admitting line even when another reader has run ahead.
+Stopping a reader does not cancel its delivery. Use the session's cancel command to request
+cancellation of running work, then observe that command's delivery outcome.
+
 ## Cancel the in-flight turn
 
 Once `send()` is accepted, `response.cancel()` requests cooperative cancellation of that exact

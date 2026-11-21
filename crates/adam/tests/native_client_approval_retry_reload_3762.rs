@@ -211,12 +211,26 @@ impl Fixture {
         enforce_ownership: bool,
         directory: Option<tempfile::TempDir>,
     ) -> Self {
+        Self::start_with_routes_and_adapter(configure, enforce_ownership, directory, None).await
+    }
+    /// Explicit custom adapter mode uses the same authored registry and actual mounted route.
+    async fn start_with_routes_and_adapter(
+        configure: impl FnOnce(TestApp, Arc<Observations>) -> TestApp,
+        enforce_ownership: bool,
+        directory: Option<tempfile::TempDir>,
+        adapter: Option<adam_channel::adapter::ChannelAdapter>,
+    ) -> Self {
         let explicit_directory = directory.is_some();
         let root = std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT");
-        let directory = directory.unwrap_or_else(|| match root {
+        let preserve_explicit = explicit_directory && root.is_some();
+        let mut directory = directory.unwrap_or_else(|| match root {
             Some(path) => tempfile::tempdir_in(path).unwrap(),
             None => tempfile::tempdir().unwrap(),
         });
+        if preserve_explicit {
+            directory.disable_cleanup(true);
+            eprintln!("native_3762_owned_directory={}", directory.path().display());
+        }
         let mut directory = Some(directory);
         let retained = (!explicit_directory)
             .then(|| std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT"))
@@ -256,9 +270,28 @@ impl Fixture {
             .with_model(Arc::new(model) as SharedModel)
             .with_store(move |_| sqlite);
         let app = configure(app, observed.clone());
+        let mut channels = routes(enforce_ownership);
         let runtime = TestRuntime::start(app).await;
+        if let Some(adapter) = adapter {
+            channels = runtime
+                .bundle()
+                .await
+                .all_channels()
+                .into_iter()
+                .filter(|channel| {
+                    channel
+                        .adapter
+                        .as_ref()
+                        .is_some_and(|resolved| Arc::ptr_eq(&resolved.behavior, &adapter.behavior))
+                })
+                .collect();
+            assert!(
+                !channels.is_empty(),
+                "the actual compiled channel declares this adapter behavior"
+            );
+        }
         let shared: SharedRuntime = runtime.runtime.clone();
-        let channels = Arc::new(routes(enforce_ownership));
+        let channels = Arc::new(channels);
         let config = HostConfig::new(
             adam_runtime::RuntimeCompiledArtifactsSource::bundled(),
             shared.clone(),
@@ -350,7 +383,9 @@ impl Fixture {
             server.abort();
             let _ = server.await;
         }
-        self.runtime.take().unwrap().shutdown().await;
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown().await;
+        }
         self.database.pool().close().await;
     }
 }
@@ -722,3 +757,6 @@ mod unread_submission;
 
 #[path = "native_client_approval_retry_reload_3762/end_control.rs"]
 mod end_control;
+
+#[path = "native_client_approval_retry_reload_3762/delivery_outcomes.rs"]
+mod delivery_outcomes;

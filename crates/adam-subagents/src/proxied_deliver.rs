@@ -312,6 +312,7 @@ async fn remote_answer_target(
 
 /// One child's share of the envelope (`ChildBucket`).
 struct ChildBucket {
+    source_response_indices: Vec<Vec<Option<usize>>>,
     answer_hook: Option<AnswerHookRoute>,
     child_continuation_token: String,
     child_session_inbox: Option<SessionInboxAddress>,
@@ -423,6 +424,27 @@ pub async fn route_proxied_deliver(
     receipt_evidence: &[adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
     publication: ConsumedDeliveryPublisher,
 ) -> SessionResult<RoutedDelivery> {
+    route_proxied_deliver_with_coordinates(
+        transport,
+        serialized_context,
+        session_state,
+        delivery,
+        receipt_evidence,
+        publication,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn route_proxied_deliver_with_coordinates(
+    transport: &dyn ProxiedDeliverTransport,
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    delivery: DeliverHookPayload,
+    receipt_evidence: &[adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+    publication: ConsumedDeliveryPublisher,
+    source_coordinates: Option<adam_session::child_session_runtime::SessionEventPublication>,
+) -> SessionResult<RoutedDelivery> {
     delivery
         .validate_original_delivery_auth()
         .map_err(SessionError::message)?;
@@ -496,6 +518,7 @@ pub async fn route_proxied_deliver(
     let mut answer_delivery = delivery.clone();
     let mut answer_evidence = receipt_evidence.to_vec();
     let mut parent_payloads: BTreeMap<usize, DeliverPayload> = BTreeMap::new();
+    let mut parent_indices: BTreeMap<usize, Vec<Option<usize>>> = BTreeMap::new();
     let mut children: IndexMap<String, ChildBucket> = IndexMap::new();
     let mut cancel_turn = false;
     let mut consumed_payload_indexes = BTreeSet::new();
@@ -511,6 +534,12 @@ pub async fn route_proxied_deliver(
                     // This payload cannot be interpreted without a native typed owner. Keep
                     // it untouched for the parent while independently owned explicit shares
                     // still traverse their existing child policy/receipt path.
+                    parent_indices.insert(
+                        source_payload_index,
+                        (0..payload.input_responses.as_ref().map_or(0, Vec::len))
+                            .map(Some)
+                            .collect(),
+                    );
                     parent_payloads.insert(source_payload_index, payload.clone());
                     continue;
                 }
@@ -582,6 +611,7 @@ pub async fn route_proxied_deliver(
             consumed_payload_indexes.insert(source_payload_index);
         }
         if let Some(for_self) = routed.for_self {
+            parent_indices.insert(source_payload_index, routed.parent_response_indices);
             parent_payloads.insert(source_payload_index, for_self);
         }
         for for_child in routed.for_children {
@@ -608,6 +638,7 @@ pub async fn route_proxied_deliver(
                 &proxy_routes,
             );
             let child = children.entry(key).or_insert_with(|| ChildBucket {
+                source_response_indices: Vec::new(),
                 answer_hook: for_child.answer_hook.clone(),
                 child_continuation_token: for_child.child_continuation_token.clone(),
                 child_session_inbox: for_child.child_session_inbox.clone(),
@@ -619,6 +650,9 @@ pub async fn route_proxied_deliver(
                 task_id: for_child.task_id.clone(),
             });
             let child_payload_index = child.payloads.len() as u64;
+            child
+                .source_response_indices
+                .push(for_child.source_response_indices);
             child.payloads.push(DeliverPayload {
                 input_responses: Some(for_child.payload),
                 ..Default::default()
@@ -789,7 +823,12 @@ pub async fn route_proxied_deliver(
             let entry = find_background_workflow_tool_run(session.state.as_ref(), &task_id)
                 .map_err(|error| SessionError::message(error.to_string()))?;
             let Some(entry) = entry else {
-                merge_stranded_responses(&mut parent_payloads, &child, &task_id);
+                merge_stranded_responses(
+                    &mut parent_payloads,
+                    &mut parent_indices,
+                    &child,
+                    &task_id,
+                );
                 continue;
             };
             let answer = TaskInboundAnswerInput {
@@ -818,7 +857,12 @@ pub async fn route_proxied_deliver(
                 .await?
             {
                 TaskAnswerDelivery::Unreachable => {
-                    merge_stranded_responses(&mut parent_payloads, &child, &task_id);
+                    merge_stranded_responses(
+                        &mut parent_payloads,
+                        &mut parent_indices,
+                        &child,
+                        &task_id,
+                    );
                 }
                 TaskAnswerDelivery::Delivered => {
                     for (scope, sources) in &answer_scopes {
@@ -892,19 +936,23 @@ pub async fn route_proxied_deliver(
     }
 
     if !same_turn_principal {
-        parent_payloads.retain(|_, payload| {
-            // A foreign stale control, including an unreachable child's answer, is never
-            // converted into steering text under the parent's execution principal.
-            payload.input_responses = payload
-                .input_responses
-                .take()
-                .map(|responses| {
-                    responses
-                        .into_iter()
-                        .filter(|response| pending_request_ids.contains(&response.request_id))
-                        .collect()
-                })
-                .filter(|responses: &Vec<_>| !responses.is_empty());
+        parent_payloads.retain(|payload_index, payload| {
+            let old_indices = parent_indices.remove(payload_index).unwrap_or_default();
+            if let Some(responses) = payload.input_responses.take() {
+                let kept = responses
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, response)| pending_request_ids.contains(&response.request_id))
+                    .collect::<Vec<_>>();
+                parent_indices.insert(
+                    *payload_index,
+                    kept.iter()
+                        .map(|(index, _)| old_indices.get(*index).copied().unwrap_or(None))
+                        .collect(),
+                );
+                payload.input_responses = (!kept.is_empty())
+                    .then(|| kept.into_iter().map(|(_, response)| response).collect());
+            }
             payload.message.is_some()
                 || payload.input_responses.is_some()
                 || payload.context.is_some()
@@ -977,6 +1025,19 @@ pub async fn route_proxied_deliver(
         .collect();
     let parent_original_auth = delivery
         .select_original_delivery_auth(&parent_payloads.keys().copied().collect::<Vec<_>>());
+    if let Some(coordinates) = source_coordinates {
+        coordinates.record_remainder_indices(
+            parent_payloads
+                .keys()
+                .map(
+                    |index| adam_session::child_session_runtime::RoutedPayloadIndices {
+                        payload_index: *index,
+                        response_indices: parent_indices.remove(index).unwrap_or_default(),
+                    },
+                )
+                .collect(),
+        );
+    }
     let remainder = (!parent_payloads.is_empty()).then(|| DeliverHookPayload {
         original_delivery_auth: parent_original_auth,
         delivery_metadata: (!parent_metadata.is_empty()).then_some(parent_metadata),
@@ -993,6 +1054,7 @@ pub async fn route_proxied_deliver(
 /// sees them as stale rather than silently vanishing (`mergeStrandedResponses`).
 fn merge_stranded_responses(
     parent_payloads: &mut BTreeMap<usize, DeliverPayload>,
+    parent_indices: &mut BTreeMap<usize, Vec<Option<usize>>>,
     child: &ChildBucket,
     task_id: &str,
 ) {
@@ -1013,6 +1075,16 @@ fn merge_stranded_responses(
         if stranded.is_empty() {
             continue;
         }
+        parent_indices
+            .entry(*source_payload_index)
+            .or_default()
+            .extend(
+                child
+                    .source_response_indices
+                    .get(child_payload_index)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         let for_self = parent_payloads.entry(*source_payload_index).or_default();
         for_self
             .input_responses
@@ -1199,6 +1271,7 @@ mod tests {
         )
         .unwrap();
         let mut child = ChildBucket {
+            source_response_indices: Vec::new(),
             answer_hook: None,
             child_continuation_token: token.into(),
             child_session_inbox: None,

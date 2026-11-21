@@ -189,6 +189,56 @@ pub trait Runtime: Send + Sync {
         Err("This runtime does not support standalone authored tools.".into())
     }
 
+    /// Reports native atomic publication support; it does not authorize a caller or session.
+    fn supports_delivery_publication(&self) -> bool {
+        false
+    }
+
+    /// Tests the exact pinned session's registered baseline before modern admission.
+    async fn has_session_publication_baseline(&self, _session_id: &str) -> Result<bool, BoxError> {
+        Ok(false)
+    }
+
+    /// Creates accepted work with a mandatory public identity, without fabricating an outcome.
+    async fn create_delivery(
+        &self,
+        _input: RunInput,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into())
+    }
+
+    /// Dispatches to one exact modern session without following a replacement.
+    async fn dispatch_delivery_session(
+        &self,
+        _session_id: &str,
+        _command: crate::delivery::DeliveryCommand,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into())
+    }
+
+    /// Dispatches to the actual owner of a channel-local continuation token.
+    async fn dispatch_delivery_continuation(
+        &self,
+        _token: &str,
+        _command: crate::delivery::DeliveryCommand,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into())
+    }
+
+    /// Reads complete physical modern lines; legacy offsets are never reinterpreted.
+    async fn get_session_lines(
+        &self,
+        _session_id: &str,
+        _options: crate::delivery::SessionLineReadOptions,
+    ) -> Result<crate::delivery::SessionLineStream, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into())
+    }
+
+    /// Returns the modern line tail, or minus one before its first committed line.
+    async fn get_session_line_tail(&self, _session_id: &str) -> Result<i64, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into())
+    }
+
     /// Starts a new run from a flat platform-shape input.
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError>;
 

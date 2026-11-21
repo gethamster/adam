@@ -207,6 +207,59 @@ async fn retire_client_session(
     Ok(response.result)
 }
 
+/// The transport boundary distinguishes local cancellation from an attempted mutation.
+#[derive(Debug)]
+pub(crate) enum SessionJsonDispatchError {
+    NotDispatched,
+    Attempted(crate::transport::TransportError),
+}
+impl SessionJsonDispatchError {
+    pub(crate) fn into_transport(self) -> crate::transport::TransportError {
+        match self {
+            Self::NotDispatched => crate::transport::TransportError::Aborted,
+            Self::Attempted(error) => error,
+        }
+    }
+}
+impl From<SessionJsonDispatchError> for SessionControlError {
+    fn from(error: SessionJsonDispatchError) -> Self {
+        Self::Transport(error.into_transport())
+    }
+}
+
+/// Shared JSON transport for both stream profiles. It never retries a mutation.
+pub(crate) async fn send_session_json(
+    ctx: &SessionContext,
+    path: &str,
+    body: Option<serde_json::Value>,
+    per_request: Option<Vec<(String, String)>>,
+    signal: Option<CancelSignal>,
+) -> Result<crate::transport::TransportResponse, SessionJsonDispatchError> {
+    if signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
+        return Err(SessionJsonDispatchError::NotDispatched);
+    }
+    let mut headers = ctx.resolve_headers(per_request).await;
+    if signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
+        return Err(SessionJsonDispatchError::NotDispatched);
+    }
+    headers.push(("content-type".into(), "application/json".into()));
+    let mut request = TransportRequest::post(crate::url::create_client_url(&ctx.host, path, None))
+        .headers(headers)
+        .redirect(ctx.redirect);
+    if let Some(body) = body {
+        request = request.body(Bytes::from(
+            serde_json::to_vec(&body).expect("JSON value serializes"),
+        ));
+    }
+    if let Some(signal) = signal {
+        request = request.signal(signal);
+    }
+    ctx.transport
+        .send(request)
+        .await
+        .map_err(SessionJsonDispatchError::Attempted)
+}
+
 async fn post_json(
     ctx: &SessionContext,
     operation: &str,
@@ -214,26 +267,8 @@ async fn post_json(
     body: Option<serde_json::Map<String, serde_json::Value>>,
     signal: Option<CancelSignal>,
 ) -> Result<serde_json::Value, SessionControlError> {
-    if signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
-        return Err(crate::transport::TransportError::Aborted.into());
-    }
-    let mut headers = ctx.resolve_headers(None).await;
-    if signal.as_ref().is_some_and(CancelSignal::is_cancelled) {
-        return Err(crate::transport::TransportError::Aborted.into());
-    }
-    headers.push(("content-type".to_string(), "application/json".to_string()));
-    let mut request = TransportRequest::post(crate::url::create_client_url(&ctx.host, path, None))
-        .headers(headers)
-        .redirect(ctx.redirect);
-    if let Some(body) = body {
-        request = request.body(Bytes::from(
-            serde_json::to_vec(&serde_json::Value::Object(body)).unwrap(),
-        ));
-    }
-    if let Some(signal) = signal {
-        request = request.signal(signal);
-    }
-    let response = ctx.transport.send(request).await?;
+    let response =
+        send_session_json(ctx, path, body.map(serde_json::Value::Object), None, signal).await?;
     let status = response.status;
     let response_headers = response.headers.clone();
     let text = response.text().await?;

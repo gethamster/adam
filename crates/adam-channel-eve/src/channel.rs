@@ -13,7 +13,7 @@ use adam_channel::http::{
 };
 use adam_channel::route_context::{
     AgentInfoRouteResponse, RemoteAgentStreamHeadersInput, RemoteAgentStreamHeadersResolver,
-    RouteInvocationRuns, RouteSessionCreator, RouteSessionInput,
+    RouteDeliveryRuntime, RouteInvocationRuns, RouteSessionCreator, RouteSessionInput,
 };
 use adam_channel::routes::{
     RouteDefinition, RouteHandlerArgs, delete, get, head, patch, post, put,
@@ -193,6 +193,146 @@ async fn require_session_owner_with_expired_metadata(
         return Err(denied());
     }
     Ok(())
+}
+
+async fn session_request_auth(
+    request: &ChannelRequest,
+    auth: &[AuthFn],
+) -> Result<Result<SessionAuthContext, ChannelResponse>, BoxError> {
+    let modern = match delivery_profile(request) {
+        Ok(modern) => modern,
+        Err(response) => return Ok(Err(response)),
+    };
+    Ok(authenticate(request, auth).await?.map_err(|response| {
+        if modern {
+            delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
+        } else {
+            response
+        }
+    }))
+}
+
+async fn require_delivery_session(
+    session: &adam_channel::session::Session,
+) -> Result<(), ChannelResponse> {
+    if !session.runtime().supports_delivery_publication() {
+        return Err(delivery_rejection(
+            json_error(StatusCode::CONFLICT, "Delivery publication is unavailable."),
+            "DELIVERY_PROFILE_UNSUPPORTED",
+        ));
+    }
+    match session
+        .runtime()
+        .has_session_publication_baseline(&session.id)
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(delivery_rejection(
+            json_error(
+                StatusCode::CONFLICT,
+                "Session has no delivery publication baseline.",
+            ),
+            "DELIVERY_SESSION_UNSUPPORTED",
+        )),
+        Err(error) => Err(failure(
+            "Session delivery state is unavailable.",
+            &error,
+            Some(&session.id),
+            "delivery baseline lookup failed",
+        )),
+    }
+}
+
+fn delivery_accepted(delivery: &adam_channel::delivery::Delivery) -> ChannelResponse {
+    let receipt = delivery.receipt();
+    accepted_response(
+        &receipt.session_id,
+        Some(&receipt.delivery_id),
+        delivery.acknowledgement(),
+    )
+    .with_header(EVE_STREAM_VERSION_HEADER, "27")
+}
+
+async fn delivery_control_route(
+    operation: &str,
+    request: &ChannelRequest,
+    session: adam_channel::session::Session,
+    auth: SessionAuthContext,
+) -> ChannelResponse {
+    use adam_channel::delivery::{CancelTarget, DeliveryControl, DeliveryControlOptions};
+    if let Err(response) = require_delivery_session(&session).await {
+        return response;
+    }
+    let mut payload = match parse_optional_json_request(request) {
+        Ok(payload) => payload,
+        Err(response) => return delivery_rejection(response, "DELIVERY_INVALID_INPUT"),
+    };
+    let key = match delivery_idempotency_key(&payload) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    payload.remove("idempotencyKey");
+    let allowed: &[&str] = match operation {
+        "cancel" => &["turnId", "taskId", "tasks"],
+        "end" | "reset" => &["reason"],
+        _ => &[],
+    };
+    if payload.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return delivery_rejection(
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "Unexpected delivery control field.",
+            ),
+            "DELIVERY_INVALID_INPUT",
+        );
+    }
+    let no_turn = payload
+        .get("turnId")
+        .is_some_and(serde_json::Value::is_null);
+    if no_turn {
+        payload.remove("turnId");
+    }
+    let parsed_request = request.clone().with_json_body(&payload);
+    let action = match operation {
+        "cancel" => match parse_cancel_turn_body(&parsed_request) {
+            Ok(body) => DeliveryControl::Cancel {
+                target: if no_turn {
+                    CancelTarget::NoTurn
+                } else {
+                    body.turn_id.map(CancelTarget::Exact).unwrap_or_default()
+                },
+                task_id: body.task_id,
+                tasks: body.tasks,
+            },
+            Err(response) => return delivery_rejection(response, "DELIVERY_INVALID_INPUT"),
+        },
+        "clear" => DeliveryControl::Clear,
+        "compact" => DeliveryControl::Compact,
+        "end" | "reset" => match parse_reset_body(&parsed_request) {
+            Ok(reason) => DeliveryControl::End { reason },
+            Err(response) => return delivery_rejection(response, "DELIVERY_INVALID_INPUT"),
+        },
+        _ => {
+            return delivery_rejection(
+                json_error(StatusCode::BAD_REQUEST, "Unknown delivery control."),
+                "DELIVERY_INVALID_INPUT",
+            );
+        }
+    };
+    let options = DeliveryControlOptions {
+        auth: Some(Some(auth)),
+        delivery_id: key.as_deref().map(delivery_id_from_key),
+        idempotency_key: key,
+    };
+    match session.control_delivery(action, options).await {
+        Ok(delivery) => delivery_accepted(&delivery),
+        Err(error) => failure(
+            "Delivery control could not be acknowledged.",
+            &error,
+            Some(&session.id),
+            "delivery control dispatch failed",
+        ),
+    }
 }
 
 fn accepted_response(
@@ -377,9 +517,23 @@ async fn create_session_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
-    let payload = try_response!(parse_optional_json_request(&request));
-    try_response!(reject_session_continuation_token(&payload));
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
+    let payload =
+        try_response!(
+            parse_optional_json_request(&request).map_err(|response| if modern {
+                delivery_rejection(response, "DELIVERY_INVALID_INPUT")
+            } else {
+                response
+            })
+        );
+    try_response!(
+        reject_session_continuation_token(&payload).map_err(|response| if modern {
+            delivery_rejection(response, "DELIVERY_INVALID_INPUT")
+        } else {
+            response
+        })
+    );
     let forwarded = try_response!(
         resolve_forwarded_principal(ResolveForwardedPrincipalInput {
             trusted_forwarders: input.trusted_forwarders.as_ref(),
@@ -388,8 +542,60 @@ async fn create_session_route(
         })
         .await
     );
-    let body = try_response!(parse_create_body(&payload));
+    let body = try_response!(parse_create_body(&payload).map_err(|response| if modern {
+        delivery_rejection(response, "DELIVERY_INVALID_INPUT")
+    } else {
+        response
+    }));
+    if modern && (payload.contains_key("answers") || payload.contains_key("deliveryId")) {
+        return Ok(delivery_rejection(
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "Initial delivery requires a message.",
+            ),
+            "DELIVERY_INVALID_INPUT",
+        ));
+    }
+    if modern && payload.contains_key("idempotencyKey") {
+        return Ok(delivery_rejection(
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "idempotencyKey is only supported for an existing session.",
+            ),
+            "DELIVERY_INVALID_INPUT",
+        ));
+    }
+    let modern_source = if modern {
+        match args.extensions.get::<RouteDeliveryRuntime>() {
+            Some(service) if service.runtime.supports_delivery_publication() => {
+                Some(service.clone())
+            }
+            _ => {
+                return Ok(delivery_rejection(
+                    json_error(StatusCode::CONFLICT, "Delivery publication is unavailable."),
+                    "DELIVERY_PROFILE_UNSUPPORTED",
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let initial_delivery = modern_source
+        .as_ref()
+        .filter(|_| body.message.is_some())
+        .map(|service| {
+            adam_channel::delivery_metadata::create_channel_delivery_metadata(&service.source)
+        });
 
+    if modern && body.operation_id.is_some() {
+        return Ok(delivery_rejection(
+            json_error(
+                StatusCode::BAD_REQUEST,
+                "Use the legacy create operationId or the delivery profile, not both.",
+            ),
+            "DELIVERY_INVALID_INPUT",
+        ));
+    }
     let baggage = request.header("baggage");
     let forwarded_parent_session = match &body.callback {
         None => BaggageRead::Absent,
@@ -554,6 +760,7 @@ async fn create_session_route(
         }),
     });
     let run_input = RouteSessionInput {
+        delivery: initial_delivery.clone(),
         task_delivery_policy: body.task_delivery_policy,
         activity_observer: body.activity_observer.clone(),
         audience_auth: Some(Some(auth_result.clone())),
@@ -586,10 +793,36 @@ async fn create_session_route(
         ..Default::default()
     };
     match create_session.create(run_input).await {
-        Ok(handle) => Ok(accepted_creation_response(
-            &handle.session_id,
-            body.operation_id.as_deref(),
-        )),
+        Ok(handle) => {
+            if let Some(service) = modern_source {
+                match service
+                    .runtime
+                    .has_session_publication_baseline(&handle.session_id)
+                    .await
+                {
+                    Ok(true) => {}
+                    _ => {
+                        return Ok(json_error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "Session was accepted but its delivery publication is unavailable.",
+                        )
+                        .with_header(EVE_SESSION_ID_HEADER, &handle.session_id));
+                    }
+                }
+                return Ok(accepted_response(
+                    &handle.session_id,
+                    initial_delivery
+                        .as_ref()
+                        .map(|delivery| delivery.delivery_id.as_str()),
+                    None,
+                )
+                .with_header(EVE_STREAM_VERSION_HEADER, "27"));
+            }
+            Ok(accepted_creation_response(
+                &handle.session_id,
+                body.operation_id.as_deref(),
+            ))
+        }
         Err(error) => Ok(failure(
             "Failed to create the session.",
             &error,
@@ -605,10 +838,23 @@ async fn session_message_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
-    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
-    let payload = try_response!(parse_json_request(&request));
+    try_response!(
+        require_session_owner(&input, &args, &session_id, &auth_result)
+            .await
+            .map_err(|response| if modern {
+                delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
+            } else {
+                response
+            })
+    );
+    let payload = try_response!(parse_json_request(&request).map_err(|response| if modern {
+        delivery_rejection(response, "DELIVERY_INVALID_INPUT")
+    } else {
+        response
+    }));
     let forwarded = try_response!(
         resolve_forwarded_principal(ResolveForwardedPrincipalInput {
             trusted_forwarders: input.trusted_forwarders.as_ref(),
@@ -617,7 +863,19 @@ async fn session_message_route(
         })
         .await
     );
-    let body = try_response!(parse_session_message_body(&payload));
+    let modern_key = if modern {
+        try_response!(delivery_idempotency_key(&payload))
+    } else {
+        None
+    };
+    let body = if modern {
+        try_response!(parse_delivery_message_body(&payload))
+    } else {
+        try_response!(parse_session_message_body(&payload))
+    };
+    if modern {
+        try_response!(require_delivery_session(&(args.attach_session)(&session_id)).await);
+    }
     if body.delivery_id.is_some() && forwarded.auth().principal_type == "anonymous" {
         return Ok(json_error(
             StatusCode::BAD_REQUEST,
@@ -649,13 +907,17 @@ async fn session_message_route(
 
     let session = (args.attach_session)(&session_id);
     let delivery = SessionDeliveryOptions {
-        idempotency_key: None,
-        delivery_id: body.delivery_id.as_ref().map(|id| {
-            format!(
-                "eve:browser:{}",
-                crate::request::derive_operation_continuation_token(forwarded.auth(), id)
-            )
-        }),
+        idempotency_key: modern_key.clone(),
+        delivery_id: if modern {
+            modern_key.as_deref().map(delivery_id_from_key)
+        } else {
+            body.delivery_id.as_ref().map(|id| {
+                format!(
+                    "eve:browser:{}",
+                    crate::request::derive_operation_continuation_token(forwarded.auth(), id)
+                )
+            })
+        },
         activity_observer: body.activity_observer.clone(),
         auth: dispatch_auth,
         callback: body.callback.clone(),
@@ -663,6 +925,33 @@ async fn session_message_route(
         output_schema: body.output_schema.clone(),
         client_context: body.context.clone(),
     };
+    if modern {
+        let result = match body.input_responses.clone() {
+            None => {
+                session
+                    .send_delivery(
+                        body.message.clone().expect("parsed message"),
+                        SessionSendOptions {
+                            delivery,
+                            title,
+                            turn_policy: body.turn_policy,
+                            task_delivery_policy: body.task_delivery_policy,
+                        },
+                    )
+                    .await
+            }
+            Some(responses) => session.respond_delivery(responses, delivery).await,
+        };
+        return Ok(match result {
+            Ok(delivery) => delivery_accepted(&delivery),
+            Err(error) => failure(
+                "Delivery could not be acknowledged.",
+                &error,
+                Some(&session_id),
+                "delivery message dispatch failed",
+            ),
+        });
+    }
     let result = match body.input_responses {
         None => {
             session
@@ -724,9 +1013,27 @@ async fn cancel_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
-    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
+    try_response!(
+        require_session_owner(&input, &args, &session_id, &auth_result)
+            .await
+            .map_err(|response| if modern {
+                delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
+            } else {
+                response
+            })
+    );
+    if modern {
+        return Ok(delivery_control_route(
+            "cancel",
+            &request,
+            (args.attach_session)(&session_id),
+            auth_result,
+        )
+        .await);
+    }
     let body = try_response!(parse_cancel_turn_body(&request));
     let result = match (args.attach_session)(&session_id)
         .cancel(CancelCommand {
@@ -761,9 +1068,27 @@ async fn compact_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
-    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
+    try_response!(
+        require_session_owner(&input, &args, &session_id, &auth_result)
+            .await
+            .map_err(|response| if modern {
+                delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
+            } else {
+                response
+            })
+    );
+    if modern {
+        return Ok(delivery_control_route(
+            "compact",
+            &request,
+            (args.attach_session)(&session_id),
+            auth_result,
+        )
+        .await);
+    }
     try_response!(parse_session_control_body(&request));
     let result = match (args.attach_session)(&session_id).compact().await {
         Ok(result) => result,
@@ -784,9 +1109,27 @@ async fn clear_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
-    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
+    try_response!(
+        require_session_owner(&input, &args, &session_id, &auth_result)
+            .await
+            .map_err(|response| if modern {
+                delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
+            } else {
+                response
+            })
+    );
+    if modern {
+        return Ok(delivery_control_route(
+            "clear",
+            &request,
+            (args.attach_session)(&session_id),
+            auth_result,
+        )
+        .await);
+    }
     try_response!(parse_session_control_body(&request));
     let result = match (args.attach_session)(&session_id).clear().await {
         Ok(result) => result,
@@ -816,9 +1159,27 @@ async fn end_route(
     args: RouteHandlerArgs,
     operation: &'static str,
 ) -> Result<ChannelResponse, BoxError> {
-    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
-    try_response!(require_session_owner(&input, &args, &session_id, &auth_result).await);
+    try_response!(
+        require_session_owner(&input, &args, &session_id, &auth_result)
+            .await
+            .map_err(|response| if modern {
+                delivery_rejection(response, "DELIVERY_NOT_AUTHORIZED")
+            } else {
+                response
+            })
+    );
+    if modern {
+        return Ok(delivery_control_route(
+            "end",
+            &request,
+            (args.attach_session)(&session_id),
+            auth_result,
+        )
+        .await);
+    }
     let reason = try_response!(parse_reset_body(&request));
     let result: ResetSessionResult = match (args.attach_session)(&session_id).end(reason).await {
         Ok(result) => result,
@@ -842,13 +1203,17 @@ async fn stream_route(
     request: ChannelRequest,
     args: RouteHandlerArgs,
 ) -> Result<ChannelResponse, BoxError> {
-    let auth_result = try_response!(authenticate(&request, &input.auth).await?);
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
     let session_id = try_response!(require_session_id(&args.params));
     try_response!(
         require_session_owner_with_expired_metadata(&input, &args, &session_id, &auth_result, true)
             .await
     );
     let session = (args.attach_session)(&session_id);
+    if modern {
+        return Ok(create_delivery_stream_response(&request, &session).await);
+    }
     Ok(create_session_stream_response(&request, &session).await)
 }
 

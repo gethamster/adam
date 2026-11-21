@@ -1,0 +1,894 @@
+//! Settlement is a sibling operation after actual native StepCompleted, never an event ACK.
+use super::delivery_publication::{fact, publish, settlement_fact, step_error};
+use super::delivery_state::{DeliveryState, SourceBinding, SourceDetail, invalid};
+use super::turn_step_types::{DurableStepAction, DurableStepResult};
+use crate::error::SessionResult;
+use adam_protocol::{DeliveryOutcome, JsonValue, StreamEventBody};
+use adam_workflow::store::{
+    SessionCompletedSource, SessionDeliverySettlement, SessionJournalRecord, SessionReplyPart,
+    SessionTerminalDelta, SessionTerminalOutcome, SessionTerminalReady, SessionTerminalTurn,
+    SessionTurnOutcome, SessionTurnSettlement,
+};
+use adam_workflow::{StepStatus, WorkflowCtx};
+
+pub(crate) async fn settle_completed(
+    workflow: &WorkflowCtx,
+    enabled: bool,
+    source: SessionCompletedSource,
+) -> SessionResult<()> {
+    if !enabled {
+        return Ok(());
+    }
+    let input = serde_json::to_value(&source)?;
+    workflow
+        .step(
+            "settleSessionDeliveries",
+            input,
+            move |step, input| async move {
+                let source: SessionCompletedSource = serde_json::from_value(input.clone())
+                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id)
+                    .await
+                    .map_err(step_error)?
+                else {
+                    return Err(adam_workflow::StepError::fatal(
+                        "Native Session baseline is missing.",
+                    ));
+                };
+                super::delivery_state::verify_completed(
+                    &step.run_id,
+                    &source,
+                    &state.steps,
+                    &state.events,
+                )
+                .map_err(step_error)?;
+                let result: DurableStepResult = serde_json::from_value(source.output.clone())
+                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                // A one-shot ending's final delivery and session.ended belong to actual RunCompleted.
+                if matches!(
+                    result.action,
+                    DurableStepAction::Done { .. }
+                        | DurableStepAction::Continue
+                        | DurableStepAction::Steered
+                ) {
+                    return Ok(JsonValue::Null);
+                }
+                let sources = completed_turn_sources(&state, &source).map_err(step_error)?;
+                let (delta, facts) =
+                    live_transition(&state, &source, &sources, &result).map_err(step_error)?;
+                if !facts.is_empty() {
+                    publish(&step, &input, 0, delta, facts, sources)
+                        .await
+                        .map_err(step_error)?;
+                }
+                Ok(JsonValue::Null)
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+fn completed_turn_sources(
+    state: &DeliveryState,
+    current: &SessionCompletedSource,
+) -> SessionResult<Vec<SessionCompletedSource>> {
+    let run_id = &state.terminal.session_run_id;
+    let current_step = state
+        .steps
+        .iter()
+        .find(|step| step.step_id == current.step_id)
+        .ok_or_else(invalid)?;
+    let completed_slot = |source: &SessionCompletedSource| {
+        state.events.iter().find_map(|event| {
+            (event.run_id == *run_id
+                && event.correlation_id.as_deref() == Some(source.step_id.as_str())
+                && matches!(&event.data, adam_workflow::EventData::StepCompleted { result, .. } if result == &source.output))
+                .then_some(event.slot)
+        }).ok_or_else(invalid)
+    };
+    let current_slot = completed_slot(current)?;
+    let mut owners = state.terminal.turns.iter().filter(|turn| !turn.settled);
+    let Some(owner) = owners.next() else {
+        return Ok(vec![current.clone()]);
+    };
+    if owners.next().is_some() {
+        return Err(invalid());
+    }
+    let mut accounted = std::collections::HashSet::new();
+    let mut source_owners =
+        std::collections::BTreeMap::<String, std::collections::HashSet<Option<String>>>::new();
+    for record in &state.records {
+        let SessionJournalRecord::Publication(record) = record else {
+            continue;
+        };
+        let binding: SourceBinding =
+            serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+        accounted.extend(binding.completed.into_iter().map(|source| source.step_id));
+        if let SourceDetail::Normalized { owner_turn, .. } = binding.detail {
+            let Some(native) = state.steps.iter().find(|step| {
+                step.run_id == *run_id
+                    && step.step_id == binding.publisher_step_id
+                    && step.status == StepStatus::Completed
+                    && step.attempt == record.receipt.committed_attempt
+                    && record.key.attempt == Some(step.attempt)
+            }) else {
+                continue;
+            };
+            source_owners
+                .entry(native.step_id.clone())
+                .or_default()
+                .insert(owner_turn);
+        }
+    }
+    let mut sources = Vec::new();
+    for native in &state.steps {
+        if native.step_id == current.step_id
+            || accounted.contains(&native.step_id)
+            || native.run_id != *run_id
+            || native.status != StepStatus::Completed
+            || native.step_name != current_step.step_name
+        {
+            continue;
+        }
+        let Some(owners) = source_owners.get(&native.step_id) else {
+            continue;
+        };
+        if !owners.contains(&Some(owner.turn_id.clone())) {
+            continue;
+        }
+        if owners.len() != 1 {
+            return Err(invalid());
+        }
+        let source = SessionCompletedSource {
+            step_id: native.step_id.clone(),
+            input: native.input.clone(),
+            output: native.output.clone().ok_or_else(invalid)?,
+        };
+        let slot = completed_slot(&source)?;
+        if slot >= current_slot {
+            continue;
+        }
+        super::delivery_state::verify_completed(run_id, &source, &state.steps, &state.events)?;
+        sources.push((slot, source));
+    }
+    if let Some(owners) = source_owners.get(&current.step_id)
+        && (owners.len() != 1 || !owners.contains(&Some(owner.turn_id.clone())))
+    {
+        return Err(invalid());
+    }
+    sources.push((current_slot, current.clone()));
+    sources.sort_by_key(|(slot, _)| *slot);
+    Ok(sources.into_iter().map(|(_, source)| source).collect())
+}
+
+fn normalized(
+    state: &DeliveryState,
+    source: &SessionCompletedSource,
+    owner: Option<&str>,
+) -> SessionResult<(
+    Vec<adam_protocol::StreamEvent>,
+    Vec<adam_harness::usage_handoff::SessionDeliveryDecision>,
+    Vec<super::delivery_state::DeliveryOrigin>,
+    Option<adam_harness::usage_handoff::SessionMaintenanceDecision>,
+)> {
+    let attempt = state
+        .steps
+        .iter()
+        .find(|step| step.step_id == source.step_id)
+        .ok_or_else(invalid)?
+        .attempt;
+    let mut events = Vec::new();
+    let mut decisions = Vec::new();
+    let mut skipped = Vec::new();
+    let mut maintenance = None;
+    for record in &state.records {
+        if let SessionJournalRecord::Publication(record) = record {
+            if record.key.step_id != source.step_id || record.receipt.committed_attempt != attempt {
+                continue;
+            }
+            let binding: SourceBinding =
+                serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+            match binding.detail {
+                SourceDetail::Normalized { event, owner_turn } => {
+                    if owner.is_none_or(|owner| owner_turn.as_deref() == Some(owner)) {
+                        events.push(*event);
+                    }
+                }
+                SourceDetail::Maintenance { decision } => {
+                    if maintenance.replace(decision).is_some() {
+                        return Err(invalid());
+                    }
+                }
+                SourceDetail::SkippedCarriers { origins, .. } => skipped.extend(origins),
+                SourceDetail::Decisions {
+                    decisions: incoming,
+                } => decisions.extend(incoming),
+                SourceDetail::Transition => {}
+            }
+        }
+    }
+    Ok((events, decisions, skipped, maintenance))
+}
+
+fn parts_for(
+    events: &[adam_protocol::StreamEvent],
+    owner: &str,
+) -> SessionResult<Vec<SessionReplyPart>> {
+    let mut parts = Vec::new();
+    for event in events {
+        let id = event
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.id.clone())
+            .ok_or_else(invalid)?;
+        match &event.body {
+            StreamEventBody::MessageCompleted(data) => {
+                if let Some(text) = &data.message {
+                    parts.push(SessionReplyPart::Text {
+                        part_id: id,
+                        turn_id: owner.into(),
+                        text: text.clone(),
+                    });
+                }
+            }
+            StreamEventBody::ResultCompleted(data) => parts.push(SessionReplyPart::Result {
+                part_id: id,
+                turn_id: owner.into(),
+                value: data.result.clone(),
+            }),
+            _ => {}
+        }
+    }
+    Ok(parts)
+}
+
+fn part_facts(parts: &[SessionReplyPart]) -> SessionResult<Vec<JsonValue>> {
+    parts
+        .iter()
+        .map(|part| match part {
+            SessionReplyPart::Text {
+                part_id,
+                turn_id,
+                text,
+            } => fact(
+                "content.completed",
+                serde_json::json!({"partId":part_id,"kind":"text","phase":"reply","value":text}),
+                Some(turn_id),
+            ),
+            SessionReplyPart::Result {
+                part_id,
+                turn_id,
+                value,
+            } => fact(
+                "content.completed",
+                serde_json::json!({"partId":part_id,"kind":"result","phase":"reply","value":value}),
+                Some(turn_id),
+            ),
+        })
+        .collect()
+}
+
+fn live_transition(
+    state: &DeliveryState,
+    source: &SessionCompletedSource,
+    sources: &[SessionCompletedSource],
+    result: &DurableStepResult,
+) -> SessionResult<(SessionTerminalDelta, Vec<JsonValue>)> {
+    let mut events = Vec::new();
+    let mut gate_decisions = Vec::new();
+    let mut skipped = Vec::new();
+    let mut maintenance = None;
+    for source in sources {
+        let (next_events, decisions, next_skipped, next_maintenance) =
+            normalized(state, source, None)?;
+        events.extend(next_events);
+        gate_decisions.extend(decisions);
+        skipped.extend(next_skipped);
+        if let Some(next) = next_maintenance
+            && maintenance.replace(next).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    let paused = matches!(result.action, DurableStepAction::HeldQuestion { .. })
+        || matches!(&result.action,DurableStepAction::Park{pending,settled:None} if pending.has_pending_input_batch || pending.has_pending_authorization);
+    let mut cancelled = matches!(result.action, DurableStepAction::Cancelled);
+    let mut delta = SessionTerminalDelta::default();
+    let mut facts = Vec::new();
+    let control = source
+        .input
+        .get("input")
+        .and_then(|input| input.get("control"))
+        .and_then(JsonValue::as_str);
+    cancelled |= control == Some("clear");
+    let control_origins: Vec<super::delivery_state::DeliveryOrigin> = source
+        .input
+        .get("input")
+        .and_then(|input| input.get("deliveryOrigins"))
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?
+        .unwrap_or_default();
+    let control_ids = state.origin_ids(&control_origins)?;
+    for delivery in &state.terminal.deliveries {
+        if !delivery.admitted || delivery.settlement.is_some() {
+            continue;
+        }
+        if let Some(control) = control {
+            if !control_ids.contains(&delivery.delivery_id)
+                || !matches!(control, "clear" | "compact")
+            {
+                continue;
+            }
+        } else if delivery.consumed_turn.is_none() {
+            continue;
+        }
+        let selected = gate_decisions
+            .iter()
+            .filter(|decision| {
+                decision.selector.as_ref().is_some_and(|selector| {
+                    delivery.sources.iter().any(|source| match source {
+                        adam_workflow::store::SessionNativeSource::Initial {
+                            event_id,
+                            payload_ordinal,
+                        }
+                        | adam_workflow::store::SessionNativeSource::Inbox {
+                            event_id,
+                            payload_ordinal,
+                            ..
+                        } => {
+                            event_id == &selector.source_event_id
+                                && *payload_ordinal == selector.payload_index
+                        }
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        let dropped = skipped.iter().any(|origin| {
+            delivery.sources.iter().any(|source| match source {
+                adam_workflow::store::SessionNativeSource::Initial {
+                    event_id,
+                    payload_ordinal,
+                }
+                | adam_workflow::store::SessionNativeSource::Inbox {
+                    event_id,
+                    payload_ordinal,
+                    ..
+                } => event_id == &origin.event_id && *payload_ordinal == origin.payload_index,
+            })
+        });
+        let no_native_response =
+            delivery.kind == adam_workflow::SessionProjectionKind::Respond && selected.is_empty();
+        let mut outcome = if dropped || no_native_response {
+            DeliveryOutcome::Ignored
+        } else if control.is_some() {
+            DeliveryOutcome::Applied
+        } else if paused {
+            DeliveryOutcome::AwaitingInput
+        } else {
+            DeliveryOutcome::Handled
+        };
+        let mut reason = None;
+        for decision in selected {
+            use adam_harness::usage_handoff::SessionDeliveryDecisionOutcome as Outcome;
+            match &decision.outcome {
+                Outcome::InputResolved {
+                    outcome: adam_protocol::InputResolutionOutcome::Ignored,
+                } => {
+                    outcome = DeliveryOutcome::Ignored;
+                    reason = Some("ignored-native-response".into());
+                }
+                Outcome::InputResolved {
+                    outcome: adam_protocol::InputResolutionOutcome::Invalid,
+                } => {
+                    outcome = DeliveryOutcome::Refused;
+                    reason = Some("invalid-native-response".into());
+                }
+                Outcome::ApprovalAdmitted { .. } => {
+                    outcome = DeliveryOutcome::AwaitingInput;
+                }
+                Outcome::Ignored { reason: why } => {
+                    outcome = DeliveryOutcome::Ignored;
+                    reason = Some(why.clone());
+                }
+                Outcome::Refused { reason: why } => {
+                    outcome = DeliveryOutcome::Refused;
+                    reason = Some(why.clone());
+                }
+                _ => {
+                    outcome = if paused {
+                        DeliveryOutcome::AwaitingInput
+                    } else {
+                        DeliveryOutcome::Handled
+                    };
+                    reason = None;
+                }
+            }
+        }
+        let mut control_error = None;
+        if let Some(control) = control {
+            let observed = maintenance.as_ref().ok_or_else(invalid)?;
+            let kind = match observed.kind {
+                adam_harness::usage_handoff::SessionMaintenanceKind::Clear => "clear",
+                adam_harness::usage_handoff::SessionMaintenanceKind::Compact => "compact",
+            };
+            if kind != control {
+                return Err(invalid());
+            }
+            match &observed.outcome {
+                adam_harness::usage_handoff::SessionMaintenanceOutcome::Applied => {
+                    outcome = DeliveryOutcome::Applied
+                }
+                adam_harness::usage_handoff::SessionMaintenanceOutcome::Failed {
+                    code,
+                    message,
+                } => {
+                    outcome = DeliveryOutcome::Failed;
+                    reason = Some(message.clone());
+                    control_error = Some(adam_protocol::DeliveryErrorInfo::new(code, message));
+                }
+            }
+        }
+        let decision = SessionDeliverySettlement {
+            delivery_id: delivery.delivery_id.clone(),
+            outcome,
+            turn_id: delivery.consumed_turn.clone(),
+            reason,
+            error: control_error,
+        };
+        facts.push(settlement_fact(&decision)?);
+        delta.settled.push(decision);
+    }
+    for turn in state.terminal.turns.iter().filter(|turn| !turn.settled) {
+        let parts = parts_for(&events, &turn.turn_id)?;
+        facts.extend(part_facts(&parts)?);
+        interaction_facts(
+            state,
+            result,
+            &events,
+            &gate_decisions,
+            &turn.turn_id,
+            &mut delta,
+            &mut facts,
+        )?;
+        if paused {
+            let awaiting = state
+                .terminal
+                .interactions
+                .iter()
+                .filter(|interaction| interaction.turn_id == turn.turn_id && !interaction.settled)
+                .chain(delta.interactions.iter().filter(|interaction| {
+                    interaction.turn_id == turn.turn_id && !interaction.settled
+                }))
+                .map(|interaction| serde_json::json!({"interactionId":interaction.interaction_id}))
+                .collect::<Vec<_>>();
+            facts.push(fact(
+                "turn.paused",
+                serde_json::json!({"turnId":turn.turn_id,"awaiting":awaiting}),
+                Some(&turn.turn_id),
+            )?);
+        } else {
+            let reply = parts
+                .iter()
+                .map(|part| match part {
+                    SessionReplyPart::Text { part_id, .. }
+                    | SessionReplyPart::Result { part_id, .. } => part_id.clone(),
+                })
+                .collect::<Vec<_>>();
+            let mut data = serde_json::json!({"turnId":turn.turn_id,"outcome":if cancelled{"cancelled"}else{"completed"},"reply":reply});
+            if let Some(error) = events.iter().find_map(|event| match &event.body {
+                StreamEventBody::TurnFailed(error) => Some(error),
+                _ => None,
+            }) {
+                data["outcome"] = serde_json::json!("failed");
+                data["error"] = serde_json::json!({"code":error.code,"message":error.message});
+            }
+            facts.push(fact("turn.settled", data, Some(&turn.turn_id))?);
+            delta.turns.push(SessionTerminalTurn {
+                turn_id: turn.turn_id.clone(),
+                settled: true,
+            });
+        }
+    }
+    Ok((delta, facts))
+}
+
+fn no_turn_finalizer_source(
+    state: &DeliveryState,
+    entry: &JsonValue,
+) -> SessionResult<SessionCompletedSource> {
+    if !state.terminal.turns.is_empty()
+        || !state.terminal.interactions.is_empty()
+        || state
+            .terminal
+            .deliveries
+            .iter()
+            .any(|delivery| delivery.consumed_turn.is_some())
+        || state.steps.iter().any(|step| step.step_name == "turnStep")
+    {
+        return Err(invalid());
+    }
+    let run_id = &state.terminal.session_run_id;
+    let entry_context = state
+        .events
+        .iter()
+        .find_map(|event| {
+            if event.run_id != *run_id || event.event_id != state.terminal.run_created_event_id {
+                return None;
+            }
+            match &event.data {
+                adam_workflow::EventData::RunCreated { input, .. } => {
+                    input.get("serializedContext")?.as_object()
+                }
+                _ => None,
+            }
+        })
+        .ok_or_else(invalid)?;
+    if !super::delivery_publication::enabled(entry_context) {
+        return Err(invalid());
+    }
+    let failed = entry.get("isError").and_then(JsonValue::as_bool) == Some(true);
+    let name = if failed {
+        "emitTerminalSessionFailure"
+    } else {
+        "emitTerminalSessionCompletion"
+    };
+    let mut found = None;
+    for native in state.steps.iter().filter(|step| {
+        step.run_id == *run_id && step.status == StepStatus::Completed && step.step_name == name
+    }) {
+        let context = native
+            .input
+            .get("serializedContext")
+            .and_then(JsonValue::as_object)
+            .ok_or_else(invalid)?;
+        let turn_key = if failed { "turnId" } else { "turn" };
+        if !native.input.get(turn_key).is_some_and(JsonValue::is_null)
+            || !super::delivery_publication::enabled(context)
+            || entry_context
+                .iter()
+                .any(|(key, value)| context.get(key) != Some(value))
+            || context.get("eve.sessionId").and_then(JsonValue::as_str) != Some(run_id.as_str())
+        {
+            return Err(invalid());
+        }
+        let inbox: adam_protocol::inbox::SessionInboxAddress = serde_json::from_value(
+            context
+                .get("eve.sessionInbox")
+                .cloned()
+                .ok_or_else(invalid)?,
+        )
+        .map_err(|_| invalid())?;
+        if inbox.session_id != *run_id {
+            return Err(invalid());
+        }
+        let inbox_token = adam_protocol::inbox::session_inbox_hook_token(
+            &adam_protocol::inbox::session_command_hook_token(&inbox.session_id),
+        );
+        if !state.events.iter().any(|event| event.run_id == *run_id && matches!(&event.data,
+            adam_workflow::EventData::HookCreated { token, purpose: Some(adam_workflow::HookPurpose::SessionInbox), metadata: Some(metadata), is_system: true, is_webhook: false, .. }
+            if token == &inbox_token && metadata.get("sessionId").and_then(JsonValue::as_str) == Some(run_id.as_str()))) {
+            return Err(invalid());
+        }
+        let output = state
+            .events
+            .iter()
+            .find_map(|event| {
+                if event.run_id != *run_id
+                    || event.correlation_id.as_deref() != Some(native.step_id.as_str())
+                {
+                    return None;
+                }
+                match &event.data {
+                    adam_workflow::EventData::StepCompleted { result, .. } if result.is_null() => {
+                        Some(result.clone())
+                    }
+                    _ => None,
+                }
+            })
+            .ok_or_else(invalid)?;
+        let source = SessionCompletedSource {
+            step_id: native.step_id.clone(),
+            input: native.input.clone(),
+            output,
+        };
+        super::delivery_state::verify_completed(run_id, &source, &state.steps, &state.events)?;
+        if found.replace(source).is_some() {
+            return Err(invalid());
+        }
+    }
+    found.ok_or_else(invalid)
+}
+
+pub(crate) async fn stage_terminal_ready(
+    workflow: &WorkflowCtx,
+    enabled: bool,
+    entry: &JsonValue,
+) -> SessionResult<()> {
+    if !enabled {
+        return Ok(());
+    }
+    let input = serde_json::json!({"entry":entry});
+    workflow
+        .step(
+            "stageSessionTerminalReady",
+            input,
+            move |step, input| async move {
+                let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id)
+                    .await
+                    .map_err(step_error)?
+                else {
+                    return Err(adam_workflow::StepError::fatal(
+                        "Native Session baseline is missing.",
+                    ));
+                };
+                if state.terminal.ready.is_some() {
+                    return Ok(JsonValue::Null);
+                }
+                let mut sources = state
+                    .steps
+                    .iter()
+                    .filter(|native| {
+                        native.status == StepStatus::Completed && native.step_name == "turnStep"
+                    })
+                    .map(|native| SessionCompletedSource {
+                        step_id: native.step_id.clone(),
+                        input: native.input.clone(),
+                        output: native.output.clone().unwrap_or(JsonValue::Null),
+                    })
+                    .collect::<Vec<_>>();
+                if sources.is_empty() {
+                    sources.push(no_turn_finalizer_source(&state, &input["entry"]).map_err(step_error)?);
+                }
+                let mut parts = Vec::new();
+                let mut turns = Vec::new();
+                for turn in state.terminal.turns.iter().filter(|turn| !turn.settled) {
+                    let mut reply = Vec::new();
+                    let mut turn_error=None;
+                    for source in &sources {
+                        let (events, _, _, _) =
+                            normalized(&state, source, Some(&turn.turn_id)).map_err(step_error)?;
+                        if let Some(error)=events.iter().find_map(|event|match &event.body{StreamEventBody::TurnFailed(error)=>Some(error),_=>None}){turn_error=Some(adam_protocol::DeliveryErrorInfo::new(&error.code,&error.message));}
+                        let found = parts_for(&events, &turn.turn_id).map_err(step_error)?;
+                        reply.extend(found.iter().map(|part| match part {
+                            SessionReplyPart::Text { part_id, .. }
+                            | SessionReplyPart::Result { part_id, .. } => part_id.clone(),
+                        }));
+                        parts.extend(found);
+                    }
+                    turns.push(SessionTurnSettlement {
+                        turn_id: turn.turn_id.clone(),
+                        outcome: if turn_error.is_some() || input["entry"].get("isError").and_then(JsonValue::as_bool)==Some(true){SessionTurnOutcome::Failed}else{SessionTurnOutcome::Completed},
+                        reply,
+                        error: turn_error,
+                    });
+                }
+                let mut final_decisions=Vec::new();let mut final_skipped=Vec::new();
+                for source in &sources {let (_,decisions,skipped,_)=normalized(&state,source,None).map_err(step_error)?;final_decisions.extend(decisions);final_skipped.extend(skipped);}
+                let decisions=state.terminal.deliveries.iter().filter(|delivery|delivery.settlement.is_none()).map(|delivery| {
+                    let matching=|selector:&adam_protocol::SessionDeliveryCarrier|delivery.sources.iter().any(|source|match source{adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal}|adam_workflow::store::SessionNativeSource::Inbox{event_id,payload_ordinal,..}=>event_id==&selector.source_event_id && *payload_ordinal==selector.payload_index});
+                    let dropped=final_skipped.iter().any(|origin|delivery.sources.iter().any(|source|match source{adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal}|adam_workflow::store::SessionNativeSource::Inbox{event_id,payload_ordinal,..}=>event_id==&origin.event_id && *payload_ordinal==origin.payload_index}));
+                    let mut outcome=if dropped || delivery.consumed_turn.is_none(){if delivery.kind==adam_workflow::SessionProjectionKind::End{DeliveryOutcome::Applied}else{DeliveryOutcome::Ignored}}else if delivery.kind==adam_workflow::SessionProjectionKind::Respond && !final_decisions.iter().any(|decision|decision.selector.as_ref().is_some_and(matching)){DeliveryOutcome::Ignored}else{DeliveryOutcome::Handled};
+                    let mut reason=None;
+                    for decision in final_decisions.iter().filter(|decision|decision.selector.as_ref().is_some_and(matching)){use adam_harness::usage_handoff::SessionDeliveryDecisionOutcome as Outcome;match &decision.outcome{Outcome::Ignored{reason:why}|Outcome::Refused{reason:why}=>{outcome=if matches!(&decision.outcome,Outcome::Ignored{..}){DeliveryOutcome::Ignored}else{DeliveryOutcome::Refused};reason=Some(why.clone());},Outcome::InputResolved{outcome:adam_protocol::InputResolutionOutcome::Ignored}=>outcome=DeliveryOutcome::Ignored,Outcome::InputResolved{outcome:adam_protocol::InputResolutionOutcome::Invalid}=>outcome=DeliveryOutcome::Refused,_=>{outcome=DeliveryOutcome::Handled;reason=None;}}}
+                    SessionDeliverySettlement{delivery_id:delivery.delivery_id.clone(),outcome,turn_id:delivery.consumed_turn.clone(),reason,error:None}
+                }).collect();
+                let mut published_parts = std::collections::BTreeSet::new();
+                for record in &state.records {
+                    for append in record
+                        .appends()
+                        .iter()
+                        .filter(|append| append.name == adam_workflow::store::SESSION_LINES_STREAM)
+                    {
+                        for bytes in &append.chunks {
+                            let line: JsonValue =
+                                serde_json::from_slice(bytes).map_err(|_| step_error(invalid()))?;
+                            for fact in line
+                                .get("facts")
+                                .and_then(JsonValue::as_array)
+                                .into_iter()
+                                .flatten()
+                            {
+                                if fact.get("type").and_then(JsonValue::as_str)
+                                    == Some("content.completed")
+ && let Some(id) = fact
+                                        .get("data")
+                                        .and_then(|data| data.get("partId"))
+                                        .and_then(JsonValue::as_str)
+ {
+                                        published_parts.insert(id.to_owned());
+
+                                }
+                            }
+                        }
+                    }
+                }
+                parts.retain(|part| {
+                    !published_parts.contains(match part {
+                        SessionReplyPart::Text { part_id, .. }
+                        | SessionReplyPart::Result { part_id, .. } => part_id,
+                    })
+                });
+                let terminal_error=turns.iter().find_map(|turn|turn.error.clone());
+                let ready = SessionTerminalReady {
+                    sources: sources.clone(),
+                    expected_entry_result: input["entry"].clone(),
+                    outcome: if input["entry"].get("isError").and_then(JsonValue::as_bool)==Some(true){SessionTerminalOutcome::Failed}else{SessionTerminalOutcome::Completed},
+                    decisions,
+                    turns,
+                    parts,
+                    error: terminal_error,
+                };
+                // Ready describes the future native terminal transaction. It does not
+                // publish a start or admission before that transaction actually commits.
+                let mut delta = SessionTerminalDelta::default();
+                let facts = Vec::new();
+                delta.ready = Some(ready);
+                publish(&step, &input, 0, delta, facts, sources)
+                    .await
+                    .map_err(step_error)?;
+                Ok(JsonValue::Null)
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+fn interaction_facts(
+    state: &DeliveryState,
+    result: &DurableStepResult,
+    events: &[adam_protocol::StreamEvent],
+    decisions: &[adam_harness::usage_handoff::SessionDeliveryDecision],
+    owner: &str,
+    delta: &mut SessionTerminalDelta,
+    facts: &mut Vec<JsonValue>,
+) -> SessionResult<()> {
+    let durable = crate::durable_session_store::read_durable_session(&result.fields.session_state)?;
+    let batches =
+        adam_harness::pending_input_batches::try_get_pending_input_batches(durable.state.as_ref())?;
+    for event in events {
+        match &event.body {
+            StreamEventBody::InputRequested(data) => {
+                for request in &data.requests {
+                    if state
+                        .terminal
+                        .interactions
+                        .iter()
+                        .any(|interaction| interaction.interaction_id == request.request_id)
+                        || !batches.iter().any(|batch| {
+                            batch
+                                .requests
+                                .iter()
+                                .any(|native| native.request_id == request.request_id)
+                        })
+                    {
+                        continue;
+                    }
+                    delta
+                        .interactions
+                        .push(adam_workflow::store::SessionTerminalInteraction {
+                            interaction_id: request.request_id.clone(),
+                            turn_id: owner.into(),
+                            settled: false,
+                        });
+                    facts.push(fact("interaction.opened",serde_json::json!({"interactionId":request.request_id,"subject":{"turnId":owner,"callId":request.action.call_id},"request":request}),Some(owner))?);
+                }
+            }
+            StreamEventBody::AuthorizationRequired(data) => {
+                let Some(id) = data.attempt_id.as_ref() else {
+                    continue;
+                };
+                let pending =
+                    adam_harness::authorization::get_pending_authorization(durable.state.as_ref());
+                if state
+                    .terminal
+                    .interactions
+                    .iter()
+                    .any(|interaction| interaction.interaction_id == *id)
+                    || !pending.is_some_and(|pending| {
+                        pending
+                            .challenges
+                            .iter()
+                            .any(|challenge| challenge.attempt_id.as_ref() == Some(id))
+                    })
+                {
+                    continue;
+                }
+                delta
+                    .interactions
+                    .push(adam_workflow::store::SessionTerminalInteraction {
+                        interaction_id: id.clone(),
+                        turn_id: owner.into(),
+                        settled: false,
+                    });
+                facts.push(fact("interaction.opened",serde_json::json!({"interactionId":id,"subject":{"turnId":owner},"request":{"kind":"sign-in","prompt":data.description,"signIn":{"name":data.name,"attemptId":id}}}),Some(owner))?);
+            }
+            _ => {}
+        }
+    }
+    let clears = result
+        .fields
+        .session_state
+        .emission_state
+        .turn_id
+        .is_empty()
+        && !matches!(result.action, DurableStepAction::HeldQuestion { .. });
+    if clears {
+        for interaction in state
+            .terminal
+            .interactions
+            .iter()
+            .filter(|interaction| interaction.turn_id == owner && !interaction.settled)
+        {
+            let remains = batches.iter().any(|batch| {
+                batch
+                    .requests
+                    .iter()
+                    .any(|request| request.request_id == interaction.interaction_id)
+            });
+            if !remains
+                && !decisions
+                    .iter()
+                    .any(|decision| decision.request_id == interaction.interaction_id)
+            {
+                delta
+                    .interactions
+                    .push(adam_workflow::store::SessionTerminalInteraction {
+                        settled: true,
+                        ..interaction.clone()
+                    });
+                facts.push(fact("interaction.settled",serde_json::json!({"interactionId":interaction.interaction_id,"outcome":"withdrawn"}),Some(owner))?);
+            }
+        }
+    }
+    for decision in decisions {
+        let Some(interaction) = state.terminal.interactions.iter().find(|interaction| {
+            interaction.interaction_id == decision.request_id
+                && interaction.turn_id == owner
+                && !interaction.settled
+        }) else {
+            continue;
+        };
+        let outcome = match &decision.outcome {
+            adam_harness::usage_handoff::SessionDeliveryDecisionOutcome::InputResolved {
+                outcome,
+            } => match outcome {
+                adam_protocol::InputResolutionOutcome::Answered => "answered",
+                adam_protocol::InputResolutionOutcome::Approved => "approved",
+                adam_protocol::InputResolutionOutcome::Denied => "denied",
+                adam_protocol::InputResolutionOutcome::Ignored => "ignored",
+                adam_protocol::InputResolutionOutcome::Invalid => "invalid",
+            },
+            adam_harness::usage_handoff::SessionDeliveryDecisionOutcome::ApprovalSettled {
+                outcome,
+                ..
+            } => match outcome {
+                adam_harness::approval_candidates::ApprovalSettlementOutcome::Allowed => "approved",
+                adam_harness::approval_candidates::ApprovalSettlementOutcome::Cancelled => {
+                    "cancelled"
+                }
+            },
+            _ => continue,
+        };
+        if delta
+            .interactions
+            .iter()
+            .any(|prior| prior.interaction_id == interaction.interaction_id)
+        {
+            continue;
+        }
+        delta
+            .interactions
+            .push(adam_workflow::store::SessionTerminalInteraction {
+                settled: true,
+                ..interaction.clone()
+            });
+        let mut data =
+            serde_json::json!({"interactionId":interaction.interaction_id,"outcome":outcome});
+        if let Some(response) = &decision.response {
+            data["response"] = serde_json::to_value(response)?;
+        }
+        facts.push(fact("interaction.settled", data, Some(owner))?);
+    }
+    Ok(())
+}

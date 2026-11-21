@@ -579,6 +579,7 @@ pub(crate) fn prepare_fresh_typed_input(
             .input_responses
             .get_or_insert_with(Vec::new)
             .push(response);
+        crate::usage_handoff::promote_message_delivery_carrier(&mut result, false);
         result.message = None;
         result.message_auth = None;
         result.input_text = None;
@@ -621,6 +622,10 @@ pub(crate) fn prepare_fresh_typed_input(
         .get_or_insert_with(Vec::new);
     if !attributed.contains(&answer) {
         attributed.push(answer);
+        if let Some(carriers) = &mut result.session_delivery_carriers {
+            let selector = carriers.plain_responses.last().cloned().flatten();
+            carriers.attributed_responses.push(selector);
+        }
     }
     let session = session.with_state_entry(
         TYPED_QUESTIONS,
@@ -755,12 +760,39 @@ pub(crate) fn prune(session: &HarnessSession) -> HarnessResult<HarnessSession> {
                 return Err(invalid());
             }
         }
+        let plain_positions: Vec<_> = input
+            .input_responses
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, response)| !stale.iter().any(|(id, _)| *id == response.request_id))
+            .map(|(index, _)| index)
+            .collect();
+        let attributed_positions: Vec<_> = input
+            .attributed_input_responses
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, entry)| !stale.iter().any(|(id, _)| *id == entry.response.request_id))
+            .map(|(index, _)| index)
+            .collect();
+        let carriers = crate::usage_handoff::project_delivery_carriers(
+            &input,
+            &plain_positions,
+            &attributed_positions,
+            true,
+        );
         if let Some(entries) = &mut input.input_responses {
             entries.retain(|r| !stale.iter().any(|(id, _)| *id == r.request_id));
         }
         if let Some(entries) = &mut input.attributed_input_responses {
             entries.retain(|r| !stale.iter().any(|(id, _)| *id == r.response.request_id));
         }
+        input.session_delivery_carriers = carriers.filter(|map| {
+            !map.plain_responses.is_empty()
+                || !map.attributed_responses.is_empty()
+                || map.message.is_some()
+        });
         next = next.without_state_entry(DEFERRED_STEP_INPUT_KEY);
         if input != StepInput::default() {
             next = queue_deferred_step_input(&next, &input);

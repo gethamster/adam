@@ -17,7 +17,7 @@ use adam_channel::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInp
 use adam_context::{ContextReaderExt, serialize_context};
 use adam_protocol::stable_workflow_names::workflow_entry_workflow_id;
 use adam_protocol::{
-    CancelTurnResult, GetEventStreamOptions, ResetSessionResult, SessionCommand,
+    CancelTurnResult, GetEventStreamOptions, JsonValue, ResetSessionResult, SessionCommand,
     SessionCommandResult, SessionMaintenanceResult, SessionSendCommandResult,
 };
 use adam_runtime::artifacts_source::RuntimeCompiledArtifactsSource;
@@ -225,6 +225,8 @@ impl SessionRuntime {
         &self,
         input: RunInput,
         diagnostic_capabilities: &mut Vec<String>,
+        modern: bool,
+        acceptance: &mut Option<adam_channel::delivery::AcceptedCommand>,
     ) -> SessionResult<String> {
         if !self.engine.store().supports_atomic_start_hook() {
             return Err(WorldError::InvalidRequest(
@@ -235,7 +237,7 @@ impl SessionRuntime {
         const START_ATTEMPTS: usize = 3;
         for _ in 0..START_ATTEMPTS {
             if let Some(owner) = self
-                .start_session_attempt(input.clone(), diagnostic_capabilities)
+                .start_session_attempt(input.clone(), diagnostic_capabilities, modern, acceptance)
                 .await?
             {
                 return Ok(owner);
@@ -250,6 +252,8 @@ impl SessionRuntime {
         &self,
         input: RunInput,
         diagnostic_capabilities: &mut Vec<String>,
+        modern: bool,
+        acceptance: &mut Option<adam_channel::delivery::AcceptedCommand>,
     ) -> SessionResult<Option<String>> {
         adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())
             .map_err(|error| SessionError::message(error.to_string()))?;
@@ -323,7 +327,13 @@ impl SessionRuntime {
         if let Some(observer) = ctx.get(&adam_context::keys::ACTIVITY_OBSERVER_KEY) {
             append_observer_capabilities(diagnostic_capabilities, observer);
         }
-        let serialized_context = serialize_context(&ctx)?;
+        let mut serialized_context = serialize_context(&ctx)?;
+        if self.engine.store().supports_atomic_publication() {
+            serialized_context.insert(
+                crate::session::delivery_publication::PROFILE_KEY.into(),
+                serde_json::json!(true),
+            );
+        }
         let lineage = read_parent_lineage(&serialized_context);
         let run_id = submission_id
             .clone()
@@ -404,21 +414,44 @@ impl SessionRuntime {
             task_id,
         };
         let entry_json = serde_json::to_value(entry_input)?;
-        let started = self
-            .engine
-            .start(
-                &workflow_entry_workflow_id(),
-                entry_json.clone(),
-                StartOptions {
-                    attributes,
-                    allow_reserved_attributes: true,
-                    retention,
-                    run_id: Some(run_id.clone()),
-                    start_hook: Some(claim.clone()),
-                    ..Default::default()
-                },
-            )
-            .await;
+        let options = StartOptions {
+            attributes,
+            allow_reserved_attributes: true,
+            retention,
+            run_id: Some(run_id.clone()),
+            start_hook: Some(claim.clone()),
+            ..Default::default()
+        };
+        let started = if self.engine.store().supports_atomic_publication() {
+            let initial = if entry_json
+                .get("input")
+                .and_then(|input| input.get("message"))
+                .is_some_and(|message| !message.is_null())
+            {
+                vec![crate::session::delivery_state::projection_item(
+                    &entry_json,
+                    true,
+                    0,
+                )?]
+            } else {
+                Vec::new()
+            };
+            self.engine
+                .start_session_publication(
+                    &workflow_entry_workflow_id(),
+                    entry_json.clone(),
+                    options,
+                    adam_workflow::SessionPublicationStart {
+                        original_input: entry_json.clone(),
+                        initial,
+                    },
+                )
+                .await
+        } else {
+            self.engine
+                .start(&workflow_entry_workflow_id(), entry_json.clone(), options)
+                .await
+        };
         match started {
             Ok(handle) => Ok(Some(handle.run_id().to_string())),
             Err(error) => {
@@ -487,13 +520,32 @@ impl SessionRuntime {
                         return Err(SessionError::HookNotFound(claim.token));
                     }
                     if let Some(command) = &input.continuation_conflict_command {
+                        let bound = crate::session::delivery_state::DeliveryState::load(
+                            self.engine.store(),
+                            &owner.session_id,
+                        )
+                        .await?
+                        .is_some();
+                        if bound {
+                            let accepted = self
+                                .dispatch_modern(
+                                    SessionAddress::session(&owner.session_id),
+                                    adam_channel::delivery::DeliveryCommand::Send(command.clone()),
+                                )
+                                .await
+                                .map_err(SessionError::from_box)?;
+                            let session_id = accepted.receipt.session_id.clone();
+                            *acceptance = Some(accepted);
+                            return Ok(Some(session_id));
+                        }
+                        if modern {
+                            return Err(SessionError::message(
+                                "Session has no native delivery publication baseline.",
+                            ));
+                        }
                         match self
                             .dispatch(
-                                if input.external_invocation.is_some() {
-                                    SessionAddress::session(&owner.session_id)
-                                } else {
-                                    SessionAddress::Token(token.into())
-                                },
+                                SessionAddress::session(&owner.session_id),
                                 SessionCommand::Send(command.clone()),
                             )
                             .await?
@@ -504,6 +556,11 @@ impl SessionRuntime {
                             }) => return Ok(Some(session_id)),
                             _ => return Ok(None),
                         }
+                    }
+                    if modern {
+                        return Err(SessionError::message(
+                            "A continued delivery requires its actual accepted command.",
+                        ));
                     }
                     return Ok(Some(owner.session_id));
                 }
@@ -579,6 +636,152 @@ impl SessionRuntime {
             return true;
         };
         self.engine.config().claims_deployment(&run.deployment_id)
+    }
+
+    async fn dispatch_modern(
+        &self,
+        address: SessionAddress,
+        command: adam_channel::delivery::DeliveryCommand,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        use adam_channel::delivery::{
+            CancelTarget, DeliveryCommand, DeliveryControl, DeliveryRuntimeError,
+        };
+        if !self.supports_delivery_publication() {
+            return Err(Box::new(DeliveryRuntimeError::UnsupportedProfile));
+        }
+        if matches!(&command,DeliveryCommand::Respond(command) if command.turn_policy.is_some() || command.task_delivery_policy.is_some())
+        {
+            return Err(Box::new(SessionError::message(
+                "Response deliveries cannot change turn or task delivery policy.",
+            )));
+        }
+        let target = match crate::session_inbox::resume::resolve_session_inbox(
+            &self.engine,
+            &address.logical_token()?,
+        )
+        .await
+        {
+            Ok(target) => target,
+            Err(error) => match (&address, &error) {
+                (SessionAddress::Session(exact), SessionError::HookNotFound(_)) => {
+                    // A winning address claim is already durable before the worker registers
+                    // its ID inbox. Validate that exact run's live start hook; never resolve a
+                    // successor or repeat a write after an uncertain acknowledgement.
+                    crate::session_inbox::resume::resolve_session_start_hook(
+                        &self.engine,
+                        &exact.session_id,
+                    )
+                    .await?;
+                    exact.clone()
+                }
+                _ => return Err(Box::new(error)),
+            },
+        };
+        if address
+            .session_id()
+            .is_some_and(|id| id != target.session_id)
+            || !self
+                .has_session_publication_baseline(&target.session_id)
+                .await?
+        {
+            return Err(Box::new(DeliveryRuntimeError::UnsupportedSession));
+        }
+        let modern_state = crate::session::delivery_state::DeliveryState::load(
+            self.engine.store(),
+            &target.session_id,
+        )
+        .await?
+        .ok_or(DeliveryRuntimeError::UnsupportedSession)?;
+        let payload = match command {
+            DeliveryCommand::Send(command) | DeliveryCommand::Respond(command) => {
+                serde_json::to_value(SessionCommand::Send(command))?
+            }
+            DeliveryCommand::Control {
+                action,
+                auth,
+                idempotency_key,
+                delivery_id,
+                delivery,
+            } => {
+                let mut value = serde_json::json!({"auth":auth,"idempotencyKey":idempotency_key,"deliveryId":delivery_id,"delivery":delivery});
+                match action {
+                    DeliveryControl::Cancel {
+                        target,
+                        tasks,
+                        task_id,
+                    } => {
+                        value["kind"] = serde_json::json!("cancel");
+                        if let CancelTarget::Exact(id) = &target {
+                            value["nativeTurnId"] = serde_json::json!(id);
+                            value["turnId"] = if modern_state
+                                .terminal
+                                .turns
+                                .iter()
+                                .any(|turn| turn.turn_id == *id)
+                            {
+                                let native = modern_state
+                                    .steps
+                                    .iter()
+                                    .find(|step| {
+                                        step.step_id == *id
+                                            && step.run_id == modern_state.terminal.session_run_id
+                                    })
+                                    .ok_or_else(crate::session::delivery_state::invalid)?;
+                                let journal: crate::session::turn_step_types::TurnStepJournalInput =
+                                    serde_json::from_value(native.input.clone())?;
+                                serde_json::json!(adam_harness::active_turn_id::active_turn_id(
+                                    &journal.session_state.emission_state
+                                ))
+                            } else {
+                                JsonValue::Null
+                            };
+                        } else if target == CancelTarget::NoTurn {
+                            value["turnId"] = JsonValue::Null;
+                        }
+                        if let Some(tasks) = tasks {
+                            value["tasks"] = serde_json::json!(tasks);
+                        }
+                        if let Some(task) = task_id {
+                            value["taskId"] = serde_json::json!(task);
+                        }
+                    }
+                    DeliveryControl::Clear => value["kind"] = serde_json::json!("clear"),
+                    DeliveryControl::Compact => value["kind"] = serde_json::json!("compact"),
+                    DeliveryControl::End { reason } => {
+                        value["kind"] = serde_json::json!("reset");
+                        if let Some(reason) = reason {
+                            value["reason"] = serde_json::json!(reason);
+                        }
+                    }
+                }
+                value
+            }
+        };
+        let projection = crate::session::delivery_state::ingress_projection(&payload)?;
+        let resumed = crate::session_inbox::resume::resume_session_inbox_projected(
+            &self.engine,
+            &address,
+            payload,
+            Some(projection),
+        )
+        .await?;
+        let acknowledgement = resumed
+            .receipt
+            .ok_or_else(crate::session::delivery_state::invalid)?;
+        let state = crate::session::delivery_state::DeliveryState::load(
+            self.engine.store(),
+            &resumed.session_id,
+        )
+        .await?
+        .ok_or(DeliveryRuntimeError::UnsupportedSession)?;
+        let delivery = state.terminal.deliveries.iter().find(|delivery| delivery.sources.iter().any(|source| matches!(source,adam_workflow::store::SessionNativeSource::Inbox {event_id,..} if event_id == &acknowledgement.receipt_id))).ok_or_else(crate::session::delivery_state::invalid)?;
+        Ok(adam_channel::delivery::AcceptedCommand {
+            receipt: adam_protocol::DeliveryReceipt {
+                session_id: resumed.session_id,
+                delivery_id: delivery.delivery_id.clone(),
+            },
+            acknowledgement: Some(acknowledgement),
+        })
     }
 
     async fn dispatch(
@@ -741,6 +944,159 @@ fn inactive_command_result(command: &SessionCommand) -> SessionCommandResult {
 
 #[async_trait::async_trait]
 impl Runtime for SessionRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        self.engine.store().supports_atomic_publication()
+    }
+
+    async fn has_session_publication_baseline(&self, id: &str) -> Result<bool, BoxError> {
+        self.assert_history_readable(id).await?;
+        Ok(
+            crate::session::delivery_state::DeliveryState::load(self.engine.store(), id)
+                .await?
+                .is_some(),
+        )
+    }
+
+    async fn create_delivery(
+        &self,
+        mut input: RunInput,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        if !self.supports_delivery_publication() {
+            return Err(Box::new(
+                adam_channel::delivery::DeliveryRuntimeError::UnsupportedProfile,
+            ));
+        }
+        let expected_message = serde_json::to_value(WorkflowEntryMessage {
+            input_text: input.input.input_text.clone(),
+            message: input.input.message.clone(),
+            context: input.input.context.clone(),
+            output_schema: input.input.output_schema.clone(),
+            state: input.input.state.clone(),
+            client_context: input.input.client_context.clone(),
+        })?;
+        let expected_auth = serde_json::to_value(&input.auth)?;
+        let expected_delivery = serde_json::to_value(&input.delivery)?;
+        if input.continuation_conflict_command.is_none() && input.input.message.is_some() {
+            let mut payload = adam_protocol::DeliverPayload {
+                message: input.input.message.clone(),
+                context: input.input.context.clone(),
+                output_schema: input.input.output_schema.clone(),
+                state: input.input.state.clone(),
+                ..Default::default()
+            };
+            adam_protocol::attach_client_context(
+                &mut payload.extra,
+                input.input.client_context.as_deref(),
+            );
+            adam_protocol::attach_input_text(&mut payload.extra, input.input.input_text.as_deref());
+            input.continuation_conflict_command = Some(adam_protocol::SendCommand {
+                payload,
+                auth: Some(input.auth.clone()),
+                delivery: input.delivery.clone(),
+                request_id: input.request_id.clone(),
+                idempotency_key: input.idempotency_key.clone(),
+                task_delivery_policy: input.task_delivery_policy,
+                title: input.title.clone(),
+                ..Default::default()
+            });
+        }
+        let mut diagnostics = run_input_capabilities(&input);
+        let mut acceptance = None;
+        let id = self
+            .start_session(input, &mut diagnostics, true, &mut acceptance)
+            .await?;
+        if let Some(accepted) = acceptance {
+            return Ok(accepted);
+        }
+        let state = crate::session::delivery_state::DeliveryState::load(self.engine.store(), &id)
+            .await?
+            .ok_or(adam_channel::delivery::DeliveryRuntimeError::UnsupportedSession)?;
+        let created = state
+            .events
+            .iter()
+            .find(|event| event.event_id == state.terminal.run_created_event_id)
+            .ok_or_else(crate::session::delivery_state::invalid)?;
+        let adam_workflow::EventData::RunCreated { input: actual, .. } = &created.data else {
+            return Err(Box::new(crate::session::delivery_state::invalid()));
+        };
+        let actual_auth = actual
+            .get("serializedContext")
+            .and_then(|context| context.get("eve.auth"))
+            .cloned()
+            .unwrap_or(JsonValue::Null);
+        let actual_delivery = actual
+            .get("serializedContext")
+            .and_then(|context| context.get("eve.channelDelivery"))
+            .cloned()
+            .unwrap_or(JsonValue::Null);
+        if actual.get("input") != Some(&expected_message)
+            || actual_auth != expected_auth
+            || actual_delivery != expected_delivery
+        {
+            return Err(Box::new(crate::session::delivery_state::invalid()));
+        }
+        let delivery=state.terminal.deliveries.iter().find(|delivery|delivery.sources.iter().any(|source|matches!(source,adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal:0} if event_id==&created.event_id))).ok_or_else(crate::session::delivery_state::invalid)?;
+        Ok(adam_channel::delivery::AcceptedCommand {
+            receipt: adam_protocol::DeliveryReceipt {
+                session_id: id,
+                delivery_id: delivery.delivery_id.clone(),
+            },
+            acknowledgement: None,
+        })
+    }
+    async fn dispatch_delivery_session(
+        &self,
+        id: &str,
+        command: adam_channel::delivery::DeliveryCommand,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        self.dispatch_modern(SessionAddress::session(id), command)
+            .await
+    }
+    async fn dispatch_delivery_continuation(
+        &self,
+        token: &str,
+        command: adam_channel::delivery::DeliveryCommand,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        self.dispatch_modern(SessionAddress::Token(token.into()), command)
+            .await
+    }
+    async fn get_session_line_tail(&self, id: &str) -> Result<i64, BoxError> {
+        if !self.has_session_publication_baseline(id).await? {
+            return Err(Box::new(
+                adam_channel::delivery::DeliveryRuntimeError::UnsupportedSession,
+            ));
+        }
+        Ok(self
+            .engine
+            .store()
+            .stream_info(id, adam_workflow::store::SESSION_LINES_STREAM)
+            .await?
+            .tail_index)
+    }
+    async fn get_session_lines(
+        &self,
+        id: &str,
+        options: adam_channel::delivery::SessionLineReadOptions,
+    ) -> Result<adam_channel::delivery::SessionLineStream, BoxError> {
+        if !self.has_session_publication_baseline(id).await? {
+            return Err(Box::new(
+                adam_channel::delivery::DeliveryRuntimeError::UnsupportedSession,
+            ));
+        }
+        use futures::StreamExt;
+        let readable = self.engine.readable(
+            id,
+            RunReadableOptions {
+                namespace: Some(adam_workflow::store::SESSION_LINES_STREAM.into()),
+                start_index: options.start_index,
+                ..Default::default()
+            },
+        );
+        Ok(Box::pin(readable.map(|read| {
+            read.map_err(|error| Box::new(error) as BoxError)
+        })))
+    }
+
     async fn describe_authored_tools(
         &self,
         owner: adam_channel::invoke_tool::AuthoredToolRouteOwner,
@@ -770,8 +1126,9 @@ impl Runtime for SessionRuntime {
 
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         let mut diagnostic_capabilities = run_input_capabilities(&input);
+        let mut acceptance = None;
         let session_id = self
-            .start_session(input, &mut diagnostic_capabilities)
+            .start_session(input, &mut diagnostic_capabilities, false, &mut acceptance)
             .await
             .map_err(|error| {
                 log_capability_failure(

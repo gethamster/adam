@@ -207,6 +207,9 @@ async fn run_session_entry(
         .resolve_initial_turn_caller(&serialized_context)
         .await?;
     let timeout_ms = input.session_timeout_ms;
+    if super::delivery_publication::enabled(&serialized_context) {
+        inbox.enable_publication_source_validation();
+    }
     let boot = SessionBoot {
         caller,
         capabilities,

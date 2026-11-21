@@ -134,6 +134,47 @@ async fn proxy_journey(fixture: &Fixture, ownership: Ownership) {
         .unwrap()
         .to_owned();
     assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    let original_routes = bounded(async {
+        loop {
+            for step in fixture.database.list_steps(&parent).await.unwrap() {
+                if step.status != adam_workflow::StepStatus::Completed {
+                    continue;
+                }
+                let Some(output) = &step.output else {
+                    continue;
+                };
+                for candidate in [
+                    output.get("sessionState"),
+                    output.get("ok").and_then(|value| value.get("sessionState")),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let Ok(state) = serde_json::from_value::<
+                        adam_session::durable_session_store::DurableSessionState,
+                    >(candidate.clone()) else {
+                        continue;
+                    };
+                    if state.session_id != parent {
+                        continue;
+                    }
+                    let routes = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                        state.session_state(),
+                    );
+                    if let Some(route) = routes.get(&proxy_request) {
+                        assert_eq!(route.kind, adam_protocol::InputRequestKind::ToolApproval);
+                        if let Some(original) = &route.child_request_id {
+                            assert_eq!(original, &child_request);
+                        }
+                        return routes;
+                    }
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+
     let http = reqwest::Client::builder().no_proxy().build().unwrap();
     let accepted = bounded(
         http.post(format!("{}/eve/v1/session/{parent}", fixture.host))
@@ -257,15 +298,67 @@ async fn proxy_journey(fixture: &Fixture, ownership: Ownership) {
         remainder.is_none(),
         "this answer belongs wholly to the child"
     );
-    let routed_state = transition
-        .session_state
-        .as_ref()
-        .expect("successful route retirement has a durable parent state transition");
-    let routes =
-        adam_harness::proxy_input_requests::get_proxy_input_requests(routed_state.session_state());
+    // Approval forwarding need not change the parent snapshot. A definitive child settlement
+    // owns retirement; a returned snapshot must still retain the original approval here.
+    if let Some(routed_state) = &transition.session_state {
+        let routes = adam_harness::proxy_input_requests::get_proxy_input_requests(
+            routed_state.session_state(),
+        );
+        assert_eq!(
+            routes, original_routes,
+            "forwarding retains the native approval routes"
+        );
+    }
+    let mut expected_routes = original_routes;
+    expected_routes.shift_remove(&proxy_request);
+    let completed_parent = bounded(async {
+        loop {
+            for step in fixture.database.list_steps(&parent).await.unwrap() {
+                if step.step_name != "turnStep"
+                    || step.status != adam_workflow::StepStatus::Completed
+                {
+                    continue;
+                }
+                let Some(output) = &step.output else {
+                    continue;
+                };
+                if !output["serializedContext"]["eve.turnDeliveryIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.contains(&json!(delivery)))
+                {
+                    continue;
+                }
+                let state: adam_session::durable_session_store::DurableSessionState =
+                    serde_json::from_value(output["sessionState"].clone()).unwrap();
+                let current = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                    state.session_state(),
+                );
+                if !current.contains_key(&proxy_request) {
+                    assert_eq!(
+                        current, expected_routes,
+                        "independent routes stay unchanged"
+                    );
+                    return step;
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let native = super::delivery_outcomes::native(fixture, &parent).await;
+    let completed_slot = |id: &str| {
+        native
+            .iter()
+            .find(|event| {
+                event.correlation_id.as_deref() == Some(id)
+                    && matches!(event.data, adam_workflow::EventData::StepCompleted { .. })
+            })
+            .unwrap()
+            .slot
+    };
     assert!(
-        !routes.contains_key(&proxy_request),
-        "the exact answered proxy route is retired in real parent state"
+        completed_slot(&completed_parent.step_id) > completed_slot(&routing_step.step_id),
+        "the later actual parent checkpoint owns retirement after forwarding"
     );
     let boundary = parent_events.last().unwrap();
     assert!(

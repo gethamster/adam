@@ -479,6 +479,10 @@ fn build_route_handler_args(
 
     let mut extensions = TypeMap::default();
     extensions.insert(RouteChannelName(channel.name.clone()));
+    extensions.insert(adam_channel::route_context::RouteDeliveryRuntime {
+        runtime: state.config.runtime.clone(),
+        source: delivery_source.clone(),
+    });
     extensions.insert(state.config.framework_route_handlers.clone());
     if let Some(resolver) = state.config.remote_agent_stream_headers_resolver.clone() {
         extensions.insert(resolver);

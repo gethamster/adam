@@ -279,6 +279,12 @@ pub fn resolve_approval_input_batches(
             input.session.clone()
         } else {
             let deferred = StepInput {
+                session_delivery_carriers:
+                    crate::hitl::pending_input_resolution::delivery_carriers_for_responses(
+                        input.resolved_step_input,
+                        &leftover_responses,
+                        false,
+                    ),
                 input_responses: Some(leftover_responses),
                 ..Default::default()
             };

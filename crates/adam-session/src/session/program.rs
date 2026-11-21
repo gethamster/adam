@@ -253,6 +253,12 @@ async fn run_loop_body(
     queue: &mut SessionInputQueue,
     turn_index: &mut u64,
 ) -> SessionResult<SessionTerminalOutcome> {
+    let publication_enabled = super::delivery_publication::enabled(&boot.serialized_context);
+    if !boot.await_first_message {
+        super::delivery_publication::admit(_ctx, publication_enabled, None, false).await?;
+    }
+    let initial_origins =
+        super::delivery_publication::initial_origins(_ctx, publication_enabled).await?;
     let mut action = if boot.await_first_message {
         match await_prewarmed_action(boot, cursor, progress, inbox, execution, queue, turn_index)
             .await?
@@ -268,7 +274,11 @@ async fn run_loop_body(
         {
             queue.remember_key(key);
         }
-        let payload = boot.initial_input.clone().map(TurnStepPayload::delivery);
+        let payload = boot.initial_input.clone().map(|delivery| TurnStepPayload {
+            delivery: Some(delivery),
+            delivery_origins: initial_origins,
+            ..Default::default()
+        });
         run_turn(
             boot, cursor, progress, execution, queue, turn_index, payload,
         )
@@ -379,6 +389,7 @@ async fn run_loop_body(
                 )
                 .await?;
                 queue.discard_cleared_task_notifications(cursor.session_state().session_state())?;
+                let control_origins = queue.take_control_origins(SessionControl::Clear);
                 action = run_turn(
                     boot,
                     cursor,
@@ -386,11 +397,16 @@ async fn run_loop_body(
                     execution,
                     queue,
                     turn_index,
-                    Some(TurnStepPayload::control(TurnStepControl::Clear)),
+                    Some(TurnStepPayload {
+                        control: Some(TurnStepControl::Clear),
+                        delivery_origins: control_origins,
+                        ..Default::default()
+                    }),
                 )
                 .await?;
             }
             NextTurnInstruction::Control(SessionControl::Compact) => {
+                let control_origins = queue.take_control_origins(SessionControl::Compact);
                 action = run_turn(
                     boot,
                     cursor,
@@ -398,7 +414,11 @@ async fn run_loop_body(
                     execution,
                     queue,
                     turn_index,
-                    Some(TurnStepPayload::control(TurnStepControl::Compact)),
+                    Some(TurnStepPayload {
+                        control: Some(TurnStepControl::Compact),
+                        delivery_origins: control_origins,
+                        ..Default::default()
+                    }),
                 )
                 .await?;
             }

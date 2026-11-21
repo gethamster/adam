@@ -451,7 +451,22 @@ struct ControlSession {
     signal: CancelSignal,
 }
 
+struct ModernSource {
+    session: Option<crate::delivery_session::DeliverySession>,
+    projection: Option<adam_protocol::delivery_projection::DeliveryProjection>,
+    reads: Vec<adam_protocol::session_lines::MaterializedSessionLine>,
+    follower: Option<CancelSignal>,
+    terminal: bool,
+    caught_up: bool,
+    pending: HashSet<String>,
+    error: Option<String>,
+    uncertain: Option<crate::delivery_session::DeliveryDispatchError>,
+    stream_reconnect_policy: Option<crate::open_stream::StreamReconnectPolicy>,
+    stream_headers: Option<Vec<(String, String)>>,
+}
+
 struct Core<TData> {
+    modern: Option<ModernSource>,
     attached: bool,
     stream: Option<SessionEventStream>,
     pending_authorizations: BTreeSet<String>,
@@ -537,6 +552,11 @@ impl<TData: Clone> Core<TData> {
 
     /// `#resetPrewarm`.
     fn reset_prewarm(&mut self) {
+        if let Some(modern) = &mut self.modern
+            && let Some(follower) = modern.follower.take()
+        {
+            follower.cancel();
+        }
         self.prewarm_generation += 1;
         self.lifetime_signal.cancel();
         self.lifetime_signal = CancelSignal::new();
@@ -555,6 +575,7 @@ pub struct AgentStore<TData: Clone + Send + Sync + 'static> {
     core: Mutex<Core<TData>>,
     subscribers: Mutex<Vec<(u64, Arc<dyn Fn() + Send + Sync>)>>,
     next_id: AtomicU64,
+    command_queue: futures::lock::Mutex<()>,
 }
 
 impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
@@ -596,6 +617,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             status: EveAgentStoreStatus::Ready,
         };
         let core = Core {
+            modern: None,
             attached: false,
             stream: None,
             pending_authorizations,
@@ -623,6 +645,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             core: Mutex::new(core),
             subscribers: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(0),
+            command_queue: futures::lock::Mutex::new(()),
         })
     }
 
@@ -1405,6 +1428,18 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             if !self.external_session {
                 core.session = None;
             }
+            if let Some(modern) = &mut core.modern {
+                modern.session = None;
+                modern.projection = None;
+                modern.reads.clear();
+                modern.terminal = false;
+                modern.caught_up = false;
+                modern.pending.clear();
+                modern.error = None;
+                modern.uncertain = None;
+                modern.stream_reconnect_policy = None;
+                modern.stream_headers = None;
+            }
             core.events.clear();
             core.seen_event_ids.clear();
             core.submissions.reset();
@@ -1832,4 +1867,608 @@ pub fn attach_eve_agent_store<TData: Clone + Send + Sync + 'static>(
     store: &Arc<AgentStore<TData>>,
 ) {
     store.attach();
+}
+
+// Both public store facades use Core's generation, subscriber list, and command ownership.
+// The selected modern source owns one line follower; it never starts a legacy event follower.
+impl AgentStore<crate::message_reducer_types::EveMessageData> {
+    pub(crate) fn new_delivery(
+        context: SessionContext,
+        init: crate::delivery_store::DeliveryStoreInit,
+    ) -> Result<Arc<Self>, crate::delivery_stream::DeliveryObservationError> {
+        use crate::delivery_session::DeliverySession;
+        use adam_protocol::delivery_projection::DeliveryProjection;
+        use adam_protocol::session_lines::SessionLineReader;
+        let store = Self::new(
+            context.clone(),
+            crate::default_message_reducer(),
+            EveAgentStoreInit::default(),
+        );
+        let mut modern = ModernSource {
+            session: None,
+            projection: None,
+            reads: vec![],
+            follower: None,
+            terminal: false,
+            caught_up: false,
+            pending: HashSet::new(),
+            error: None,
+            uncertain: None,
+            stream_reconnect_policy: None,
+            stream_headers: None,
+        };
+        if let Some(mut state) = init.session {
+            let mut projection = DeliveryProjection::new(state.session_id.clone());
+            let mut reader = SessionLineReader::new(0);
+            for saved in init.lines {
+                if saved.line.is_some_and(|line| line != reader.next_line()) {
+                    return Err(adam_protocol::DeliveryReadError::InvalidLine(
+                        "hydrated line gap".into(),
+                    )
+                    .into());
+                }
+                let raw = match (saved.line, &saved.stored) {
+                    (Some(_), Some(line)) => serde_json::to_value(line).expect("line serializes"),
+                    (Some(_), None) => serde_json::Value::Null,
+                    (None, None) => serde_json::json!({"$eve":"position","next":saved.next_line}),
+                    (None, Some(_)) => {
+                        return Err(adam_protocol::DeliveryReadError::InvalidLine(
+                            "stored line has no position".into(),
+                        )
+                        .into());
+                    }
+                };
+                let read = reader.read(raw)?;
+                if read.next_line != saved.next_line {
+                    return Err(adam_protocol::DeliveryReadError::InvalidLine(
+                        "hydrated coverage mismatch".into(),
+                    )
+                    .into());
+                }
+                projection.apply_read(&read)?;
+                crate::eve_agent_store_helpers::update_delivery_pending(&mut modern.pending, &read);
+                modern.reads.push(read);
+            }
+            // A handle can run ahead of this saved conversation. Its cursor is not evidence
+            // that this store folded the omitted lines; replay from our own verified prefix.
+            state.next_line = projection.next_line();
+            modern.session = Some(DeliverySession::attach(context, state).map_err(|error| {
+                adam_protocol::DeliveryReadError::InvalidLine(error.to_string())
+            })?);
+            modern.projection = Some(projection);
+        } else if !init.lines.is_empty() {
+            return Err(adam_protocol::DeliveryReadError::ReceiptMismatch.into());
+        }
+        store.lock().modern = Some(modern);
+        Ok(store)
+    }
+
+    pub(crate) fn delivery_set_prepare(&self, prepare: Option<PrepareSend>) {
+        self.lock().callbacks.prepare_send = prepare;
+    }
+
+    pub(crate) fn delivery_snapshot(&self) -> crate::delivery_store::DeliveryStoreSnapshot {
+        let core = self.lock();
+        let modern = core
+            .modern
+            .as_ref()
+            .expect("modern facade selects modern source");
+        let session = modern.session.as_ref().map(|session| {
+            let mut state = session.state();
+            state.next_line = modern
+                .projection
+                .as_ref()
+                .map_or(0, |projection| projection.next_line());
+            state
+        });
+        crate::delivery_store::DeliveryStoreSnapshot {
+            session,
+            lines: modern
+                .reads
+                .iter()
+                .map(|read| crate::delivery_store::DeliverySavedLine {
+                    line: read.line,
+                    stored: read.stored.clone(),
+                    next_line: read.next_line,
+                })
+                .collect(),
+            facts: modern
+                .reads
+                .iter()
+                .flat_map(|read| read.facts.iter().cloned())
+                .collect(),
+            error: modern.error.clone(),
+            status: core.status,
+        }
+    }
+
+    pub(crate) fn delivery_attach(self: &Arc<Self>) {
+        self.lock().attached = true;
+        let _ = self.delivery_resume();
+    }
+
+    pub(crate) fn delivery_resume(
+        self: &Arc<Self>,
+    ) -> Result<(), crate::delivery_stream::DeliveryObservationError> {
+        use crate::delivery_stream::DeliveryStreamOptions;
+        let (session, start, abort, generation) = {
+            let mut core = self.lock();
+            let generation = core.prewarm_generation;
+            let lifetime = core.lifetime_signal.clone();
+            let modern = core
+                .modern
+                .as_mut()
+                .expect("modern facade selects modern source");
+            if modern.follower.is_some() || modern.terminal {
+                return Ok(());
+            }
+            let Some(session) = modern.session.clone() else {
+                return Ok(());
+            };
+            let start = modern
+                .projection
+                .as_ref()
+                .map_or(0, |projection| projection.next_line());
+            let abort = CancelSignal::any([lifetime]);
+            modern.follower = Some(abort.clone());
+            modern.error = None;
+            modern.caught_up = false;
+            core.status = EveAgentStoreStatus::Resuming;
+            (session, start, abort, generation)
+        };
+        let weak = Arc::downgrade(self);
+        let policy_store = weak.clone();
+        let headers_store = weak.clone();
+        let caught_store = weak.clone();
+        let source = session.lines(
+            start as i64,
+            DeliveryStreamOptions {
+                signal: Some(abort.clone()),
+                resolve_reconnect_policy: Some(Arc::new(move || {
+                    policy_store.upgrade().and_then(|store| {
+                        store
+                            .lock()
+                            .modern
+                            .as_ref()
+                            .and_then(|source| source.stream_reconnect_policy.clone())
+                    })
+                })),
+                resolve_headers: Some(Arc::new(move || {
+                    headers_store.upgrade().and_then(|store| {
+                        store
+                            .lock()
+                            .modern
+                            .as_ref()
+                            .and_then(|source| source.stream_headers.clone())
+                    })
+                })),
+                on_caught_up: Some(Arc::new(move || {
+                    if let Some(store) = caught_store.upgrade() {
+                        {
+                            let mut core = store.lock();
+                            if core.prewarm_generation != generation {
+                                return;
+                            }
+                            let modern = core.modern.as_mut().expect("selected source");
+                            modern.caught_up = true;
+                            core.status = if modern.pending.is_empty() {
+                                EveAgentStoreStatus::Ready
+                            } else {
+                                EveAgentStoreStatus::Streaming
+                            };
+                        }
+                        store.publish();
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+        crate::spawn_compat::spawn_detached(async move {
+            let mut source = source;
+            while let Some(read) = source.next().await {
+                let Some(store) = weak.upgrade() else {
+                    return;
+                };
+                let stop = {
+                    let mut core = store.lock();
+                    if core.prewarm_generation != generation {
+                        return;
+                    }
+                    let modern = core.modern.as_mut().expect("selected source");
+                    match read {
+                        Ok(read) => {
+                            let terminal = matches!(read.transport, Some(adam_protocol::session_lines::SessionTransportRecord::StreamEnded));
+                            let changed = modern
+                                .projection
+                                .as_mut()
+                                .expect("bound session projection")
+                                .apply_read(&read);
+                            match changed {
+                                Ok(changed) => {
+                                    if changed {
+                                        crate::eve_agent_store_helpers::update_delivery_pending(
+                                            &mut modern.pending,
+                                            &read,
+                                        );
+                                        modern.reads.push(read);
+                                    }
+                                    if terminal {
+                                        modern.terminal = true;
+                                        modern.follower = None;
+                                    }
+                                    if terminal && !modern.pending.is_empty() {
+                                        modern.error =
+                                            Some("stream closed with unsettled deliveries".into());
+                                    }
+                                    core.status = if modern.error.is_some() {
+                                        EveAgentStoreStatus::Error
+                                    } else if !modern.caught_up {
+                                        EveAgentStoreStatus::Resuming
+                                    } else if modern.pending.is_empty() {
+                                        EveAgentStoreStatus::Ready
+                                    } else {
+                                        EveAgentStoreStatus::Streaming
+                                    };
+                                    terminal
+                                }
+                                Err(error) => {
+                                    modern.error = Some(error.to_string());
+                                    modern.follower = None;
+                                    core.status = EveAgentStoreStatus::Error;
+                                    true
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if !abort.is_cancelled() {
+                                modern.error = Some(error.to_string());
+                                core.status = EveAgentStoreStatus::Error;
+                            }
+                            core.modern.as_mut().expect("selected source").follower = None;
+                            true
+                        }
+                    }
+                };
+                store.publish();
+                if stop {
+                    return;
+                }
+            }
+            if let Some(store) = weak.upgrade() {
+                {
+                    let mut core = store.lock();
+                    if core.prewarm_generation != generation {
+                        return;
+                    }
+                    let modern = core.modern.as_mut().expect("selected source");
+                    modern.follower = None;
+                    if !abort.is_cancelled() && !modern.terminal && !modern.pending.is_empty() {
+                        modern.error =
+                            Some("session stream ended before delivery settlement".into());
+                        core.status = EveAgentStoreStatus::Error;
+                    }
+                }
+                store.publish();
+            }
+        });
+        Ok(())
+    }
+
+    pub(crate) async fn delivery_wait_caught_up(
+        self: &Arc<Self>,
+    ) -> Result<(), crate::delivery_stream::DeliveryObservationError> {
+        self.delivery_resume()?;
+        let lifetime = self.lock().lifetime_signal.clone();
+        loop {
+            crate::delivery_stream::require_active(Some(&lifetime))?;
+            let (tx, rx) = futures::channel::oneshot::channel();
+            let tx = Mutex::new(Some(tx));
+            let id = self.subscribe(move || {
+                if let Some(tx) = tx.lock().expect("notification lock").take() {
+                    let _ = tx.send(());
+                }
+            });
+            let subscription = DeliverySubscription {
+                store: Arc::downgrade(self),
+                id,
+            };
+            let (ready, error) = {
+                let core = self.lock();
+                let modern = core.modern.as_ref().expect("selected source");
+                (
+                    modern.session.is_none() || modern.caught_up || modern.terminal,
+                    modern.error.clone(),
+                )
+            };
+            if let Some(error) = error {
+                return Err(adam_protocol::DeliveryReadError::Conflict(error).into());
+            }
+            if ready {
+                return Ok(());
+            }
+            futures::pin_mut!(rx);
+            let cancelled = lifetime.cancelled();
+            futures::pin_mut!(cancelled);
+            futures::future::select(rx, cancelled).await;
+            drop(subscription);
+        }
+    }
+
+    pub(crate) fn delivery_follow(
+        self: &Arc<Self>,
+        receipt: adam_protocol::DeliveryReceipt,
+    ) -> Result<crate::delivery::Delivery, crate::delivery_stream::DeliveryObservationError> {
+        {
+            let mut core = self.lock();
+            let modern = core.modern.as_mut().expect("selected source");
+            if !modern
+                .session
+                .as_ref()
+                .is_some_and(|session| receipt.belongs_to(session.id()))
+            {
+                return Err(adam_protocol::DeliveryReadError::ReceiptMismatch.into());
+            }
+            if modern
+                .projection
+                .as_ref()
+                .expect("bound session projection")
+                .result::<serde_json::Value>(&receipt)
+                .is_err()
+            {
+                modern.pending.insert(receipt.delivery_id.clone());
+            }
+        }
+        self.delivery_resume()?;
+        let weak = Arc::downgrade(self);
+        let expected = receipt.session_id.clone();
+        Ok(crate::delivery::Delivery::new(
+            receipt,
+            Arc::new(move |read| {
+                let Some(store) = weak.upgrade() else {
+                    return Box::pin(futures::stream::once(async {
+                        Err(adam_protocol::DeliveryReadError::AdmissionUnavailable.into())
+                    }));
+                };
+                if let Err(error) = store.delivery_resume() {
+                    return Box::pin(futures::stream::once(async { Err(error) }));
+                }
+                store.delivery_stored_lines(expected.clone(), read)
+            }),
+        )?)
+    }
+
+    fn delivery_stored_lines(
+        self: &Arc<Self>,
+        expected: String,
+        options: crate::delivery_stream::DeliveryReadOptions,
+    ) -> crate::delivery_stream::DeliveryLineStream {
+        let store = self.clone();
+        Box::pin(async_stream::try_stream! {
+            let (generation, lifetime) = {
+                let core = store.lock();
+                (core.prewarm_generation, core.lifetime_signal.clone())
+            };
+            let signal = CancelSignal::any(options.signal.into_iter().chain(std::iter::once(lifetime)));
+            let mut index = 0;
+            loop {
+                crate::delivery_stream::require_active(Some(&signal))?;
+                // Subscribe before inspecting state so a line arriving between inspection and
+                // awaiting cannot strand an otherwise independent receipt reader.
+                let (tx, rx) = futures::channel::oneshot::channel();
+                let tx = Mutex::new(Some(tx));
+                let subscription_id = store.subscribe(move || { if let Some(tx) = tx.lock().expect("notification lock").take() { let _ = tx.send(()); } });
+                let mut subscription = Some(DeliverySubscription { store: Arc::downgrade(&store), id: subscription_id });
+                let (read, error, terminal, valid) = {
+                    let core = store.lock();
+                    let modern = core.modern.as_ref().expect("selected source");
+                    (modern.reads.get(index).cloned(), modern.error.clone(), modern.terminal,
+                     core.prewarm_generation == generation && modern.session.as_ref().is_some_and(|session| session.id() == expected))
+                };
+                if !valid {
+                    drop(subscription.take());
+                    Err(adam_protocol::DeliveryReadError::ReceiptMismatch)?;
+                }
+                if let Some(read) = read {
+                    drop(subscription.take());
+                    index += 1;
+                    yield read;
+                    continue;
+                }
+                if let Some(error) = error {
+                    drop(subscription.take());
+                    Err(adam_protocol::DeliveryReadError::Conflict(error))?;
+                }
+                if terminal { drop(subscription.take()); return; }
+                let cancelled = signal.cancelled();
+                futures::pin_mut!(cancelled);
+                futures::pin_mut!(rx);
+                futures::future::select(rx, cancelled).await;
+                drop(subscription.take());
+            }
+        })
+    }
+
+    pub(crate) async fn delivery_dispatch(
+        self: &Arc<Self>,
+        command: crate::delivery_store::DeliveryStoreCommand,
+    ) -> Result<crate::delivery::Delivery, crate::delivery_session::DeliveryDispatchError> {
+        use crate::delivery_session::{DeliveryDispatchError, DeliverySession};
+        use crate::delivery_store::DeliveryStoreCommand;
+        let (generation, lifetime) = {
+            let core = self.lock();
+            (core.prewarm_generation, core.lifetime_signal.clone())
+        };
+        let queue = self.command_queue.lock();
+        futures::pin_mut!(queue);
+        let cancelled = lifetime.cancelled();
+        futures::pin_mut!(cancelled);
+        let _queue = match futures::future::select(queue, cancelled).await {
+            futures::future::Either::Left((guard, _)) => guard,
+            futures::future::Either::Right(_) => return Err(DeliveryDispatchError::Aborted),
+        };
+        let session = {
+            let core = self.lock();
+            if core.prewarm_generation != generation {
+                return Err(DeliveryDispatchError::Aborted);
+            }
+            let modern = core.modern.as_ref().expect("selected source");
+            if let Some(error) = &modern.uncertain {
+                return Err(error.clone());
+            }
+            modern.session.clone()
+        };
+        let mut command = command.with_lifetime(lifetime.clone());
+        if let DeliveryStoreCommand::Send(message, options) = command {
+            command = if let Some(prepare) = self.callbacks().prepare_send {
+                let input = SendTurnPayload::Message {
+                    message,
+                    options: options.options,
+                };
+                let prepared = wait_with_signal(prepare(input), Some(&lifetime))
+                    .await
+                    .map_err(|_| DeliveryDispatchError::Aborted)?;
+                let SendTurnPayload::Message {
+                    message,
+                    options: prepared,
+                } = prepared
+                else {
+                    return Err(DeliveryDispatchError::Invalid(
+                        "message preparation changed command kind".into(),
+                    ));
+                };
+                DeliveryStoreCommand::Send(
+                    message,
+                    crate::delivery_session::DeliverySendOptions {
+                        options: prepared,
+                        idempotency_key: options.idempotency_key,
+                    },
+                )
+            } else {
+                DeliveryStoreCommand::Send(message, options)
+            };
+        }
+        // Rebind after preparation; hooks may replace options but cannot detach the command
+        // from the generation in which it was submitted.
+        command = command.with_lifetime(lifetime.clone());
+        {
+            let mut core = self.lock();
+            if core.prewarm_generation != generation {
+                return Err(DeliveryDispatchError::Aborted);
+            }
+            let modern = core.modern.as_mut().expect("selected source");
+            modern.stream_headers = match &command {
+                DeliveryStoreCommand::Send(_, options) => options.options.headers.clone(),
+                DeliveryStoreCommand::Respond(_, options) => options.command.headers.clone(),
+                DeliveryStoreCommand::Cancel(_, options)
+                | DeliveryStoreCommand::Clear(options)
+                | DeliveryStoreCommand::Compact(options)
+                | DeliveryStoreCommand::End(_, options) => options.headers.clone(),
+            };
+            match &command {
+                DeliveryStoreCommand::Send(_, options) => {
+                    modern.stream_reconnect_policy = options.options.stream_reconnect_policy.clone()
+                }
+                DeliveryStoreCommand::Respond(_, options) => {
+                    modern.stream_reconnect_policy = options.stream_reconnect_policy.clone()
+                }
+                _ => {}
+            }
+        }
+        let outcome = match (session, command) {
+            (None, DeliveryStoreCommand::Send(message, options)) => {
+                DeliverySession::create(self.context.clone(), message, options)
+                    .await
+                    .map(|(delivery, session)| (delivery, Some(session)))
+            }
+            (None, _) => Err(DeliveryDispatchError::Invalid(
+                "a fixed session is required for this control".into(),
+            )),
+            (Some(session), command) => {
+                let delivery = match command {
+                    DeliveryStoreCommand::Send(message, options) => {
+                        session.send(message, options).await
+                    }
+                    DeliveryStoreCommand::Respond(answers, options) => {
+                        session.respond(answers, options).await
+                    }
+                    DeliveryStoreCommand::Cancel(target, options) => {
+                        session.cancel(target, options).await
+                    }
+                    DeliveryStoreCommand::Clear(options) => session.clear(options).await,
+                    DeliveryStoreCommand::Compact(options) => session.compact(options).await,
+                    DeliveryStoreCommand::End(reason, options) => {
+                        session.end(reason, options).await
+                    }
+                };
+                delivery.map(|delivery| (delivery, None))
+            }
+        };
+        let delivery = match outcome {
+            Ok((delivery, created)) => {
+                let mut core = self.lock();
+                if core.prewarm_generation != generation {
+                    return Err(DeliveryDispatchError::PotentiallyCommitted {
+                        session_id: Some(delivery.session_id().into()),
+                        delivery_id: Some(delivery.delivery_id().into()),
+                        reason: "store generation changed after dispatch".into(),
+                    });
+                }
+                if let Some(session) = created {
+                    let modern = core.modern.as_mut().expect("selected source");
+                    modern.projection = Some(
+                        adam_protocol::delivery_projection::DeliveryProjection::new(session.id()),
+                    );
+                    modern.session = Some(session);
+                }
+                delivery
+            }
+            Err(error) => {
+                if matches!(error, DeliveryDispatchError::PotentiallyCommitted { .. }) {
+                    let mut core = self.lock();
+                    if core.prewarm_generation == generation {
+                        let modern = core.modern.as_mut().expect("selected source");
+                        if modern.session.is_none()
+                            && let Some(id) = error.known_session_id()
+                            && let Ok(session) = crate::delivery_session::DeliverySession::attach(
+                                self.context.clone(),
+                                adam_protocol::DeliverySessionState {
+                                    stream_version: adam_protocol::SessionStreamVersion27,
+                                    session_id: id.into(),
+                                    next_line: 0,
+                                },
+                            )
+                        {
+                            modern.projection = Some(
+                                adam_protocol::delivery_projection::DeliveryProjection::new(id),
+                            );
+                            modern.session = Some(session);
+                        }
+                        modern.uncertain = Some(error.clone());
+                        modern.error = Some(error.to_string());
+                        core.status = EveAgentStoreStatus::Error;
+                    }
+                }
+                self.publish();
+                return Err(error);
+            }
+        };
+        self.delivery_follow(delivery.receipt().clone())
+            .map_err(|error| DeliveryDispatchError::PotentiallyCommitted {
+                session_id: Some(delivery.session_id().into()),
+                delivery_id: Some(delivery.delivery_id().into()),
+                reason: error.to_string(),
+            })
+    }
+}
+
+struct DeliverySubscription {
+    store: std::sync::Weak<AgentStore<crate::message_reducer_types::EveMessageData>>,
+    id: u64,
+}
+impl Drop for DeliverySubscription {
+    fn drop(&mut self) {
+        if let Some(store) = self.store.upgrade() {
+            store.unsubscribe(self.id);
+        }
+    }
 }

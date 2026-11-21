@@ -15,7 +15,7 @@ pub enum RoutedTurnSelection {
 
 /// Routes one selected delivery to its descendants, independent of active/parked mode.
 pub async fn route_selected_delivery(
-    selection: TurnSelection,
+    mut selection: TurnSelection,
     cursor: &mut SessionStateCursor,
     children: &dyn ChildSessionRuntime,
 ) -> SessionResult<RoutedTurnSelection> {
@@ -30,13 +30,14 @@ pub async fn route_selected_delivery(
     if delivery.payloads.is_empty() {
         return Ok(RoutedTurnSelection::Consumed);
     }
+    let publication = cursor.event_publication();
     let routed = children
         .route_deliver_to_children(
             cursor.serialized_context(),
             cursor.session_state(),
             delivery,
             &selection.receipt_evidence,
-            cursor.event_publication(),
+            publication.clone(),
         )
         .await?;
     cursor.apply(routed.transition()).await?;
@@ -44,10 +45,16 @@ pub async fn route_selected_delivery(
         RoutedDelivery::CancelTurn { .. } => RoutedTurnSelection::CancelTurn,
         RoutedDelivery::Remainder { remainder, .. } => match remainder {
             None => RoutedTurnSelection::Consumed,
-            Some(delivery) => RoutedTurnSelection::Turn(TurnSelection {
-                delivery,
-                ..selection
-            }),
+            Some(delivery) => {
+                selection.delivery_origins = super::delivery_state::route_origins(
+                    &selection.delivery_origins,
+                    publication.remainder_indices().as_deref(),
+                )?;
+                RoutedTurnSelection::Turn(TurnSelection {
+                    delivery,
+                    ..selection
+                })
+            }
         },
     })
 }

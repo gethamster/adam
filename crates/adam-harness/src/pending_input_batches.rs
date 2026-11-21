@@ -406,7 +406,17 @@ pub fn take_deferred_message(session: &HarnessSession) -> (HarnessSession, Optio
     let Some(message) = deferred.message.take() else {
         return (session.clone(), None);
     };
+    let message_selector = deferred
+        .session_delivery_carriers
+        .as_mut()
+        .and_then(|carriers| carriers.message.take());
     let preserved = StepInput {
+        session_delivery_carriers: message_selector.map(|selector| {
+            Box::new(adam_protocol::SessionDeliveryCarriers {
+                message: Some(selector),
+                ..Default::default()
+            })
+        }),
         message: Some(message),
         message_auth: deferred.message_auth.take(),
         input_text: deferred.input_text.take(),
@@ -414,6 +424,17 @@ pub fn take_deferred_message(session: &HarnessSession) -> (HarnessSession, Optio
         framework_message_kind: deferred.framework_message_kind.take(),
         ..Default::default()
     };
+    if deferred
+        .session_delivery_carriers
+        .as_ref()
+        .is_some_and(|carriers| {
+            carriers.plain_responses.is_empty()
+                && carriers.attributed_responses.is_empty()
+                && carriers.message.is_none()
+        })
+    {
+        deferred.session_delivery_carriers = None;
+    }
     let cleared = clear_deferred_step_input(session);
     let empty = StepInput {
         text_responses_disabled: deferred.text_responses_disabled,

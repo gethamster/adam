@@ -11,7 +11,6 @@ use adam_protocol::routes::{
     EVE_SESSION_ROUTE_PATH, create_eve_session_route_path, create_eve_session_stream_route_path,
 };
 use adam_protocol::user_content::UserContent;
-use bytes::Bytes;
 use futures::StreamExt;
 
 use crate::cancel::CancelSignal;
@@ -619,21 +618,15 @@ async fn post_turn(
             "A session turn requires a non-empty message or inputResponses.".into()
         }));
     };
-    let mut headers = context
-        .resolve_headers(input.options().headers.clone())
-        .await;
-    headers.push(("content-type".to_string(), "application/json".to_string()));
-    let mut request =
-        TransportRequest::post(crate::url::create_client_url(&context.host, path, None))
-            .headers(headers)
-            .redirect(context.redirect)
-            .body(Bytes::from(
-                serde_json::to_vec(&serde_json::Value::Object(body)).unwrap(),
-            ));
-    if let Some(signal) = input.options().signal.clone() {
-        request = request.signal(signal);
-    }
-    let response = context.transport.send(request).await?;
+    let response = crate::session_controls::send_session_json(
+        context,
+        path,
+        Some(serde_json::Value::Object(body)),
+        input.options().headers.clone(),
+        input.options().signal.clone(),
+    )
+    .await
+    .map_err(|error| SessionError::Transport(error.into_transport()))?;
     if !(200..300).contains(&response.status) {
         let status = response.status;
         let response_headers = response.headers.clone();

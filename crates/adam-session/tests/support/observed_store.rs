@@ -44,6 +44,7 @@ type EventRewrite = Box<dyn Fn(Event) -> Event + Send + Sync>;
 pub struct ObservedStore {
     inner: Arc<dyn WorldStore>,
     atomic_start_hooks: std::sync::atomic::AtomicBool,
+    atomic_publication: std::sync::atomic::AtomicBool,
     changed: tokio::sync::Notify,
     log: parking_lot::Mutex<Vec<Observed>>,
     fault: parking_lot::Mutex<Option<(FaultPredicate, String, bool)>>,
@@ -62,6 +63,7 @@ impl ObservedStore {
         Arc::new(Self {
             inner,
             atomic_start_hooks: std::sync::atomic::AtomicBool::new(true),
+            atomic_publication: std::sync::atomic::AtomicBool::new(true),
             changed: tokio::sync::Notify::new(),
             log: parking_lot::Mutex::new(Vec::new()),
             fault: parking_lot::Mutex::new(None),
@@ -91,6 +93,13 @@ impl ObservedStore {
     /// Models a custom store that cannot atomically admit a start hook.
     pub fn disable_atomic_start_hooks(&self) {
         self.atomic_start_hooks
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Creates an actual legacy Session through the supported non-publication store path.
+    /// This changes no ownership records or persisted workflow inputs.
+    pub fn disable_atomic_publication(&self) {
+        self.atomic_publication
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -247,6 +256,103 @@ fn observe(run_id: Option<&str>, request: &CreateEvent) -> Observed {
 }
 
 impl WorldStore for ObservedStore {
+    fn supports_atomic_publication(&self) -> bool {
+        self.atomic_publication
+            .load(std::sync::atomic::Ordering::SeqCst)
+            && self.inner.supports_atomic_publication()
+    }
+
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.verify_session_terminal_publication(run_id)
+    }
+
+    fn publish_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: OwnedPublication,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        // A fault surrounds the entire native transaction, never one of its projections.
+        let mut after_fault = None;
+        if let Some((predicate, message, after_commit)) = self.observed_stream_fault.lock().as_ref()
+        {
+            for append in &request.appends {
+                let mut entry = Observed {
+                    kind: "stream_write".into(),
+                    run_id: Some(run_id.into()),
+                    token: Some(append.name.clone()),
+                    payload: Some(JsonValue::Array(
+                        append
+                            .chunks
+                            .iter()
+                            .map(|chunk| serde_json::from_slice(chunk).unwrap_or(JsonValue::Null))
+                            .collect(),
+                    )),
+                    faulted: false,
+                };
+                entry.faulted = predicate(&entry);
+                let faulted = entry.faulted;
+                self.log.lock().push(entry);
+                if faulted {
+                    let message = message.clone();
+                    if *after_commit {
+                        after_fault = Some(message);
+                    } else {
+                        return Box::pin(async move { Err(WorldError::Storage(message)) });
+                    }
+                }
+            }
+        }
+        if let Some(message) = self.stream_write_fault.lock().clone() {
+            return Box::pin(async move { Err(WorldError::Storage(message)) });
+        }
+        Box::pin(async move {
+            let receipt = self.inner.publish_owned(run_id, request, owner).await?;
+            match after_fault {
+                Some(message) => Err(WorldError::Storage(message)),
+                None => Ok(receipt),
+            }
+        })
+    }
+
+    fn create_session_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+        projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async move {
+            let mut observed = observe(run_id.or(params.run_id.as_deref()), &request);
+            let failure = self
+                .fault
+                .lock()
+                .as_ref()
+                .filter(|(predicate, _, _)| predicate(&observed))
+                .map(|(_, message, after)| (message.clone(), *after));
+            if let Some((message, false)) = &failure {
+                observed.faulted = true;
+                self.log.lock().push(observed);
+                return Err(WorldError::Storage(message.clone()));
+            }
+            let result = self
+                .inner
+                .create_session_event(run_id, request, params, projection)
+                .await;
+            if result.is_ok() {
+                self.log.lock().push(observed);
+                self.changed.notify_waiters();
+                if let Some((message, true)) = failure {
+                    return Err(WorldError::Storage(message));
+                }
+            }
+            result
+        })
+    }
+
     fn supports_atomic_start_hook(&self) -> bool {
         self.atomic_start_hooks
             .load(std::sync::atomic::Ordering::SeqCst)

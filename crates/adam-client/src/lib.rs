@@ -21,6 +21,10 @@ pub mod cancel;
 pub mod client;
 pub mod client_error;
 pub mod clock;
+pub mod delivery;
+pub mod delivery_session;
+pub mod delivery_store;
+pub mod delivery_stream;
 pub mod dev_client;
 pub mod dev_client_options;
 pub mod dev_credential_gate;
@@ -54,6 +58,16 @@ pub mod types;
 pub mod url;
 
 pub use client::{Client, SessionContext};
+pub use delivery::Delivery;
+pub use delivery_session::{
+    DeliveryAnswer, DeliveryCancelTarget, DeliveryCommandOptions, DeliveryDispatchError,
+    DeliveryRespondOptions, DeliverySendOptions, DeliverySession, DeliverySessionSnapshot,
+    DeliverySessions,
+};
+pub use delivery_store::{
+    DeliverySavedLine, DeliveryStore, DeliveryStoreInit, DeliveryStoreSnapshot,
+};
+pub use delivery_stream::{DeliveryObservationError, DeliveryReadOptions, DeliveryStreamOptions};
 pub use message_reducer::default_message_reducer;
 pub use message_reducer_types::{EveMessage, EveMessageData, EveMessagePart};
 pub use message_response::MessageResponse;

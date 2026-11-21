@@ -225,6 +225,24 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         // no-active-descendant path skips a durable step boundary: nothing in the delivery can be
         // addressed to a child.
         if !session_state.has_proxy_input_requests {
+            publication.record_remainder_indices(
+                delivery
+                    .payloads
+                    .iter()
+                    .enumerate()
+                    .map(|(payload_index, payload)| {
+                        crate::child_session_runtime::RoutedPayloadIndices {
+                            payload_index,
+                            response_indices: (0..payload
+                                .input_responses
+                                .as_ref()
+                                .map_or(0, Vec::len))
+                                .map(Some)
+                                .collect(),
+                        }
+                    })
+                    .collect(),
+            );
             return Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) });
         }
         let (context, state) = (serialized_context.clone(), session_state.clone());
@@ -235,6 +253,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         let inner = self.inner.clone();
         let ctx = self.ctx.clone();
         Box::pin(async move {
+            let return_publication = publication.clone();
             let output = ctx
                 .step("routeProxiedDeliver", input, move |step, _| {
                     let (inner, context, state, delivery, receipt_evidence, publication) = (
@@ -246,6 +265,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                         publication.bind(step),
                     );
                     async move {
+                        let index_publication=publication.clone();
                         Ok(
                             match inner
                                 .route_deliver_to_children(
@@ -258,13 +278,20 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                                 .await
                             {
                                 Ok(value) => serde_json::json!({"ok": serde_json::to_value(value)
-                            .map_err(|error| StepError::fatal(error.to_string()))?}),
+                            .map_err(|error| StepError::fatal(error.to_string()))?,"sourceIndices":index_publication.remainder_indices()}),
                                 Err(error) => serde_json::json!({"error": encode_error(&error)}),
                             },
                         )
                     }
                 })
                 .await?;
+            if let Some(indices) = output
+                .get("sourceIndices")
+                .filter(|indices| !indices.is_null())
+            {
+                return_publication
+                    .record_remainder_indices(serde_json::from_value(indices.clone())?);
+            }
             decode_envelope(output)
         })
     }

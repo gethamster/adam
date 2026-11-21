@@ -424,3 +424,190 @@ async fn never_abandons_a_progressing_turn_any_event_resets_the_idle_budget() {
     assert_eq!(received, events);
     assert_eq!(connections.load(Ordering::SeqCst), 3 * events.len());
 }
+
+mod delivery_lines {
+    use adam_client::clock::{FakeSleeper, TokioSleeper};
+    use adam_client::open_stream::{
+        ResolvedStreamReconnectPolicyOptions, StreamReconnectPolicy, StreamReconnectRetryPolicy,
+    };
+    use adam_client::transport::{ScriptedResponse, ScriptedTransport, TransportError};
+    use adam_client::types::{ClientOptions, SendTurnOptions};
+    use adam_client::{
+        Client, DeliveryObservationError, DeliveryReadOptions, DeliverySendOptions,
+        DeliveryStreamOptions,
+    };
+    use adam_protocol::{DeliverySessionState, SessionStreamVersion27};
+    use bytes::Bytes;
+    use futures::StreamExt;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn state() -> DeliverySessionState {
+        DeliverySessionState {
+            stream_version: SessionStreamVersion27,
+            session_id: "s".into(),
+            next_line: 0,
+        }
+    }
+    fn response(body: &str) -> ScriptedResponse {
+        ScriptedResponse::text(200, body)
+            .header("x-eve-stream-version", "27")
+            .header("x-eve-session-id", "s")
+    }
+    fn ack() -> ScriptedResponse {
+        ScriptedResponse::json(
+            202,
+            json!({"ok":true,"status":"accepted","sessionId":"s","deliveryId":"d"}),
+        )
+        .header("x-eve-stream-version", "27")
+    }
+
+    #[tokio::test]
+    async fn disabled_reconnect_on_a_send_remains_one_observation_and_never_resends() {
+        let transport = Arc::new(ScriptedTransport::new(vec![
+            ack(),
+            response(
+                "{\"at\":\"now\",\"facts\":[{\"type\":\"delivery.admitted\",\"data\":{\"deliveryId\":\"d\"}}]}\n",
+            ),
+        ]));
+        let client = Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport.clone(),
+            Arc::new(TokioSleeper),
+        );
+        let session = client.delivery_sessions().attach(state()).unwrap();
+        let delivery = session
+            .send(
+                "hello".into(),
+                DeliverySendOptions {
+                    options: SendTurnOptions {
+                        stream_reconnect_policy: Some(StreamReconnectPolicy::Disabled),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            delivery
+                .result::<serde_json::Value>(DeliveryReadOptions::default())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            transport.requests.lock().await.len(),
+            2,
+            "no automatic resend or follow after Disabled"
+        );
+    }
+
+    #[tokio::test]
+    async fn modern_open_retries_use_the_supplied_existing_policy() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            ScriptedResponse::text(503, "unavailable")
+        }));
+        let client = Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport.clone(),
+            Arc::new(FakeSleeper::new()),
+        );
+        let session = client.delivery_sessions().attach(state()).unwrap();
+        let mut stream = session.stream(DeliveryStreamOptions {
+            stream_reconnect_policy: Some(StreamReconnectPolicy::Configured(
+                ResolvedStreamReconnectPolicyOptions {
+                    stream_open_reconnect_policy: Some(StreamReconnectRetryPolicy {
+                        max_attempts: Some(2),
+                        base_delay_ms: Some(0),
+                        max_delay_ms: Some(0),
+                    }),
+                    ..Default::default()
+                },
+            )),
+            ..Default::default()
+        });
+        assert!(matches!(
+            stream.next().await,
+            Some(Err(DeliveryObservationError::Client(_)))
+        ));
+        assert_eq!(transport.requests.lock().await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn reconnect_discards_partial_bytes_and_resumes_at_the_next_complete_line() {
+        let first = ScriptedResponse { status:200,headers:vec![("x-eve-stream-version".into(),"27".into()),("x-eve-session-id".into(),"s".into())],chunks:vec![
+            Ok(Bytes::from_static(b"{\"at\":\"now\",\"facts\":[{\"type\":\"delivery.admitted\",\"data\":{\"deliveryId\":\"d\"}}]}\n{\"at\":\"unfinished")),
+            Err(TransportError::Disconnected("connection reset".into()))
+        ] };
+        let transport = Arc::new(ScriptedTransport::new(vec![
+            ack(),
+            first,
+            response(
+                "{\"at\":\"later\",\"facts\":[{\"type\":\"delivery.settled\",\"data\":{\"deliveryId\":\"d\",\"outcome\":\"applied\"}}]}\n",
+            ),
+        ]));
+        let client = Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport.clone(),
+            Arc::new(TokioSleeper),
+        );
+        let session = client.delivery_sessions().attach(state()).unwrap();
+        let delivery = session
+            .send("hello".into(), DeliverySendOptions::default())
+            .await
+            .unwrap();
+        delivery
+            .result::<serde_json::Value>(DeliveryReadOptions::default())
+            .await
+            .unwrap();
+        let requests = transport.requests.lock().await;
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests[2].url.contains("startIndex=1"),
+            "{}",
+            requests[2].url
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_lines_and_position_markers_advance_bounded_source_coverage() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            response("null\n{\"at\":\"now\",\"facts\":[{\"type\":\"future.fact\",\"data\":{}}]}\n{\"$eve\":\"position\",\"next\":4}\n")
+            .header("x-eve-stream-tail-index","3")
+        }));
+        let client = Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport,
+            Arc::new(TokioSleeper),
+        );
+        let session = client.delivery_sessions().attach(state()).unwrap();
+        let snapshot = session
+            .snapshot(DeliveryReadOptions::default())
+            .await
+            .unwrap();
+        assert!(snapshot.facts.is_empty());
+        assert_eq!(snapshot.session.next_line, 4);
+        assert_eq!(
+            session.state().next_line,
+            0,
+            "snapshot does not advance handle"
+        );
+        assert!(
+            session
+                .stream(DeliveryStreamOptions {
+                    follow: false,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+                .await
+                .is_empty()
+        );
+        assert_eq!(session.state().next_line, 4);
+        assert!(
+            serde_json::from_value::<DeliverySessionState>(
+                json!({"sessionId":"s","streamIndex":4})
+            )
+            .is_err()
+        );
+    }
+}

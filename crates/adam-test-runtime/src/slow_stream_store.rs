@@ -49,6 +49,32 @@ impl WorldStore for SlowStreamStore {
         self.inner.supports_atomic_start_hook()
     }
 
+    fn supports_atomic_publication(&self) -> bool {
+        self.inner.supports_atomic_publication()
+    }
+
+    fn publish_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: OwnedPublication,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        Box::pin(async move {
+            if request
+                .appends
+                .iter()
+                .any(|append| (self.matches)(run_id, &append.name))
+                && self
+                    .delayed
+                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                tokio::time::sleep(self.delay).await;
+            }
+            self.inner.publish_owned(run_id, request, owner).await
+        })
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
@@ -57,6 +83,23 @@ impl WorldStore for SlowStreamStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         self.inner.create_event(run_id, request, params)
     }
+    fn create_session_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+        projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        self.inner
+            .create_session_event(run_id, request, params, projection)
+    }
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.verify_session_terminal_publication(run_id)
+    }
+
     fn create_event_owned<'a>(
         &'a self,
         run_id: &'a str,

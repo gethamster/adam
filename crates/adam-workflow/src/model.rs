@@ -691,6 +691,59 @@ pub fn apply_attribute_changes(
     }
 }
 
+/// Native source data for Session publication. This is deliberately not deserializable:
+/// a value in an incoming command is not permission to register an accepted delivery.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NativeSessionEventProjection {
+    Start(SessionPublicationStart),
+    Ingress(SessionIngressProjection),
+}
+
+/// Installed in the same transaction as the actual Session RunCreated and start hook.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionPublicationStart {
+    pub original_input: JsonValue,
+    pub initial: Vec<SessionProjectionItem>,
+}
+
+/// Registered in the same transaction as the actual guarded SessionInbox HookReceived.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionIngressProjection {
+    pub original_payload: JsonValue,
+    pub deliveries: Vec<SessionProjectionItem>,
+}
+
+/// One actual command's projected identity. Native source records retain its full auth;
+/// this public principal projection never replaces authorization or alias-source checks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionProjectionItem {
+    pub payload_ordinal: usize,
+    pub delivery_id: Option<String>,
+    pub kind: SessionProjectionKind,
+    pub principal: Option<SessionProjectionPrincipal>,
+    pub channel: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionProjectionKind {
+    Send,
+    Respond,
+    Cancel,
+    Clear,
+    Compact,
+    End,
+}
+
+/// Presentation fields only; the immutable source's full auth remains the caller binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionProjectionPrincipal {
+    pub id: String,
+    pub principal_type: String,
+    pub issuer: Option<String>,
+}
+
 #[cfg(test)]
 mod retention_drift_tests {
     use super::*;

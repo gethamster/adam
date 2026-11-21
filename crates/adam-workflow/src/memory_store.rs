@@ -141,13 +141,201 @@ fn ensure_owner(
     )
 }
 
+fn session_journal(state: &State, run_id: &str) -> StoreResult<Vec<SessionJournalRecord>> {
+    let Some(private) = state
+        .streams
+        .get(&(run_id.to_string(), PUBLICATION_RECEIPTS_STREAM.to_string()))
+    else {
+        return Ok(Vec::new());
+    };
+    if private.closed {
+        return Err(WorldError::Storage("Publication journal is closed".into()));
+    }
+    let mut records = Vec::new();
+    let mut keys = Vec::new();
+    for (index, bytes) in private.chunks.iter().enumerate() {
+        let record = SessionJournalRecord::decode(bytes, index as u64)?;
+        if let SessionJournalRecord::Publication(publication) = &record {
+            if keys.contains(&publication.key) {
+                return Err(WorldError::Storage("Duplicate publication key".into()));
+            }
+            keys.push(publication.key.clone());
+        }
+        for (append, range) in record.appends().iter().zip(record.ranges()) {
+            let stream = state
+                .streams
+                .get(&(run_id.to_string(), append.name.clone()))
+                .ok_or_else(|| WorldError::Storage("Missing publication range".into()))?;
+            let first = usize::try_from(range.first_index)
+                .map_err(|_| WorldError::Storage("Invalid publication range".into()))?;
+            let end = first
+                .checked_add(append.chunks.len())
+                .ok_or_else(|| WorldError::Storage("Invalid publication range".into()))?;
+            if stream.chunks.get(first..end).is_none_or(|chunks| {
+                chunks
+                    .iter()
+                    .zip(&append.chunks)
+                    .any(|(actual, expected)| actual.as_ref() != expected.as_slice())
+            }) {
+                return Err(WorldError::Storage("Publication range bytes differ".into()));
+            }
+        }
+        for name in record.close() {
+            if !state
+                .streams
+                .get(&(run_id.to_string(), name.clone()))
+                .is_some_and(|stream| stream.closed)
+            {
+                return Err(WorldError::Storage("Publication close is missing".into()));
+            }
+        }
+        records.push(record);
+    }
+    Ok(records)
+}
+
+struct PreparedSessionMemory {
+    streams: Vec<((String, String), StreamRecord)>,
+    notices: Vec<StoreNotice>,
+}
+
+fn prepare_session_memory(
+    state: &State,
+    run: &WorkflowRun,
+    event: &Event,
+    hook: Option<&Hook>,
+    params: &CreateEventParams,
+    projection: Option<&NativeSessionEventProjection>,
+) -> StoreResult<Option<PreparedSessionMemory>> {
+    let hook = hook.or_else(|| {
+        event
+            .correlation_id
+            .as_ref()
+            .and_then(|id| state.hooks.get(id))
+    });
+    if !may_publish_session_native_record(event, hook, projection) {
+        return Ok(None);
+    }
+    let records = session_journal(state, &run.run_id)?;
+    let native = state.runs.get(&run.run_id);
+    let mut events = native.map_or_else(Vec::new, |run| run.events.clone());
+    if !events
+        .iter()
+        .any(|candidate| candidate.event_id == event.event_id)
+    {
+        events.push(event.clone());
+    }
+    let steps: Vec<_> = native.map_or_else(Vec::new, |run| run.steps.values().cloned().collect());
+    let Some(mut record) = prepare_session_native_record(
+        run, event, hook, params, projection, &records, &events, &steps,
+    )?
+    else {
+        return Ok(None);
+    };
+    let mut updates = Vec::new();
+    let mut ranges = Vec::new();
+    let mut notices = Vec::new();
+    for append in record.appends() {
+        let key = (run.run_id.clone(), append.name.clone());
+        let mut stream = state
+            .streams
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| StreamRecord {
+                chunks: Vec::new(),
+                closed: false,
+            });
+        if stream.closed {
+            return Err(WorldError::Storage(
+                "Session terminal projection is already closed".into(),
+            ));
+        }
+        let first_index = stream.chunks.len() as u64;
+        let chunk_count = append.chunks.len() as u64;
+        first_index
+            .checked_add(chunk_count)
+            .filter(|end| *end <= i64::MAX as u64)
+            .ok_or_else(|| WorldError::Storage("Session terminal range overflow".into()))?;
+        stream
+            .chunks
+            .extend(append.chunks.iter().cloned().map(Bytes::from));
+        ranges.push(PublicationRange {
+            name: append.name.clone(),
+            first_index,
+            chunk_count,
+        });
+        for index in first_index..first_index + chunk_count {
+            notices.push(StoreNotice::StreamChunk {
+                run_id: run.run_id.clone(),
+                name: append.name.clone(),
+                index,
+            });
+        }
+        updates.push((key, stream));
+    }
+    match &mut record {
+        SessionJournalRecord::NativeStart(record)
+        | SessionJournalRecord::NativeIngress(record)
+        | SessionJournalRecord::NativeTerminal(record) => record.ranges = ranges,
+        _ => {
+            return Err(WorldError::Storage(
+                "Invalid native Session transaction".into(),
+            ));
+        }
+    }
+    for name in record.close() {
+        if let Some((_, stream)) = updates
+            .iter_mut()
+            .find(|((_, stream_name), _)| stream_name == name)
+        {
+            stream.closed = true;
+        } else {
+            let key = (run.run_id.clone(), name.clone());
+            let mut stream = state
+                .streams
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| StreamRecord {
+                    chunks: Vec::new(),
+                    closed: false,
+                });
+            stream.closed = true;
+            updates.push((key, stream));
+        }
+        notices.push(StoreNotice::StreamClosed {
+            run_id: run.run_id.clone(),
+            name: name.clone(),
+        });
+    }
+    let key = (run.run_id.clone(), PUBLICATION_RECEIPTS_STREAM.to_string());
+    let mut private = state
+        .streams
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| StreamRecord {
+            chunks: Vec::new(),
+            closed: false,
+        });
+    private.chunks.push(record.encode()?);
+    notices.push(StoreNotice::StreamChunk {
+        run_id: run.run_id.clone(),
+        name: PUBLICATION_RECEIPTS_STREAM.to_string(),
+        index: records.len() as u64,
+    });
+    updates.push((key, private));
+    Ok(Some(PreparedSessionMemory {
+        streams: updates,
+        notices,
+    }))
+}
+
 fn append_event(
     state: &mut State,
     run_id: &str,
     request: CreateEvent,
     now: DateTime<Utc>,
     retention_ttl: chrono::Duration,
-    before_commit: impl FnOnce(&State) -> Result<(), WorldError>,
+    before_commit: impl FnOnce(&State, &crate::materialize::Materialized) -> Result<(), WorldError>,
 ) -> Result<AppendOutcome, WorldError> {
     let record = state
         .runs
@@ -189,7 +377,7 @@ fn append_event(
         }),
     };
     let materialized = materialize_append(view, request, now, retention_ttl)?;
-    before_commit(state)?;
+    before_commit(state, &materialized)?;
     if materialized.deduplicated {
         return Ok((materialized.event, None, None, None));
     }
@@ -230,6 +418,7 @@ fn create_run(
     params: &CreateEventParams,
     now: DateTime<Utc>,
     retention_ttl: chrono::Duration,
+    before_commit: impl FnOnce(&State, &EventResult) -> StoreResult<()>,
 ) -> Result<EventResult, WorldError> {
     let run_id = params.run_id.clone().unwrap_or_else(create_run_id);
     if state.runs.contains_key(&run_id) {
@@ -269,6 +458,17 @@ fn create_run(
     if let Some(initial) = initial {
         events.push(initial.event);
     }
+    before_commit(
+        state,
+        &EventResult {
+            event: event.clone(),
+            skipped: Vec::new(),
+            run: run.clone(),
+            step: None,
+            hook: hook.clone(),
+            wait: None,
+        },
+    )?;
     state.runs.insert(
         run_id,
         RunRecord {
@@ -322,6 +522,7 @@ impl MemoryStore {
         request: CreateEvent,
         params: CreateEventParams,
         owner: Option<&'a ExecutionOwner>,
+        projection: Option<NativeSessionEventProjection>,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
             if run_id.is_some() && params.start_hook.is_some() {
@@ -329,7 +530,7 @@ impl MemoryStore {
                     "A start hook is only valid for run creation.".into(),
                 ));
             }
-            let result = {
+            let (result, session_notices) = {
                 let mut state = self.state.lock();
                 let now = self.clock.now();
                 if let Some(owner) = owner {
@@ -342,8 +543,26 @@ impl MemoryStore {
                     )?;
                 }
                 let guarded_request = request.clone();
+                let mut prepared_session = None;
                 let result = match run_id {
-                    None => create_run(&mut state, &request, &params, now, self.retention_ttl)?,
+                    None => create_run(
+                        &mut state,
+                        &request,
+                        &params,
+                        now,
+                        self.retention_ttl,
+                        |state, result| {
+                            prepared_session = prepare_session_memory(
+                                state,
+                                &result.run,
+                                &result.event,
+                                result.hook.as_ref(),
+                                &params,
+                                projection.as_ref(),
+                            )?;
+                            Ok(())
+                        },
+                    )?,
                     Some(run_id) => {
                         let (event, step, hook, wait) = append_event(
                             &mut state,
@@ -351,15 +570,34 @@ impl MemoryStore {
                             request,
                             now,
                             self.retention_ttl,
-                            |state| match owner {
-                                Some(owner) => ensure_owner(
+                            |state, materialized| {
+                                if let Some(owner) = owner {
+                                    ensure_owner(
+                                        state,
+                                        run_id,
+                                        owner,
+                                        Some(&guarded_request),
+                                        self.clock.now(),
+                                    )?;
+                                }
+                                prepared_session = prepare_session_memory(
                                     state,
-                                    run_id,
-                                    owner,
-                                    Some(&guarded_request),
-                                    self.clock.now(),
-                                ),
-                                None => Ok(()),
+                                    &materialized.run,
+                                    &materialized.event,
+                                    materialized.hook.as_ref(),
+                                    &params,
+                                    projection.as_ref(),
+                                )?;
+                                if let Some(owner) = owner {
+                                    ensure_owner(
+                                        state,
+                                        run_id,
+                                        owner,
+                                        Some(&guarded_request),
+                                        self.clock.now(),
+                                    )?;
+                                }
+                                Ok(())
                             },
                         )?;
                         let record = state.runs.get(run_id).expect("run present");
@@ -382,13 +620,23 @@ impl MemoryStore {
                         }
                     }
                 };
+                let mut session_notices = Vec::new();
+                if let Some(prepared) = prepared_session {
+                    for (key, stream) in prepared.streams {
+                        state.streams.insert(key, stream);
+                    }
+                    session_notices = prepared.notices;
+                }
                 // Commit terminal state and explicit-zero payload deletion under one lock.
                 // The returned result still tells the current executor how its attempt ended.
                 if result.run.is_terminal() && result.run.retention == RunRetention::Zero {
                     purge_run_payloads(&mut state, &result.run.run_id, now);
                 }
-                result
+                (result, session_notices)
             };
+            for notice in session_notices {
+                self.notify(notice);
+            }
             self.notify(StoreNotice::RunEvent {
                 run_id: result.run.run_id.clone(),
                 slot: result.event.slot,
@@ -416,6 +664,11 @@ impl MemoryStore {
         owner: Option<&'a ExecutionOwner>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
+            if name == PUBLICATION_RECEIPTS_STREAM {
+                return Err(WorldError::InvalidRequest(
+                    "The publication journal is backend-owned".into(),
+                ));
+            }
             let (first, last) = {
                 let mut state = self.state.lock();
                 if let Some(owner) = owner {
@@ -474,6 +727,11 @@ impl MemoryStore {
         owner: Option<&'a ExecutionOwner>,
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
+            if name == PUBLICATION_RECEIPTS_STREAM {
+                return Err(WorldError::InvalidRequest(
+                    "The publication journal is backend-owned".into(),
+                ));
+            }
             {
                 let mut state = self.state.lock();
                 if let Some(owner) = owner {
@@ -502,13 +760,184 @@ impl WorldStore for MemoryStore {
         true
     }
 
+    fn supports_atomic_publication(&self) -> bool {
+        true
+    }
+
+    fn publish_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: OwnedPublication,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        Box::pin(async move {
+            let (receipt, notices) = {
+                let mut state = self.state.lock();
+                ensure_owner(&state, run_id, owner, None, self.clock.now())?;
+                let step = owner
+                    .step
+                    .as_ref()
+                    .and_then(|owned| {
+                        state
+                            .runs
+                            .get(run_id)
+                            .and_then(|run| run.steps.get(&owned.step_id))
+                    })
+                    .ok_or(WorldError::ExecutionOwnershipLost)?;
+                request.validate(owner, step)?;
+                let private_key = (run_id.to_string(), PUBLICATION_RECEIPTS_STREAM.to_string());
+                let private = state.streams.get(&private_key);
+                let count = private.map_or(0, |stream| stream.chunks.len());
+                if private.is_some_and(|stream| stream.closed) {
+                    return Err(WorldError::EntityConflict(
+                        "Publication journal is closed".into(),
+                    ));
+                }
+                let records = session_journal(&state, run_id)?;
+                for record in &records {
+                    if let SessionJournalRecord::Publication(record) = record
+                        && record.key == request.key
+                    {
+                        if !record.matches(&request) {
+                            return Err(WorldError::EntityConflict(
+                                "Publication key already has different bytes".into(),
+                            ));
+                        }
+                        ensure_owner(&state, run_id, owner, None, self.clock.now())?;
+                        return Ok(record.receipt.clone());
+                    }
+                }
+                let native = state.runs.get(run_id).expect("validated run");
+                let steps: Vec<_> = native.steps.values().cloned().collect();
+                let terminal =
+                    SessionTerminalState::fold(run_id, &records, &native.events, &steps)?;
+                validate_session_transition(terminal, &request, &native.events, &steps)?;
+                if request.expected_receipt_tail != count as i64 - 1 {
+                    return Err(WorldError::EntityConflict(
+                        "Publication receipt tail changed".into(),
+                    ));
+                }
+                let mut ranges = Vec::with_capacity(request.appends.len());
+                for append in &request.appends {
+                    let stream = state
+                        .streams
+                        .get(&(run_id.to_string(), append.name.clone()));
+                    if stream.is_some_and(|stream| stream.closed) {
+                        return Err(WorldError::EntityConflict(format!(
+                            "Stream \"{}\" is closed",
+                            append.name
+                        )));
+                    }
+                    let first_index = stream.map_or(0, |stream| stream.chunks.len() as u64);
+                    first_index
+                        .checked_add(append.chunks.len() as u64)
+                        .filter(|end| *end <= i64::MAX as u64)
+                        .ok_or_else(|| WorldError::Storage("Publication range overflow".into()))?;
+                    ranges.push(PublicationRange {
+                        name: append.name.clone(),
+                        first_index,
+                        chunk_count: append.chunks.len() as u64,
+                    });
+                }
+                let receipt = PublicationReceipt {
+                    key: request.key.clone(),
+                    committed_attempt: owner.step.as_ref().expect("validated step").attempt,
+                    receipt_index: count as u64,
+                    ranges,
+                };
+                let bytes = PublicationRecord::new(&request, receipt.clone()).encode()?;
+                ensure_owner(&state, run_id, owner, None, self.clock.now())?;
+                let mut notices = Vec::new();
+                for (append, range) in request.appends.into_iter().zip(&receipt.ranges) {
+                    let stream = state
+                        .streams
+                        .entry((run_id.to_string(), append.name.clone()))
+                        .or_insert_with(|| StreamRecord {
+                            chunks: Vec::new(),
+                            closed: false,
+                        });
+                    stream.chunks.extend(append.chunks);
+                    for index in range.first_index..range.first_index + range.chunk_count {
+                        notices.push(StoreNotice::StreamChunk {
+                            run_id: run_id.to_string(),
+                            name: append.name.clone(),
+                            index,
+                        });
+                    }
+                }
+                state
+                    .streams
+                    .entry(private_key)
+                    .or_insert_with(|| StreamRecord {
+                        chunks: Vec::new(),
+                        closed: false,
+                    })
+                    .chunks
+                    .push(bytes);
+                notices.push(StoreNotice::StreamChunk {
+                    run_id: run_id.to_string(),
+                    name: PUBLICATION_RECEIPTS_STREAM.to_string(),
+                    index: receipt.receipt_index,
+                });
+                for name in request.close {
+                    state
+                        .streams
+                        .entry((run_id.to_string(), name.clone()))
+                        .or_insert_with(|| StreamRecord {
+                            chunks: Vec::new(),
+                            closed: false,
+                        })
+                        .closed = true;
+                    notices.push(StoreNotice::StreamClosed {
+                        run_id: run_id.to_string(),
+                        name,
+                    });
+                }
+                (receipt, notices)
+            };
+            for notice in notices {
+                self.notify(notice);
+            }
+            Ok(receipt)
+        })
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
         request: CreateEvent,
         params: CreateEventParams,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
-        self.create_event_inner(run_id, request, params, None)
+        self.create_event_inner(run_id, request, params, None, None)
+    }
+
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let state = self.state.lock();
+            let native = state
+                .runs
+                .get(run_id)
+                .ok_or_else(|| WorldError::RunNotFound(run_id.to_string()))?;
+            if native.run.expired_at.is_some() && native.run.is_terminal() {
+                return Ok(());
+            }
+            let records = session_journal(&state, run_id)?;
+            let steps: Vec<_> = native.steps.values().cloned().collect();
+            verify_terminal_records(&native.run, &records, &native.events, &steps)
+        })
+    }
+
+    fn create_session_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+        projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        self.create_event_inner(run_id, request, params, None, Some(projection))
     }
 
     fn create_event_owned<'a>(
@@ -518,7 +947,7 @@ impl WorldStore for MemoryStore {
         params: CreateEventParams,
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
-        self.create_event_inner(Some(run_id), request, params, Some(owner))
+        self.create_event_inner(Some(run_id), request, params, Some(owner), None)
     }
 
     fn list_events<'a>(

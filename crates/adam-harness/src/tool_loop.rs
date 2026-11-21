@@ -1250,9 +1250,16 @@ impl<'a> StepExecution<'a> {
                 .await?;
                 emit(session_waiting_event(&cleared.continuation_token), None).await?;
             }
+            crate::usage_handoff::record_maintenance_decision(
+                crate::usage_handoff::SessionMaintenanceDecision {
+                    kind: crate::usage_handoff::SessionMaintenanceKind::Clear,
+                    outcome: crate::usage_handoff::SessionMaintenanceOutcome::Applied,
+                },
+            )?;
             return Ok(StepResult::park(cleared));
         }
         if config.compact_only {
+            let mut maintenance_outcome = crate::usage_handoff::SessionMaintenanceOutcome::Applied;
             if !session.history.is_empty() {
                 let summary_usage = crate::attempt_usage::SummaryUsage::manual(&session.session_id);
                 // Maintenance has no new turn. Preserve its exact baseline before a paid generate
@@ -1287,6 +1294,11 @@ impl<'a> StepExecution<'a> {
                         session = summary_usage.apply(&session);
                         throw_if_session_stream_dead(&error)?;
                         crate::usage_handoff::throw_if_compaction_opening_refused(&error)?;
+                        maintenance_outcome =
+                            crate::usage_handoff::SessionMaintenanceOutcome::Failed {
+                                code: "COMPACTION_FAILED".into(),
+                                message: "Session compaction failed.".into(),
+                            };
                         tracing::error!(error = %error, session_id = %session.session_id, "manual session compaction failed");
                     }
                 }
@@ -1294,6 +1306,12 @@ impl<'a> StepExecution<'a> {
             if let Some(emit) = &emit {
                 emit(session_waiting_event(&session.continuation_token), None).await?;
             }
+            crate::usage_handoff::record_maintenance_decision(
+                crate::usage_handoff::SessionMaintenanceDecision {
+                    kind: crate::usage_handoff::SessionMaintenanceKind::Compact,
+                    outcome: maintenance_outcome,
+                },
+            )?;
             return Ok(StepResult::park(session));
         }
 
@@ -1379,14 +1397,59 @@ impl<'a> StepExecution<'a> {
             step_input.as_ref(),
         )?;
         let pending_request_ids = get_pending_input_request_ids(session.state.as_ref());
+        let current_step_input = drop_stale_session_limit_continuation_responses(
+            &pending_request_ids,
+            typed_step_input.as_ref(),
+        );
+        if let Some(input) = &typed_step_input {
+            let stale = |response: &adam_protocol::InputResponse| {
+                !pending_request_ids.contains(&response.request_id)
+                    && crate::session_limit_continuation::is_session_limit_continuation_request_id(
+                        &response.request_id,
+                    )
+            };
+            for (index, response) in input.input_responses.iter().flatten().enumerate() {
+                if stale(response) {
+                    crate::usage_handoff::record_delivery_decision(
+                        input,
+                        crate::usage_handoff::SessionDeliveryCarrierSelection::PlainResponse {
+                            index,
+                        },
+                        &response.request_id,
+                        Some(response),
+                        None,
+                        crate::usage_handoff::SessionDeliveryDecisionOutcome::Ignored {
+                            reason: "The session-limit request is no longer pending.".into(),
+                        },
+                    )?;
+                }
+            }
+            for (index, entry) in input
+                .attributed_input_responses
+                .iter()
+                .flatten()
+                .enumerate()
+            {
+                if stale(&entry.response) {
+                    crate::usage_handoff::record_delivery_decision(
+                        input,
+                        crate::usage_handoff::SessionDeliveryCarrierSelection::AttributedResponse {
+                            index,
+                        },
+                        &entry.response.request_id,
+                        Some(&entry.response),
+                        None,
+                        crate::usage_handoff::SessionDeliveryDecisionOutcome::Ignored {
+                            reason: "The session-limit request is no longer pending.".into(),
+                        },
+                    )?;
+                }
+            }
+        }
         let stale_conversion = convert_stale_responses_to_user_message(
             &coordination_messages,
             &pending_request_ids,
-            drop_stale_session_limit_continuation_responses(
-                &pending_request_ids,
-                typed_step_input.as_ref(),
-            )
-            .as_ref(),
+            current_step_input.as_ref(),
             &config.tools,
         )?;
         let (mut effective_step_input, mut preamble_step_input): (

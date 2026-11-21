@@ -66,6 +66,15 @@ pub async fn resume_session_inbox(
     address: &SessionAddress,
     command: JsonValue,
 ) -> SessionResult<ResumedSessionInboxHook> {
+    resume_session_inbox_projected(engine, address, command, None).await
+}
+
+pub(crate) async fn resume_session_inbox_projected(
+    engine: &Engine,
+    address: &SessionAddress,
+    command: JsonValue,
+    projection: Option<adam_workflow::SessionIngressProjection>,
+) -> SessionResult<ResumedSessionInboxHook> {
     let token = address.logical_token()?;
     let physical = session_inbox_hook_token(&token);
     let resolved = engine.get_hook_by_token(&physical).await;
@@ -88,26 +97,50 @@ pub async fn resume_session_inbox(
             .strip_prefix("eve:inbox:v1:")
             .expect("validated physical session token")
             .to_string();
-        let resumed = engine
-            .resume_hook_by_id_for_purpose(
-                &session_id,
-                &hook.hook_id,
-                &hook.token,
-                command,
-                HookPurpose::SessionInbox,
-            )
-            .await
-            .map_err(|error| map_hook_error(error, &physical))?;
+        let resumed = match projection {
+            Some(projection) => {
+                engine
+                    .resume_session_publication(
+                        &session_id,
+                        &hook.hook_id,
+                        &hook.token,
+                        command,
+                        projection,
+                    )
+                    .await
+            }
+            None => {
+                engine
+                    .resume_hook_by_id_for_purpose(
+                        &session_id,
+                        &hook.hook_id,
+                        &hook.token,
+                        command,
+                        HookPurpose::SessionInbox,
+                    )
+                    .await
+            }
+        }
+        .map_err(|error| map_hook_error(error, &physical))?;
         (resumed, Some(logical))
     } else {
-        resolved.map_err(|error| map_hook_error(error, &physical))?;
-        (
-            engine
-                .resume_hook(&physical, command)
-                .await
-                .map_err(|error| map_hook_error(error, &physical))?,
-            None,
-        )
+        let hook = resolved.map_err(|error| map_hook_error(error, &physical))?;
+        let resumed = match projection {
+            Some(projection) => {
+                engine
+                    .resume_session_publication(
+                        &hook.run_id,
+                        &hook.hook_id,
+                        &hook.token,
+                        command,
+                        projection,
+                    )
+                    .await
+            }
+            None => engine.resume_hook(&physical, command).await,
+        }
+        .map_err(|error| map_hook_error(error, &physical))?;
+        (resumed, None)
     };
     let session_id = match address.session_id() {
         Some(session_id) => session_id.to_string(),

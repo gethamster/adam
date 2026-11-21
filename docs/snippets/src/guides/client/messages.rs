@@ -17,6 +17,8 @@ use adam_client::types::{ClientOptions, SendTurnOptions};
 use adam_protocol::input::InputResponse;
 use adam_protocol::message::StreamEventBody;
 use adam_protocol::user_content::UserContent;
+use adam_protocol::{DeliveryReadError, DeliveryResult, OutputPresence};
+use serde_json::Value;
 
 fn scripted_client(transport: ScriptedTransport) -> Client {
     Client::with_transport(
@@ -175,4 +177,17 @@ pub fn turn_options_with_signal(signal: CancelSignal) -> SendTurnOptions {
     let mut options = SendTurnOptions::default();
     options.signal = Some(signal);
     options
+}
+
+/// An example structured summary published by the agent.
+#[derive(serde::Deserialize)]
+pub struct DeliverySummary {
+    pub text: String,
+}
+
+/// Decode nullable output while retaining absence and reporting malformed published data.
+pub fn decode_delivery_summary(
+    result: &DeliveryResult<Value>,
+) -> Result<OutputPresence<Option<DeliverySummary>>, DeliveryReadError> {
+    result.data.decode()
 }

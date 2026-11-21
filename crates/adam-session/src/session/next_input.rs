@@ -70,13 +70,14 @@ pub async fn next_turn_delivery(
                 queue.replace_delivery(admission.sequence, None);
                 continue;
             }
+            let publication = cursor.event_publication();
             let routed = children
                 .route_deliver_to_children(
                     cursor.serialized_context(),
                     cursor.session_state(),
                     delivery,
                     &queue.native_receipts_for_admission(admission.sequence),
-                    cursor.event_publication(),
+                    publication.clone(),
                 )
                 .await?;
             cursor.apply(routed.transition()).await?;
@@ -88,7 +89,11 @@ pub async fn next_turn_delivery(
                     });
                 }
                 RoutedDelivery::Remainder { remainder, .. } => {
-                    queue.replace_delivery(admission.sequence, remainder);
+                    queue.replace_delivery_with_indices(
+                        admission.sequence,
+                        remainder,
+                        publication.remainder_indices().as_deref(),
+                    )?;
                 }
             }
         }
@@ -243,6 +248,20 @@ pub async fn next_turn_delivery(
                             .is_none_or(|turn_id| held.contributing_turn_ids.contains(turn_id))
                     });
                 apply_session_cancellation(&command, &mut input).await?;
+                if let Some(receipt) = payload.receipt() {
+                    super::delivery_publication::settle_cancel_command(
+                        input.ctx,
+                        super::delivery_publication::enabled(input.cursor.serialized_context()),
+                        &receipt.receipt_id,
+                        command.turn_id.is_none()
+                            || command.tasks == Some(true)
+                            || command.task_id.is_some()
+                            || cancels_budget
+                            || held_signin_turn_id.is_some()
+                            || cancels_held_caller,
+                    )
+                    .await?;
+                }
                 if cancels_budget || held_signin_turn_id.is_some() || cancels_held_caller {
                     return Ok(NextTurnInstruction::CancelTurn {
                         held_signin_turn_id,

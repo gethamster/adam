@@ -67,6 +67,22 @@ pub fn drop_stale_session_limit_continuation_responses(
         return Some(step_input.clone());
     }
     let mut result = step_input.clone();
+    result.session_delivery_carriers = crate::usage_handoff::project_delivery_carriers(
+        step_input,
+        &responses
+            .iter()
+            .enumerate()
+            .filter(|(_, response)| keep(&response.request_id))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>(),
+        &attributed
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| keep(&entry.response.request_id))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>(),
+        true,
+    );
     result.input_responses = (!retained.is_empty()).then_some(retained);
     result.attributed_input_responses =
         (!retained_attributed.is_empty()).then_some(retained_attributed);
@@ -97,15 +113,19 @@ pub fn convert_stale_responses_to_user_message(
     let mut current_responses = Vec::new();
     let mut current_attributed = Vec::new();
     let mut stale_responses = Vec::new();
-    for response in responses {
+    let mut plain_positions = Vec::new();
+    let mut attributed_positions = Vec::new();
+    for (index, response) in responses.into_iter().enumerate() {
         if pending_request_ids.contains(&response.request_id) {
+            plain_positions.push(index);
             current_responses.push(response);
         } else {
             stale_responses.push(response);
         }
     }
-    for entry in attributed {
+    for (index, entry) in attributed.into_iter().enumerate() {
         if pending_request_ids.contains(&entry.response.request_id) {
+            attributed_positions.push(index);
             current_attributed.push(entry);
         } else {
             stale_responses.push(entry.response);
@@ -130,6 +150,12 @@ pub fn convert_stale_responses_to_user_message(
         &format_display_message(&stale_responses, &requests),
     );
     let mut converted = step_input.clone();
+    converted.session_delivery_carriers = crate::usage_handoff::project_delivery_carriers(
+        step_input,
+        &plain_positions,
+        &attributed_positions,
+        false,
+    );
     converted.message = Some(model_message);
     converted.input_responses = (!current_responses.is_empty()).then_some(current_responses);
     converted.attributed_input_responses =

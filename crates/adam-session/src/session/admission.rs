@@ -45,7 +45,78 @@ pub(crate) async fn admit_received_session_inbox_payload(
     received: &crate::session_inbox::ReceivedSessionInboxPayload,
     input: &mut AdmissionInput<'_>,
 ) -> SessionResult<SessionAdmission> {
-    let admitted = admit_session_inbox_payload(received.payload(), input).await?;
+    let Some(fresh) = fresh_inbox_payload(received.payload(), received.aliases()) else {
+        return Ok(SessionAdmission::Consumed);
+    };
+    if matches!(
+        payload_kind(received.payload()),
+        "cancel" | "clear" | "compact"
+    ) && let Some(receipt) = received.receipt()
+        && super::delivery_publication::defer_prewarm_control(
+            input.ctx,
+            super::delivery_publication::enabled(input.cursor.serialized_context()),
+            &receipt.receipt_id,
+        )
+        .await?
+    {
+        // The protected native registration remains pending until actual start or terminal
+        // publication. Replaying its immutable source order cannot execute maintenance.
+        return Ok(SessionAdmission::Consumed);
+    }
+    let fresh_ordinals = match decode_session_inbox_payload(received.payload()) {
+        Ok(DecodedSessionInbox::Deliver(delivery)) => (0..delivery.payloads.len())
+            .filter(|index| !received.aliases().contains(index))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let no_turn = payload_kind(received.payload()) == "cancel"
+        && received
+            .payload()
+            .get("turnId")
+            .is_some_and(adam_protocol::JsonValue::is_null);
+    let admitted = if no_turn {
+        SessionAdmission::Consumed
+    } else {
+        admit_session_inbox_payload(&fresh, input).await?
+    };
+    if let Some(receipt) = received.receipt() {
+        super::delivery_publication::admit(
+            input.ctx,
+            super::delivery_publication::enabled(input.cursor.serialized_context()),
+            Some(&receipt.receipt_id),
+            matches!(&admitted, SessionAdmission::Consumed)
+                && matches!(payload_kind(received.payload()), "send" | "deliver"),
+        )
+        .await?;
+        if no_turn {
+            super::delivery_publication::settle_cancel_command(
+                input.ctx,
+                super::delivery_publication::enabled(input.cursor.serialized_context()),
+                &receipt.receipt_id,
+                false,
+            )
+            .await?;
+        }
+        match payload_kind(received.payload()) {
+            "clear" => input
+                .queue
+                .bind_control_origin(SessionControl::Clear, &receipt.receipt_id),
+            "compact" => input
+                .queue
+                .bind_control_origin(SessionControl::Compact, &receipt.receipt_id),
+            _ => {}
+        }
+        if let SessionAdmission::Delivery(admission) = &admitted {
+            input.queue.bind_delivery_origins(
+                admission.sequence,
+                &receipt.receipt_id,
+                &admission.delivery,
+            );
+            input
+                .queue
+                .rebind_original_payload_indices(admission.sequence, &fresh_ordinals);
+        }
+    }
     if let SessionAdmission::Delivery(admission) = &admitted
         && let Some(position) = received.position()
     {
@@ -322,5 +393,60 @@ mod tests {
         ));
         assert!(cancels_turn(&json!({ "kind": "reset" }), "turn_1"));
         assert!(!cancels_turn(&json!({ "kind": "deliver" }), "turn_1"));
+    }
+}
+
+/// Filters only ordinals supplied by actual native registration classification. This helper
+/// does not discover identity by message, request ID, delivery metadata, or response value.
+pub(crate) fn fresh_inbox_payload(
+    value: &SessionInboxPayload,
+    aliases: &[usize],
+) -> Option<SessionInboxPayload> {
+    if aliases.is_empty() {
+        return Some(value.clone());
+    }
+    match decode_session_inbox_payload(value).ok()? {
+        DecodedSessionInbox::Deliver(delivery) => {
+            let selected = delivery
+                .payloads
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !aliases.contains(index))
+                .map(|(index, payload)| (index, payload.clone()))
+                .collect::<Vec<_>>();
+            if selected.is_empty() {
+                None
+            } else {
+                serde_json::to_value(crate::deliver_payloads::select_deliver_payloads(
+                    &delivery, &selected,
+                ))
+                .ok()
+            }
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod native_alias_tests {
+    use super::*;
+    #[test]
+    fn source_classified_aliases_do_not_borrow_equal_payload_identity() {
+        let value = serde_json::json!({"kind":"deliver","payloads":[{"message":"same"},{"message":"same"}],"deliveryMetadata":[{"payloadIndex":0,"deliveryId":"a","channelKind":"eve","channelName":"eve"},{"payloadIndex":1,"deliveryId":"b","channelKind":"eve","channelName":"eve"}]});
+        let fresh = fresh_inbox_payload(&value, &[0]).unwrap();
+        let DecodedSessionInbox::Deliver(fresh) = decode_session_inbox_payload(&fresh).unwrap()
+        else {
+            panic!("expected native delivery projection");
+        };
+        assert_eq!(fresh.payloads.len(), 1);
+        assert_eq!(
+            fresh.delivery_metadata.unwrap()[0].metadata.delivery_id,
+            "b"
+        );
+        assert!(fresh_inbox_payload(&value, &[0, 1]).is_none());
+        assert!(
+            fresh_inbox_payload(&serde_json::json!({"kind":"cancel","turnId":"turn"}), &[0])
+                .is_none()
+        );
     }
 }

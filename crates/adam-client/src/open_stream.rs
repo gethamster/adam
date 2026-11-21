@@ -52,17 +52,17 @@ impl Default for StreamReconnectPolicy {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct RetryPolicy {
-    base_delay_ms: u64,
-    max_attempts: u64,
-    max_delay_ms: u64,
+pub(crate) struct RetryPolicy {
+    pub(crate) base_delay_ms: u64,
+    pub(crate) max_attempts: u64,
+    pub(crate) max_delay_ms: u64,
 }
 
 #[derive(Clone, Debug)]
-struct Resolved {
-    retryable_error_statuses: HashSet<u16>,
-    stream_idle_reconnect_policy: RetryPolicy,
-    stream_open_reconnect_policy: RetryPolicy,
+pub(crate) struct Resolved {
+    pub(crate) retryable_error_statuses: HashSet<u16>,
+    pub(crate) stream_idle_reconnect_policy: RetryPolicy,
+    pub(crate) stream_open_reconnect_policy: RetryPolicy,
 }
 
 fn default_resolved() -> Resolved {
@@ -100,7 +100,7 @@ fn resolve_retry_policy(
     }
 }
 
-fn resolve_stream_reconnect_policy(
+pub(crate) fn resolve_stream_reconnect_policy(
     policy: Option<&StreamReconnectPolicy>,
     keep_alive: bool,
 ) -> Resolved {

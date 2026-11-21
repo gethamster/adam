@@ -441,6 +441,14 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
         payload: &'a DeliverPayload,
         ctx: &'a AdapterContext,
     ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
+        Box::pin(async move { Ok(self.deliver_with_source_indices(payload, ctx).await?.input) })
+    }
+
+    fn deliver_with_source_indices<'a>(
+        &'a self,
+        payload: &'a DeliverPayload,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<crate::adapter::AdapterDelivery, BoxError>> {
         Box::pin(async move {
             let replacement = match &self.deliver {
                 Some(deliver) => {
@@ -464,6 +472,7 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
                 .as_ref()
                 .and_then(|replacement| replacement.answer_text.clone())
                 .or_else(|| adam_protocol::read_input_text(&payload.extra));
+            let original_projection = replacement.is_none();
             let public_payload = replacement.map(|replacement| DeliverPayload {
                 message: replacement.message,
                 input_responses: replacement.input_responses,
@@ -476,7 +485,10 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
             let Some(mut delivered) =
                 default_deliver_result(public_payload.as_ref().unwrap_or(payload))
             else {
-                return Ok(None);
+                return Ok(crate::adapter::AdapterDelivery {
+                    input: None,
+                    source_indices: None,
+                });
             };
             delivered.client_context = adam_protocol::read_client_context(&payload.extra);
             let original_is_text =
@@ -487,7 +499,11 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
                 .then_some(answer_text)
                 .flatten();
             delivered.text_responses_disabled |= !original_is_text && delivered_is_text;
-            Ok(Some(delivered))
+            Ok(crate::adapter::AdapterDelivery {
+                input: Some(delivered),
+                source_indices: original_projection
+                    .then(|| crate::adapter::DeliveryInputIndices::identity(payload)),
+            })
         })
     }
 

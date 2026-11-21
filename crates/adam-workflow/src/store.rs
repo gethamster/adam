@@ -14,6 +14,1856 @@ use crate::model::*;
 
 pub type StoreResult<T> = Result<T, WorldError>;
 
+/// Physical modern Session lines; legacy `default` chunk positions keep their meaning.
+pub const SESSION_LINES_STREAM: &str = "session-lines-v27";
+/// Backend-owned publication journal. Callers cannot append or close it through publication.
+pub const PUBLICATION_RECEIPTS_STREAM: &str = "__adam_delivery_receipts_v1";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnedPublication {
+    pub original_step_input: JsonValue,
+    pub key: PublicationKey,
+    pub expected_receipt_tail: i64,
+    pub binding: Bytes,
+    pub transition: Bytes,
+    pub appends: Vec<PublicationAppend>,
+    pub close: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PublicationAppend {
+    pub name: String,
+    pub chunks: Vec<Bytes>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationKey {
+    pub step_id: String,
+    pub attempt: Option<u32>,
+    pub ordinal: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationReceipt {
+    pub key: PublicationKey,
+    pub committed_attempt: u32,
+    pub receipt_index: u64,
+    pub ranges: Vec<PublicationRange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationRange {
+    pub name: String,
+    pub first_index: u64,
+    pub chunk_count: u64,
+}
+
+/// Strict backend framing for the private journal, including exact append bytes for recovery.
+/// This is persisted data, never authority: `publish_owned` always revalidates native ownership.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationRecord {
+    pub version: u32,
+    pub key: PublicationKey,
+    pub binding: Vec<u8>,
+    pub transition: Vec<u8>,
+    pub appends: Vec<PublicationStoredAppend>,
+    pub close: Vec<String>,
+    pub receipt: PublicationReceipt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicationStoredAppend {
+    pub name: String,
+    pub chunks: Vec<Vec<u8>>,
+}
+
+impl OwnedPublication {
+    pub(crate) fn validate(&self, owner: &ExecutionOwner, step: &Step) -> StoreResult<()> {
+        let native = owner
+            .step
+            .as_ref()
+            .ok_or(WorldError::ExecutionOwnershipLost)?;
+        owner.validate_step(Some(step), None)?;
+        if self.key.step_id != native.step_id
+            || self
+                .key
+                .attempt
+                .is_some_and(|attempt| attempt != native.attempt)
+            || self.original_step_input != step.input
+        {
+            return Err(WorldError::ExecutionOwnershipLost);
+        }
+        if self.expected_receipt_tail < -1 {
+            return Err(WorldError::InvalidRequest(
+                "Invalid publication receipt tail".into(),
+            ));
+        }
+        let mut names = std::collections::HashSet::new();
+        for append in &self.appends {
+            if append.name.is_empty()
+                || append.name == PUBLICATION_RECEIPTS_STREAM
+                || !names.insert(append.name.as_str())
+            {
+                return Err(WorldError::InvalidRequest(
+                    "Invalid or duplicate publication stream".into(),
+                ));
+            }
+        }
+        names.clear();
+        for name in &self.close {
+            if name.is_empty()
+                || name == PUBLICATION_RECEIPTS_STREAM
+                || !names.insert(name.as_str())
+            {
+                return Err(WorldError::InvalidRequest(
+                    "Invalid or duplicate publication close".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PublicationRecord {
+    pub(crate) fn new(request: &OwnedPublication, receipt: PublicationReceipt) -> Self {
+        Self {
+            version: 1,
+            key: request.key.clone(),
+            binding: request.binding.to_vec(),
+            transition: request.transition.to_vec(),
+            appends: request
+                .appends
+                .iter()
+                .map(|append| PublicationStoredAppend {
+                    name: append.name.clone(),
+                    chunks: append.chunks.iter().map(|chunk| chunk.to_vec()).collect(),
+                })
+                .collect(),
+            close: request.close.clone(),
+            receipt,
+        }
+    }
+
+    pub(crate) fn matches(&self, request: &OwnedPublication) -> bool {
+        // Expected tail is a precommit CAS, not part of an already committed request's identity.
+        self == &Self::new(request, self.receipt.clone())
+    }
+
+    pub fn decode(bytes: &[u8], index: u64) -> StoreResult<Self> {
+        match SessionJournalRecord::decode(bytes, index)? {
+            SessionJournalRecord::Publication(record) => Ok(record),
+            _ => Err(WorldError::Storage(
+                "Expected a step publication receipt".into(),
+            )),
+        }
+    }
+
+    fn validate_index(&self, index: u64) -> StoreResult<()> {
+        if self.version != 1
+            || self.key.step_id.is_empty()
+            || self.key != self.receipt.key
+            || self.receipt.receipt_index != index
+            || self.receipt.committed_attempt == 0
+            || self
+                .key
+                .attempt
+                .is_some_and(|attempt| attempt != self.receipt.committed_attempt)
+        {
+            return Err(WorldError::Storage(
+                "Invalid publication receipt framing".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn encode(&self) -> StoreResult<Bytes> {
+        SessionJournalRecord::Publication(self.clone()).encode()
+    }
+}
+
+/// Incremental private Session state paired with the source publisher's own strict source data.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionPublicationTransition {
+    pub terminal: SessionTerminalDelta,
+    pub source: JsonValue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTerminalDelta {
+    pub started: bool,
+    pub admitted: Vec<String>,
+    pub consumed: Vec<SessionDeliveryConsumption>,
+    pub settled: Vec<SessionDeliverySettlement>,
+    pub turns: Vec<SessionTerminalTurn>,
+    pub interactions: Vec<SessionTerminalInteraction>,
+    pub ready: Option<SessionTerminalReady>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDeliveryConsumption {
+    pub delivery_id: String,
+    pub turn_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionDeliverySettlement {
+    pub delivery_id: String,
+    pub outcome: adam_protocol::DeliveryOutcome,
+    pub turn_id: Option<String>,
+    pub reason: Option<String>,
+    pub error: Option<adam_protocol::DeliveryErrorInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTerminalTurn {
+    pub turn_id: String,
+    pub settled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTerminalInteraction {
+    pub interaction_id: String,
+    pub turn_id: String,
+    pub settled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCompletedSource {
+    pub step_id: String,
+    pub input: JsonValue,
+    pub output: JsonValue,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionTerminalOutcome {
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SessionTurnOutcome {
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTurnSettlement {
+    pub turn_id: String,
+    pub outcome: SessionTurnOutcome,
+    pub reply: Vec<String>,
+    pub error: Option<adam_protocol::DeliveryErrorInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SessionReplyPart {
+    Text {
+        part_id: String,
+        turn_id: String,
+        text: String,
+    },
+    Result {
+        part_id: String,
+        turn_id: String,
+        value: JsonValue,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionTerminalReady {
+    pub sources: Vec<SessionCompletedSource>,
+    pub expected_entry_result: JsonValue,
+    pub outcome: SessionTerminalOutcome,
+    pub decisions: Vec<SessionDeliverySettlement>,
+    pub turns: Vec<SessionTurnSettlement>,
+    pub parts: Vec<SessionReplyPart>,
+    pub error: Option<adam_protocol::DeliveryErrorInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum SessionNativeSource {
+    Initial {
+        event_id: String,
+        payload_ordinal: usize,
+    },
+    Inbox {
+        event_id: String,
+        hook_id: String,
+        payload_ordinal: usize,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRegisteredDelivery {
+    pub delivery_id: String,
+    pub source: SessionNativeSource,
+    pub principal: Option<SessionProjectionPrincipal>,
+    pub kind: SessionProjectionKind,
+    pub channel: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionTerminalDelivery {
+    pub delivery_id: String,
+    pub sources: Vec<SessionNativeSource>,
+    pub principal: Option<SessionProjectionPrincipal>,
+    pub kind: SessionProjectionKind,
+    pub channel: Option<String>,
+    pub admitted: bool,
+    pub consumed_turn: Option<String>,
+    pub settlement: Option<SessionDeliverySettlement>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionTerminalState {
+    pub schema: u32,
+    pub session_run_id: String,
+    pub run_created_event_id: String,
+    pub started: bool,
+    pub closed: bool,
+    pub deliveries: Vec<SessionTerminalDelivery>,
+    pub turns: Vec<SessionTerminalTurn>,
+    pub interactions: Vec<SessionTerminalInteraction>,
+    pub ready: Option<SessionTerminalReady>,
+    pub private_tail: i64,
+}
+
+/// Native records derive their identity from the event committed by this same transaction.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionNativePublicationRecord {
+    pub version: u32,
+    pub event_id: String,
+    pub event_slot: u64,
+    pub receipt_index: u64,
+    pub registered: Vec<SessionRegisteredDelivery>,
+    pub appends: Vec<PublicationStoredAppend>,
+    pub ranges: Vec<PublicationRange>,
+    pub close: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "recordKind", rename_all = "kebab-case")]
+pub enum SessionJournalRecord {
+    Publication(PublicationRecord),
+    NativeStart(SessionNativePublicationRecord),
+    NativeIngress(SessionNativePublicationRecord),
+    NativeTerminal(SessionNativePublicationRecord),
+}
+
+impl SessionJournalRecord {
+    pub fn decode(bytes: &[u8], index: u64) -> StoreResult<Self> {
+        let record: Self = serde_json::from_slice(bytes)
+            .map_err(|error| WorldError::Storage(format!("Invalid Session journal: {error}")))?;
+        let (appends, ranges, close) = match &record {
+            Self::Publication(record) => {
+                record.validate_index(index)?;
+                (&record.appends, &record.receipt.ranges, &record.close)
+            }
+            Self::NativeStart(record)
+            | Self::NativeIngress(record)
+            | Self::NativeTerminal(record) => {
+                if record.version != 1
+                    || record.event_id.is_empty()
+                    || record.event_slot == 0
+                    || record.receipt_index != index
+                {
+                    return Err(WorldError::Storage(
+                        "Invalid native Session receipt framing".into(),
+                    ));
+                }
+                (&record.appends, &record.ranges, &record.close)
+            }
+        };
+        validate_publication_ranges(appends, ranges, close)?;
+        Ok(record)
+    }
+
+    pub fn appends(&self) -> &[PublicationStoredAppend] {
+        match self {
+            Self::Publication(record) => &record.appends,
+            Self::NativeStart(record)
+            | Self::NativeIngress(record)
+            | Self::NativeTerminal(record) => &record.appends,
+        }
+    }
+    pub fn ranges(&self) -> &[PublicationRange] {
+        match self {
+            Self::Publication(record) => &record.receipt.ranges,
+            Self::NativeStart(record)
+            | Self::NativeIngress(record)
+            | Self::NativeTerminal(record) => &record.ranges,
+        }
+    }
+    pub fn close(&self) -> &[String] {
+        match self {
+            Self::Publication(record) => &record.close,
+            Self::NativeStart(record)
+            | Self::NativeIngress(record)
+            | Self::NativeTerminal(record) => &record.close,
+        }
+    }
+    pub(crate) fn encode(&self) -> StoreResult<Bytes> {
+        serde_json::to_vec(self)
+            .map(Bytes::from)
+            .map_err(|error| WorldError::Storage(error.to_string()))
+    }
+}
+
+fn validate_publication_ranges(
+    appends: &[PublicationStoredAppend],
+    ranges: &[PublicationRange],
+    close: &[String],
+) -> StoreResult<()> {
+    let mut names = std::collections::HashSet::new();
+    if appends.len() != ranges.len() {
+        return Err(WorldError::Storage("Invalid publication ranges".into()));
+    }
+    for (append, range) in appends.iter().zip(ranges) {
+        if append.name != range.name
+            || append.name.is_empty()
+            || append.name == PUBLICATION_RECEIPTS_STREAM
+            || !names.insert(&append.name)
+            || range.chunk_count != append.chunks.len() as u64
+            || range
+                .first_index
+                .checked_add(range.chunk_count)
+                .is_none_or(|end| end > i64::MAX as u64)
+        {
+            return Err(WorldError::Storage(
+                "Invalid publication receipt range".into(),
+            ));
+        }
+    }
+    names.clear();
+    if close
+        .iter()
+        .any(|name| name.is_empty() || name == PUBLICATION_RECEIPTS_STREAM || !names.insert(name))
+    {
+        return Err(WorldError::Storage(
+            "Invalid publication receipt close".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn session_error(message: &str) -> WorldError {
+    WorldError::Storage(format!("Session publication: {message}"))
+}
+
+fn session_event<'a>(events: &'a [Event], run_id: &str, event_id: &str) -> StoreResult<&'a Event> {
+    events
+        .iter()
+        .find(|event| event.run_id == run_id && event.event_id == event_id)
+        .ok_or_else(|| session_error("native source is unavailable"))
+}
+
+fn source_event_id(source: &SessionNativeSource) -> &str {
+    match source {
+        SessionNativeSource::Initial { event_id, .. }
+        | SessionNativeSource::Inbox { event_id, .. } => event_id,
+    }
+}
+
+fn source_auth<'a>(
+    events: &'a [Event],
+    run_id: &str,
+    source: &SessionNativeSource,
+) -> StoreResult<Option<&'a JsonValue>> {
+    let event = session_event(events, run_id, source_event_id(source))?;
+    match (&event.data, source) {
+        (EventData::RunCreated { input, .. }, SessionNativeSource::Initial { .. }) => Ok(input
+            .get("serializedContext")
+            .and_then(|context| context.get("eve.auth"))
+            .filter(|value| !value.is_null())),
+        (EventData::HookReceived { payload, .. }, SessionNativeSource::Inbox { hook_id, .. })
+            if event.correlation_id.as_deref() == Some(hook_id) =>
+        {
+            Ok(payload.get("auth").filter(|value| !value.is_null()))
+        }
+        _ => Err(session_error("native source kind differs")),
+    }
+}
+
+fn projection_principal(
+    auth: Option<&JsonValue>,
+) -> StoreResult<Option<SessionProjectionPrincipal>> {
+    auth.map(|auth| {
+        let auth: adam_protocol::SessionAuthContext = serde_json::from_value(auth.clone())
+            .map_err(|_| session_error("native principal is malformed"))?;
+        Ok(SessionProjectionPrincipal {
+            id: auth.principal_id,
+            principal_type: auth.principal_type,
+            issuer: auth.issuer,
+        })
+    })
+    .transpose()
+}
+
+fn derive_session_ingress(
+    payload: &JsonValue,
+) -> StoreResult<Option<NativeSessionEventProjection>> {
+    use adam_protocol::session::{DecodedSessionInbox, decode_session_inbox_payload};
+    let decoded = match decode_session_inbox_payload(payload) {
+        Ok(decoded) => decoded,
+        Err(_) => return Ok(None),
+    };
+    let principal = projection_principal(payload.get("auth").filter(|value| !value.is_null()))?;
+    let deliveries = match decoded {
+        DecodedSessionInbox::Deliver(delivery) => delivery
+            .payloads
+            .iter()
+            .enumerate()
+            .map(|(ordinal, body)| {
+                let metadata = delivery.delivery_metadata.as_ref().and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|entry| entry.payload_index == ordinal as u64)
+                });
+                SessionProjectionItem {
+                    payload_ordinal: ordinal,
+                    delivery_id: metadata.map(|entry| entry.metadata.delivery_id.clone()),
+                    kind: if body
+                        .input_responses
+                        .as_ref()
+                        .is_some_and(|responses| !responses.is_empty())
+                    {
+                        SessionProjectionKind::Respond
+                    } else {
+                        SessionProjectionKind::Send
+                    },
+                    principal: principal.clone(),
+                    channel: metadata.map(|entry| entry.metadata.channel_kind.clone()),
+                }
+            })
+            .collect(),
+        DecodedSessionInbox::Cancel(_) => vec![SessionProjectionItem {
+            payload_ordinal: 0,
+            delivery_id: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("deliveryId"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+            kind: SessionProjectionKind::Cancel,
+            principal,
+            channel: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("channelKind"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+        }],
+        DecodedSessionInbox::Clear => vec![SessionProjectionItem {
+            payload_ordinal: 0,
+            delivery_id: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("deliveryId"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+            kind: SessionProjectionKind::Clear,
+            principal,
+            channel: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("channelKind"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+        }],
+        DecodedSessionInbox::Compact => vec![SessionProjectionItem {
+            payload_ordinal: 0,
+            delivery_id: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("deliveryId"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+            kind: SessionProjectionKind::Compact,
+            principal,
+            channel: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("channelKind"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+        }],
+        DecodedSessionInbox::Reset(_) => vec![SessionProjectionItem {
+            payload_ordinal: 0,
+            delivery_id: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("deliveryId"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+            kind: SessionProjectionKind::End,
+            principal,
+            channel: payload
+                .get("delivery")
+                .and_then(|delivery| delivery.get("channelKind"))
+                .and_then(JsonValue::as_str)
+                .map(str::to_string),
+        }],
+        _ => return Ok(None),
+    };
+    Ok(Some(NativeSessionEventProjection::Ingress(
+        SessionIngressProjection {
+            original_payload: payload.clone(),
+            deliveries,
+        },
+    )))
+}
+
+fn verify_native_inbox(run_id: &str, event: &Event, events: &[Event]) -> StoreResult<()> {
+    let EventData::HookReceived {
+        token,
+        expected_purpose,
+        ..
+    } = &event.data
+    else {
+        return Err(session_error("native inbox event is absent"));
+    };
+    if expected_purpose.is_some_and(|purpose| purpose != HookPurpose::SessionInbox) {
+        return Err(session_error("native inbox purpose differs"));
+    }
+    let created = events
+        .iter()
+        .find(|created| {
+            created.run_id == run_id
+                && created.correlation_id == event.correlation_id
+                && matches!(created.data, EventData::HookCreated { .. })
+        })
+        .ok_or_else(|| session_error("native inbox creation is absent"))?;
+    let EventData::HookCreated {
+        token: actual,
+        purpose: Some(HookPurpose::SessionInbox),
+        metadata,
+        is_system: true,
+        is_webhook: false,
+        ..
+    } = &created.data
+    else {
+        return Err(session_error("native inbox ownership differs"));
+    };
+    if token.as_deref() != Some(actual.as_str())
+        || metadata
+            .as_ref()
+            .and_then(|value| value.get("sessionId"))
+            .and_then(JsonValue::as_str)
+            != Some(run_id)
+    {
+        return Err(session_error("native inbox target differs"));
+    }
+    Ok(())
+}
+
+fn register_items(
+    run_id: &str,
+    event: &Event,
+    initial: bool,
+    items: &[SessionProjectionItem],
+) -> StoreResult<Vec<SessionRegisteredDelivery>> {
+    let payload = match (&event.data, initial) {
+        (EventData::RunCreated { input, .. }, true) => input,
+        (EventData::HookReceived { payload, .. }, false) => payload,
+        _ => return Err(session_error("event is not a native Session source")),
+    };
+    let context = payload.get("serializedContext");
+    let auth = if initial {
+        context.and_then(|context| context.get("eve.auth"))
+    } else {
+        payload.get("auth")
+    }
+    .filter(|value| !value.is_null());
+    let principal = projection_principal(auth)?;
+    let mut ordinals = std::collections::HashSet::new();
+    let mut registered = Vec::new();
+    for item in items {
+        if !ordinals.insert(item.payload_ordinal) || item.principal != principal {
+            return Err(session_error(
+                "projection principal or ordinal differs from native source",
+            ));
+        }
+        let (metadata, actual_kind) = if initial {
+            if item.payload_ordinal != 0
+                || payload
+                    .get("input")
+                    .and_then(|input| input.get("message"))
+                    .is_none_or(JsonValue::is_null)
+            {
+                return Err(session_error("initial payload does not exist"));
+            }
+            (
+                context.and_then(|context| context.get("eve.channelDelivery")),
+                SessionProjectionKind::Send,
+            )
+        } else {
+            let kind = payload
+                .get("kind")
+                .and_then(JsonValue::as_str)
+                .ok_or_else(|| session_error("native command kind is missing"))?;
+            let (metadata, body, kind) = match kind {
+                "send" if item.payload_ordinal == 0 => {
+                    (payload.get("delivery"), payload.get("payload"), None)
+                }
+                "deliver" => {
+                    let body = payload
+                        .get("payloads")
+                        .and_then(JsonValue::as_array)
+                        .and_then(|payloads| payloads.get(item.payload_ordinal))
+                        .ok_or_else(|| session_error("native payload does not exist"))?;
+                    let metadata = payload
+                        .get("deliveryMetadata")
+                        .and_then(JsonValue::as_array)
+                        .and_then(|entries| {
+                            entries.iter().find(|entry| {
+                                entry.get("payloadIndex").and_then(JsonValue::as_u64)
+                                    == Some(item.payload_ordinal as u64)
+                            })
+                        });
+                    (metadata, Some(body), None)
+                }
+                "cancel" if item.payload_ordinal == 0 => (
+                    payload.get("delivery"),
+                    None,
+                    Some(SessionProjectionKind::Cancel),
+                ),
+                "clear" if item.payload_ordinal == 0 => (
+                    payload.get("delivery"),
+                    None,
+                    Some(SessionProjectionKind::Clear),
+                ),
+                "compact" if item.payload_ordinal == 0 => (
+                    payload.get("delivery"),
+                    None,
+                    Some(SessionProjectionKind::Compact),
+                ),
+                "reset" | "end" if item.payload_ordinal == 0 => (
+                    payload.get("delivery"),
+                    None,
+                    Some(SessionProjectionKind::End),
+                ),
+                _ => return Err(session_error("unsupported native command projection")),
+            };
+            let kind = kind.unwrap_or_else(|| {
+                if body
+                    .and_then(|body| body.get("inputResponses"))
+                    .and_then(JsonValue::as_array)
+                    .is_some_and(|responses| !responses.is_empty())
+                {
+                    SessionProjectionKind::Respond
+                } else {
+                    SessionProjectionKind::Send
+                }
+            });
+            (metadata, kind)
+        };
+        let actual_id = metadata
+            .and_then(|metadata| metadata.get("deliveryId"))
+            .and_then(JsonValue::as_str);
+        let actual_channel = metadata
+            .and_then(|metadata| metadata.get("channelKind"))
+            .and_then(JsonValue::as_str);
+        let fallback = if initial { run_id } else { &event.event_id };
+        if item.delivery_id.as_deref().unwrap_or(fallback) != actual_id.unwrap_or(fallback)
+            || item.channel.as_deref() != actual_channel
+            || item.kind != actual_kind
+        {
+            return Err(session_error(
+                "projection identity, channel or command differs from native source",
+            ));
+        }
+        let source = if initial {
+            SessionNativeSource::Initial {
+                event_id: event.event_id.clone(),
+                payload_ordinal: item.payload_ordinal,
+            }
+        } else {
+            SessionNativeSource::Inbox {
+                event_id: event.event_id.clone(),
+                hook_id: event
+                    .correlation_id
+                    .clone()
+                    .ok_or_else(|| session_error("inbox hook is absent"))?,
+                payload_ordinal: item.payload_ordinal,
+            }
+        };
+        registered.push(SessionRegisteredDelivery {
+            delivery_id: actual_id.unwrap_or(fallback).to_string(),
+            source,
+            principal: item.principal.clone(),
+            kind: item.kind,
+            channel: item.channel.clone(),
+        });
+    }
+    Ok(registered)
+}
+
+fn verify_registered(
+    run_id: &str,
+    event: &Event,
+    initial: bool,
+    registered: &[SessionRegisteredDelivery],
+) -> StoreResult<()> {
+    let items: Vec<_> = registered
+        .iter()
+        .map(|delivery| SessionProjectionItem {
+            payload_ordinal: match &delivery.source {
+                SessionNativeSource::Initial {
+                    payload_ordinal, ..
+                }
+                | SessionNativeSource::Inbox {
+                    payload_ordinal, ..
+                } => *payload_ordinal,
+            },
+            delivery_id: Some(delivery.delivery_id.clone()),
+            kind: delivery.kind,
+            principal: delivery.principal.clone(),
+            channel: delivery.channel.clone(),
+        })
+        .collect();
+    if register_items(run_id, event, initial, &items)? != registered {
+        return Err(session_error("registered source differs"));
+    }
+    Ok(())
+}
+
+fn source_semantics(
+    events: &[Event],
+    run_id: &str,
+    source: &SessionNativeSource,
+) -> StoreResult<JsonValue> {
+    let event = session_event(events, run_id, source_event_id(source))?;
+    let (body, command) = match (&event.data, source) {
+        (EventData::RunCreated { input, .. }, SessionNativeSource::Initial { .. }) => (
+            input
+                .get("input")
+                .cloned()
+                .ok_or_else(|| session_error("initial message is absent"))?,
+            None,
+        ),
+        (
+            EventData::HookReceived { payload, .. },
+            SessionNativeSource::Inbox {
+                payload_ordinal, ..
+            },
+        ) => {
+            let kind = payload
+                .get("kind")
+                .and_then(JsonValue::as_str)
+                .unwrap_or("");
+            match kind {
+                "send" => (
+                    payload
+                        .get("payload")
+                        .cloned()
+                        .ok_or_else(|| session_error("send payload is absent"))?,
+                    Some(payload),
+                ),
+                "deliver" => (
+                    payload
+                        .get("payloads")
+                        .and_then(JsonValue::as_array)
+                        .and_then(|payloads| payloads.get(*payload_ordinal))
+                        .cloned()
+                        .ok_or_else(|| session_error("delivery payload is absent"))?,
+                    Some(payload),
+                ),
+                _ => {
+                    let mut semantic = payload
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| session_error("control is not an object"))?;
+                    for field in [
+                        "auth",
+                        "delivery",
+                        "deliveryId",
+                        "requestId",
+                        "requestTraceContext",
+                    ] {
+                        semantic.remove(field);
+                    }
+                    return Ok(JsonValue::Object(semantic));
+                }
+            }
+        }
+        _ => return Err(session_error("source semantic kind differs")),
+    };
+    let payload: adam_protocol::DeliverPayload =
+        serde_json::from_value(body).map_err(|_| session_error("source payload is malformed"))?;
+    Ok(
+        serde_json::json!({"payload":payload,"turnPolicy":command.and_then(|command| command.get("turnPolicy")),"taskDeliveryPolicy":command.and_then(|command| command.get("taskDeliveryPolicy"))}),
+    )
+}
+
+fn register_deliveries(
+    state: &mut SessionTerminalState,
+    registered: &[SessionRegisteredDelivery],
+    events: &[Event],
+) -> StoreResult<()> {
+    for delivery in registered {
+        if delivery.delivery_id.is_empty() {
+            return Err(session_error("empty public delivery identity"));
+        }
+        if let Some(existing) = state
+            .deliveries
+            .iter_mut()
+            .find(|existing| existing.delivery_id == delivery.delivery_id)
+        {
+            if existing.principal != delivery.principal
+                || existing.kind != delivery.kind
+                || existing.channel != delivery.channel
+                || source_auth(events, &state.session_run_id, &existing.sources[0])?
+                    != source_auth(events, &state.session_run_id, &delivery.source)?
+                || source_semantics(events, &state.session_run_id, &existing.sources[0])?
+                    != source_semantics(events, &state.session_run_id, &delivery.source)?
+            {
+                return Err(session_error(
+                    "public delivery alias has a different native owner or source",
+                ));
+            }
+            if !existing.sources.contains(&delivery.source) {
+                existing.sources.push(delivery.source.clone());
+            }
+        } else {
+            state.deliveries.push(SessionTerminalDelivery {
+                delivery_id: delivery.delivery_id.clone(),
+                sources: vec![delivery.source.clone()],
+                principal: delivery.principal.clone(),
+                kind: delivery.kind,
+                channel: delivery.channel.clone(),
+                admitted: false,
+                consumed_turn: None,
+                settlement: None,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn verify_completed(
+    ready: &SessionTerminalReady,
+    run_id: &str,
+    events: &[Event],
+    steps: &[Step],
+) -> StoreResult<()> {
+    if ready.sources.is_empty() {
+        return Err(session_error(
+            "terminal ready has no completed native source",
+        ));
+    }
+    let mut ids = std::collections::HashSet::new();
+    for source in &ready.sources {
+        let step = steps
+            .iter()
+            .find(|step| step.run_id == run_id && step.step_id == source.step_id)
+            .ok_or_else(|| session_error("completed native step is absent"))?;
+        let matches_output = match &step.output {
+            Some(output) => output == &source.output,
+            None => source.output.is_null(),
+        };
+        if !ids.insert(&source.step_id) || step.status != StepStatus::Completed || step.input != source.input || !matches_output
+            || !events.iter().any(|event| event.run_id == run_id && event.correlation_id.as_deref() == Some(source.step_id.as_str()) && matches!(&event.data, EventData::StepCompleted {result,..} if result == &source.output)) {
+            return Err(session_error("completed native source differs"));
+        }
+    }
+    Ok(())
+}
+
+impl SessionTerminalState {
+    pub fn fold(
+        run_id: &str,
+        records: &[SessionJournalRecord],
+        events: &[Event],
+        steps: &[Step],
+    ) -> StoreResult<Option<Self>> {
+        let mut state: Option<Self> = None;
+        for (index, record) in records.iter().enumerate() {
+            match record {
+                SessionJournalRecord::NativeStart(native) => {
+                    if state.is_some() || index != 0 {
+                        return Err(session_error("duplicate or displaced native baseline"));
+                    }
+                    let event = session_event(events, run_id, &native.event_id)?;
+                    if event.slot != native.event_slot
+                        || !matches!(event.data, EventData::RunCreated { .. })
+                        || !native.appends.is_empty()
+                        || !native.close.is_empty()
+                    {
+                        return Err(session_error("invalid native baseline"));
+                    }
+                    if !events.iter().any(|created| created.run_id == run_id && created.correlation_id.as_deref() == Some(crate::ids::start_hook_id(run_id).as_str()) && matches!(&created.data,EventData::HookCreated {purpose:Some(HookPurpose::SessionInbox),metadata:Some(metadata),is_system:true,is_webhook:false,..} if metadata.get("sessionId").and_then(JsonValue::as_str) == Some(run_id))) { return Err(session_error("baseline native SessionInbox source is absent")); }
+                    verify_registered(run_id, event, true, &native.registered)?;
+                    let mut baseline = Self {
+                        schema: 1,
+                        session_run_id: run_id.to_string(),
+                        run_created_event_id: event.event_id.clone(),
+                        started: false,
+                        closed: false,
+                        deliveries: Vec::new(),
+                        turns: Vec::new(),
+                        interactions: Vec::new(),
+                        ready: None,
+                        private_tail: index as i64,
+                    };
+                    register_deliveries(&mut baseline, &native.registered, events)?;
+                    state = Some(baseline);
+                }
+                SessionJournalRecord::NativeIngress(native) => {
+                    let state = state
+                        .as_mut()
+                        .ok_or_else(|| session_error("ingress precedes native baseline"))?;
+                    if state.closed || !native.appends.is_empty() || !native.close.is_empty() {
+                        return Err(session_error("invalid native ingress receipt"));
+                    }
+                    let event = session_event(events, run_id, &native.event_id)?;
+                    if event.slot != native.event_slot {
+                        return Err(session_error("ingress slot differs"));
+                    }
+                    verify_native_inbox(run_id, event, events)?;
+                    verify_registered(run_id, event, false, &native.registered)?;
+                    register_deliveries(state, &native.registered, events)?;
+                }
+                SessionJournalRecord::Publication(publication) => {
+                    if let Some(state) = state.as_mut() {
+                        let transition: SessionPublicationTransition =
+                            serde_json::from_slice(&publication.transition)
+                                .map_err(|_| session_error("malformed typed Session transition"))?;
+                        state.apply(&transition.terminal, events, steps)?;
+                    }
+                }
+                SessionJournalRecord::NativeTerminal(native) => {
+                    let state = state.as_mut().ok_or_else(|| {
+                        session_error("terminal receipt precedes native baseline")
+                    })?;
+                    let event = session_event(events, run_id, &native.event_id)?;
+                    if state.closed
+                        || event.slot != native.event_slot
+                        || !matches!(
+                            event.data,
+                            EventData::RunCompleted { .. }
+                                | EventData::RunFailed { .. }
+                                | EventData::RunCancelled { .. }
+                        )
+                    {
+                        return Err(session_error("invalid native terminal receipt"));
+                    }
+                    state.closed = true;
+                }
+            }
+            if let Some(state) = state.as_mut() {
+                state.private_tail = index as i64;
+            }
+        }
+        Ok(state)
+    }
+
+    fn apply(
+        &mut self,
+        delta: &SessionTerminalDelta,
+        events: &[Event],
+        steps: &[Step],
+    ) -> StoreResult<()> {
+        if self.closed {
+            return Err(session_error("Session publication is closed"));
+        }
+        if delta.started {
+            if self.started {
+                return Err(session_error("Session started twice"));
+            }
+            self.started = true;
+        }
+        if !self.started
+            && (!delta.admitted.is_empty()
+                || !delta.consumed.is_empty()
+                || !delta.settled.is_empty())
+        {
+            return Err(session_error("delivery transition precedes Session start"));
+        }
+        for id in &delta.admitted {
+            let delivery = self
+                .deliveries
+                .iter_mut()
+                .find(|delivery| &delivery.delivery_id == id)
+                .ok_or_else(|| session_error("admission lacks native registration"))?;
+            if delivery.admitted {
+                return Err(session_error("delivery admitted twice"));
+            }
+            delivery.admitted = true;
+        }
+        for consumption in &delta.consumed {
+            let delivery = self
+                .deliveries
+                .iter_mut()
+                .find(|delivery| delivery.delivery_id == consumption.delivery_id)
+                .ok_or_else(|| session_error("consumption lacks native registration"))?;
+            if !delivery.admitted
+                || delivery.consumed_turn.is_some()
+                || delivery.settlement.is_some()
+                || !steps.iter().any(|step| {
+                    step.run_id == self.session_run_id && step.step_id == consumption.turn_id
+                })
+            {
+                return Err(session_error("consumption lacks its actual native turn"));
+            }
+            delivery.consumed_turn = Some(consumption.turn_id.clone());
+            if !self
+                .turns
+                .iter()
+                .any(|turn| turn.turn_id == consumption.turn_id)
+            {
+                self.turns.push(SessionTerminalTurn {
+                    turn_id: consumption.turn_id.clone(),
+                    settled: false,
+                });
+            }
+        }
+        for turn in &delta.turns {
+            if !steps
+                .iter()
+                .any(|step| step.run_id == self.session_run_id && step.step_id == turn.turn_id)
+            {
+                return Err(session_error("turn lacks native source"));
+            }
+            if let Some(existing) = self
+                .turns
+                .iter_mut()
+                .find(|existing| existing.turn_id == turn.turn_id)
+            {
+                if existing.settled {
+                    return Err(session_error("settled turn changed"));
+                }
+                existing.settled = turn.settled;
+            } else {
+                self.turns.push(turn.clone());
+            }
+        }
+        for interaction in &delta.interactions {
+            if !self
+                .turns
+                .iter()
+                .any(|turn| turn.turn_id == interaction.turn_id)
+                || interaction.interaction_id.is_empty()
+            {
+                return Err(session_error("interaction lacks an actual native turn"));
+            }
+            if let Some(existing) = self
+                .interactions
+                .iter_mut()
+                .find(|existing| existing.interaction_id == interaction.interaction_id)
+            {
+                if existing.settled || existing.turn_id != interaction.turn_id {
+                    return Err(session_error(
+                        "interaction owner differs or already settled",
+                    ));
+                }
+                existing.settled = interaction.settled;
+            } else {
+                self.interactions.push(interaction.clone());
+            }
+        }
+        for settlement in &delta.settled {
+            self.settle(settlement)?;
+        }
+        if let Some(ready) = &delta.ready {
+            verify_completed(ready, &self.session_run_id, events, steps)?;
+            if self.ready.is_some() {
+                return Err(session_error("terminal ready changed"));
+            }
+            for turn in &ready.turns {
+                if !ready
+                    .sources
+                    .iter()
+                    .any(|source| source.step_id == turn.turn_id)
+                    || self
+                        .turns
+                        .iter()
+                        .any(|existing| existing.turn_id == turn.turn_id && existing.settled)
+                {
+                    return Err(session_error(
+                        "terminal ready turn has no unsettled completed native source",
+                    ));
+                }
+            }
+            let mut proposed = self.clone();
+            // The actual native terminal transaction admits retained registrations before
+            // applying Ready decisions. Simulate only that future validation here; the
+            // current state and public facts remain unchanged until the terminal event.
+            for delivery in &mut proposed.deliveries {
+                delivery.admitted = true;
+            }
+            for decision in &ready.decisions {
+                proposed.settle(decision)?;
+            }
+            self.ready = Some(ready.clone());
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, settlement: &SessionDeliverySettlement) -> StoreResult<()> {
+        let delivery = self
+            .deliveries
+            .iter_mut()
+            .find(|delivery| delivery.delivery_id == settlement.delivery_id)
+            .ok_or_else(|| session_error("settlement lacks native registration"))?;
+        if !delivery.admitted
+            || delivery.settlement.is_some()
+            || settlement.turn_id != delivery.consumed_turn
+        {
+            return Err(session_error("settlement owner differs"));
+        }
+        if matches!(
+            settlement.outcome,
+            adam_protocol::DeliveryOutcome::Handled | adam_protocol::DeliveryOutcome::AwaitingInput
+        ) && settlement.turn_id.is_none()
+        {
+            return Err(session_error("handled delivery has no actual turn"));
+        }
+        delivery.settlement = Some(settlement.clone());
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_session_transition(
+    state: Option<SessionTerminalState>,
+    request: &OwnedPublication,
+    events: &[Event],
+    steps: &[Step],
+) -> StoreResult<()> {
+    let Some(mut state) = state else {
+        return Ok(());
+    };
+    let transition: SessionPublicationTransition = serde_json::from_slice(&request.transition)
+        .map_err(|_| session_error("malformed typed Session transition"))?;
+    if request
+        .close
+        .iter()
+        .any(|name| name == SESSION_LINES_STREAM)
+    {
+        return Err(session_error(
+            "only the actual native terminal event can close Session lines",
+        ));
+    }
+    let mut facts = Vec::new();
+    for append in request
+        .appends
+        .iter()
+        .filter(|append| append.name == SESSION_LINES_STREAM)
+    {
+        for bytes in &append.chunks {
+            let value: JsonValue = serde_json::from_slice(bytes)
+                .map_err(|_| session_error("malformed modern line"))?;
+            if let Some(records) = value.get("facts").and_then(JsonValue::as_array) {
+                facts.extend(records.iter().cloned());
+            }
+        }
+    }
+    if facts
+        .iter()
+        .any(|fact| fact.get("type").and_then(JsonValue::as_str) == Some("session.ended"))
+    {
+        return Err(session_error(
+            "Session end must share the actual native terminal commit",
+        ));
+    }
+    let required: Vec<_> = transition
+        .terminal
+        .admitted
+        .iter()
+        .map(|id| ("delivery.admitted", "deliveryId", id.as_str()))
+        .chain(transition.terminal.consumed.iter().map(|entry| {
+            (
+                "delivery.consumed",
+                "deliveryId",
+                entry.delivery_id.as_str(),
+            )
+        }))
+        .chain(
+            transition
+                .terminal
+                .settled
+                .iter()
+                .map(|entry| ("delivery.settled", "deliveryId", entry.delivery_id.as_str())),
+        )
+        .collect();
+    if required.iter().any(|(kind, field, id)| {
+        !facts.iter().any(|fact| {
+            fact.get("type").and_then(JsonValue::as_str) == Some(*kind)
+                && fact
+                    .get("data")
+                    .and_then(|data| data.get(*field))
+                    .and_then(JsonValue::as_str)
+                    == Some(*id)
+        })
+    }) {
+        return Err(session_error(
+            "private transition has no matching physical modern fact",
+        ));
+    }
+    for fact in &facts {
+        let kind = fact.get("type").and_then(JsonValue::as_str).unwrap_or("");
+        let data = fact.get("data").unwrap_or(&JsonValue::Null);
+        let id = data.get("deliveryId").and_then(JsonValue::as_str);
+        match kind {
+            "session.started" if !transition.terminal.started => {
+                return Err(session_error(
+                    "Session start is absent from private transition",
+                ));
+            }
+            "delivery.admitted"
+                if !transition
+                    .terminal
+                    .admitted
+                    .iter()
+                    .any(|entry| Some(entry.as_str()) == id) =>
+            {
+                return Err(session_error("admission is absent from private transition"));
+            }
+            "delivery.consumed" => {
+                let turn = data.get("turnId").and_then(JsonValue::as_str);
+                if !data.get("parts").is_some_and(JsonValue::is_array)
+                    || !transition.terminal.consumed.iter().any(|entry| {
+                        Some(entry.delivery_id.as_str()) == id
+                            && Some(entry.turn_id.as_str()) == turn
+                    })
+                {
+                    return Err(session_error("consumption differs from private transition"));
+                }
+            }
+            "delivery.settled" => {
+                let decision = transition
+                    .terminal
+                    .settled
+                    .iter()
+                    .find(|entry| Some(entry.delivery_id.as_str()) == id)
+                    .ok_or_else(|| session_error("settlement is absent from private transition"))?;
+                let outcome = serde_json::to_value(decision.outcome)
+                    .map_err(|_| session_error("invalid delivery outcome"))?;
+                if data.get("outcome") != Some(&outcome)
+                    || data.get("turnId").and_then(JsonValue::as_str) != decision.turn_id.as_deref()
+                    || data.get("reason").and_then(JsonValue::as_str) != decision.reason.as_deref()
+                {
+                    return Err(session_error(
+                        "settlement bytes differ from private transition",
+                    ));
+                }
+            }
+            "interaction.opened" | "interaction.settled" => {
+                let id = data.get("interactionId").and_then(JsonValue::as_str);
+                let turn = fact
+                    .get("scope")
+                    .and_then(|scope| scope.get("turnId"))
+                    .and_then(JsonValue::as_str);
+                if !transition.terminal.interactions.iter().any(|entry| {
+                    Some(entry.interaction_id.as_str()) == id
+                        && Some(entry.turn_id.as_str()) == turn
+                        && entry.settled == (kind == "interaction.settled")
+                }) {
+                    return Err(session_error("interaction differs from private transition"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if transition.terminal.started
+        && !facts
+            .iter()
+            .any(|fact| fact.get("type").and_then(JsonValue::as_str) == Some("session.started"))
+    {
+        return Err(session_error("private Session start has no public fact"));
+    }
+    state.apply(&transition.terminal, events, steps)
+}
+
+pub(crate) fn verify_terminal_records(
+    run: &WorkflowRun,
+    records: &[SessionJournalRecord],
+    events: &[Event],
+    steps: &[Step],
+) -> StoreResult<()> {
+    if !run.is_terminal() {
+        return Err(session_error("native run has not terminated"));
+    }
+    if run.expired_at.is_some() || records.is_empty() {
+        return Ok(());
+    }
+    let state = SessionTerminalState::fold(&run.run_id, records, events, steps)?
+        .ok_or_else(|| session_error("native Session baseline is missing"))?;
+    let Some(SessionJournalRecord::NativeTerminal(actual)) = records.last() else {
+        return Err(session_error("native terminal receipt is absent"));
+    };
+    let event = session_event(events, &run.run_id, &actual.event_id)?;
+    let matches_run = match (&event.data, run.status) {
+        (EventData::RunCompleted { output }, RunStatus::Completed) => output == &run.output,
+        (EventData::RunFailed { error, error_code }, RunStatus::Failed) => {
+            run.error.as_ref() == Some(error) && &run.error_code == error_code
+        }
+        (EventData::RunCancelled { cancel_reason }, RunStatus::Cancelled) => {
+            &run.cancel_reason == cancel_reason
+        }
+        _ => false,
+    };
+    if !matches_run {
+        return Err(session_error(
+            "native terminal event differs from actual run",
+        ));
+    }
+    if !state.closed || actual.close != [SESSION_LINES_STREAM] {
+        return Err(session_error("native terminal closure differs"));
+    }
+    let expected = prepare_session_native_record(
+        run,
+        event,
+        None,
+        &CreateEventParams::default(),
+        None,
+        &records[..records.len() - 1],
+        events,
+        steps,
+    )?
+    .ok_or_else(|| session_error("native terminal source cannot be reconstructed"))?;
+    let SessionJournalRecord::NativeTerminal(mut expected) = expected else {
+        return Err(session_error("native terminal source kind differs"));
+    };
+    expected.ranges = actual.ranges.clone();
+    if &expected != actual {
+        return Err(session_error("native terminal receipt bytes differ"));
+    }
+    Ok(())
+}
+
+fn session_fact(
+    record_type: &str,
+    data: JsonValue,
+    turn_id: Option<&str>,
+) -> StoreResult<JsonValue> {
+    serde_json::to_value(adam_protocol::SessionRecord {
+        record_type: record_type.to_string(),
+        data,
+        scope: turn_id.map(|turn_id| adam_protocol::SessionScope {
+            turn_id: Some(turn_id.to_string()),
+            ..Default::default()
+        }),
+    })
+    .map_err(|_| session_error("terminal fact could not be encoded"))
+}
+
+#[derive(serde::Serialize)]
+struct AdmissionPrincipal<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    principal_type: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issuer: Option<&'a str>,
+}
+
+fn wire_principal(principal: &SessionProjectionPrincipal) -> AdmissionPrincipal<'_> {
+    AdmissionPrincipal {
+        id: &principal.id,
+        principal_type: &principal.principal_type,
+        issuer: principal.issuer.as_deref(),
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum AdmissionSource<'a> {
+    Channel { channel: &'a str },
+    Control { control: SessionProjectionKind },
+}
+
+fn wire_source(delivery: &SessionTerminalDelivery) -> Option<AdmissionSource<'_>> {
+    match delivery.kind {
+        SessionProjectionKind::Cancel
+        | SessionProjectionKind::Clear
+        | SessionProjectionKind::Compact
+        | SessionProjectionKind::End => Some(AdmissionSource::Control {
+            control: delivery.kind,
+        }),
+        SessionProjectionKind::Send | SessionProjectionKind::Respond => delivery
+            .channel
+            .as_deref()
+            .map(|channel| AdmissionSource::Channel { channel }),
+    }
+}
+
+fn admission_fact(delivery: &SessionTerminalDelivery) -> StoreResult<JsonValue> {
+    let mut data = serde_json::json!({"deliveryId":delivery.delivery_id});
+    if let Some(principal) = &delivery.principal {
+        data["principal"] = serde_json::to_value(wire_principal(principal))
+            .map_err(|_| session_error("admission principal could not be encoded"))?;
+    }
+    if let Some(source) = wire_source(delivery) {
+        data["source"] = serde_json::to_value(source)
+            .map_err(|_| session_error("admission source could not be encoded"))?;
+    }
+    session_fact("delivery.admitted", data, None)
+}
+
+fn settlement_fact(decision: &SessionDeliverySettlement) -> StoreResult<JsonValue> {
+    let mut data =
+        serde_json::json!({"deliveryId":decision.delivery_id,"outcome":decision.outcome});
+    if let Some(turn_id) = &decision.turn_id {
+        data["turnId"] = serde_json::json!(turn_id);
+    }
+    if let Some(reason) = &decision.reason {
+        data["reason"] = serde_json::json!(reason);
+    }
+    session_fact("delivery.settled", data, decision.turn_id.as_deref())
+}
+
+pub(crate) fn may_publish_session_native_record(
+    event: &Event,
+    hook: Option<&Hook>,
+    projection: Option<&NativeSessionEventProjection>,
+) -> bool {
+    projection.is_some()
+        || match &event.data {
+            EventData::RunCompleted { .. }
+            | EventData::RunFailed { .. }
+            | EventData::RunCancelled { .. } => true,
+            // A missing hook must still be resolved by the backend before deciding.
+            EventData::HookReceived { .. } => {
+                hook.is_none_or(|hook| hook.purpose == Some(HookPurpose::SessionInbox))
+            }
+            _ => false,
+        }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keeps exact native transaction and fresh journal/event/step inputs explicit without another publication carrier"
+)]
+pub(crate) fn prepare_session_native_record(
+    run: &WorkflowRun,
+    event: &Event,
+    hook: Option<&Hook>,
+    params: &CreateEventParams,
+    projection: Option<&NativeSessionEventProjection>,
+    records: &[SessionJournalRecord],
+    events: &[Event],
+    steps: &[Step],
+) -> StoreResult<Option<SessionJournalRecord>> {
+    if !may_publish_session_native_record(event, hook, projection) {
+        return Ok(None);
+    }
+    let state = SessionTerminalState::fold(&run.run_id, records, events, steps)?;
+    let derived = if projection.is_none()
+        && state.is_some()
+        && hook.is_some_and(|hook| hook.purpose == Some(HookPurpose::SessionInbox))
+    {
+        match &event.data {
+            EventData::HookReceived { payload, .. } => derive_session_ingress(payload)?,
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let projection = projection.or(derived.as_ref());
+    let index = records.len() as u64;
+    let mut record = SessionNativePublicationRecord {
+        version: 1,
+        event_id: event.event_id.clone(),
+        event_slot: event.slot,
+        receipt_index: index,
+        registered: Vec::new(),
+        appends: Vec::new(),
+        ranges: Vec::new(),
+        close: Vec::new(),
+    };
+    if let Some(projection) = projection {
+        return match projection {
+            NativeSessionEventProjection::Start(start) => {
+                let EventData::RunCreated { input, .. } = &event.data else {
+                    return Err(session_error("Session baseline requires RunCreated"));
+                };
+                let claim = params
+                    .start_hook
+                    .as_ref()
+                    .ok_or_else(|| session_error("Session baseline requires atomic start hook"))?;
+                let hook = hook.ok_or_else(|| session_error("Session baseline hook is absent"))?;
+                if state.is_some()
+                    || start.original_input != *input
+                    || claim.purpose != HookPurpose::SessionInbox
+                    || hook.purpose != Some(HookPurpose::SessionInbox)
+                    || hook.run_id != run.run_id
+                    || hook
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("sessionId"))
+                        .and_then(JsonValue::as_str)
+                        != Some(run.run_id.as_str())
+                    || input
+                        .get("serializedContext")
+                        .and_then(|context| context.get("eve.sessionId"))
+                        .and_then(JsonValue::as_str)
+                        .is_some_and(|id| id != run.run_id)
+                {
+                    return Err(session_error(
+                        "Session baseline does not match actual native start",
+                    ));
+                }
+                let has_input = input
+                    .get("input")
+                    .and_then(|input| input.get("message"))
+                    .is_some_and(|message| !message.is_null());
+                if start.initial.len() != usize::from(has_input) {
+                    return Err(session_error(
+                        "initial Session commands are not fully registered",
+                    ));
+                }
+                record.registered = register_items(&run.run_id, event, true, &start.initial)?;
+                Ok(Some(SessionJournalRecord::NativeStart(record)))
+            }
+            NativeSessionEventProjection::Ingress(ingress) => {
+                let state =
+                    state.ok_or_else(|| session_error("Session baseline is unavailable"))?;
+                let EventData::HookReceived { payload, token, .. } = &event.data else {
+                    return Err(session_error(
+                        "Session ingress requires guarded SessionInbox event",
+                    ));
+                };
+                let hook =
+                    hook.ok_or_else(|| session_error("native SessionInbox hook is absent"))?;
+                verify_native_inbox(&run.run_id, event, events)?;
+                if state.closed
+                    || ingress.original_payload != *payload
+                    || hook.purpose != Some(HookPurpose::SessionInbox)
+                    || hook.run_id != run.run_id
+                    || event.correlation_id.as_deref() != Some(hook.hook_id.as_str())
+                    || token.as_deref() != Some(hook.token.as_str())
+                    || hook
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("sessionId"))
+                        .and_then(JsonValue::as_str)
+                        != Some(run.run_id.as_str())
+                {
+                    return Err(session_error(
+                        "Session ingress does not match actual native hook",
+                    ));
+                }
+                let Some(NativeSessionEventProjection::Ingress(expected)) =
+                    derive_session_ingress(payload)?
+                else {
+                    return Err(session_error(
+                        "native command has no supported public projection",
+                    ));
+                };
+                if ingress != &expected {
+                    return Err(session_error(
+                        "typed ingress omits or changes actual native command projection",
+                    ));
+                }
+                record.registered = register_items(&run.run_id, event, false, &ingress.deliveries)?;
+                if let Some(existing) = records.iter().find_map(|entry| match entry {
+                    SessionJournalRecord::NativeIngress(existing)
+                        if existing.event_id == event.event_id =>
+                    {
+                        Some(existing)
+                    }
+                    _ => None,
+                }) {
+                    if existing.registered != record.registered || existing.event_slot != event.slot
+                    {
+                        return Err(session_error("repeated native ingress projection differs"));
+                    }
+                    return Ok(None);
+                }
+
+                let mut proposed = state;
+                register_deliveries(&mut proposed, &record.registered, events)?;
+                Ok(Some(SessionJournalRecord::NativeIngress(record)))
+            }
+        };
+    }
+    let Some(mut state) = state else {
+        return Ok(None);
+    };
+    if !matches!(
+        event.data,
+        EventData::RunCompleted { .. }
+            | EventData::RunFailed { .. }
+            | EventData::RunCancelled { .. }
+    ) {
+        return Ok(None);
+    }
+    if state.closed {
+        return Err(session_error("conflicting native terminal source"));
+    }
+    let mut facts = Vec::new();
+    if !state.started {
+        facts.push(session_fact(
+            "session.started",
+            serde_json::json!({}),
+            None,
+        )?);
+        state.started = true;
+    }
+    for delivery in &mut state.deliveries {
+        if !delivery.admitted {
+            facts.push(admission_fact(delivery)?);
+            delivery.admitted = true;
+        }
+    }
+    let (outcome, error) = match &event.data {
+        EventData::RunCompleted { output } => {
+            let ready = state
+                .ready
+                .clone()
+                .ok_or_else(|| session_error("completed Session lacks verified terminal ready"))?;
+            verify_completed(&ready, &run.run_id, events, steps)?;
+            if output.as_ref() != Some(&ready.expected_entry_result) {
+                return Err(session_error(
+                    "entry result differs from verified terminal ready",
+                ));
+            }
+            for part in &ready.parts {
+                let (id, turn, kind, value) = match part {
+                    SessionReplyPart::Text {
+                        part_id,
+                        turn_id,
+                        text,
+                    } => (part_id, turn_id, "text", serde_json::json!(text)),
+                    SessionReplyPart::Result {
+                        part_id,
+                        turn_id,
+                        value,
+                    } => (part_id, turn_id, "result", value.clone()),
+                };
+                if !ready.sources.iter().any(|source| &source.step_id == turn) {
+                    return Err(session_error("terminal reply lacks actual completed turn"));
+                }
+                facts.push(session_fact(
+                    "content.completed",
+                    serde_json::json!({"partId":id,"kind":kind,"phase":"reply","value":value}),
+                    Some(turn),
+                )?);
+            }
+            for decision in &ready.decisions {
+                state.settle(decision)?;
+                facts.push(settlement_fact(decision)?);
+            }
+            for turn in &ready.turns {
+                if !ready
+                    .sources
+                    .iter()
+                    .any(|source| source.step_id == turn.turn_id)
+                {
+                    return Err(session_error("terminal turn lacks completed source"));
+                }
+                let mut data = serde_json::json!({"turnId":turn.turn_id,"outcome":turn.outcome,"reply":turn.reply});
+                if let Some(error) = &turn.error {
+                    data["error"] = serde_json::json!(error);
+                }
+                facts.push(session_fact("turn.settled", data, Some(&turn.turn_id))?);
+            }
+            if state
+                .deliveries
+                .iter()
+                .any(|delivery| delivery.settlement.is_none())
+            {
+                return Err(session_error(
+                    "completed Session has unresolved accepted delivery",
+                ));
+            }
+            (ready.outcome, ready.error)
+        }
+        EventData::RunFailed { error, error_code } => {
+            let public = adam_protocol::DeliveryErrorInfo::new(
+                error_code
+                    .as_deref()
+                    .or(error.code.as_deref())
+                    .unwrap_or("WORKFLOW_EXECUTION_FAILED"),
+                "Agent workflow failed. Inspect the private session trace for details.",
+            );
+            for delivery in &mut state.deliveries {
+                if delivery.settlement.is_none() {
+                    let decision = SessionDeliverySettlement {
+                        delivery_id: delivery.delivery_id.clone(),
+                        outcome: adam_protocol::DeliveryOutcome::Failed,
+                        turn_id: delivery.consumed_turn.clone(),
+                        reason: Some(public.message.clone()),
+                        error: Some(public.clone()),
+                    };
+                    facts.push(settlement_fact(&decision)?);
+                    delivery.settlement = Some(decision);
+                }
+            }
+            for turn in &state.turns {
+                if !turn.settled {
+                    facts.push(session_fact("turn.settled", serde_json::json!({"turnId":turn.turn_id,"outcome":"failed","error":public}), Some(&turn.turn_id))?);
+                }
+            }
+            (SessionTerminalOutcome::Failed, Some(public))
+        }
+        EventData::RunCancelled { .. } => {
+            for delivery in &mut state.deliveries {
+                if delivery.settlement.is_none() {
+                    let decision = SessionDeliverySettlement {
+                        delivery_id: delivery.delivery_id.clone(),
+                        outcome: if delivery.consumed_turn.is_some() {
+                            adam_protocol::DeliveryOutcome::Handled
+                        } else {
+                            adam_protocol::DeliveryOutcome::Ignored
+                        },
+                        turn_id: delivery.consumed_turn.clone(),
+                        reason: None,
+                        error: None,
+                    };
+                    facts.push(settlement_fact(&decision)?);
+                    delivery.settlement = Some(decision);
+                }
+            }
+            for turn in &state.turns {
+                if !turn.settled {
+                    facts.push(session_fact(
+                        "turn.settled",
+                        serde_json::json!({"turnId":turn.turn_id,"outcome":"cancelled"}),
+                        Some(&turn.turn_id),
+                    )?);
+                }
+            }
+            (SessionTerminalOutcome::Completed, None)
+        }
+        _ => unreachable!("terminal checked"),
+    };
+    for interaction in &state.interactions {
+        if !interaction.settled {
+            facts.push(session_fact("interaction.settled",serde_json::json!({"interactionId":interaction.interaction_id,"outcome":"withdrawn"}),Some(&interaction.turn_id))?);
+        }
+    }
+    let mut data = serde_json::json!({"outcome":outcome});
+    if let Some(error) = error {
+        data["error"] = serde_json::json!(error);
+    }
+    facts.push(session_fact("session.ended", data, None)?);
+    let bytes = adam_protocol::encode_session_line(&adam_protocol::StoredSessionLine::Commit(
+        adam_protocol::CommitLine {
+            at: event.created_at.to_rfc3339(),
+            facts,
+        },
+    ))
+    .map_err(|_| session_error("terminal line exceeds the supported format"))?;
+    record.appends.push(PublicationStoredAppend {
+        name: SESSION_LINES_STREAM.to_string(),
+        chunks: vec![bytes],
+    });
+    record.close.push(SESSION_LINES_STREAM.to_string());
+    Ok(Some(SessionJournalRecord::NativeTerminal(record)))
+}
 /// Filters for [`WorldStore::list_runs`].
 #[derive(Clone, Debug, Default)]
 pub struct ListRunsParams {
@@ -194,6 +2044,21 @@ pub trait WorldStore: Send + Sync + 'static {
         false
     }
 
+    /// Atomic storage support only; this does not establish Session provenance or authority.
+    fn supports_atomic_publication(&self) -> bool {
+        false
+    }
+
+    /// Atomically appends projections and a private receipt under one exact running step owner.
+    fn publish_owned<'a>(
+        &'a self,
+        _run_id: &'a str,
+        _request: OwnedPublication,
+        _owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
+
     // ----- events -----------------------------------------------------------------------------
 
     /// Appends one event. `run_id` is `None` only for `run_created` (the store mints or accepts
@@ -207,6 +2072,32 @@ pub trait WorldStore: Send + Sync + 'static {
         request: CreateEvent,
         params: CreateEventParams,
     ) -> BoxFuture<'a, StoreResult<EventResult>>;
+
+    /// Reconciles terminal native state with its retained atomic Session projection.
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        _run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        let supported = self.supports_atomic_publication();
+        Box::pin(async move {
+            if supported {
+                Err(WorldError::ExecutionFencingUnsupported)
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    /// Installs or registers Session publication with the actual native event atomically.
+    fn create_session_event<'a>(
+        &'a self,
+        _run_id: Option<&'a str>,
+        _request: CreateEvent,
+        _params: CreateEventParams,
+        _projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async { Err(WorldError::ExecutionFencingUnsupported) })
+    }
 
     /// Atomically appends only while the captured native execution owner is current.
     /// A custom store must implement this atomically; separate reads and writes are insufficient.
@@ -536,6 +2427,1053 @@ mod ownership_metadata_tests {
             owner(0)
                 .validate_step_metadata(Some(&metadata), None)
                 .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use crate::testing::{ChaosMode, ChaosStore};
+    use crate::{MemoryStore, SqliteStore};
+    use serde_json::json;
+
+    async fn stores() -> Vec<(SharedStore, Option<tempfile::TempDir>)> {
+        let directory = tempfile::tempdir().unwrap();
+        let sqlite = SqliteStore::open(directory.path().join("publication.sqlite"))
+            .await
+            .unwrap();
+        vec![
+            (Arc::new(MemoryStore::new()), None),
+            (Arc::new(sqlite), Some(directory)),
+        ]
+    }
+
+    async fn running(store: &SharedStore) -> (String, ExecutionOwner, OwnedPublication) {
+        let result = store
+            .create_event(
+                None,
+                CreateEvent::new(
+                    None,
+                    EventData::RunCreated {
+                        deployment_id: "publication-tests".into(),
+                        workflow_name: "workflow//test//publication".into(),
+                        input: json!({}),
+                        attributes: None,
+                        allow_reserved_attributes: false,
+                        execution_context: None,
+                    },
+                ),
+                CreateEventParams::default(),
+            )
+            .await
+            .unwrap();
+        let id = result.run.run_id;
+        let input = json!({"source":"native-event","ordinal":0});
+        for event in [
+            CreateEvent::new(None, EventData::RunStarted {}),
+            CreateEvent::new(
+                Some("publisher".into()),
+                EventData::StepCreated {
+                    step_name: "publish".into(),
+                    input: input.clone(),
+                },
+            ),
+            CreateEvent::new(
+                Some("publisher".into()),
+                EventData::StepStarted {
+                    step_name: Some("publish".into()),
+                    attempt: Some(1),
+                    owner_message_id: None,
+                },
+            ),
+        ] {
+            store
+                .create_event(Some(&id), event, CreateEventParams::default())
+                .await
+                .unwrap();
+        }
+        let lease = store
+            .claim_run(&id, "worker", Utc::now(), 60_000)
+            .await
+            .unwrap()
+            .unwrap();
+        let owner = ExecutionOwner {
+            lease,
+            step: Some(StepAttempt {
+                step_id: "publisher".into(),
+                attempt: 1,
+            }),
+        };
+        let request = OwnedPublication {
+            original_step_input: input,
+            key: PublicationKey {
+                step_id: "publisher".into(),
+                attempt: None,
+                ordinal: 0,
+            },
+            expected_receipt_tail: -1,
+            binding: Bytes::from_static(b"native-source"),
+            transition: Bytes::from_static(b"admitted"),
+            appends: vec![
+                PublicationAppend {
+                    name: "default".into(),
+                    chunks: vec![Bytes::from_static(b"legacy")],
+                },
+                PublicationAppend {
+                    name: SESSION_LINES_STREAM.into(),
+                    chunks: vec![Bytes::from_static(b"whole-line\n")],
+                },
+            ],
+            close: Vec::new(),
+        };
+        (id, owner, request)
+    }
+
+    async fn tails(store: &SharedStore, id: &str) -> Vec<i64> {
+        let mut tails = Vec::new();
+        for name in ["default", SESSION_LINES_STREAM, PUBLICATION_RECEIPTS_STREAM] {
+            tails.push(store.stream_info(id, name).await.unwrap().tail_index);
+        }
+        tails
+    }
+
+    #[tokio::test]
+    async fn atomic_publication_allocates_real_positions_and_recovers_lost_ack() {
+        for (store, _directory) in stores().await {
+            let (id, owner, mut request) = running(&store).await;
+            store
+                .stream_write(&id, "default", vec![Bytes::from_static(b"prefix")])
+                .await
+                .unwrap();
+            request.close.push(SESSION_LINES_STREAM.into());
+            let chaos = ChaosStore::new(store.clone(), usize::MAX, ChaosMode::AfterCommit)
+                .with_stream_write_failure(SESSION_LINES_STREAM, 1);
+            assert!(chaos.supports_atomic_publication());
+            assert!(
+                chaos
+                    .publish_owned(&id, request.clone(), &owner)
+                    .await
+                    .is_err()
+            );
+            let receipt = store
+                .publish_owned(&id, request.clone(), &owner)
+                .await
+                .unwrap();
+            assert_eq!(receipt.ranges[0].first_index, 1);
+            assert_eq!(receipt.ranges[1].first_index, 0);
+            assert_eq!(receipt.receipt_index, 0);
+            assert_eq!(tails(&store, &id).await, vec![1, 0, 0]);
+            assert!(
+                store
+                    .stream_info(&id, SESSION_LINES_STREAM)
+                    .await
+                    .unwrap()
+                    .done
+            );
+            request.expected_receipt_tail = 99;
+            assert_eq!(
+                store
+                    .publish_owned(&id, request.clone(), &owner)
+                    .await
+                    .unwrap(),
+                receipt
+            );
+            request.transition = Bytes::from_static(b"conflict");
+            assert!(store.publish_owned(&id, request, &owner).await.is_err());
+            assert_eq!(tails(&store, &id).await, vec![1, 0, 0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn publication_preconditions_and_closed_projection_leave_every_stream_untouched() {
+        for (store, _directory) in stores().await {
+            let (id, owner, request) = running(&store).await;
+            for invalid in [
+                OwnedPublication {
+                    expected_receipt_tail: 0,
+                    ..request.clone()
+                },
+                OwnedPublication {
+                    original_step_input: json!({"forged":true}),
+                    ..request.clone()
+                },
+                OwnedPublication {
+                    key: PublicationKey {
+                        step_id: "foreign".into(),
+                        ..request.key.clone()
+                    },
+                    ..request.clone()
+                },
+            ] {
+                assert!(store.publish_owned(&id, invalid, &owner).await.is_err());
+            }
+            for invalid_owner in [
+                ExecutionOwner {
+                    step: None,
+                    ..owner.clone()
+                },
+                ExecutionOwner {
+                    lease: RunLease {
+                        generation: "foreign".into(),
+                        ..owner.lease.clone()
+                    },
+                    ..owner.clone()
+                },
+            ] {
+                assert!(
+                    store
+                        .publish_owned(&id, request.clone(), &invalid_owner)
+                        .await
+                        .is_err()
+                );
+            }
+            assert_eq!(tails(&store, &id).await, vec![-1, -1, -1]);
+            store.stream_close(&id, SESSION_LINES_STREAM).await.unwrap();
+            assert!(store.publish_owned(&id, request, &owner).await.is_err());
+            assert_eq!(tails(&store, &id).await, vec![-1, -1, -1]);
+            assert!(
+                store
+                    .stream_write(&id, PUBLICATION_RECEIPTS_STREAM, vec![Bytes::new()])
+                    .await
+                    .is_err()
+            );
+            assert!(
+                store
+                    .stream_write_owned(&id, PUBLICATION_RECEIPTS_STREAM, vec![], &owner)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                store
+                    .stream_close(&id, PUBLICATION_RECEIPTS_STREAM)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                store
+                    .stream_close_owned(&id, PUBLICATION_RECEIPTS_STREAM, &owner)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn competing_publications_share_one_private_tail_cas() {
+        for (store, _directory) in stores().await {
+            let (id, owner, request) = running(&store).await;
+            let mut competing = request.clone();
+            competing.key.ordinal = 1;
+            let (first, second) = futures::join!(
+                store.publish_owned(&id, request, &owner),
+                store.publish_owned(&id, competing, &owner)
+            );
+            assert_ne!(first.is_ok(), second.is_ok());
+            assert_eq!(tails(&store, &id).await, vec![0, 0, 0]);
+        }
+    }
+    #[tokio::test]
+    async fn sqlite_retry_refuses_changed_backend_range_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let sqlite = Arc::new(
+            SqliteStore::open(directory.path().join("corrupt.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let store: SharedStore = sqlite.clone();
+        let (id, owner, request) = running(&store).await;
+        store
+            .publish_owned(&id, request.clone(), &owner)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE stream_chunks SET bytes = ? WHERE run_id = ? AND name = ? AND idx = 0")
+            .bind(b"changed".as_slice())
+            .bind(&id)
+            .bind(SESSION_LINES_STREAM)
+            .execute(sqlite.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            store.publish_owned(&id, request, &owner).await,
+            Err(WorldError::Storage(_))
+        ));
+        assert_eq!(tails(&store, &id).await, vec![0, 0, 0]);
+    }
+    async fn session(store: &SharedStore, initial: bool) -> String {
+        session_with_retention(store, initial, RunRetention::Default).await
+    }
+
+    async fn session_with_retention(
+        store: &SharedStore,
+        initial: bool,
+        retention: RunRetention,
+    ) -> String {
+        let id = "session-publication-fixture";
+        let input = if initial {
+            json!({"input":{"message":"initial"},"serializedContext":{}})
+        } else {
+            json!({"input":{},"serializedContext":{}})
+        };
+        let result = store
+            .create_session_event(
+                None,
+                CreateEvent::new(
+                    None,
+                    EventData::RunCreated {
+                        deployment_id: "publication-tests".into(),
+                        workflow_name: "workflow//test//session-publication".into(),
+                        input: input.clone(),
+                        attributes: Some(BTreeMap::from([(
+                            RETENTION_ATTRIBUTE.to_string(),
+                            retention.attribute_value().to_string(),
+                        )])),
+                        allow_reserved_attributes: true,
+                        execution_context: None,
+                    },
+                ),
+                CreateEventParams {
+                    run_id: Some(id.into()),
+                    start_hook: Some(StartHook {
+                        token: "native-session-inbox".into(),
+                        purpose: HookPurpose::SessionInbox,
+                        metadata: Some(json!({"sessionId":id})),
+                    }),
+                    ..Default::default()
+                },
+                NativeSessionEventProjection::Start(SessionPublicationStart {
+                    original_input: input,
+                    initial: if initial {
+                        vec![SessionProjectionItem {
+                            payload_ordinal: 0,
+                            delivery_id: None,
+                            kind: SessionProjectionKind::Send,
+                            principal: None,
+                            channel: None,
+                        }]
+                    } else {
+                        vec![]
+                    },
+                }),
+            )
+            .await
+            .unwrap();
+        result.run.run_id
+    }
+
+    async fn cancel(store: &SharedStore, id: &str) -> StoreResult<EventResult> {
+        store
+            .create_event(
+                Some(id),
+                CreateEvent::new(
+                    None,
+                    EventData::RunCancelled {
+                        cancel_reason: Some("private cancellation reason".into()),
+                    },
+                ),
+                CreateEventParams::default(),
+            )
+            .await
+    }
+
+    async fn final_facts(store: &SharedStore, id: &str) -> Vec<JsonValue> {
+        let chunks = store
+            .stream_chunks(id, SESSION_LINES_STREAM, 0, 100)
+            .await
+            .unwrap();
+        assert_eq!(chunks.chunks.len(), 1);
+        let line: adam_protocol::CommitLine = serde_json::from_slice(&chunks.chunks[0]).unwrap();
+        line.facts
+    }
+
+    #[tokio::test]
+    async fn native_cancel_before_boot_admits_and_ignores_only_actual_initial_source() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, true).await;
+            store
+                .stream_write(&id, "default", vec![Bytes::from_static(b"legacy-position")])
+                .await
+                .unwrap();
+            let terminal = cancel(&store, &id).await.unwrap();
+            assert_eq!(terminal.event.event_type(), EventType::RunCancelled);
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+            let facts = final_facts(&store, &id).await;
+            assert_eq!(facts[0]["type"], "session.started");
+            assert_eq!(facts[1]["data"], json!({"deliveryId":id}));
+            assert_eq!(facts[2]["data"]["outcome"], "ignored");
+            assert_eq!(facts[3]["type"], "session.ended");
+            assert!(
+                !serde_json::to_string(&facts)
+                    .unwrap()
+                    .contains("private cancellation reason")
+            );
+            assert!(
+                store
+                    .stream_info(&id, SESSION_LINES_STREAM)
+                    .await
+                    .unwrap()
+                    .done
+            );
+            assert_eq!(
+                store
+                    .stream_chunks(&id, "default", 0, 100)
+                    .await
+                    .unwrap()
+                    .chunks,
+                vec![Bytes::from_static(b"legacy-position")]
+            );
+            assert!(!store.stream_info(&id, "default").await.unwrap().done);
+            assert!(cancel(&store, &id).await.is_err());
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+            assert_eq!(final_facts(&store, &id).await, facts);
+        }
+    }
+
+    #[tokio::test]
+    async fn unrelated_hook_does_not_extend_session_publication() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, false).await;
+            let before = tails(&store, &id).await;
+            let created = store
+                .create_event(
+                    Some(&id),
+                    CreateEvent::new(
+                        Some("remote-reply"),
+                        EventData::HookCreated {
+                            token: "native-remote-reply".into(),
+                            purpose: Some(HookPurpose::RemoteReply),
+                            token_retention_until: None,
+                            metadata: None,
+                            is_webhook: false,
+                            is_system: false,
+                        },
+                    ),
+                    CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            let hook = created.hook.unwrap();
+            let resumed = store
+                .create_event(
+                    Some(&id),
+                    CreateEvent::new(
+                        Some(hook.hook_id.as_str()),
+                        EventData::HookReceived {
+                            token: Some(hook.token.clone()),
+                            expected_purpose: Some(HookPurpose::RemoteReply),
+                            payload: json!({"kind":"subagent-input-request"}),
+                        },
+                    ),
+                    CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(tails(&store, &id).await, before);
+            assert!(!may_publish_session_native_record(
+                &resumed.event,
+                Some(&hook),
+                None
+            ));
+            assert!(may_publish_session_native_record(
+                &resumed.event,
+                None,
+                None
+            ));
+            let inbox = Hook {
+                purpose: Some(HookPurpose::SessionInbox),
+                ..hook.clone()
+            };
+            assert!(may_publish_session_native_record(
+                &resumed.event,
+                Some(&inbox),
+                None
+            ));
+            let explicit = NativeSessionEventProjection::Ingress(SessionIngressProjection {
+                original_payload: JsonValue::Null,
+                deliveries: Vec::new(),
+            });
+            assert!(may_publish_session_native_record(
+                &resumed.event,
+                Some(&hook),
+                Some(&explicit)
+            ));
+            for data in [
+                EventData::RunCompleted { output: None },
+                EventData::RunFailed {
+                    error: crate::error::StructuredError::new("failed"),
+                    error_code: None,
+                },
+                EventData::RunCancelled {
+                    cancel_reason: None,
+                },
+            ] {
+                let terminal = Event {
+                    data,
+                    ..resumed.event.clone()
+                };
+                assert!(may_publish_session_native_record(
+                    &terminal,
+                    Some(&hook),
+                    None
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_guarded_ingress_registers_before_ack_and_conflicting_alias_rolls_back() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, false).await;
+            let hook = store
+                .get_hook_by_token("native-session-inbox")
+                .await
+                .unwrap();
+            let payload = json!({"kind":"send","deliveryId":"transport-domain","payload":{"message":"one"},"delivery":{"channelKind":"http","channelName":"eve","deliveryId":"public-domain"},"auth":{"attributes":{},"authenticator":"native-host","principalId":"alice","principalType":"user"}});
+            let event = |payload| {
+                CreateEvent::new(
+                    Some(hook.hook_id.as_str()),
+                    EventData::HookReceived {
+                        token: Some(hook.token.clone()),
+                        expected_purpose: Some(HookPurpose::SessionInbox),
+                        payload,
+                    },
+                )
+            };
+            let accepted = store
+                .create_event(
+                    Some(&id),
+                    event(payload.clone()),
+                    CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            let before = store.get_run(&id).await.unwrap().event_count;
+            let mut conflict = payload.clone();
+            conflict["payload"]["message"] = json!("changed");
+            assert!(
+                store
+                    .create_event(Some(&id), event(conflict), CreateEventParams::default())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(store.get_run(&id).await.unwrap().event_count, before);
+            let mut conflict = payload.clone();
+            conflict["auth"]["authenticator"] = json!("different-native-host");
+            assert!(
+                store
+                    .create_event(Some(&id), event(conflict), CreateEventParams::default())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(store.get_run(&id).await.unwrap().event_count, before);
+            store
+                .create_event(Some(&id), event(payload), CreateEventParams::default())
+                .await
+                .unwrap();
+            cancel(&store, &id).await.unwrap();
+            let facts = final_facts(&store, &id).await;
+            assert_eq!(
+                facts
+                    .iter()
+                    .filter(|fact| fact["type"] == "delivery.admitted")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                facts[1]["data"],
+                json!({
+                    "deliveryId":"public-domain",
+                    "principal":{"id":"alice","type":"user"},
+                    "source":{"channel":"http"},
+                })
+            );
+            assert!(
+                !serde_json::to_string(&facts)
+                    .unwrap()
+                    .contains("transport-domain")
+            );
+            let journal = store
+                .stream_chunks(&id, PUBLICATION_RECEIPTS_STREAM, 0, 100)
+                .await
+                .unwrap();
+            let registered = SessionJournalRecord::decode(&journal.chunks[1], 1).unwrap();
+            let SessionJournalRecord::NativeIngress(registered) = registered else {
+                panic!("actual ingress receipt")
+            };
+            assert_eq!(registered.event_id, accepted.event.event_id);
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_native_completed_precondition_leaves_run_and_projection_open() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, true).await;
+            let before = store.get_run(&id).await.unwrap();
+            let result = store
+                .create_event(
+                    Some(&id),
+                    CreateEvent::new(
+                        None,
+                        EventData::RunCompleted {
+                            output: Some(json!({"unverified":true})),
+                        },
+                    ),
+                    CreateEventParams::default(),
+                )
+                .await;
+            assert!(matches!(result, Err(WorldError::Storage(_))));
+            assert_eq!(store.get_run(&id).await.unwrap(), before);
+            assert_eq!(
+                store.stream_info(&id, SESSION_LINES_STREAM).await.unwrap(),
+                StreamInfo {
+                    tail_index: -1,
+                    done: false
+                }
+            );
+            store
+                .create_event(
+                    Some(&id),
+                    CreateEvent::new(
+                        None,
+                        EventData::RunFailed {
+                            error: crate::StructuredError::new("secret internal cause"),
+                            error_code: Some("NATIVE_FAILURE".into()),
+                        },
+                    ),
+                    CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            let facts = final_facts(&store, &id).await;
+            assert_eq!(facts[2]["data"]["outcome"], "failed");
+            assert_eq!(
+                facts.last().unwrap()["data"]["error"]["code"],
+                "NATIVE_FAILURE"
+            );
+            assert!(
+                !serde_json::to_string(&facts)
+                    .unwrap()
+                    .contains("secret internal cause")
+            );
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+        }
+    }
+    async fn consume_initial(store: &SharedStore, id: &str) -> (ExecutionOwner, JsonValue) {
+        let input = json!({"native":"selected-initial"});
+        for event in [
+            CreateEvent::new(None, EventData::RunStarted {}),
+            CreateEvent::new(
+                Some("turn"),
+                EventData::StepCreated {
+                    step_name: "turnStep".into(),
+                    input: input.clone(),
+                },
+            ),
+            CreateEvent::new(
+                Some("turn"),
+                EventData::StepStarted {
+                    step_name: Some("turnStep".into()),
+                    attempt: Some(1),
+                    owner_message_id: None,
+                },
+            ),
+        ] {
+            store
+                .create_event(Some(id), event, CreateEventParams::default())
+                .await
+                .unwrap();
+        }
+        let lease = store
+            .claim_run(id, "session-owner", Utc::now(), 60_000)
+            .await
+            .unwrap()
+            .unwrap();
+        let owner = ExecutionOwner {
+            lease,
+            step: Some(StepAttempt {
+                step_id: "turn".into(),
+                attempt: 1,
+            }),
+        };
+        let line = adam_protocol::StoredSessionLine::Commit(adam_protocol::CommitLine {
+            at: Utc::now().to_rfc3339(),
+            facts: vec![
+                json!({"type":"session.started","data":{}}),
+                json!({"type":"delivery.admitted","data":{"deliveryId":id}}),
+                json!({"type":"delivery.consumed","data":{"deliveryId":id,"turnId":"turn","parts":[]}}),
+            ],
+        });
+        let transition = SessionPublicationTransition {
+            terminal: SessionTerminalDelta {
+                started: true,
+                admitted: vec![id.into()],
+                consumed: vec![SessionDeliveryConsumption {
+                    delivery_id: id.into(),
+                    turn_id: "turn".into(),
+                }],
+                ..Default::default()
+            },
+            source: json!({"nativeTurn":"turn"}),
+        };
+        store
+            .publish_owned(
+                id,
+                OwnedPublication {
+                    original_step_input: input.clone(),
+                    key: PublicationKey {
+                        step_id: "turn".into(),
+                        attempt: Some(1),
+                        ordinal: 0,
+                    },
+                    expected_receipt_tail: 0,
+                    binding: Bytes::from_static(b"actual-initial"),
+                    transition: Bytes::from(serde_json::to_vec(&transition).unwrap()),
+                    appends: vec![PublicationAppend {
+                        name: SESSION_LINES_STREAM.into(),
+                        chunks: vec![Bytes::from(
+                            adam_protocol::encode_session_line(&line).unwrap(),
+                        )],
+                    }],
+                    close: vec![],
+                },
+                &owner,
+            )
+            .await
+            .unwrap();
+        (owner, input)
+    }
+
+    #[tokio::test]
+    async fn cancellation_of_consumed_native_turn_is_cancelled_in_same_final_line() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, true).await;
+            let (owner, input) = consume_initial(&store, &id).await;
+            cancel(&store, &id).await.unwrap();
+            let chunks = store
+                .stream_chunks(&id, SESSION_LINES_STREAM, 0, 100)
+                .await
+                .unwrap();
+            assert_eq!(chunks.chunks.len(), 2);
+            let mut projection = adam_protocol::DeliveryProjection::new(&id);
+            for (index, bytes) in chunks.chunks.iter().enumerate() {
+                let line: adam_protocol::StoredSessionLine = serde_json::from_slice(bytes).unwrap();
+                projection.apply_line(index as u64, &line).unwrap();
+            }
+            let result = projection
+                .result::<JsonValue>(&adam_protocol::DeliveryReceipt {
+                    session_id: id.clone(),
+                    delivery_id: id.clone(),
+                })
+                .unwrap();
+            assert_eq!(result.outcome, adam_protocol::DeliveryOutcome::Handled);
+            assert_eq!(result.status, adam_protocol::RequestStatus::Cancelled);
+            assert!(result.session_ended);
+            assert!(result.reply.is_none());
+            assert!(matches!(
+                store
+                    .publish_owned(
+                        &id,
+                        OwnedPublication {
+                            original_step_input: input,
+                            key: PublicationKey {
+                                step_id: "turn".into(),
+                                attempt: Some(1),
+                                ordinal: 1
+                            },
+                            expected_receipt_tail: 2,
+                            binding: Bytes::new(),
+                            transition: Bytes::new(),
+                            appends: vec![],
+                            close: vec![]
+                        },
+                        &owner
+                    )
+                    .await,
+                Err(WorldError::ExecutionOwnershipLost)
+            ));
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn completed_ready_waits_for_actual_native_terminal_commit_and_preserves_null() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, true).await;
+            let (owner, input) = consume_initial(&store, &id).await;
+            let raw = json!({"output":null});
+            store
+                .create_event(
+                    Some(&id),
+                    CreateEvent::new(
+                        Some("turn"),
+                        EventData::StepCompleted {
+                            step_name: Some("turnStep".into()),
+                            result: raw.clone(),
+                        },
+                    ),
+                    CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            let publish_input = json!({"completed":"turn"});
+            for event in [
+                CreateEvent::new(
+                    Some("settle"),
+                    EventData::StepCreated {
+                        step_name: "settleDeliveries".into(),
+                        input: publish_input.clone(),
+                    },
+                ),
+                CreateEvent::new(
+                    Some("settle"),
+                    EventData::StepStarted {
+                        step_name: Some("settleDeliveries".into()),
+                        attempt: Some(1),
+                        owner_message_id: None,
+                    },
+                ),
+            ] {
+                store
+                    .create_event(Some(&id), event, CreateEventParams::default())
+                    .await
+                    .unwrap();
+            }
+            let owner = ExecutionOwner {
+                step: Some(StepAttempt {
+                    step_id: "settle".into(),
+                    attempt: 1,
+                }),
+                ..owner
+            };
+            let entry = json!({"output":null});
+            let ready = SessionTerminalReady {
+                sources: vec![SessionCompletedSource {
+                    step_id: "turn".into(),
+                    input,
+                    output: raw,
+                }],
+                expected_entry_result: entry.clone(),
+                outcome: SessionTerminalOutcome::Completed,
+                decisions: vec![SessionDeliverySettlement {
+                    delivery_id: id.clone(),
+                    outcome: adam_protocol::DeliveryOutcome::Handled,
+                    turn_id: Some("turn".into()),
+                    reason: None,
+                    error: None,
+                }],
+                turns: vec![SessionTurnSettlement {
+                    turn_id: "turn".into(),
+                    outcome: SessionTurnOutcome::Completed,
+                    reply: vec!["actual-result".into()],
+                    error: None,
+                }],
+                parts: vec![SessionReplyPart::Result {
+                    part_id: "actual-result".into(),
+                    turn_id: "turn".into(),
+                    value: JsonValue::Null,
+                }],
+                error: None,
+            };
+            let transition = SessionPublicationTransition {
+                terminal: SessionTerminalDelta {
+                    ready: Some(ready),
+                    ..Default::default()
+                },
+                source: json!({"completed":"turn"}),
+            };
+            store
+                .publish_owned(
+                    &id,
+                    OwnedPublication {
+                        original_step_input: publish_input,
+                        key: PublicationKey {
+                            step_id: "settle".into(),
+                            attempt: None,
+                            ordinal: 0,
+                        },
+                        expected_receipt_tail: 1,
+                        binding: Bytes::new(),
+                        transition: Bytes::from(serde_json::to_vec(&transition).unwrap()),
+                        appends: vec![],
+                        close: vec![],
+                    },
+                    &owner,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                store.stream_info(&id, SESSION_LINES_STREAM).await.unwrap(),
+                StreamInfo {
+                    tail_index: 0,
+                    done: false
+                }
+            );
+            let chaos = ChaosStore::new(store.clone(), 1, ChaosMode::BeforeCommit);
+            let complete = || {
+                CreateEvent::new(
+                    None,
+                    EventData::RunCompleted {
+                        output: Some(entry.clone()),
+                    },
+                )
+            };
+            assert!(
+                chaos
+                    .create_event(Some(&id), complete(), CreateEventParams::default())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                store.stream_info(&id, SESSION_LINES_STREAM).await.unwrap(),
+                StreamInfo {
+                    tail_index: 0,
+                    done: false
+                }
+            );
+            let chaos = ChaosStore::new(store.clone(), 1, ChaosMode::AfterCommit);
+            assert!(
+                chaos
+                    .create_event(Some(&id), complete(), CreateEventParams::default())
+                    .await
+                    .is_err()
+            );
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+            let mut projection = adam_protocol::DeliveryProjection::new(&id);
+            let chunks = store
+                .stream_chunks(&id, SESSION_LINES_STREAM, 0, 100)
+                .await
+                .unwrap();
+            assert_eq!(chunks.chunks.len(), 2);
+            for (index, bytes) in chunks.chunks.iter().enumerate() {
+                projection
+                    .apply_line(index as u64, &serde_json::from_slice(bytes).unwrap())
+                    .unwrap();
+            }
+            let result = projection
+                .result::<Option<String>>(&adam_protocol::DeliveryReceipt {
+                    session_id: id.clone(),
+                    delivery_id: id,
+                })
+                .unwrap();
+            assert_eq!(result.data, adam_protocol::OutputPresence::Value(None));
+            assert!(result.session_ended);
+        }
+    }
+    #[tokio::test]
+    async fn explicit_zero_terminal_commit_keeps_no_public_or_private_payload_sidecar() {
+        for (store, _directory) in stores().await {
+            let id = session_with_retention(&store, true, RunRetention::Zero).await;
+            cancel(&store, &id).await.unwrap();
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+            assert!(matches!(
+                store.get_run(&id).await,
+                Err(WorldError::RunExpired(_))
+            ));
+            assert!(store.list_streams(&id).await.unwrap().is_empty());
+            for name in [SESSION_LINES_STREAM, PUBLICATION_RECEIPTS_STREAM] {
+                assert!(matches!(
+                    store.stream_chunks(&id, name, 0, 100).await,
+                    Err(WorldError::StreamExpired { .. })
+                ));
+            }
+        }
+    }
+    #[tokio::test]
+    async fn persisted_null_completed_source_requires_actual_native_event_and_status() {
+        let mut saw_persisted_none = false;
+        for (store, _directory) in stores().await {
+            let id = session(&store, true).await;
+            let (_, input) = consume_initial(&store, &id).await;
+            store
+                .create_event(
+                    Some(&id),
+                    CreateEvent::new(
+                        Some("turn"),
+                        EventData::StepCompleted {
+                            step_name: Some("turnStep".into()),
+                            result: JsonValue::Null,
+                        },
+                    ),
+                    CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            let steps = store.list_steps(&id).await.unwrap();
+            let events = load_all_events(store.as_ref(), &id).await.unwrap();
+            let native = steps.iter().find(|step| step.step_id == "turn").unwrap();
+            saw_persisted_none |= native.output.is_none();
+            let source = SessionCompletedSource {
+                step_id: "turn".into(),
+                input,
+                output: JsonValue::Null,
+            };
+            let ready = SessionTerminalReady {
+                sources: vec![source.clone()],
+                expected_entry_result: JsonValue::Null,
+                outcome: SessionTerminalOutcome::Completed,
+                decisions: Vec::new(),
+                turns: Vec::new(),
+                parts: Vec::new(),
+                error: None,
+            };
+            assert!(verify_completed(&ready, &id, &events, &steps).is_ok());
+            assert!(verify_completed(&ready, &id, &[], &steps).is_err());
+            let running = steps
+                .iter()
+                .map(|step| {
+                    if step.step_id == "turn" {
+                        Step {
+                            status: StepStatus::Running,
+                            ..step.clone()
+                        }
+                    } else {
+                        step.clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            assert!(verify_completed(&ready, &id, &events, &running).is_err());
+            let nonnull = SessionTerminalReady {
+                sources: vec![SessionCompletedSource {
+                    output: json!("not-null"),
+                    ..source.clone()
+                }],
+                ..ready.clone()
+            };
+            assert!(verify_completed(&nonnull, &id, &events, &steps).is_err());
+            let foreign = SessionTerminalReady {
+                sources: vec![SessionCompletedSource {
+                    input: json!({"foreign":"input"}),
+                    ..source
+                }],
+                ..ready
+            };
+            assert!(verify_completed(&foreign, &id, &events, &steps).is_err());
+        }
+        assert!(
+            saw_persisted_none,
+            "the real SQLite roundtrip retains Null as None"
         );
     }
 }

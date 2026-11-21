@@ -10,8 +10,12 @@ pub mod accepted_deployment;
 pub mod admission;
 #[path = "compaction_identity.rs"]
 pub(crate) mod compaction_identity;
+pub(crate) mod delivery_publication;
 #[doc(hidden)]
 pub mod delivery_receipts;
+pub(crate) mod delivery_settlement;
+#[doc(hidden)]
+pub mod delivery_state;
 pub(crate) mod end_sandbox_step;
 pub mod entry;
 pub mod entry_input;

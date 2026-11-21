@@ -476,7 +476,8 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                 session_state,
                 &durable,
             );
-            let mut routed = crate::proxied_deliver::route_proxied_deliver(
+            let route_coordinates = publication.clone();
+            let mut routed = crate::proxied_deliver::route_proxied_deliver_with_coordinates(
                 self,
                 serialized_context,
                 &current,
@@ -486,6 +487,7 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                     let publication = publication.clone();
                     Box::pin(async move { publication.publish(input).await })
                 }),
+                Some(route_coordinates),
             )
             .await?;
             if changed {

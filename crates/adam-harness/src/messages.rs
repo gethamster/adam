@@ -97,7 +97,53 @@ pub fn coalesce_turn_inputs(a: &StepInput, b: &StepInput) -> StepInput {
         _ => None,
     };
 
+    let session_delivery_carriers =
+        if a.session_delivery_carriers.is_some() || b.session_delivery_carriers.is_some() {
+            let plain = |input: &StepInput| {
+                input
+                    .input_responses
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(index, _)| {
+                        input
+                            .session_delivery_carriers
+                            .as_ref()
+                            .and_then(|map| map.plain_responses.get(index))
+                            .cloned()
+                            .flatten()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let attributed = |input: &StepInput| {
+                input
+                    .attributed_input_responses
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .map(|(index, _)| {
+                        input
+                            .session_delivery_carriers
+                            .as_ref()
+                            .and_then(|map| map.attributed_responses.get(index))
+                            .cloned()
+                            .flatten()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+                plain_responses: plain(a).into_iter().chain(plain(b)).collect(),
+                attributed_responses: attributed(a).into_iter().chain(attributed(b)).collect(),
+                message: text_source
+                    .and_then(|source| source.session_delivery_carriers.as_ref())
+                    .and_then(|map| map.message.clone()),
+            }))
+        } else {
+            None
+        };
+
     StepInput {
+        session_delivery_carriers,
         native_approval_receipts: a
             .native_approval_receipts
             .iter()

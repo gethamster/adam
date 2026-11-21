@@ -93,6 +93,22 @@ impl RunWritable {
             .await
     }
 
+    pub fn supports_atomic_publication(&self) -> bool {
+        self.store.supports_atomic_publication()
+    }
+
+    /// Uses only this writer's captured native step owner; an unowned writer cannot publish.
+    pub async fn publish_owned(
+        &self,
+        request: crate::store::OwnedPublication,
+    ) -> Result<crate::store::PublicationReceipt, WorldError> {
+        let owner = self
+            .owner
+            .as_ref()
+            .ok_or(WorldError::ExecutionOwnershipLost)?;
+        self.store.publish_owned(&self.run_id, request, owner).await
+    }
+
     pub async fn close(&self) -> Result<(), WorldError> {
         if let Some(owner) = &self.owner {
             return self

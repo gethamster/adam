@@ -33,7 +33,8 @@ use crate::durable_session_store::{
 use crate::error::{SessionError, SessionResult};
 use crate::session::state_cursor::SessionStateCursor;
 use crate::tools::workflow::owner_inbox::{
-    workflow_tool_run_outcome_to_tool_result, workflow_tool_run_request_to_input_request_payload,
+    bind_claimed_child_input_request, workflow_tool_run_outcome_to_tool_result,
+    workflow_tool_run_request_to_input_request_payload,
 };
 use crate::tools::workflow::workflow::resume_hook_step;
 
@@ -685,6 +686,12 @@ async fn handle_workflow_tool_run_request(
                 return Ok(());
             }
             let payload = workflow_tool_run_request_to_input_request_payload(message)?;
+            let payload = bind_claimed_child_input_request(
+                message,
+                payload,
+                &cursor.session_state().session_id,
+                cursor.session_state().session_state(),
+            )?;
             // A bare `ctx.ask()` hook (no request coordinates) is answered by resuming its own
             // reply hook directly rather than routing through a descendant session's inbox
             // (`session-workflow-tool-run.ts`'s `answerHook` branch of `runProxySubagentEventStep`).

@@ -86,6 +86,29 @@ impl AdapterInstrumentation {
     }
 }
 
+/// Positional data returned by native delivery code, never accepted from channel JSON.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeliveryInputIndices {
+    pub message: bool,
+    /// One original payload response index for each returned response; None is generated.
+    pub input_responses: Vec<Option<usize>>,
+}
+impl DeliveryInputIndices {
+    pub fn identity(payload: &DeliverPayload) -> Self {
+        Self {
+            message: payload.message.is_some(),
+            input_responses: (0..payload.input_responses.as_ref().map_or(0, Vec::len))
+                .map(Some)
+                .collect(),
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct AdapterDelivery {
+    pub input: Option<StepInput>,
+    pub source_indices: Option<DeliveryInputIndices>,
+}
+
 /// The behavior half of a [`ChannelAdapter`]. Every method has a no-op default so a bare
 /// discriminator adapter (`{ kind }`) needs no implementation.
 pub trait AdapterBehavior: Send + Sync {
@@ -103,6 +126,21 @@ pub trait AdapterBehavior: Send + Sync {
         _ctx: &'a AdapterContext,
     ) -> BoxFuture<'a, Result<Option<StepInput>, BoxError>> {
         Box::pin(async move { Ok(default_deliver_result(payload)) })
+    }
+
+    /// Optional native coordinate bridge. Custom hooks supply exact positions after filtering
+    /// or reordering; generated/unmapped output cannot acquire human-answer permission.
+    fn deliver_with_source_indices<'a>(
+        &'a self,
+        payload: &'a DeliverPayload,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<AdapterDelivery, BoxError>> {
+        Box::pin(async move {
+            Ok(AdapterDelivery {
+                input: self.deliver(payload, ctx).await?,
+                source_indices: None,
+            })
+        })
     }
 
     /// Event types this adapter declares a handler for.

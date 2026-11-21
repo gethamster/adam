@@ -320,3 +320,11 @@ pub struct AcceptedWorkflowResponder(pub Option<adam_protocol::ResponderIdentity
 
 /// Native standalone tool services, bound by the actual host route.
 pub use crate::invoke_tool::RouteAuthoredTools;
+
+/// Host-attached runtime and exact compiled channel source for delivery-profile admission.
+/// This service is never deserialized from a request or inferred from a fabricated session.
+#[derive(Clone)]
+pub struct RouteDeliveryRuntime {
+    pub runtime: crate::runtime::SharedRuntime,
+    pub source: crate::delivery_metadata::ChannelDeliverySource,
+}

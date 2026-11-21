@@ -100,3 +100,29 @@ mod tests {
         assert_eq!(summarize_user_content(&content), "hi\n[file: a.png]");
     }
 }
+
+/// Updates busy state only from a whole installed modern line.
+pub(crate) fn update_delivery_pending(
+    pending: &mut std::collections::HashSet<String>,
+    read: &adam_protocol::session_lines::MaterializedSessionLine,
+) {
+    for fact in &read.facts {
+        let Some(id) = fact
+            .record
+            .data
+            .get("deliveryId")
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        match fact.record.record_type.as_str() {
+            "delivery.admitted" => {
+                pending.insert(id.into());
+            }
+            "delivery.settled" => {
+                pending.remove(id);
+            }
+            _ => {}
+        }
+    }
+}

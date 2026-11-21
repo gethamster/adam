@@ -581,6 +581,7 @@ impl SqliteStore {
         request: CreateEvent,
         params: CreateEventParams,
         owner: Option<&'a ExecutionOwner>,
+        projection: Option<NativeSessionEventProjection>,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
             if run_id.is_some() && params.start_hook.is_some() {
@@ -752,6 +753,27 @@ impl SqliteStore {
                     };
                     let materialized = materialize_append(view, request, now, self.retention_ttl)?;
                     if materialized.deduplicated {
+                        let deduplicated = EventResult {
+                            event: materialized.event.clone(),
+                            skipped: Vec::new(),
+                            run: run.clone(),
+                            step: None,
+                            hook: None,
+                            wait: None,
+                        };
+                        let notices = self
+                            .apply_session_native(
+                                &mut tx,
+                                &deduplicated,
+                                &params,
+                                projection.as_ref(),
+                            )
+                            .await?;
+                        if !notices.is_empty() {
+                            return Err(WorldError::Storage(
+                                "Deduplicated Session source lacks its original receipt".into(),
+                            ));
+                        }
                         if let Some(owner) = owner {
                             self.ensure_lease(&mut tx, run_id, owner, true).await?;
                         }
@@ -821,6 +843,9 @@ impl SqliteStore {
                     }
                 }
             };
+            let session_notices = self
+                .apply_session_native(&mut tx, &result, &params, projection.as_ref())
+                .await?;
             // Terminal commit and explicit-zero deletion share the same durable transaction.
             if result.run.is_terminal() && result.run.retention == RunRetention::Zero {
                 purge_run_payloads(&mut tx, &result.run.run_id, now).await?;
@@ -830,6 +855,9 @@ impl SqliteStore {
                     .await?;
             }
             tx.commit().await.map_err(storage)?;
+            for notice in session_notices {
+                self.notify(notice);
+            }
             self.notify(StoreNotice::RunEvent {
                 run_id: result.run.run_id.clone(),
                 slot: result.event.slot,
@@ -857,6 +885,11 @@ impl SqliteStore {
         owner: Option<&'a ExecutionOwner>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
+            if name == PUBLICATION_RECEIPTS_STREAM {
+                return Err(WorldError::InvalidRequest(
+                    "The publication journal is backend-owned".into(),
+                ));
+            }
             let (mut tx, _write_permit) = self.write_transaction().await?;
             if let Some(owner) = owner {
                 self.ensure_owner(&mut tx, run_id, owner, None).await?;
@@ -942,6 +975,11 @@ impl SqliteStore {
         owner: Option<&'a ExecutionOwner>,
     ) -> BoxFuture<'a, StoreResult<()>> {
         Box::pin(async move {
+            if name == PUBLICATION_RECEIPTS_STREAM {
+                return Err(WorldError::InvalidRequest(
+                    "The publication journal is backend-owned".into(),
+                ));
+            }
             let (mut tx, _write_permit) = self.write_transaction().await?;
             if let Some(owner) = owner {
                 self.ensure_owner(&mut tx, run_id, owner, None).await?;
@@ -965,9 +1003,419 @@ impl SqliteStore {
     }
 }
 
+impl SqliteStore {
+    async fn session_journal(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        run_id: &str,
+    ) -> StoreResult<Vec<SessionJournalRecord>> {
+        let private =
+            sqlx::query("SELECT closed,chunk_count FROM streams WHERE run_id = ? AND name = ?")
+                .bind(run_id)
+                .bind(PUBLICATION_RECEIPTS_STREAM)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(storage)?;
+        let count = if let Some(row) = private {
+            if row.try_get::<i64, _>("closed").map_err(storage)? != 0 {
+                return Err(WorldError::Storage("Publication journal is closed".into()));
+            }
+            row.try_get::<i64, _>("chunk_count").map_err(storage)?
+        } else {
+            0
+        };
+        let rows = sqlx::query(
+            "SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? ORDER BY idx",
+        )
+        .bind(run_id)
+        .bind(PUBLICATION_RECEIPTS_STREAM)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(storage)?;
+        if count < 0 || rows.len() as u64 != count as u64 {
+            return Err(WorldError::Storage(
+                "Publication journal has missing chunks".into(),
+            ));
+        }
+        let mut records = Vec::new();
+        let mut keys = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            if row.try_get::<i64, _>("idx").map_err(storage)? != index as i64 {
+                return Err(WorldError::Storage(
+                    "Publication journal is not contiguous".into(),
+                ));
+            }
+            let bytes: Vec<u8> = row.try_get("bytes").map_err(storage)?;
+            let record = SessionJournalRecord::decode(&bytes, index as u64)?;
+            if let SessionJournalRecord::Publication(publication) = &record {
+                if keys.contains(&publication.key) {
+                    return Err(WorldError::Storage("Duplicate publication key".into()));
+                }
+                keys.push(publication.key.clone());
+            }
+            for (append, range) in record.appends().iter().zip(record.ranges()) {
+                let end = range
+                    .first_index
+                    .checked_add(range.chunk_count)
+                    .filter(|end| *end <= i64::MAX as u64)
+                    .ok_or_else(|| WorldError::Storage("Invalid publication range".into()))?;
+                let count: Option<i64> = sqlx::query_scalar(
+                    "SELECT chunk_count FROM streams WHERE run_id = ? AND name = ?",
+                )
+                .bind(run_id)
+                .bind(&append.name)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(storage)?;
+                if !count.is_some_and(|count| count >= 0 && count as u64 >= end) {
+                    return Err(WorldError::Storage(
+                        "Missing publication range metadata".into(),
+                    ));
+                }
+                let actual = sqlx::query("SELECT idx,bytes FROM stream_chunks WHERE run_id = ? AND name = ? AND idx >= ? AND idx < ? ORDER BY idx").bind(run_id).bind(&append.name).bind(range.first_index as i64).bind(end as i64).fetch_all(&mut **tx).await.map_err(storage)?;
+                if actual.len() != append.chunks.len() {
+                    return Err(WorldError::Storage("Missing publication range".into()));
+                }
+                for (offset, (row, expected)) in actual.iter().zip(&append.chunks).enumerate() {
+                    let index: i64 = row.try_get("idx").map_err(storage)?;
+                    let bytes: Vec<u8> = row.try_get("bytes").map_err(storage)?;
+                    if index != (range.first_index + offset as u64) as i64 || bytes != *expected {
+                        return Err(WorldError::Storage("Publication range bytes differ".into()));
+                    }
+                }
+            }
+            for name in record.close() {
+                let closed: Option<i64> =
+                    sqlx::query_scalar("SELECT closed FROM streams WHERE run_id = ? AND name = ?")
+                        .bind(run_id)
+                        .bind(name)
+                        .fetch_optional(&mut **tx)
+                        .await
+                        .map_err(storage)?;
+                if closed != Some(1) {
+                    return Err(WorldError::Storage("Publication close is missing".into()));
+                }
+            }
+            records.push(record);
+        }
+        Ok(records)
+    }
+
+    async fn session_sources(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        run_id: &str,
+    ) -> StoreResult<(Vec<Event>, Vec<Step>)> {
+        let rows = sqlx::query("SELECT run_id,slot,event_id,event_type,correlation_id,created_at,data,resume_id,spec_version FROM events WHERE run_id = ? ORDER BY slot").bind(run_id).fetch_all(&mut **tx).await.map_err(storage)?;
+        let events = rows
+            .iter()
+            .map(row_to_event)
+            .collect::<StoreResult<Vec<_>>>()?;
+        let rows = sqlx::query("SELECT data FROM steps WHERE run_id = ?")
+            .bind(run_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(storage)?;
+        let steps = rows
+            .iter()
+            .map(|row| {
+                row.try_get::<String, _>("data")
+                    .map_err(storage)
+                    .and_then(|data| parse::<Step>(&data))
+            })
+            .collect::<StoreResult<Vec<_>>>()?;
+        Ok((events, steps))
+    }
+
+    fn apply_session_native<'a>(
+        &'a self,
+        tx: &'a mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        result: &'a EventResult,
+        params: &'a CreateEventParams,
+        projection: Option<&'a NativeSessionEventProjection>,
+    ) -> BoxFuture<'a, StoreResult<Vec<StoreNotice>>> {
+        if !may_publish_session_native_record(&result.event, result.hook.as_ref(), projection) {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        }
+        Box::pin(async move {
+            let event = &result.event;
+            let run_id = &result.run.run_id;
+            let mut hook = result.hook.clone();
+            if hook.is_none()
+                && let Some(id) = &event.correlation_id
+            {
+                hook = sqlx::query("SELECT data FROM hooks WHERE hook_id = ?")
+                    .bind(id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(storage)?
+                    .map(|row| {
+                        row.try_get::<String, _>("data")
+                            .map_err(storage)
+                            .and_then(|data| parse::<Hook>(&data))
+                    })
+                    .transpose()?;
+            }
+            if !may_publish_session_native_record(event, hook.as_ref(), projection) {
+                return Ok(Vec::new());
+            }
+            let records = self.session_journal(tx, run_id).await?;
+            let (events, steps) = self.session_sources(tx, run_id).await?;
+            let Some(mut record) = prepare_session_native_record(
+                &result.run,
+                event,
+                hook.as_ref(),
+                params,
+                projection,
+                &records,
+                &events,
+                &steps,
+            )?
+            else {
+                return Ok(Vec::new());
+            };
+            let mut ranges = Vec::new();
+            let mut notices = Vec::new();
+            for append in record.appends() {
+                let row = sqlx::query(
+                    "SELECT closed,chunk_count FROM streams WHERE run_id = ? AND name = ?",
+                )
+                .bind(run_id)
+                .bind(&append.name)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(storage)?;
+                let first_index = if let Some(row) = row {
+                    if row.try_get::<i64, _>("closed").map_err(storage)? != 0 {
+                        return Err(WorldError::Storage(
+                            "Session terminal projection is already closed".into(),
+                        ));
+                    }
+                    u64::try_from(row.try_get::<i64, _>("chunk_count").map_err(storage)?)
+                        .map_err(|_| WorldError::Storage("Invalid Session terminal range".into()))?
+                } else {
+                    0
+                };
+                let chunk_count = append.chunks.len() as u64;
+                let end = first_index
+                    .checked_add(chunk_count)
+                    .filter(|end| *end <= i64::MAX as u64)
+                    .ok_or_else(|| WorldError::Storage("Session terminal range overflow".into()))?;
+                for (offset, chunk) in append.chunks.iter().enumerate() {
+                    let index = first_index + offset as u64;
+                    sqlx::query(
+                        "INSERT INTO stream_chunks (run_id,name,idx,bytes) VALUES (?,?,?,?)",
+                    )
+                    .bind(run_id)
+                    .bind(&append.name)
+                    .bind(index as i64)
+                    .bind(chunk.as_slice())
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(storage)?;
+                    notices.push(StoreNotice::StreamChunk {
+                        run_id: run_id.clone(),
+                        name: append.name.clone(),
+                        index,
+                    });
+                }
+                sqlx::query("INSERT INTO streams (run_id,name,closed,chunk_count) VALUES (?,?,0,?) ON CONFLICT(run_id,name) DO UPDATE SET chunk_count = excluded.chunk_count").bind(run_id).bind(&append.name).bind(end as i64).execute(&mut **tx).await.map_err(storage)?;
+                ranges.push(PublicationRange {
+                    name: append.name.clone(),
+                    first_index,
+                    chunk_count,
+                });
+            }
+            match &mut record {
+                SessionJournalRecord::NativeStart(record)
+                | SessionJournalRecord::NativeIngress(record)
+                | SessionJournalRecord::NativeTerminal(record) => record.ranges = ranges,
+                _ => {
+                    return Err(WorldError::Storage(
+                        "Invalid native Session transaction".into(),
+                    ));
+                }
+            }
+            for name in record.close() {
+                sqlx::query("INSERT INTO streams (run_id,name,closed,chunk_count) VALUES (?,?,1,0) ON CONFLICT(run_id,name) DO UPDATE SET closed = 1").bind(run_id).bind(name).execute(&mut **tx).await.map_err(storage)?;
+                notices.push(StoreNotice::StreamClosed {
+                    run_id: run_id.clone(),
+                    name: name.clone(),
+                });
+            }
+            let bytes = record.encode()?;
+            let count = records.len() as i64;
+            sqlx::query("INSERT INTO stream_chunks (run_id,name,idx,bytes) VALUES (?,?,?,?)")
+                .bind(run_id)
+                .bind(PUBLICATION_RECEIPTS_STREAM)
+                .bind(count)
+                .bind(bytes.as_ref())
+                .execute(&mut **tx)
+                .await
+                .map_err(storage)?;
+            sqlx::query("INSERT INTO streams (run_id,name,closed,chunk_count) VALUES (?,?,0,?) ON CONFLICT(run_id,name) DO UPDATE SET chunk_count = excluded.chunk_count").bind(run_id).bind(PUBLICATION_RECEIPTS_STREAM).bind(count.checked_add(1).ok_or_else(|| WorldError::Storage("Session journal overflow".into()))?).execute(&mut **tx).await.map_err(storage)?;
+            notices.push(StoreNotice::StreamChunk {
+                run_id: run_id.clone(),
+                name: PUBLICATION_RECEIPTS_STREAM.to_string(),
+                index: records.len() as u64,
+            });
+            Ok(notices)
+        })
+    }
+}
 impl WorldStore for SqliteStore {
     fn supports_atomic_start_hook(&self) -> bool {
         true
+    }
+
+    fn supports_atomic_publication(&self) -> bool {
+        true
+    }
+
+    fn publish_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: OwnedPublication,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        Box::pin(async move {
+            let (mut tx, _write_permit) = self.write_transaction().await?;
+            self.ensure_owner(&mut tx, run_id, owner, None).await?;
+            let owned_step = owner
+                .step
+                .as_ref()
+                .ok_or(WorldError::ExecutionOwnershipLost)?;
+            let data: String =
+                sqlx::query_scalar("SELECT data FROM steps WHERE run_id = ? AND step_id = ?")
+                    .bind(run_id)
+                    .bind(&owned_step.step_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(storage)?
+                    .ok_or(WorldError::ExecutionOwnershipLost)?;
+            let step: Step = serde_json::from_str(&data)
+                .map_err(|error| WorldError::Storage(error.to_string()))?;
+            request.validate(owner, &step)?;
+            let records = self.session_journal(&mut tx, run_id).await?;
+            let count = i64::try_from(records.len())
+                .map_err(|_| WorldError::Storage("Publication journal overflow".into()))?;
+            for record in &records {
+                if let SessionJournalRecord::Publication(record) = record
+                    && record.key == request.key
+                {
+                    if !record.matches(&request) {
+                        return Err(WorldError::EntityConflict(
+                            "Publication key already has different bytes".into(),
+                        ));
+                    }
+                    self.ensure_owner(&mut tx, run_id, owner, None).await?;
+                    tx.commit().await.map_err(storage)?;
+                    return Ok(record.receipt.clone());
+                }
+            }
+            let (events, steps) = self.session_sources(&mut tx, run_id).await?;
+            let terminal = SessionTerminalState::fold(run_id, &records, &events, &steps)?;
+            validate_session_transition(terminal, &request, &events, &steps)?;
+            if request.expected_receipt_tail != count - 1 {
+                return Err(WorldError::EntityConflict(
+                    "Publication receipt tail changed".into(),
+                ));
+            }
+            let mut ranges = Vec::with_capacity(request.appends.len());
+            for append in &request.appends {
+                let row = sqlx::query(
+                    "SELECT closed, chunk_count FROM streams WHERE run_id = ? AND name = ?",
+                )
+                .bind(run_id)
+                .bind(&append.name)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(storage)?;
+                let first_index = if let Some(row) = row {
+                    if row.try_get::<i64, _>("closed").map_err(storage)? != 0 {
+                        return Err(WorldError::EntityConflict(format!(
+                            "Stream \"{}\" is closed",
+                            append.name
+                        )));
+                    }
+                    u64::try_from(row.try_get::<i64, _>("chunk_count").map_err(storage)?)
+                        .map_err(|error| WorldError::Storage(error.to_string()))?
+                } else {
+                    0
+                };
+                first_index
+                    .checked_add(append.chunks.len() as u64)
+                    .filter(|end| *end <= i64::MAX as u64)
+                    .ok_or_else(|| WorldError::Storage("Publication range overflow".into()))?;
+                ranges.push(PublicationRange {
+                    name: append.name.clone(),
+                    first_index,
+                    chunk_count: append.chunks.len() as u64,
+                });
+            }
+            let receipt = PublicationReceipt {
+                key: request.key.clone(),
+                committed_attempt: owned_step.attempt,
+                receipt_index: count as u64,
+                ranges,
+            };
+            let bytes = PublicationRecord::new(&request, receipt.clone()).encode()?;
+            for (append, range) in request.appends.iter().zip(&receipt.ranges) {
+                for (offset, chunk) in append.chunks.iter().enumerate() {
+                    sqlx::query(
+                        "INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)",
+                    )
+                    .bind(run_id)
+                    .bind(&append.name)
+                    .bind((range.first_index + offset as u64) as i64)
+                    .bind(chunk.as_ref())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(storage)?;
+                }
+                sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
+                    .bind(run_id).bind(&append.name).bind((range.first_index + range.chunk_count) as i64)
+                    .execute(&mut *tx).await.map_err(storage)?;
+            }
+            sqlx::query("INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)")
+                .bind(run_id)
+                .bind(PUBLICATION_RECEIPTS_STREAM)
+                .bind(count)
+                .bind(bytes.as_ref())
+                .execute(&mut *tx)
+                .await
+                .map_err(storage)?;
+            sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
+                .bind(run_id).bind(PUBLICATION_RECEIPTS_STREAM).bind(count.checked_add(1).ok_or_else(|| WorldError::Storage("Publication journal overflow".into()))?)
+                .execute(&mut *tx).await.map_err(storage)?;
+            for name in &request.close {
+                sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 1, 0) ON CONFLICT(run_id, name) DO UPDATE SET closed = 1")
+                    .bind(run_id).bind(name).execute(&mut *tx).await.map_err(storage)?;
+            }
+            self.ensure_owner(&mut tx, run_id, owner, None).await?;
+            tx.commit().await.map_err(storage)?;
+            for range in &receipt.ranges {
+                for index in range.first_index..range.first_index + range.chunk_count {
+                    self.notify(StoreNotice::StreamChunk {
+                        run_id: run_id.to_string(),
+                        name: range.name.clone(),
+                        index,
+                    });
+                }
+            }
+            self.notify(StoreNotice::StreamChunk {
+                run_id: run_id.to_string(),
+                name: PUBLICATION_RECEIPTS_STREAM.to_string(),
+                index: receipt.receipt_index,
+            });
+            for name in request.close {
+                self.notify(StoreNotice::StreamClosed {
+                    run_id: run_id.to_string(),
+                    name,
+                });
+            }
+            Ok(receipt)
+        })
     }
 
     fn create_event<'a>(
@@ -976,8 +1424,37 @@ impl WorldStore for SqliteStore {
         request: CreateEvent,
         params: CreateEventParams,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
-        self.create_event_inner(run_id, request, params, None)
+        self.create_event_inner(run_id, request, params, None, None)
     }
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        Box::pin(async move {
+            let (mut tx, _permit) = self.write_transaction().await?;
+            let run = Self::load_run(&mut *tx, run_id).await?;
+            if run.expired_at.is_some() && run.is_terminal() {
+                tx.commit().await.map_err(storage)?;
+                return Ok(());
+            }
+            let records = self.session_journal(&mut tx, run_id).await?;
+            let (events, steps) = self.session_sources(&mut tx, run_id).await?;
+            verify_terminal_records(&run, &records, &events, &steps)?;
+            tx.commit().await.map_err(storage)?;
+            Ok(())
+        })
+    }
+
+    fn create_session_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+        projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        self.create_event_inner(run_id, request, params, None, Some(projection))
+    }
+
     fn create_event_owned<'a>(
         &'a self,
         run_id: &'a str,
@@ -985,7 +1462,7 @@ impl WorldStore for SqliteStore {
         params: CreateEventParams,
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
-        self.create_event_inner(Some(run_id), request, params, Some(owner))
+        self.create_event_inner(Some(run_id), request, params, Some(owner), None)
     }
 
     fn list_events<'a>(

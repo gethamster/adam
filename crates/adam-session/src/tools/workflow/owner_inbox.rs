@@ -40,6 +40,91 @@ pub fn workflow_tool_run_request_to_input_request_payload(
     })
 }
 
+/// Binds a forwarded child request to the parent's retained, confirmed invocation.
+/// The caller first validates the recorded workflow run; coordinates only correlate the prompt.
+pub(crate) fn bind_claimed_child_input_request(
+    message: &WorkflowToolRunRequestMessage,
+    mut payload: SubagentInputRequestHookPayload,
+    parent_session_id: &str,
+    state: Option<&adam_harness::types::SessionStateMap>,
+) -> SessionResult<SubagentInputRequestHookPayload> {
+    use adam_harness::handles::store::{AgentAddress, AgentHandle, get_agent_handle_store};
+    let Some(owner) = &message.request_owner else {
+        return Ok(payload);
+    };
+    let refused = || {
+        SessionError::message("The forwarded child request does not match its native invocation.")
+    };
+    let coordinates = message.request_coordinates.as_ref().ok_or_else(refused)?;
+    if !matches!(
+        message.request,
+        WorkflowToolRequest::Input(_) | WorkflowToolRequest::InputBatch { .. }
+    ) || owner.turn_id.is_empty()
+        || owner.turn_id != coordinates.turn_id
+    {
+        return Err(refused());
+    }
+    let store = get_agent_handle_store(state)
+        .map_err(|error| SessionError::message(error.to_string()))?
+        .ok_or_else(refused)?;
+    let native_owner = message
+        .from
+        .task_id
+        .as_deref()
+        .unwrap_or(&message.from.run_id);
+    let mut claims = store.handles.iter().filter(|handle| {
+        matches!(handle,
+        AgentHandle::Claimed { owner_id, call_id: Some(call_id), .. }
+            if owner_id == native_owner && call_id == &owner.call_id)
+    });
+    let Some(AgentHandle::Claimed {
+        identity,
+        operation_id,
+        call_id: Some(call_id),
+        address,
+        ..
+    }) = claims.next()
+    else {
+        return Err(refused());
+    };
+    if claims.next().is_some()
+        || operation_id
+            != &adam_harness::handles::operation_id::derive_agent_operation_id(
+                call_id,
+                parent_session_id,
+                &message.from.turn_id,
+            )
+    {
+        return Err(refused());
+    }
+    let (child_session_id, retained_alias) = match address {
+        AgentAddress::Local {
+            session_id,
+            continuation_token,
+        }
+        | AgentAddress::SelfAgent {
+            session_id,
+            continuation_token,
+        } => (session_id, continuation_token),
+        AgentAddress::Remote { .. } => return Err(refused()),
+    };
+    let canonical = adam_protocol::inbox::session_command_hook_token(child_session_id);
+    if child_session_id != &owner.child_session_id
+        || (message.reply_to != canonical && &message.reply_to != retained_alias)
+    {
+        return Err(refused());
+    }
+    payload.call_id = call_id.clone();
+    payload.child_session_id = child_session_id.clone();
+    payload.subagent_name = identity.name.clone();
+    payload.child_continuation_token = if message.reply_to == canonical {
+        canonical
+    } else {
+        retained_alias.clone()
+    };
+    Ok(payload)
+}
+
 /// Normalizes the human-input requests carried by one run request.
 pub fn workflow_tool_run_input_requests(
     message: &WorkflowToolRunRequestMessage,
@@ -141,6 +226,136 @@ mod tests {
         assert_eq!(request.request_id, "hk_reply");
         assert_eq!(request.action.call_id, "call_1");
         assert_eq!(request.allow_freeform, Some(true));
+    }
+
+    #[test]
+    fn claimed_child_mapping_refuses_unbound_or_changed_destinations() {
+        use adam_harness::handles::store::{
+            AgentAddress, AgentHandle, AgentHandleStore, AgentIdentity, set_agent_handle_store,
+        };
+        let mut message = request(WorkflowToolRequest::InputBatch {
+            requests: Vec::new(),
+        });
+        let owner = adam_protocol::SubagentInputRequestOwner {
+            call_id: "child-call".into(),
+            child_session_id: "native-child".into(),
+            turn_id: "child-turn".into(),
+        };
+        message.request_owner = Some(owner.clone());
+        message.request_coordinates = Some(
+            serde_json::from_value(json!({"turnId":"child-turn","stepIndex":2,"sequence":3}))
+                .unwrap(),
+        );
+        message.reply_to = adam_protocol::inbox::session_command_hook_token("native-child");
+        let handle = AgentHandle::Claimed {
+            identity: AgentIdentity {
+                id: "agent-id".into(),
+                name: "actual-child".into(),
+                node_id: "child-node".into(),
+            },
+            operation_id: adam_harness::handles::operation_id::derive_agent_operation_id(
+                "child-call",
+                "parent",
+                &message.from.turn_id,
+            ),
+            call_id: Some("child-call".into()),
+            address: AgentAddress::Local {
+                session_id: "native-child".into(),
+                continuation_token: "native-retained-alias".into(),
+            },
+            owner_id: message.from.run_id.clone(),
+        };
+        let state = set_agent_handle_store(
+            None,
+            &AgentHandleStore {
+                handles: vec![handle.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fn project(
+            message: &WorkflowToolRunRequestMessage,
+            state: Option<&adam_harness::types::SessionStateMap>,
+        ) -> SessionResult<SubagentInputRequestHookPayload> {
+            bind_claimed_child_input_request(
+                message,
+                workflow_tool_run_request_to_input_request_payload(message).unwrap(),
+                "parent",
+                state,
+            )
+        }
+        let projected = project(&message, Some(&state)).unwrap();
+        assert_eq!(projected.call_id, "child-call");
+        assert_eq!(projected.child_session_id, "native-child");
+        assert_eq!(projected.subagent_name, "actual-child");
+        assert_eq!(projected.child_continuation_token, message.reply_to);
+        let alias = WorkflowToolRunRequestMessage {
+            reply_to: "native-retained-alias".into(),
+            ..message.clone()
+        };
+        assert_eq!(
+            project(&alias, Some(&state))
+                .unwrap()
+                .child_continuation_token,
+            "native-retained-alias"
+        );
+        assert!(project(&message, None).is_err());
+        for invalid in [
+            WorkflowToolRunRequestMessage {
+                reply_to: "unbound-reply".into(),
+                ..message.clone()
+            },
+            WorkflowToolRunRequestMessage {
+                request_coordinates: None,
+                ..message.clone()
+            },
+            WorkflowToolRunRequestMessage {
+                request_owner: Some(adam_protocol::SubagentInputRequestOwner {
+                    child_session_id: "foreign-child".into(),
+                    ..owner.clone()
+                }),
+                ..message.clone()
+            },
+            WorkflowToolRunRequestMessage {
+                request_owner: Some(adam_protocol::SubagentInputRequestOwner {
+                    call_id: "foreign-call".into(),
+                    ..owner.clone()
+                }),
+                ..message.clone()
+            },
+            WorkflowToolRunRequestMessage {
+                request_owner: Some(adam_protocol::SubagentInputRequestOwner {
+                    turn_id: "foreign-turn".into(),
+                    ..owner.clone()
+                }),
+                ..message.clone()
+            },
+        ] {
+            assert!(project(&invalid, Some(&state)).is_err());
+        }
+        for field in ["ownerId", "operationId"] {
+            let mut invalid = serde_json::to_value(&handle).unwrap();
+            invalid[field] = json!("foreign");
+            let invalid: AgentHandle = serde_json::from_value(invalid).unwrap();
+            let state = set_agent_handle_store(
+                None,
+                &AgentHandleStore {
+                    handles: vec![invalid],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(project(&message, Some(&state)).is_err());
+        }
+        let unbound = WorkflowToolRunRequestMessage {
+            request_owner: None,
+            request_coordinates: None,
+            ..message.clone()
+        };
+        assert_eq!(
+            project(&unbound, None).unwrap(),
+            workflow_tool_run_request_to_input_request_payload(&unbound).unwrap()
+        );
     }
 
     #[test]

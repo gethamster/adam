@@ -66,6 +66,7 @@ pub fn proxied_input_request_entries(
 /// One proxied-child bucket of a routed deliver payload.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoutedChildDelivery {
+    pub source_response_indices: Vec<Option<usize>>,
     pub answer_hook: Option<AnswerHookRoute>,
     /// Parent-visible requests forwarded in this share, including unsettled approvals.
     pub answered_request_ids: Vec<String>,
@@ -93,6 +94,7 @@ pub enum RoutedParentAction {
 /// one entry per descendant token.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RoutedDeliverPayload {
+    pub parent_response_indices: Vec<Option<usize>>,
     pub for_children: Vec<RoutedChildDelivery>,
     pub for_self: Option<DeliverPayload>,
     pub parent_action: Option<RoutedParentAction>,
@@ -101,6 +103,7 @@ pub struct RoutedDeliverPayload {
 /// In-progress accumulation for one `for_children` bucket.
 #[derive(Clone, Debug)]
 struct ChildResponseBucket {
+    source_response_indices: Vec<Option<usize>>,
     answer_hook: Option<AnswerHookRoute>,
     child_continuation_token: String,
     child_session_inbox: Option<SessionInboxAddress>,
@@ -131,20 +134,25 @@ pub fn route_deliver_payload(
     };
     let message = resolve_message_against_head(head, &entries, payload, routable);
     let mut input_responses = payload.input_responses.clone().unwrap_or_default();
+    let native_response_count = input_responses.len();
     input_responses.extend(message.responses);
 
     let mut responses_by_child: IndexMap<String, ChildResponseBucket> = IndexMap::new();
     let mut unrouted_responses: Vec<InputResponse> = Vec::new();
+    let mut parent_response_indices = Vec::new();
     let mut parent_action: Option<RoutedParentAction> = None;
 
-    for response in input_responses {
+    for (response_index, response) in input_responses.into_iter().enumerate() {
+        let source_index = (response_index < native_response_count).then_some(response_index);
         let Some(route) = entries.get(&response.request_id) else {
+            parent_response_indices.push(source_index);
             unrouted_responses.push(response);
             continue;
         };
         if let Some(allow_route) = allow_route
             && !allow_route(&response.request_id, route)
         {
+            parent_response_indices.push(source_index);
             unrouted_responses.push(response);
             continue;
         }
@@ -164,12 +172,14 @@ pub fn route_deliver_payload(
                     .parent_request_ids
                     .push(response.request_id.clone());
                 existing.responses.push(child_response);
+                existing.source_response_indices.push(source_index);
                 existing.routes.push(route.clone());
             }
             None => {
                 responses_by_child.insert(
                     bucket_key,
                     ChildResponseBucket {
+                        source_response_indices: vec![source_index],
                         answer_hook: route.answer_hook.clone(),
                         child_continuation_token: route.child_continuation_token.clone(),
                         child_session_inbox: route.child_session_inbox.clone(),
@@ -192,6 +202,7 @@ pub fn route_deliver_payload(
         let bucket = responses_by_child
             .entry(bucket_key_for(route))
             .or_insert_with(|| ChildResponseBucket {
+                source_response_indices: Vec::new(),
                 answer_hook: route.answer_hook.clone(),
                 child_continuation_token: route.child_continuation_token.clone(),
                 child_session_inbox: route.child_session_inbox.clone(),
@@ -253,6 +264,7 @@ pub fn route_deliver_payload(
             }
 
             RoutedChildDelivery {
+                source_response_indices: bucket.source_response_indices,
                 answer_hook: bucket.answer_hook,
                 answered_request_ids: bucket.parent_request_ids,
                 child_continuation_token: bucket.child_continuation_token,
@@ -283,6 +295,7 @@ pub fn route_deliver_payload(
     let for_self = (!is_empty_deliver_payload(&remainder)).then_some(remainder);
 
     RoutedDeliverPayload {
+        parent_response_indices,
         for_children,
         for_self,
         parent_action,
@@ -795,6 +808,7 @@ mod tests {
         assert_eq!(
             routed.for_children,
             vec![RoutedChildDelivery {
+                source_response_indices: vec![Some(0), Some(1)],
                 answer_hook: None,
                 answered_request_ids: vec!["task-1:req-a".into(), "task-1:req-b".into()],
                 child_continuation_token: "child-a".into(),
@@ -837,6 +851,7 @@ mod tests {
         assert_eq!(
             routed.for_children,
             vec![RoutedChildDelivery {
+                source_response_indices: vec![Some(0)],
                 answer_hook: None,
                 answered_request_ids: vec!["task-1:req-shared".into()],
                 child_continuation_token: "child-a".into(),
@@ -865,6 +880,7 @@ mod tests {
         assert_eq!(
             routed.for_children,
             vec![RoutedChildDelivery {
+                source_response_indices: vec![Some(0)],
                 answer_hook: None,
                 answered_request_ids: vec!["req-limit".into()],
                 child_continuation_token: "child-a".into(),

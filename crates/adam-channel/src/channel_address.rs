@@ -125,7 +125,28 @@ pub fn create_channel_address_fn(input: ChannelAddressInput) -> ChannelAddressFn
     Arc::new(move |continuation_token| create_channel_address(&input, continuation_token))
 }
 
+struct PreparedAddressDelivery {
+    command: SendCommand,
+    options: ChannelAddressDeliveryOptions,
+    payload: SendPayload,
+    message: Option<UserContent>,
+    delivery: Option<adam_protocol::ChannelDeliveryMetadata>,
+    task_delivery_policy: Option<TaskDeliveryPolicy>,
+}
+
 impl ChannelAddress {
+    /// Dispatches accepted work to the current native owner; it never creates a replacement.
+    pub async fn dispatch_delivery(
+        &self,
+        command: crate::delivery::DeliveryCommand,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        let accepted = self
+            .runtime
+            .dispatch_delivery_continuation(&self.namespaced_token, command)
+            .await?;
+        crate::delivery::Delivery::new(accepted, self.runtime.clone())
+    }
+
     pub fn namespaced_token(&self) -> &str {
         &self.namespaced_token
     }
@@ -144,6 +165,41 @@ impl ChannelAddress {
         send_input: impl Into<SendInput>,
         options: ChannelAddressDeliveryOptions,
     ) -> Result<Session, BoxError> {
+        let prepared = self.prepare_address_delivery(send_input, options)?;
+        let result = self
+            .runtime
+            .send_to_continuation(&self.namespaced_token, prepared.command.clone())
+            .await?;
+        match result {
+            SessionSendCommandResult::Accepted { session_id, .. } => {
+                return Ok(self.session(&session_id));
+            }
+            SessionSendCommandResult::SessionNotActive { retryable }
+                if prepared
+                    .payload
+                    .input_responses
+                    .as_ref()
+                    .is_some_and(|responses| !responses.is_empty()) =>
+            {
+                return Err(crate::inactive_prompt::SessionNotActiveError::new(
+                    retryable == Some(true),
+                )
+                .into());
+            }
+            SessionSendCommandResult::SessionNotActive { .. } => {}
+        }
+        let handle = self
+            .runtime
+            .create_session(self.address_run_input(prepared))
+            .await?;
+        Ok(self.session(&handle.session_id))
+    }
+
+    fn prepare_address_delivery(
+        &self,
+        send_input: impl Into<SendInput>,
+        options: ChannelAddressDeliveryOptions,
+    ) -> Result<PreparedAddressDelivery, BoxError> {
         adam_protocol::session::validate_delivery_idempotency_key(
             options.idempotency_key.as_deref(),
         )?;
@@ -182,29 +238,25 @@ impl ChannelAddress {
             ..Default::default()
         };
 
-        let result = self
-            .runtime
-            .send_to_continuation(&self.namespaced_token, command.clone())
-            .await?;
-        match result {
-            SessionSendCommandResult::Accepted { session_id, .. } => {
-                return Ok(self.session(&session_id));
-            }
-            SessionSendCommandResult::SessionNotActive { retryable }
-                if payload
-                    .input_responses
-                    .as_ref()
-                    .is_some_and(|responses| !responses.is_empty()) =>
-            {
-                // The native protocol treats only Some(true) as session_not_ready. Legacy
-                // None is the terminal inactive result, as used by WorkflowSessionRuntime.
-                return Err(Box::new(
-                    crate::inactive_prompt::SessionNotActiveError::new(retryable == Some(true)),
-                ));
-            }
-            SessionSendCommandResult::SessionNotActive { .. } => {}
-        }
+        Ok(PreparedAddressDelivery {
+            command,
+            options,
+            payload,
+            message,
+            delivery,
+            task_delivery_policy,
+        })
+    }
 
+    fn address_run_input(&self, prepared: PreparedAddressDelivery) -> RunInput {
+        let PreparedAddressDelivery {
+            command,
+            options,
+            payload,
+            message,
+            delivery,
+            task_delivery_policy,
+        } = prepared;
         let adapter = match &options.state {
             None => self.adapter.clone(),
             Some(state) => self.adapter.merge_state(state),
@@ -254,8 +306,137 @@ impl ChannelAddress {
         run_input.initiator_auth = options.initiator_auth.clone();
         run_input.request_id = self.metadata.as_ref().and_then(|m| m.request_id.clone());
         run_input.title = options.title.clone();
-        let handle = self.runtime.create_session(run_input).await?;
-        Ok(self.session(&handle.session_id))
+        run_input
+    }
+
+    /// Sends receipt-bound work, creating only when the address is proved unowned before dispatch.
+    pub async fn send_delivery(
+        &self,
+        message: impl Into<UserContent>,
+        options: ChannelAddressDeliveryOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        if !self.runtime.supports_delivery_publication() {
+            return Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
+        }
+        let prepared = self.prepare_address_delivery(
+            SendPayload {
+                message: Some(message.into()),
+                ..Default::default()
+            },
+            options,
+        )?;
+        if let Some(owner) = self
+            .runtime
+            .resolve_continuation(&self.namespaced_token)
+            .await?
+        {
+            // Pin the read owner. A write-stage failure must not retarget a successor or create.
+            let accepted = self
+                .runtime
+                .dispatch_delivery_session(
+                    &owner.session_id,
+                    crate::delivery::DeliveryCommand::Send(prepared.command),
+                )
+                .await?;
+            return crate::delivery::Delivery::new(accepted, self.runtime.clone());
+        }
+        let accepted = self
+            .runtime
+            .create_delivery(self.address_run_input(prepared))
+            .await?;
+        crate::delivery::Delivery::new(accepted, self.runtime.clone())
+    }
+
+    async fn delivery_session(&self) -> Result<Session, BoxError> {
+        let owner = self
+            .runtime
+            .resolve_continuation(&self.namespaced_token)
+            .await?
+            .ok_or_else(|| {
+                Box::new(crate::inactive_prompt::SessionNotActiveError::new(false)) as BoxError
+            })?;
+        Ok(self.session(&owner.session_id))
+    }
+
+    /// Answers only the pinned owner; answer options cannot change turn or task policy.
+    pub async fn respond_delivery(
+        &self,
+        responses: Vec<InputResponse>,
+        options: crate::session::SessionRespondOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.delivery_session()
+            .await?
+            .respond_delivery(responses, options)
+            .await
+    }
+
+    /// Dispatches a control to a freshly resolved, then pinned, owner without retrying a write.
+    pub async fn control_delivery(
+        &self,
+        action: crate::delivery::DeliveryControl,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.delivery_session()
+            .await?
+            .control_delivery(action, options)
+            .await
+    }
+
+    pub async fn cancel_delivery(
+        &self,
+        target: crate::delivery::CancelTarget,
+        task_id: Option<String>,
+        tasks: Option<bool>,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(
+            crate::delivery::DeliveryControl::Cancel {
+                target,
+                task_id,
+                tasks,
+            },
+            options,
+        )
+        .await
+    }
+
+    pub async fn clear_delivery(
+        &self,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(crate::delivery::DeliveryControl::Clear, options)
+            .await
+    }
+
+    pub async fn compact_delivery(
+        &self,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(crate::delivery::DeliveryControl::Compact, options)
+            .await
+    }
+
+    pub async fn end_delivery(
+        &self,
+        reason: Option<String>,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(crate::delivery::DeliveryControl::End { reason }, options)
+            .await
+    }
+
+    /// Follows the receipt's original session even after this address has a different owner.
+    pub fn follow_delivery(
+        &self,
+        receipt: adam_protocol::DeliveryReceipt,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        crate::delivery::Delivery::new(
+            crate::delivery::AcceptedCommand {
+                receipt,
+                acknowledgement: None,
+            },
+            self.runtime.clone(),
+        )
     }
 
     pub async fn send(

@@ -15,6 +15,246 @@ use crate::attempt_usage::AttemptUsage;
 use crate::turn_tag_state::{SessionUsageWindow, TokenUsageDelta};
 use crate::{HarnessError, HarnessResult};
 
+/// An actual location in the gate input, before canonicalization or answer removal.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionDeliveryCarrierSelection {
+    PlainResponse { index: usize },
+    AttributedResponse { index: usize },
+    Message,
+    ApprovalCandidate { candidate_id: String },
+}
+
+/// Source-owned answer dispositions; admission is distinct from a completed resolution.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionDeliveryDecisionOutcome {
+    InputResolved {
+        outcome: adam_protocol::InputResolutionOutcome,
+    },
+    ApprovalAdmitted {
+        candidate_id: Option<String>,
+    },
+    ApprovalSettled {
+        outcome: crate::approval_candidates::ApprovalSettlementOutcome,
+        candidate_id: Option<String>,
+    },
+    Refused {
+        reason: String,
+    },
+    Ignored {
+        reason: String,
+    },
+}
+
+/// A native gate observation. Session validates its selector and completed source output.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionDeliveryDecision {
+    pub carrier: SessionDeliveryCarrierSelection,
+    pub selector: Option<adam_protocol::SessionDeliveryCarrier>,
+    pub request_id: String,
+    pub response: Option<adam_protocol::InputResponse>,
+    pub origin: Option<crate::pending_input_batches::PendingInputBatchEvent>,
+    pub outcome: SessionDeliveryDecisionOutcome,
+}
+
+/// A completed maintenance operation observed before its native source step returns.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionMaintenanceDecision {
+    pub kind: SessionMaintenanceKind,
+    pub outcome: SessionMaintenanceOutcome,
+}
+
+/// Maintenance selected by the actual Harness configuration for this native step.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionMaintenanceKind {
+    Clear,
+    Compact,
+}
+
+/// The actual maintenance result, independent of the parked Session's continued usability.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionMaintenanceOutcome {
+    Applied,
+    Failed { code: String, message: String },
+}
+
+/// The native Session owner supplies this sink; ordinary Harness hosts have no sink.
+/// Serialized decisions and selectors remain data until that owner validates their sources.
+#[doc(hidden)]
+pub trait SessionDeliveryDecisionSink: Send + Sync {
+    /// Optional physical Session publication on this same actual per-step capture Arc.
+    fn ensure_publication_live(&self) -> HarnessResult<()> {
+        Ok(())
+    }
+    fn publish_normalized<'a>(
+        &'a self,
+        _event: &'a adam_protocol::StreamEvent,
+        _bytes: bytes::Bytes,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<Option<u64>>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn record_skipped_delivery(
+        &self,
+        _source_event_id: &str,
+        _payload_index: usize,
+    ) -> HarnessResult<()> {
+        Ok(())
+    }
+
+    /// Records the exact gate input and its actual disposition after existing admission gates.
+    ///
+    /// # Errors
+    /// Returns the Session owner's validation or capture error.
+    fn record(
+        &self,
+        input: &crate::types::StepInput,
+        decision: SessionDeliveryDecision,
+    ) -> HarnessResult<()>;
+
+    /// Records maintenance only after its native operation and final callbacks complete.
+    ///
+    /// # Errors
+    /// Returns the Session owner's validation or capture error.
+    fn record_maintenance(&self, _decision: SessionMaintenanceDecision) -> HarnessResult<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn record_maintenance_decision(
+    decision: SessionMaintenanceDecision,
+) -> HarnessResult<()> {
+    let sink = CURRENT
+        .try_with(|capture| capture.delivery_decision_sink.clone())
+        .ok()
+        .flatten();
+    match sink {
+        Some(sink) => sink.record_maintenance(decision),
+        None => Ok(()),
+    }
+}
+
+pub(crate) fn record_delivery_decision(
+    input: &crate::types::StepInput,
+    carrier: SessionDeliveryCarrierSelection,
+    request_id: &str,
+    response: Option<&adam_protocol::InputResponse>,
+    origin: Option<&crate::pending_input_batches::PendingInputBatchEvent>,
+    outcome: SessionDeliveryDecisionOutcome,
+) -> HarnessResult<()> {
+    if !has_delivery_decision_sink() {
+        return Ok(());
+    }
+    let selector = delivery_selector(input, &carrier)?;
+    record_bound_delivery_decision(
+        input,
+        SessionDeliveryDecision {
+            carrier,
+            selector,
+            request_id: request_id.into(),
+            response: response.cloned(),
+            origin: origin.cloned(),
+            outcome,
+        },
+    )
+}
+
+pub(crate) fn has_delivery_decision_sink() -> bool {
+    CURRENT
+        .try_with(|capture| capture.delivery_decision_sink.is_some())
+        .unwrap_or(false)
+}
+
+pub(crate) fn delivery_selector(
+    input: &crate::types::StepInput,
+    carrier: &SessionDeliveryCarrierSelection,
+) -> HarnessResult<Option<adam_protocol::SessionDeliveryCarrier>> {
+    Ok(match &input.session_delivery_carriers {
+        None => None,
+        Some(carriers) => {
+            if carriers.plain_responses.len() != input.input_responses.iter().flatten().count()
+                || carriers.attributed_responses.len()
+                    != input.attributed_input_responses.iter().flatten().count()
+                || (carriers.message.is_some() && input.message.is_none())
+            {
+                return Err(HarnessError::type_error(
+                    "Native delivery carrier positions changed.",
+                ));
+            }
+            match carrier {
+                SessionDeliveryCarrierSelection::PlainResponse { index } => {
+                    carriers.plain_responses.get(*index).cloned().flatten()
+                }
+                SessionDeliveryCarrierSelection::AttributedResponse { index } => {
+                    carriers.attributed_responses.get(*index).cloned().flatten()
+                }
+                SessionDeliveryCarrierSelection::Message => carriers.message.clone(),
+                SessionDeliveryCarrierSelection::ApprovalCandidate { .. } => None,
+            }
+        }
+    })
+}
+
+pub(crate) fn record_bound_delivery_decision(
+    input: &crate::types::StepInput,
+    decision: SessionDeliveryDecision,
+) -> HarnessResult<()> {
+    let sink = CURRENT
+        .try_with(|capture| capture.delivery_decision_sink.clone())
+        .ok()
+        .flatten();
+    match sink {
+        Some(sink) => sink.record(input, decision),
+        None => Ok(()),
+    }
+}
+
+/// Projects by actual positions rather than matching answer values or request identifiers.
+pub(crate) fn project_delivery_carriers(
+    input: &crate::types::StepInput,
+    plain: &[usize],
+    attributed: &[usize],
+    message: bool,
+) -> Option<Box<adam_protocol::SessionDeliveryCarriers>> {
+    let carriers = input.session_delivery_carriers.as_ref()?;
+    Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+        plain_responses: plain
+            .iter()
+            .map(|index| carriers.plain_responses.get(*index).cloned().flatten())
+            .collect(),
+        attributed_responses: attributed
+            .iter()
+            .map(|index| carriers.attributed_responses.get(*index).cloned().flatten())
+            .collect(),
+        message: message.then(|| carriers.message.clone()).flatten(),
+    }))
+}
+
+/// Transfers the original message selector only when the existing resolver creates an answer.
+pub(crate) fn promote_message_delivery_carrier(
+    input: &mut crate::types::StepInput,
+    attributed: bool,
+) {
+    if let Some(carriers) = &mut input.session_delivery_carriers {
+        let selector = carriers.message.take();
+        if attributed {
+            carriers.attributed_responses.push(selector);
+        } else {
+            carriers.plain_responses.push(selector);
+        }
+    }
+}
+
 /// Bound reserved before a Model/Generate call, including calls with no observed receipt.
 pub const MAX_CONTRIBUTIONS: usize = 128;
 /// Native identity strings, never provider payloads, are the only variable-size fields.
@@ -41,6 +281,15 @@ pub enum UsageTarget {
         attempt_index: u32,
     },
     Session,
+}
+
+/// The existing native attempt capture supplies the Arc; callers never restore it from JSON.
+#[doc(hidden)]
+pub fn current_session_delivery_sink() -> Option<Arc<dyn SessionDeliveryDecisionSink>> {
+    CURRENT
+        .try_with(|capture| capture.delivery_decision_sink.clone())
+        .ok()
+        .flatten()
 }
 
 /// A complete snapshot means the native collection settled, not that an unreported call was free.
@@ -95,6 +344,7 @@ pub struct UsageHandoffCapture {
     native: Option<NativeOwner>,
     usage_window: Option<SessionUsageWindow>,
     compaction_opener: Option<OpenMemoryCompaction>,
+    delivery_decision_sink: Option<Arc<dyn SessionDeliveryDecisionSink>>,
     prior_models: Arc<Vec<ModelAttemptFact>>,
     state: Arc<Mutex<Capture>>,
 }
@@ -206,6 +456,7 @@ impl UsageHandoffCapture {
             native: None,
             usage_window: None,
             compaction_opener: None,
+            delivery_decision_sink: None,
             prior_models: Arc::default(),
             state: Arc::default(),
         })
@@ -263,6 +514,16 @@ impl UsageHandoffCapture {
     #[doc(hidden)]
     pub fn with_compaction_opener(mut self, opener: OpenMemoryCompaction) -> Self {
         self.compaction_opener = Some(opener);
+        self
+    }
+
+    /// Binds source decision capture to this existing native attempt carrier.
+    #[doc(hidden)]
+    pub fn with_delivery_decision_sink(
+        mut self,
+        sink: Arc<dyn SessionDeliveryDecisionSink>,
+    ) -> Self {
+        self.delivery_decision_sink = Some(sink);
         self
     }
 

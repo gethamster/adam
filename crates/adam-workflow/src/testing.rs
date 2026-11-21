@@ -8,6 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
+use parking_lot::Mutex;
 use tokio::sync::broadcast;
 
 use crate::error::WorldError;
@@ -23,6 +24,12 @@ pub enum ChaosMode {
     AfterCommit,
 }
 
+struct EventFailure {
+    run_id: String,
+    event_type: EventType,
+    remaining: usize,
+}
+
 /// Wraps a store and fails the N-th `create_event` call.
 pub struct ChaosStore {
     inner: Arc<dyn WorldStore>,
@@ -34,6 +41,7 @@ pub struct ChaosStore {
     stream_calls: AtomicUsize,
     stream_fail_at: AtomicUsize,
     stream_event_fault: Option<(String, AtomicUsize)>,
+    event_fault: Mutex<Option<EventFailure>>,
 }
 
 impl ChaosStore {
@@ -48,6 +56,7 @@ impl ChaosStore {
             stream_calls: AtomicUsize::new(0),
             stream_fail_at: AtomicUsize::new(usize::MAX),
             stream_event_fault: None,
+            event_fault: Mutex::new(None),
         }
     }
 
@@ -58,6 +67,35 @@ impl ChaosStore {
 
     pub fn failures(&self) -> usize {
         self.failures.load(Ordering::SeqCst)
+    }
+
+    /// Arms a bounded fault for one exact native run/event, using this store's commit mode.
+    pub fn arm_event_failure(&self, run_id: &str, event_type: EventType, failures: usize) {
+        *self.event_fault.lock() = Some(EventFailure {
+            run_id: run_id.to_string(),
+            event_type,
+            remaining: failures,
+        });
+    }
+
+    fn event_should_fail(
+        &self,
+        run_id: Option<&str>,
+        request: &CreateEvent,
+        params: &CreateEventParams,
+    ) -> bool {
+        let mut target = self.event_fault.lock();
+        let Some(target) = target.as_mut() else {
+            return false;
+        };
+        if run_id.or(params.run_id.as_deref()) != Some(target.run_id.as_str())
+            || request.data.event_type() != target.event_type
+            || target.remaining == 0
+        {
+            return false;
+        }
+        target.remaining -= 1;
+        true
     }
 
     /// Injects a failure for one named native stream, independently of workflow-event writes.
@@ -110,6 +148,7 @@ impl ChaosStore {
     pub fn disarm(&self) {
         self.fail_at.store(usize::MAX, Ordering::SeqCst);
         self.stream_fail_at.store(usize::MAX, Ordering::SeqCst);
+        *self.event_fault.lock() = None;
         if let Some((_, remaining)) = &self.stream_event_fault {
             remaining.store(0, Ordering::SeqCst);
         }
@@ -121,6 +160,38 @@ impl WorldStore for ChaosStore {
         self.inner.supports_atomic_start_hook()
     }
 
+    fn supports_atomic_publication(&self) -> bool {
+        self.inner.supports_atomic_publication()
+    }
+
+    fn publish_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: OwnedPublication,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        Box::pin(async move {
+            let fail = request
+                .appends
+                .iter()
+                .any(|append| self.stream_should_fail(&append.name, &append.chunks));
+            if fail && self.mode == ChaosMode::BeforeCommit {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: publication failed before commit".into(),
+                ));
+            }
+            let result = self.inner.publish_owned(run_id, request, owner).await;
+            if fail && result.is_ok() {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: publication failed after commit".into(),
+                ));
+            }
+            result
+        })
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
@@ -129,19 +200,57 @@ impl WorldStore for ChaosStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-            let fail = call == self.fail_at.load(Ordering::SeqCst);
+            let targeted = self.event_should_fail(run_id, &request, &params);
+            let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage("chaos: failed before commit".into()));
             }
             let result = self.inner.create_event(run_id, request, params).await;
-            if fail {
+            if fail && result.is_ok() {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage("chaos: failed after commit".into()));
             }
             result
         })
     }
+    fn create_session_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+        projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(async move {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let targeted = self.event_should_fail(run_id, &request, &params);
+            let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
+            if fail && self.mode == ChaosMode::BeforeCommit {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: Session event failed before commit".into(),
+                ));
+            }
+            let result = self
+                .inner
+                .create_session_event(run_id, request, params, projection)
+                .await;
+            if fail && result.is_ok() {
+                self.failures.fetch_add(1, Ordering::SeqCst);
+                return Err(WorldError::Storage(
+                    "chaos: Session event failed after commit".into(),
+                ));
+            }
+            result
+        })
+    }
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.verify_session_terminal_publication(run_id)
+    }
+
     fn create_event_owned<'a>(
         &'a self,
         run_id: &'a str,
@@ -151,7 +260,8 @@ impl WorldStore for ChaosStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(async move {
             let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
-            let fail = call == self.fail_at.load(Ordering::SeqCst);
+            let targeted = self.event_should_fail(Some(run_id), &request, &params);
+            let fail = call == self.fail_at.load(Ordering::SeqCst) || targeted;
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage("chaos: failed before commit".into()));
@@ -477,6 +587,19 @@ impl WorldStore for RandomChaosStore {
         self.inner.supports_atomic_start_hook()
     }
 
+    fn supports_atomic_publication(&self) -> bool {
+        self.inner.supports_atomic_publication()
+    }
+
+    fn publish_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: OwnedPublication,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        Box::pin(self.guarded(self.inner.publish_owned(run_id, request, owner)))
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
@@ -485,6 +608,27 @@ impl WorldStore for RandomChaosStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         Box::pin(self.guarded(self.inner.create_event(run_id, request, params)))
     }
+    fn create_session_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+        projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        Box::pin(
+            self.guarded(
+                self.inner
+                    .create_session_event(run_id, request, params, projection),
+            ),
+        )
+    }
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        self.inner.verify_session_terminal_publication(run_id)
+    }
+
     fn create_event_owned<'a>(
         &'a self,
         run_id: &'a str,
@@ -689,5 +833,111 @@ impl WorldStore for RandomChaosStore {
     }
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.inner.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod targeted_event_tests {
+    use super::*;
+    use serde_json::json;
+
+    async fn create(store: &dyn WorldStore, id: &str) {
+        store
+            .create_event(
+                None,
+                CreateEvent::new(
+                    None,
+                    EventData::RunCreated {
+                        deployment_id: "targeted-fault".into(),
+                        workflow_name: "workflow//test//targeted-fault".into(),
+                        input: json!({}),
+                        attributes: None,
+                        allow_reserved_attributes: false,
+                        execution_context: None,
+                    },
+                ),
+                CreateEventParams {
+                    run_id: Some(id.into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn exact_native_event_fault_preserves_before_and_after_commit_boundaries() {
+        for mode in [ChaosMode::BeforeCommit, ChaosMode::AfterCommit] {
+            for owned in [false, true] {
+                let native = Arc::new(crate::MemoryStore::new());
+                let chaos = ChaosStore::new(native.clone(), usize::MAX, mode);
+                create(&chaos, "target").await;
+                create(&chaos, "other").await;
+                let lease = native
+                    .claim_run("target", "owner", Utc::now(), 60_000)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let owner = ExecutionOwner { lease, step: None };
+                chaos.arm_event_failure("target", EventType::RunCancelled, 1);
+                let cancelled = || {
+                    CreateEvent::new(
+                        None,
+                        EventData::RunCancelled {
+                            cancel_reason: None,
+                        },
+                    )
+                };
+                chaos
+                    .create_event(Some("other"), cancelled(), CreateEventParams::default())
+                    .await
+                    .unwrap();
+                chaos
+                    .create_event(
+                        Some("target"),
+                        CreateEvent::new(None, EventData::RunStarted {}),
+                        CreateEventParams::default(),
+                    )
+                    .await
+                    .unwrap();
+                let result = if owned {
+                    chaos
+                        .create_event_owned(
+                            "target",
+                            cancelled(),
+                            CreateEventParams::default(),
+                            &owner,
+                        )
+                        .await
+                } else {
+                    chaos
+                        .create_event(Some("target"), cancelled(), CreateEventParams::default())
+                        .await
+                };
+                assert!(matches!(result, Err(WorldError::Storage(_))));
+                assert_eq!(
+                    native.get_run("target").await.unwrap().is_terminal(),
+                    mode == ChaosMode::AfterCommit
+                );
+                assert_eq!(chaos.failures(), 1);
+                if mode == ChaosMode::BeforeCommit {
+                    chaos
+                        .create_event(Some("target"), cancelled(), CreateEventParams::default())
+                        .await
+                        .unwrap();
+                }
+                assert_eq!(
+                    native
+                        .list_events("target", 0, 100)
+                        .await
+                        .unwrap()
+                        .iter()
+                        .filter(|event| event.event_type() == EventType::RunCancelled)
+                        .count(),
+                    1
+                );
+                assert_eq!(chaos.failures(), 1);
+            }
+        }
     }
 }

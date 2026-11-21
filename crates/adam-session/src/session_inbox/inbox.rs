@@ -23,6 +23,9 @@ use adam_workflow::{HookHandle, HookOptions, HookPurpose, WorkflowCtx};
 use futures::FutureExt;
 use parking_lot::Mutex;
 
+#[path = "pump_guards.rs"]
+mod pump_guards;
+
 use crate::error::{SessionError, SessionResult};
 use crate::session::held_request_admission::InboxPosition;
 use crate::session_inbox::address::{MAX_SESSION_ADDRESSES, session_inbox_hook_token};
@@ -38,6 +41,7 @@ pub struct ReceivedSessionInboxPayload {
     payload: SessionInboxPayload,
     receipt: Option<adam_protocol::AcceptedDeliveryReceipt>,
     position: Option<InboxPosition>,
+    alias_payloads: Vec<usize>,
 }
 
 impl ReceivedSessionInboxPayload {
@@ -46,6 +50,9 @@ impl ReceivedSessionInboxPayload {
     }
     pub fn receipt(&self) -> Option<&adam_protocol::AcceptedDeliveryReceipt> {
         self.receipt.as_ref()
+    }
+    pub(crate) fn aliases(&self) -> &[usize] {
+        &self.alias_payloads
     }
     pub(crate) fn position(&self) -> Option<&InboxPosition> {
         self.position.as_ref()
@@ -73,6 +80,9 @@ pub fn payload_kind(payload: &SessionInboxPayload) -> &str {
 
 /// Payloads that interrupt the active turn the instant they are accepted.
 pub fn is_interrupt(payload: &SessionInboxPayload) -> bool {
+    if payload_kind(payload) == "cancel" && payload.get("turnId").is_some_and(JsonValue::is_null) {
+        return false;
+    }
     matches!(
         payload_kind(payload),
         "cancel" | "reset" | "clear" | "session-timeout"
@@ -99,11 +109,14 @@ struct Source {
 
 #[derive(Default)]
 struct InboxState {
+    publication_profile: bool,
+    classifying: bool,
     queue: VecDeque<ReceivedSessionInboxPayload>,
     interrupt_handlers: Vec<(u64, InboxObserver)>,
     delivery_handlers: Vec<(u64, InboxObserver)>,
     next_handler_id: u64,
     released: bool,
+    releasing: bool,
     /// The first reader failure; every later read surfaces it.
     failure: Option<String>,
 }
@@ -115,6 +128,8 @@ pub struct SessionInbox {
     session_id: String,
     sources: Arc<Mutex<Vec<Source>>>,
     state: Arc<Mutex<InboxState>>,
+    driver: Arc<tokio::sync::Mutex<()>>,
+    wake: Arc<tokio::sync::Notify>,
 }
 
 /// Cancels an observer registration.
@@ -144,7 +159,13 @@ impl SessionInbox {
             session_id: session_id.into(),
             sources: Arc::new(Mutex::new(Vec::new())),
             state: Arc::new(Mutex::new(InboxState::default())),
+            driver: Arc::new(tokio::sync::Mutex::new(())),
+            wake: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+
+    pub(crate) fn enable_publication_source_validation(&self) {
+        self.state.lock().publication_profile = true;
     }
 
     /// The workflow run this inbox belongs to.
@@ -224,6 +245,8 @@ impl SessionInbox {
                 {
                     source.registered = true;
                 }
+                self.state.lock().released = false;
+                self.wake.notify_waiters();
                 Ok(())
             }
             Ok(Some(conflicting_run_id)) => {
@@ -266,18 +289,22 @@ impl SessionInbox {
 
     /// Reads the same FIFO delivery with evidence derived from its actual committed hook.
     pub async fn next_received(&self) -> SessionResult<Option<ReceivedSessionInboxPayload>> {
-        loop {
-            self.check_failure()?;
-            if let Some(payload) = self.state.lock().queue.pop_front() {
-                return Ok(Some(payload));
+        self.with_pump(async {
+            loop {
+                let changed = self.wake.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                self.check_failure()?;
+                if let Some(payload) = self.state.lock().queue.pop_front() {
+                    return Ok(Some(payload));
+                }
+                if self.sources.lock().is_empty() || self.state.lock().released {
+                    return Ok(None);
+                }
+                changed.await;
             }
-            if self.sources.lock().is_empty() || self.state.lock().released {
-                return Ok(None);
-            }
-            if let Err(error) = self.pump_once().await {
-                self.latch_failure(&error);
-            }
-        }
+        })
+        .await
     }
 
     /// Removes every payload accepted so far, in arrival order.
@@ -337,8 +364,11 @@ impl SessionInbox {
                 payload,
                 receipt: None,
                 position: None,
+                alias_payloads: Vec::new(),
             });
         }
+        drop(state);
+        self.wake.notify_waiters();
         Ok(())
     }
 
@@ -346,11 +376,31 @@ impl SessionInbox {
     /// observers fire during a step instead of only at the next boundary.
     pub async fn with_pump<T>(&self, future: impl Future<Output = T>) -> T {
         let mut future = std::pin::pin!(future.fuse());
+        // Establish the sole reader before polling work that may itself wait on this inbox.
+        let permit = match self.driver.try_lock() {
+            Ok(permit) => permit,
+            Err(_) => {
+                let acquire = self.driver.lock().fuse();
+                futures::pin_mut!(acquire);
+                futures::select_biased! {
+                    value = future => return value,
+                    permit = acquire => permit,
+                }
+            }
+        };
+        let _driver = pump_guards::Driver::new(permit, self.state.clone(), self.wake.clone());
         loop {
             let pump = self.pump_once().fuse();
             let mut pump = std::pin::pin!(pump);
             futures::select_biased! {
-                value = future => return value,
+                value = future => {
+                    // Once a native hook was consumed, finish its source classification before
+                    // dropping this pump. Otherwise the accepted carrier or its durable step
+                    // could be stranded when the in-flight handler finishes concurrently.
+                    let classifying = self.state.lock().classifying;
+                    if classifying && let Err(error)=pump.await {self.latch_failure(&error);}
+                    return value;
+                },
                 outcome = pump => {
                     if let Err(error) = outcome {
                         // A reader failure is latched and surfaced by the next read; the work
@@ -371,6 +421,8 @@ impl SessionInbox {
         let mut state = self.state.lock();
         state.released = true;
         state.queue.clear();
+        drop(state);
+        self.wake.notify_waiters();
     }
 
     /// Disposes every hook and returns each payload the hooks accepted but the owner never read.
@@ -389,6 +441,40 @@ impl SessionInbox {
     }
 
     pub async fn release_received(&self) -> SessionResult<Vec<ReceivedSessionInboxPayload>> {
+        loop {
+            let changed = self.wake.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            self.check_failure()?;
+            let begin = {
+                let mut state = self.state.lock();
+                if state.released {
+                    return Ok(state.queue.drain(..).collect());
+                }
+                if state.releasing {
+                    false
+                } else {
+                    state.releasing = true;
+                    true
+                }
+            };
+            if begin {
+                break;
+            }
+            changed.await;
+        }
+        let _release = pump_guards::Release::new(self.state.clone(), self.wake.clone());
+        // The driver finishes any consumed source, then remains idle during the exclusive sweep.
+        loop {
+            let changed = self.wake.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            self.check_failure()?;
+            if !self.state.lock().classifying {
+                break;
+            }
+            changed.await;
+        }
         let tokens: Vec<String> = self
             .sources
             .lock()
@@ -420,18 +506,31 @@ impl SessionInbox {
                 .await?;
         }
         let sources: Vec<Source> = self.sources.lock().drain(..).collect();
+        let mut swept = Vec::new();
         for source in &sources {
             while let Some(Ok(received)) = source.hook.next_received().now_or_never() {
-                self.state
-                    .lock()
-                    .queue
-                    .push_back(self.received_payload(received));
+                swept.push(received);
             }
             source.hook.dispose();
         }
+        // These IDs come from native hook delivery, never payload JSON. Preserve journal
+        // order across claimed addresses while the live driver is paused for this sweep.
+        if swept
+            .iter()
+            .all(|received| adam_workflow::event_id_to_slot(received.event_id()).is_some())
+        {
+            swept.sort_by_key(|received| adam_workflow::event_id_to_slot(received.event_id()));
+        }
+        for received in swept {
+            self.classify_and_accept(self.received_payload(received), false)
+                .await?;
+        }
         let mut state = self.state.lock();
         state.released = true;
-        Ok(state.queue.drain(..).collect())
+        let unread = state.queue.drain(..).collect();
+        drop(state);
+        self.wake.notify_waiters();
+        Ok(unread)
     }
 
     fn subscribe(&self, handler: InboxObserver, interrupt: bool) -> InboxSubscription {
@@ -462,10 +561,12 @@ impl SessionInbox {
             .lock()
             .failure
             .get_or_insert_with(|| error.to_string());
+        self.wake.notify_waiters();
     }
 
     fn remove_source(&self, token: &str) {
         self.sources.lock().retain(|source| source.token != token);
+        self.wake.notify_waiters();
     }
 
     /// Reads one payload from whichever registered hook has one and enqueues it.
@@ -474,26 +575,82 @@ impl SessionInbox {
     /// read from the moment its registration is confirmed. After a latched failure the pump
     /// stops, as eve's failed reader does.
     async fn pump_once(&self) -> SessionResult<()> {
-        let payload = futures::future::poll_fn(|cx| {
-            if self.state.lock().failure.is_some() {
-                return std::task::Poll::Pending;
-            }
-            let hooks: Vec<HookHandle> = self
-                .sources
-                .lock()
-                .iter()
-                .filter(|source| source.registered)
-                .map(|source| source.hook.clone())
-                .collect();
-            for hook in hooks {
-                if let std::task::Poll::Ready(outcome) = hook.next_received().poll_unpin(cx) {
-                    return std::task::Poll::Ready(outcome);
+        let payload = loop {
+            // Wake a paused hook read when release is canceled or sources change. The
+            // classification below is outside this select, so it is never discarded here.
+            let changed = self.wake.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let changed = changed.fuse();
+            let read = futures::future::poll_fn(|cx| {
+                let paused = {
+                    let state = self.state.lock();
+                    state.failure.is_some() || state.releasing || state.released
+                };
+                if paused {
+                    return std::task::Poll::Pending;
                 }
+                let hooks: Vec<HookHandle> = self
+                    .sources
+                    .lock()
+                    .iter()
+                    .filter(|source| source.registered)
+                    .map(|source| source.hook.clone())
+                    .collect();
+                for hook in hooks {
+                    if let std::task::Poll::Ready(outcome) = hook.next_received().poll_unpin(cx) {
+                        return std::task::Poll::Ready(outcome);
+                    }
+                }
+                std::task::Poll::Pending
+            })
+            .fuse();
+            futures::pin_mut!(changed, read);
+            futures::select_biased! {
+                outcome = read => break outcome?,
+                _ = changed => {},
             }
-            std::task::Poll::Pending
-        })
-        .await?;
-        self.accept(self.received_payload(payload));
+        };
+        self.classify_and_accept(self.received_payload(payload), true)
+            .await
+    }
+
+    async fn classify_and_accept(
+        &self,
+        mut received: ReceivedSessionInboxPayload,
+        observe: bool,
+    ) -> SessionResult<()> {
+        let mut classification = None;
+        if self.state.lock().publication_profile {
+            let event = received
+                .receipt
+                .as_ref()
+                .ok_or_else(|| {
+                    SessionError::message("Native Session source receipt is unavailable.")
+                })?
+                .receipt_id
+                .clone();
+            self.state.lock().classifying = true;
+            classification = Some(pump_guards::Classification::new(
+                self.state.clone(),
+                self.wake.clone(),
+            ));
+            received.alias_payloads =
+                crate::session::delivery_state::ingress_aliases(&self.ctx, &event)
+                    .await
+                    .inspect_err(|error| {
+                        self.latch_failure(error);
+                    })?;
+        }
+        if observe {
+            self.accept(received);
+        } else {
+            self.state.lock().queue.push_back(received);
+            self.wake.notify_waiters();
+        }
+        if let Some(guard) = &mut classification {
+            guard.finish();
+        }
         Ok(())
     }
 
@@ -518,29 +675,39 @@ impl SessionInbox {
             payload: received.into_payload(),
             receipt,
             position,
+            alias_payloads: Vec::new(),
         }
     }
 
     fn accept(&self, received: ReceivedSessionInboxPayload) {
-        let payload = &received.payload;
+        let observed = crate::session::admission::fresh_inbox_payload(
+            &received.payload,
+            &received.alias_payloads,
+        );
+        let payload = observed.as_ref().unwrap_or(&received.payload);
+        let aliased = observed.is_none();
         let (interrupt_handlers, delivery_handlers) = {
             let mut state = self.state.lock();
+            if state.released {
+                return;
+            }
             state.queue.push_back(received.clone());
             (
                 state.interrupt_handlers.clone(),
                 state.delivery_handlers.clone(),
             )
         };
-        if is_delivery(payload) {
+        if !aliased && is_delivery(payload) {
             for (_, handler) in &delivery_handlers {
                 handler(payload);
             }
         }
-        if is_interrupt(payload) {
+        if !aliased && is_interrupt(payload) {
             for (_, handler) in &interrupt_handlers {
                 handler(payload);
             }
         }
+        self.wake.notify_waiters();
     }
 }
 

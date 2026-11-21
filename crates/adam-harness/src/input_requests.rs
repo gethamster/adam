@@ -462,7 +462,7 @@ pub(crate) fn resolve_pending_input_with_policies(
         responses: &responses,
         session,
     };
-    match route {
+    let result = match route {
         PendingInputRoute::SessionLimit(batch) => {
             Ok(resolve_session_limit_input(resolver_input, batch))
         }
@@ -476,7 +476,64 @@ pub(crate) fn resolve_pending_input_with_policies(
             resolve_approval_key,
         ),
         PendingInputRoute::Question => Ok(resolve_question_only_input_batches(resolver_input)),
+    }?;
+    if let Some(resolved) = &resolved_step_input {
+        let plain = resolved
+            .input
+            .input_responses
+            .as_deref()
+            .unwrap_or_default();
+        let positions = canonical_response_positions(plain);
+        for batch in &result.resolved_inputs {
+            for answer in &batch.inputs {
+                if let Some(index) = positions
+                    .iter()
+                    .copied()
+                    .find(|index| plain[*index].request_id == answer.request.request_id)
+                    && answer.response.is_some()
+                {
+                    crate::usage_handoff::record_delivery_decision(
+                        &resolved.input,
+                        crate::usage_handoff::SessionDeliveryCarrierSelection::PlainResponse {
+                            index,
+                        },
+                        &answer.request.request_id,
+                        answer.response.as_ref(),
+                        Some(&batch.event),
+                        crate::usage_handoff::SessionDeliveryDecisionOutcome::InputResolved {
+                            outcome: answer.outcome,
+                        },
+                    )?;
+                    if crate::usage_handoff::has_delivery_decision_sink() {
+                        let winner = crate::usage_handoff::delivery_selector(
+                            &resolved.input,
+                            &crate::usage_handoff::SessionDeliveryCarrierSelection::PlainResponse {
+                                index,
+                            },
+                        )?;
+                        for (other_index, other) in
+                            plain.iter().enumerate().filter(|(other_index, response)| {
+                                *other_index != index
+                                    && response.request_id == answer.request.request_id
+                            })
+                        {
+                            let carrier = crate::usage_handoff::SessionDeliveryCarrierSelection::PlainResponse { index: other_index };
+                            let selector =
+                                crate::usage_handoff::delivery_selector(&resolved.input, &carrier)?;
+                            if selector.is_some() && selector != winner {
+                                crate::usage_handoff::record_delivery_decision(&resolved.input, carrier,
+                                    &other.request_id, Some(other), Some(&batch.event),
+                                    crate::usage_handoff::SessionDeliveryDecisionOutcome::Ignored {
+                                        reason: "A later response carrier was selected for this request.".into(),
+                                    })?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+    Ok(result)
 }
 
 /// An internal tool-loop step must not be parked by input emitted by an older turn. The current
@@ -552,12 +609,19 @@ fn has_approved_tail_response(messages: &[ModelMessage]) -> bool {
     )
 }
 
-fn canonicalize_input_responses(responses: &[InputResponse]) -> Vec<InputResponse> {
-    let mut by_request_id: indexmap::IndexMap<String, InputResponse> = indexmap::IndexMap::new();
-    for response in responses {
-        by_request_id.insert(response.request_id.clone(), response.clone());
+pub(crate) fn canonical_response_positions(responses: &[InputResponse]) -> Vec<usize> {
+    let mut by_request_id: indexmap::IndexMap<&str, usize> = indexmap::IndexMap::new();
+    for (index, response) in responses.iter().enumerate() {
+        by_request_id.insert(&response.request_id, index);
     }
     by_request_id.into_values().collect()
+}
+
+fn canonicalize_input_responses(responses: &[InputResponse]) -> Vec<InputResponse> {
+    canonical_response_positions(responses)
+        .into_iter()
+        .map(|index| responses[index].clone())
+        .collect()
 }
 
 fn resolve_text_message_input(
@@ -610,6 +674,7 @@ fn resolve_text_message_for_request(
     let mut input = step_input.clone();
     let mut all_responses = input.input_responses.take().unwrap_or_default();
     all_responses.extend(responses);
+    crate::usage_handoff::promote_message_delivery_carrier(&mut input, false);
     input.input_responses = Some(all_responses);
     input.message = None;
     Some(compact_step_input(Some(&ResolvedStepInput {
@@ -669,6 +734,7 @@ pub(crate) fn answer_session_limit_before_deferred_input(
                 source_delivery_id: input.message_source_delivery_id.clone(),
                 response,
             });
+        crate::usage_handoff::promote_message_delivery_carrier(&mut answered, true);
         answered.message = None;
         answered.message_auth = None;
         answered.message_source_delivery_id = None;
@@ -683,6 +749,7 @@ pub(crate) fn answer_session_limit_before_deferred_input(
     {
         // Only the matched decision is consumed. Keep unrelated native receipts and
         // attributed answers rather than applying the deferrable-input projection here.
+        answered.session_delivery_carriers = resolved.input.session_delivery_carriers;
         answered.input_responses = resolved.input.input_responses;
         answered.message = None;
         answered.input_text = None;
@@ -749,6 +816,7 @@ pub(crate) fn promote_authenticated_typed_answers(
                     response,
                 }),
         );
+    crate::usage_handoff::promote_message_delivery_carrier(&mut result, true);
     result.message = None;
     result.message_auth = None;
     result.input_text = None;
@@ -768,6 +836,95 @@ mod tests {
     //! since it drives `build_tool_set`/`resolve_tool_approval` in `tools.rs`.
 
     use super::*;
+    #[tokio::test]
+    async fn equal_answers_credit_only_the_canonical_carrier_position() {
+        use crate::usage_handoff::{
+            SessionDeliveryDecision, SessionDeliveryDecisionOutcome, SessionDeliveryDecisionSink,
+            UsageHandoffCapture,
+        };
+        use std::sync::Arc;
+        #[derive(Default)]
+        struct Decisions(parking_lot::Mutex<Vec<SessionDeliveryDecision>>);
+        impl SessionDeliveryDecisionSink for Decisions {
+            fn record(
+                &self,
+                _input: &StepInput,
+                decision: SessionDeliveryDecision,
+            ) -> HarnessResult<()> {
+                self.0.lock().push(decision);
+                Ok(())
+            }
+        }
+        let selector = |event: &str| adam_protocol::SessionDeliveryCarrier {
+            source_event_id: event.into(),
+            payload_index: 0,
+            response_index: Some(0),
+            kind: adam_protocol::SessionDeliveryCarrierKind::InputResponse,
+        };
+        let first = selector("first-native-event");
+        let second = selector("second-native-event");
+        let request: InputRequest = serde_json::from_value(serde_json::json!({
+            "action":{"callId":"call","input":{},"kind":"tool-call","toolName":"question"},
+            "kind":"question","prompt":"Question?","requestId":"request"
+        }))
+        .unwrap();
+        let session = append_pending_input_batch(
+            &HarnessSession::default(),
+            Some(crate::pending_input_batches::PendingInputBatchEvent {
+                sequence: 0,
+                step_index: 0,
+                turn_id: "owner-turn".into(),
+            }),
+            None,
+            vec![request],
+            None,
+            Vec::new(),
+        );
+        let answer = InputResponse {
+            request_id: "request".into(),
+            option_id: None,
+            text: Some("same".into()),
+        };
+        let input = StepInput {
+            session_delivery_carriers: Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+                plain_responses: vec![Some(first.clone()), Some(second.clone())],
+                ..Default::default()
+            })),
+            input_responses: Some(vec![answer.clone(), answer]),
+            ..Default::default()
+        };
+        let decisions = Arc::new(Decisions::default());
+        UsageHandoffCapture::new("session")
+            .unwrap()
+            .with_delivery_decision_sink(decisions.clone())
+            .scope(async {
+                resolve_pending_input(false, None, None, None, false, &session, Some(&input))
+                    .unwrap()
+            })
+            .await;
+        let recorded = decisions.0.lock();
+        let resolved: Vec<_> = recorded
+            .iter()
+            .filter(|decision| {
+                matches!(
+                    decision.outcome,
+                    SessionDeliveryDecisionOutcome::InputResolved { .. }
+                )
+            })
+            .map(|decision| decision.selector.clone())
+            .collect();
+        assert_eq!(resolved, vec![Some(second)]);
+        assert!(
+            recorded
+                .iter()
+                .any(|decision| decision.selector.as_ref() == Some(&first)
+                    && matches!(
+                        decision.outcome,
+                        SessionDeliveryDecisionOutcome::Ignored { .. }
+                    ))
+        );
+    }
+
     #[test]
     fn typed_raw_answers_enter_existing_authenticated_response_path_and_respect_controls() {
         let request: adam_protocol::InputRequest = serde_json::from_value(serde_json::json!({

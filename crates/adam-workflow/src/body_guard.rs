@@ -26,8 +26,8 @@ use tokio::sync::broadcast;
 
 use crate::model::*;
 use crate::store::{
-    ExecutionOwner, ListRunsParams, Page, RunLease, SharedStore, StoreNotice, StoreResult,
-    WorldStore,
+    ExecutionOwner, ListRunsParams, OwnedPublication, Page, PublicationReceipt, RunLease,
+    SharedStore, StoreNotice, StoreResult, WorldStore,
 };
 
 thread_local! {
@@ -60,7 +60,7 @@ pub fn in_workflow_body_poll() -> bool {
 
 /// Panics when `operation` is attempted from inside a workflow body poll.
 #[track_caller]
-fn assert_outside_body(operation: &str) {
+pub(crate) fn assert_outside_body(operation: &str) {
     if in_workflow_body_poll() {
         panic!(
             "workflow body called WorldStore::{operation} outside ctx.step: a body may only reach \
@@ -86,6 +86,20 @@ impl WorldStore for GuardedStore {
         self.0.supports_atomic_start_hook()
     }
 
+    fn supports_atomic_publication(&self) -> bool {
+        self.0.supports_atomic_publication()
+    }
+
+    fn publish_owned<'a>(
+        &'a self,
+        run_id: &'a str,
+        request: OwnedPublication,
+        owner: &'a ExecutionOwner,
+    ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
+        assert_outside_body("publish_owned");
+        self.0.publish_owned(run_id, request, owner)
+    }
+
     fn create_event<'a>(
         &'a self,
         run_id: Option<&'a str>,
@@ -94,6 +108,25 @@ impl WorldStore for GuardedStore {
     ) -> BoxFuture<'a, StoreResult<EventResult>> {
         assert_outside_body("create_event");
         self.0.create_event(run_id, request, params)
+    }
+
+    fn create_session_event<'a>(
+        &'a self,
+        run_id: Option<&'a str>,
+        request: CreateEvent,
+        params: CreateEventParams,
+        projection: NativeSessionEventProjection,
+    ) -> BoxFuture<'a, StoreResult<EventResult>> {
+        assert_outside_body("create_session_event");
+        self.0
+            .create_session_event(run_id, request, params, projection)
+    }
+    fn verify_session_terminal_publication<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> BoxFuture<'a, StoreResult<()>> {
+        assert_outside_body("verify_session_terminal_publication");
+        self.0.verify_session_terminal_publication(run_id)
     }
 
     fn create_event_owned<'a>(

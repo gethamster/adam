@@ -22,7 +22,7 @@ use crate::error::SessionResult;
 mod held_admission_tests;
 
 /// Control inputs that do not start a model turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SessionControl {
     Clear,
     Compact,
@@ -76,6 +76,7 @@ impl QueuedSessionInput {
 /// One selected turn: the (possibly coalesced) delivery plus the admissions folded into it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnSelection {
+    pub delivery_origins: Vec<super::delivery_state::DeliveryOrigin>,
     #[doc(hidden)]
     pub receipt_evidence: Vec<super::delivery_receipts::DeliveryReceiptEvidence>,
     pub delivery: DeliverHookPayload,
@@ -90,6 +91,7 @@ impl TurnSelection {
     pub(crate) fn into_step_payload(self) -> super::turn_step_types::TurnStepPayload {
         super::turn_step_types::TurnStepPayload {
             receipt_evidence: self.receipt_evidence,
+            delivery_origins: self.delivery_origins,
             delivery: Some(self.delivery),
             ..Default::default()
         }
@@ -129,6 +131,8 @@ pub struct TakeNextOptions {
 #[derive(Debug, Default)]
 pub struct SessionInputQueue {
     native_positions: BTreeMap<u64, InboxPosition>,
+    native_origins: BTreeMap<u64, Vec<super::delivery_state::DeliveryOrigin>>,
+    control_origins: BTreeMap<SessionControl, Vec<super::delivery_state::DeliveryOrigin>>,
     held_admission: HeldAdmission,
     accepted_receipts: BTreeMap<u64, Vec<super::delivery_receipts::DeliveryReceiptEvidence>>,
     entries: Vec<QueuedSessionInput>,
@@ -144,6 +148,56 @@ impl SessionInputQueue {
         Self::default()
     }
 
+    pub(crate) fn bind_delivery_origins(
+        &mut self,
+        sequence: u64,
+        event_id: &str,
+        delivery: &DeliverHookPayload,
+    ) {
+        self.native_origins.insert(
+            sequence,
+            (0..delivery.payloads.len())
+                .map(|index| super::delivery_state::DeliveryOrigin {
+                    event_id: event_id.into(),
+                    payload_index: index,
+                    selected_index: index,
+                    response_indices: (0..delivery.payloads[index]
+                        .input_responses
+                        .as_ref()
+                        .map_or(0, Vec::len))
+                        .map(Some)
+                        .collect(),
+                })
+                .collect(),
+        );
+    }
+    pub(crate) fn rebind_original_payload_indices(&mut self, sequence: u64, ordinals: &[usize]) {
+        if let Some(origins) = self.native_origins.get_mut(&sequence) {
+            for origin in origins {
+                if let Some(index) = ordinals.get(origin.selected_index) {
+                    origin.payload_index = *index;
+                }
+            }
+        }
+    }
+    fn selected_origins(
+        &self,
+        selected: &[(DeliverHookPayload, u64)],
+    ) -> Vec<super::delivery_state::DeliveryOrigin> {
+        let mut output = Vec::new();
+        let mut offset = 0;
+        for (delivery, sequence) in selected {
+            if let Some(origins) = self.native_origins.get(sequence) {
+                for origin in origins {
+                    let mut origin = origin.clone();
+                    origin.selected_index += offset;
+                    output.push(origin);
+                }
+            }
+            offset += delivery.payloads.len();
+        }
+        output
+    }
     pub fn pending_count(&self) -> usize {
         self.entries.len()
     }
@@ -235,6 +289,20 @@ impl SessionInputQueue {
             .unwrap_or_default()
     }
 
+    pub(crate) fn replace_delivery_with_indices(
+        &mut self,
+        sequence: u64,
+        delivery: Option<DeliverHookPayload>,
+        indices: Option<&[crate::child_session_runtime::RoutedPayloadIndices]>,
+    ) -> SessionResult<()> {
+        if let Some(origins) = self.native_origins.get(&sequence) {
+            let next = super::delivery_state::route_origins(origins, indices)?;
+            self.native_origins.insert(sequence, next);
+        }
+        self.replace_delivery(sequence, delivery);
+        Ok(())
+    }
+
     pub(crate) fn admitted_keys(&self) -> Arc<Mutex<IndexSet<String>>> {
         self.admitted_keys.clone()
     }
@@ -313,6 +381,22 @@ impl SessionInputQueue {
         })
     }
 
+    pub(crate) fn bind_control_origin(&mut self, control: SessionControl, event_id: &str) {
+        self.control_origins.entry(control).or_default().push(
+            super::delivery_state::DeliveryOrigin {
+                event_id: event_id.into(),
+                payload_index: 0,
+                selected_index: 0,
+                response_indices: Vec::new(),
+            },
+        );
+    }
+    pub(crate) fn take_control_origins(
+        &mut self,
+        control: SessionControl,
+    ) -> Vec<super::delivery_state::DeliveryOrigin> {
+        self.control_origins.remove(&control).unwrap_or_default()
+    }
     pub fn enqueue_control(&mut self, control: SessionControl) {
         let sequence = self.next_sequence;
         self.next_sequence += 1;
@@ -437,6 +521,7 @@ impl SessionInputQueue {
         owner: Option<&SessionAuthContext>,
     ) -> SessionResult<Option<TurnSelection>> {
         let mut selected = Vec::new();
+        let mut selected_origins = Vec::new();
         let mut selected_foreign = false;
         let mut keep = Vec::new();
         for entry in &self.entries {
@@ -474,11 +559,43 @@ impl SessionInputQueue {
                 continue;
             }
             if same_principal && !self.blocks_queued_text(delivery, sequence) {
+                let offset = selected
+                    .iter()
+                    .map(|(delivery, _): &(DeliverHookPayload, u64)| delivery.payloads.len())
+                    .sum::<usize>();
+                selected_origins.extend(
+                    self.native_origins
+                        .get(&sequence)
+                        .into_iter()
+                        .flatten()
+                        .cloned()
+                        .map(|mut origin| {
+                            origin.selected_index += offset;
+                            origin
+                        }),
+                );
                 selected.push((delivery.clone(), sequence));
                 continue;
             }
             selected_foreign = true;
-            let (answer, later) = split_foreign_answers(delivery);
+            let (answer, later, answer_indices, later_indices) = split_foreign_answers(delivery);
+            let origins = self
+                .native_origins
+                .get(&sequence)
+                .cloned()
+                .unwrap_or_default();
+            let offset = selected
+                .iter()
+                .map(|(delivery, _)| delivery.payloads.len())
+                .sum::<usize>();
+            selected_origins.extend(project_origins(&origins, &answer_indices).into_iter().map(
+                |mut origin| {
+                    origin.selected_index += offset;
+                    origin
+                },
+            ));
+            self.native_origins
+                .insert(sequence, project_origins(&origins, &later_indices));
             if let Some(later) = later {
                 keep.push(QueuedSessionInput::Delivery {
                     delivery: later,
@@ -491,6 +608,7 @@ impl SessionInputQueue {
             return Ok(None);
         }
         let selection = TurnSelection {
+            delivery_origins: selected_origins,
             receipt_evidence: self.receipt_evidence(&selected),
             delivery: combine(
                 &selected
@@ -609,9 +727,18 @@ impl SessionInputQueue {
                     )
                 }))
         {
-            let (answer, later) = split_foreign_answers(delivery);
+            let (answer, later, answer_indices, later_indices) = split_foreign_answers(delivery);
+            let origins = self
+                .native_origins
+                .get(&sequence)
+                .cloned()
+                .unwrap_or_default();
+            let answer_origins = project_origins(&origins, &answer_indices);
+            self.native_origins
+                .insert(sequence, project_origins(&origins, &later_indices));
             self.replace_delivery(sequence, later);
             return Ok(Some(SessionInputSelection::Turn(TurnSelection {
+                delivery_origins: answer_origins,
                 receipt_evidence: self.receipt_evidence(&[(answer.clone(), sequence)]),
                 delivery: answer,
                 handoff_eligible: false,
@@ -821,6 +948,7 @@ impl SessionInputQueue {
                 .collect::<Vec<_>>(),
         )?;
         Ok(SessionInputSelection::Turn(TurnSelection {
+            delivery_origins: self.selected_origins(&turn_entries),
             receipt_evidence: self.receipt_evidence(&turn_entries),
             handoff_eligible: sequences.len() == 1
                 && Some(sequences[0]) == fresh_sequence
@@ -858,7 +986,12 @@ fn is_steering_delivery_with_hold(
 
 fn split_foreign_answers(
     delivery: &DeliverHookPayload,
-) -> (DeliverHookPayload, Option<DeliverHookPayload>) {
+) -> (
+    DeliverHookPayload,
+    Option<DeliverHookPayload>,
+    Vec<usize>,
+    Vec<usize>,
+) {
     let answer_payloads: Vec<_> = delivery
         .payloads
         .iter()
@@ -891,6 +1024,7 @@ fn split_foreign_answers(
             ))
         })
         .collect();
+    let answer_indices = answer_payloads.iter().map(|(index, _)| *index).collect();
     let answer = crate::deliver_payloads::select_deliver_payloads(delivery, &answer_payloads);
     let later_payloads: Vec<_> = delivery
         .payloads
@@ -910,8 +1044,14 @@ fn split_foreign_answers(
             .then_some((index, next))
         })
         .collect();
+    let later_indices = later_payloads.iter().map(|(index, _)| *index).collect();
     let later = crate::deliver_payloads::select_deliver_payloads(delivery, &later_payloads);
-    (answer, (!later.payloads.is_empty()).then_some(later))
+    (
+        answer,
+        (!later.payloads.is_empty()).then_some(later),
+        answer_indices,
+        later_indices,
+    )
 }
 
 fn combine(entries: &[DeliverHookPayload]) -> SessionResult<DeliverHookPayload> {
@@ -2590,4 +2730,24 @@ mod browser_delivery_tests {
             assert_eq!(queue.pending_count(), 1);
         }
     }
+}
+
+fn project_origins(
+    origins: &[super::delivery_state::DeliveryOrigin],
+    indices: &[usize],
+) -> Vec<super::delivery_state::DeliveryOrigin> {
+    indices
+        .iter()
+        .enumerate()
+        .filter_map(|(selected_index, prior)| {
+            origins
+                .iter()
+                .find(|origin| origin.selected_index == *prior)
+                .cloned()
+                .map(|mut origin| {
+                    origin.selected_index = selected_index;
+                    origin
+                })
+        })
+        .collect()
 }

@@ -31,10 +31,46 @@ pub struct AttributedInputResponse {
     pub response: InputResponse,
 }
 
+/// Native ingress coordinates retained as data for Session-owned delivery validation.
+/// A serialized selector never authenticates a caller or authorizes an answer.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionDeliveryCarrier {
+    pub source_event_id: String,
+    pub payload_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_index: Option<usize>,
+    pub kind: SessionDeliveryCarrierKind,
+}
+
+/// The original native payload carrier, independent of its later Harness projection.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionDeliveryCarrierKind {
+    Message,
+    InputResponse,
+}
+
+/// Positional source data for each answer projection; equal values retain distinct selectors.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SessionDeliveryCarriers {
+    pub plain_responses: Vec<Option<SessionDeliveryCarrier>>,
+    pub attributed_responses: Vec<Option<SessionDeliveryCarrier>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<SessionDeliveryCarrier>,
+}
+
 /// Input the harness sees for one step.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StepInput {
+    /// Source coordinates supplied and revalidated by Session, never execution authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_delivery_carriers: Option<Box<SessionDeliveryCarriers>>,
     /// Exact native inbox evidence, stamped after channel delivery. Never accepted from JSON,
     /// emitted to providers, or used to authenticate/authorize a response.
     #[serde(skip)]

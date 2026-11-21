@@ -219,6 +219,39 @@ Stream a session as newline-delimited JSON from `GET /eve/v1/session/:sessionId/
 [session protocol](../concepts/sessions-runs-and-streaming#stream-a-session) defines the event
 set, envelopes, cursors, and reconnection behavior.
 
+### Delivery outcomes and stream 27
+
+Clients can explicitly request `x-eve-stream-version: 27` on the existing session stream
+route. A supporting server responds with the same version and emits whole commit/progress
+lines. Headerless requests retain the existing legacy stream contract. Stream version 27 is
+separate from control protocol versions 2 and 3.
+
+The delivery API uses a mandatory public `{ sessionId, deliveryId }` identity to observe one
+accepted command. It remains distinct from the optional native inbox `{ sessionId, receiptId }`
+acknowledgement described above. Neither identifier authenticates the caller or authorizes an
+approval. Send, respond, cancel, clear, compact, and end each expose their own delivery outcome.
+
+For stream-27 commands on an existing session, `idempotencyKey` derives a stable public delivery
+ID. Modern create and prewarm reject that field; they also reject the legacy create-only
+`operationId`. Legacy `operationId` creation keeps its existing behavior.
+
+A message-free prewarm does not publish a modern session start. Cancel, clear, and compact
+accepted before its first message retain their receipts and settle `ignored` after that message
+starts the session, without running maintenance. Ending before the first message publishes the
+start, pending admissions, final outcomes, and closure in the actual native terminal transaction.
+
+Admission, consumption and settlement come from native command and execution records. Terminal
+cancellation or failure publishes the final outcomes and closes the modern stream in the same
+native terminal transaction. Explicit zero retention still purges those payloads; an expired or
+unavailable result is reported as unavailable instead of being reconstructed from old events.
+Sessions without a registered delivery baseline retain legacy reads and mutations. A modern
+mutation refuses that unsupported baseline before admission; it does not replace the session.
+
+An older peer can ignore a modern request header and accept a POST before its incompatible
+response is detected. Treat that response as potentially committed work: preserve any returned
+identity, report that the accepted delivery cannot be observed, and do not automatically resend
+or fall back to another session. A successful stream preflight does not remove this race.
+
 ### Cancel a turn
 
 Post to `/eve/v1/session/:sessionId/cancel` to request cancellation of the active turn. Include

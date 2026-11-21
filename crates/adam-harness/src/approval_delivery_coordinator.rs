@@ -55,6 +55,110 @@ use crate::types::{
     ResolveStepDynamicToolsFn, ResolveStepDynamicToolsInput, StepInput,
 };
 
+use crate::usage_handoff::{
+    SessionDeliveryCarrierSelection, SessionDeliveryDecision, SessionDeliveryDecisionOutcome,
+    delivery_selector, record_bound_delivery_decision, record_delivery_decision,
+};
+
+const DELIVERY_APPROVAL_CARRIERS: &str = "eve.runtime.sessionDeliveryApprovalCarriers";
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ApprovalDeliveryCarrier {
+    selector: adam_protocol::SessionDeliveryCarrier,
+    response: InputResponse,
+    origin: Option<crate::pending_input_batches::PendingInputBatchEvent>,
+}
+
+fn approval_carriers(
+    session: &HarnessSession,
+) -> HarnessResult<std::collections::BTreeMap<String, ApprovalDeliveryCarrier>> {
+    session
+        .state_value(DELIVERY_APPROVAL_CARRIERS)
+        .map(|value| {
+            serde_json::from_value(value.clone()).map_err(|_| {
+                HarnessError::type_error("Native approval delivery carrier is malformed.")
+            })
+        })
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn retain_approval_carrier(
+    session: HarnessSession,
+    key: String,
+    input: &StepInput,
+    carrier: &SessionDeliveryCarrierSelection,
+    response: &InputResponse,
+    origin: Option<&crate::pending_input_batches::PendingInputBatchEvent>,
+) -> HarnessResult<HarnessSession> {
+    let Some(selector) = delivery_selector(input, carrier)? else {
+        return Ok(session);
+    };
+    let mut carriers = approval_carriers(&session)?;
+    // Native admission decides the winner; an equal later response never replaces its selector.
+    carriers
+        .entry(key)
+        .or_insert_with(|| ApprovalDeliveryCarrier {
+            selector,
+            response: response.clone(),
+            origin: origin.cloned(),
+        });
+    Ok(session.with_state_entry(
+        DELIVERY_APPROVAL_CARRIERS,
+        serde_json::to_value(carriers).map_err(|_| {
+            HarnessError::type_error("Native approval delivery carrier cannot serialize.")
+        })?,
+    ))
+}
+
+pub(crate) fn record_candidate_carrier(
+    input: Option<&StepInput>,
+    session: &HarnessSession,
+    candidate_id: &str,
+    outcome: SessionDeliveryDecisionOutcome,
+) -> HarnessResult<()> {
+    if !crate::usage_handoff::has_delivery_decision_sink() {
+        return Ok(());
+    }
+    let Some(saved) = approval_carriers(session)?.remove(candidate_id) else {
+        return Ok(());
+    };
+    record_bound_delivery_decision(
+        input.unwrap_or(&StepInput::default()),
+        SessionDeliveryDecision {
+            carrier: SessionDeliveryCarrierSelection::ApprovalCandidate {
+                candidate_id: candidate_id.into(),
+            },
+            selector: Some(saved.selector),
+            request_id: saved.response.request_id.clone(),
+            response: Some(saved.response),
+            origin: saved.origin,
+            outcome,
+        },
+    )
+}
+
+fn retain_settled_candidate_carrier(
+    session: HarnessSession,
+    candidate_id: &str,
+    request_id: &str,
+) -> HarnessResult<HarnessSession> {
+    let mut carriers = approval_carriers(&session)?;
+    let Some(saved) = carriers.get(candidate_id).cloned() else {
+        return Ok(session);
+    };
+    carriers
+        .entry(format!("settled:{request_id}"))
+        .or_insert(saved);
+    Ok(session.with_state_entry(
+        DELIVERY_APPROVAL_CARRIERS,
+        serde_json::to_value(carriers).map_err(|_| {
+            HarnessError::type_error("Native approval delivery carrier cannot serialize.")
+        })?,
+    ))
+}
+
 const UNAUTHENTICATED_APPROVAL_FEEDBACK: &str =
     "Authentication is required to respond to this approval.";
 const INVALID_APPROVAL_FEEDBACK: &str = "Respond to this approval with Approve or Cancel.";
@@ -400,21 +504,42 @@ pub(crate) fn admit_task_answer(
     if !is_approval_request(request) {
         return Ok((session.clone(), None));
     }
+    let carrier = SessionDeliveryCarrierSelection::AttributedResponse { index: 0 };
+    let origin = get_pending_input_batches(session.state.as_ref())
+        .into_iter()
+        .find(|batch| batch.request_ids().any(|id| id == request.request_id))
+        .and_then(|batch| batch.event);
+    let refuse = |reason: &str| {
+        record_delivery_decision(
+            input,
+            carrier.clone(),
+            &request.request_id,
+            Some(&answer.response),
+            origin.as_ref(),
+            SessionDeliveryDecisionOutcome::Refused {
+                reason: reason.into(),
+            },
+        )
+    };
     let Some(decision) = to_candidate_decision(answer.response.option_id.as_deref()) else {
+        refuse(INVALID_APPROVAL_FEEDBACK)?;
         return Ok((session.clone(), None));
     };
     let responder = answer.auth.clone();
     if requires_authorization && responder.is_none() {
+        refuse(UNAUTHENTICATED_APPROVAL_FEEDBACK)?;
         return Ok((session.clone(), None));
     }
     if !requires_authorization {
         let requester = pending_input_requester(session.state.as_ref(), &request.request_id);
         if requester.is_some() && responder.is_none() {
+            refuse(UNAUTHENTICATED_APPROVAL_FEEDBACK)?;
             return Ok((session.clone(), None));
         }
         if let (Some(requester), Some(responder)) = (&requester, &responder)
             && !same_responder(requester, responder)
         {
+            refuse(REQUESTER_ONLY_APPROVAL_FEEDBACK)?;
             return Ok((session.clone(), None));
         }
     }
@@ -440,6 +565,32 @@ pub(crate) fn admit_task_answer(
                 && same_responder(&candidate.responder, &actor)
         })
         .map(|candidate| candidate.candidate_id);
+    let next = if created.changed {
+        let next = match &candidate {
+            Some(id) => retain_approval_carrier(
+                next,
+                id.clone(),
+                input,
+                &carrier,
+                &answer.response,
+                origin.as_ref(),
+            )?,
+            None => next,
+        };
+        record_delivery_decision(
+            input,
+            carrier,
+            &request.request_id,
+            Some(&answer.response),
+            origin.as_ref(),
+            SessionDeliveryDecisionOutcome::ApprovalAdmitted {
+                candidate_id: candidate.clone(),
+            },
+        )?;
+        next
+    } else {
+        next
+    };
     Ok((next, candidate))
 }
 
@@ -454,11 +605,37 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         .iter()
         .map(authorization_attempt_key)
         .collect();
+    let expired_candidate_ids: HashSet<String> = get_approval_audit_state(session.state.as_ref())
+        .active_candidates
+        .into_iter()
+        .filter(|candidate| candidate.expires_at <= now)
+        .map(|candidate| candidate.candidate_id)
+        .collect();
     let expired_state = expire_approval_candidates(now, session.state.as_ref());
     let mut session = session.with_state(clear_pending_authorization(
         expired_state.as_ref(),
         Some(&expired_attempt_ids),
     ));
+    for candidate in get_approval_audit_state(session.state.as_ref())
+        .candidate_history
+        .iter()
+        .filter(|candidate| {
+            candidate.status == ApprovalCandidateStatus::TimedOut
+                && expired_candidate_ids.contains(&candidate.candidate_id)
+        })
+    {
+        record_candidate_carrier(
+            step_input,
+            &session,
+            &candidate.candidate_id,
+            SessionDeliveryDecisionOutcome::Refused {
+                reason: candidate
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "Approval response expired.".into()),
+            },
+        )?;
+    }
     let audit = get_approval_audit_state(session.state.as_ref());
     let settled_request_ids: HashSet<&str> = audit
         .settlements
@@ -486,6 +663,41 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         .collect();
     let discarded_duplicate =
         has_response_for_request(step_input, &deduplicable_settled_request_ids);
+    if discarded_duplicate && let Some(input) = step_input {
+        for (index, response) in input.input_responses.iter().flatten().enumerate() {
+            if deduplicable_settled_request_ids.contains(&response.request_id) {
+                record_delivery_decision(
+                    input,
+                    SessionDeliveryCarrierSelection::PlainResponse { index },
+                    &response.request_id,
+                    Some(response),
+                    None,
+                    SessionDeliveryDecisionOutcome::Ignored {
+                        reason: "The approval is already settled.".into(),
+                    },
+                )?;
+            }
+        }
+        for (index, entry) in input
+            .attributed_input_responses
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            if deduplicable_settled_request_ids.contains(&entry.response.request_id) {
+                record_delivery_decision(
+                    input,
+                    SessionDeliveryCarrierSelection::AttributedResponse { index },
+                    &entry.response.request_id,
+                    Some(&entry.response),
+                    None,
+                    SessionDeliveryDecisionOutcome::Ignored {
+                        reason: "The approval is already settled.".into(),
+                    },
+                )?;
+            }
+        }
+    }
     let deduplicated_input = if discarded_duplicate {
         remove_consumed_responses(step_input, &deduplicable_settled_request_ids)
     } else {
@@ -541,23 +753,42 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         bool,
         InputResponse,
         Option<String>,
+        SessionDeliveryCarrierSelection,
     )> = step_input
         .as_ref()
         .and_then(|input| input.attributed_input_responses.clone())
         .unwrap_or_default()
         .into_iter()
-        .map(|entry| (entry.auth, true, entry.response, entry.source_delivery_id))
+        .enumerate()
+        .map(|(index, entry)| {
+            (
+                entry.auth,
+                true,
+                entry.response,
+                entry.source_delivery_id,
+                SessionDeliveryCarrierSelection::AttributedResponse { index },
+            )
+        })
         .chain(
             step_input
                 .as_ref()
                 .and_then(|input| input.input_responses.clone())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|response| (None, false, response, None)),
+                .enumerate()
+                .map(|(index, response)| {
+                    (
+                        None,
+                        false,
+                        response,
+                        None,
+                        SessionDeliveryCarrierSelection::PlainResponse { index },
+                    )
+                }),
         )
         .collect();
     let mut response_orders = std::collections::HashMap::new();
-    for (_, _, response, source) in &delivered {
+    for (_, _, response, source, _) in &delivered {
         if requests.iter().any(|request| {
             request.request_id == response.request_id && is_approval_request(request)
         }) && !settled_request_ids.contains(response.request_id.as_str())
@@ -568,7 +799,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             response_orders.insert(source.clone(), order);
         }
     }
-    for (attributed_responder, attributed, response, source) in delivered {
+    for (attributed_responder, attributed, response, source, carrier) in delivered {
         let response_order = response_orders.get(&source).copied();
         let Some(request) = requests
             .iter()
@@ -576,17 +807,65 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         else {
             continue;
         };
+        let origin = batches
+            .iter()
+            .find(|batch| batch.request_ids().any(|id| id == request.request_id))
+            .and_then(|batch| batch.event.as_ref());
+        let gate_input = step_input
+            .as_ref()
+            .expect("delivered responses have an input");
+        let record = |outcome| {
+            record_delivery_decision(
+                gate_input,
+                carrier.clone(),
+                &response.request_id,
+                Some(&response),
+                origin,
+                outcome,
+            )
+        };
         if !is_approval_request(request) {
+            if request.kind == adam_protocol::InputRequestKind::SessionLimit {
+                if !attributed
+                    && gate_input
+                        .attributed_input_responses
+                        .iter()
+                        .flatten()
+                        .any(|entry| entry.response.request_id == response.request_id)
+                {
+                    continue;
+                }
+                let responder = if attributed {
+                    attributed_responder.clone()
+                } else {
+                    current_responder()
+                };
+                if !session_limit_answer_matches_requester(
+                    &session,
+                    &request.request_id,
+                    responder.as_ref(),
+                ) {
+                    record(SessionDeliveryDecisionOutcome::Refused {
+                        reason: REQUESTER_ONLY_APPROVAL_FEEDBACK.into(),
+                    })?;
+                }
+            }
             continue;
         }
         // Only a recorded settlement reaches pending-input resolution. Consume known approval
         // answers even when invalid or unauthenticated; another caller cannot replace one.
         consumed.insert(response.request_id.clone());
         if settled_request_ids.contains(response.request_id.as_str()) {
+            record(SessionDeliveryDecisionOutcome::Ignored {
+                reason: "The approval is already settled.".into(),
+            })?;
             continue;
         }
         let Some(decision) = to_candidate_decision(response.option_id.as_deref()) else {
             feedback.push(INVALID_APPROVAL_FEEDBACK.into());
+            record(SessionDeliveryDecisionOutcome::Refused {
+                reason: INVALID_APPROVAL_FEEDBACK.into(),
+            })?;
             continue;
         };
         let requires_authorization =
@@ -600,12 +879,18 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             let requester = pending_input_requester(session.state.as_ref(), &response.request_id);
             if requester.is_some() && responder.is_none() {
                 feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
+                record(SessionDeliveryDecisionOutcome::Refused {
+                    reason: UNAUTHENTICATED_APPROVAL_FEEDBACK.into(),
+                })?;
                 continue;
             }
             if let (Some(requester), Some(responder)) = (&requester, &responder)
                 && !same_responder(requester, responder)
             {
                 feedback.push(REQUESTER_ONLY_APPROVAL_FEEDBACK.into());
+                record(SessionDeliveryDecisionOutcome::Refused {
+                    reason: REQUESTER_ONLY_APPROVAL_FEEDBACK.into(),
+                })?;
                 continue;
             }
             // Without an attributable original requester, direct answers need no identity
@@ -622,15 +907,16 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                 ApprovalResponseKind::Approve => ApprovalSettlementOutcome::Allowed,
                 ApprovalResponseKind::Cancel => ApprovalSettlementOutcome::Cancelled,
             };
-            let settled = match crate::task_prompt_publication::candidate_for(
+            let selected_candidate = crate::task_prompt_publication::candidate_for(
                 &session,
                 &adam_protocol::AttributedInputResponse {
                     auth: attributed_responder.clone(),
                     source_delivery_id: source.clone(),
                     response: response.clone(),
                 },
-            )? {
-                Some(id) => settle_allowed_candidate(&id, now, session.state.as_ref())?,
+            )?;
+            let settled = match &selected_candidate {
+                Some(id) => settle_allowed_candidate(id, now, session.state.as_ref())?,
                 None => settle_direct_approval_response_with_note_at(
                     &responder,
                     outcome,
@@ -642,7 +928,51 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                     receipt_id,
                 ),
             };
+            let changed = settled.changed;
             session = session.with_state(settled.state);
+            if changed {
+                if let Some(id) = &selected_candidate {
+                    record_candidate_carrier(
+                        step_input.as_ref(),
+                        &session,
+                        id,
+                        SessionDeliveryDecisionOutcome::ApprovalSettled {
+                            outcome,
+                            candidate_id: Some(id.clone()),
+                        },
+                    )?;
+                    session = retain_settled_candidate_carrier(session, id, &response.request_id)?;
+                    let original = approval_carriers(&session)?
+                        .get(id)
+                        .map(|saved| saved.selector.clone());
+                    if delivery_selector(gate_input, &carrier)?
+                        .is_some_and(|selector| Some(selector) != original)
+                    {
+                        record(SessionDeliveryDecisionOutcome::Ignored {
+                            reason:
+                                "The admitted candidate's original carrier decided this approval."
+                                    .into(),
+                        })?;
+                    }
+                } else {
+                    session = retain_approval_carrier(
+                        session,
+                        format!("settled:{}", response.request_id),
+                        gate_input,
+                        &carrier,
+                        &response,
+                        origin,
+                    )?;
+                    record(SessionDeliveryDecisionOutcome::ApprovalSettled {
+                        outcome,
+                        candidate_id: None,
+                    })?;
+                }
+            } else {
+                record(SessionDeliveryDecisionOutcome::Ignored {
+                    reason: "Another answer already decided this approval.".into(),
+                })?;
+            }
             continue;
         }
         let responder = if attributed {
@@ -652,6 +982,9 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         };
         let Some(responder) = responder else {
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
+            record(SessionDeliveryDecisionOutcome::Refused {
+                reason: UNAUTHENTICATED_APPROVAL_FEEDBACK.into(),
+            })?;
             continue;
         };
         let created = create_candidate_from_native_answer(
@@ -659,14 +992,41 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             &session,
             request,
             &response,
-            Some(responder),
+            Some(responder.clone()),
             source.as_deref(),
             step_input.as_ref(),
             decision,
             response_order,
         )?;
+        let changed = created.changed;
         session = session.with_state(created.state);
-        did_commit |= created.changed;
+        if changed {
+            let candidate = get_approval_audit_state(session.state.as_ref())
+                .active_candidates
+                .into_iter()
+                .find(|candidate| {
+                    candidate.request_id == response.request_id
+                        && candidate.decision == decision
+                        && same_responder(&candidate.responder, &responder)
+                });
+            let candidate_id = candidate.map(|candidate| candidate.candidate_id);
+            if let Some(id) = &candidate_id {
+                session = retain_approval_carrier(
+                    session,
+                    id.clone(),
+                    gate_input,
+                    &carrier,
+                    &response,
+                    origin,
+                )?;
+            }
+            record(SessionDeliveryDecisionOutcome::ApprovalAdmitted { candidate_id })?;
+        } else {
+            record(SessionDeliveryDecisionOutcome::Ignored {
+                reason: "This approval answer was already admitted.".into(),
+            })?;
+        }
+        did_commit |= changed;
     }
 
     let remaining_step_input = project_nonapproval_responses(
@@ -674,6 +1034,70 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         remove_consumed_responses(step_input.as_ref(), &consumed),
         &requests,
     );
+    if crate::usage_handoff::has_delivery_decision_sink()
+        && let Some(input) = step_input.as_ref()
+    {
+        let selected = remaining_step_input
+            .as_ref()
+            .and_then(|input| input.session_delivery_carriers.as_ref());
+        let observe = |carrier: SessionDeliveryCarrierSelection,
+                       response: &InputResponse,
+                       responder: Option<SessionAuthContext>|
+         -> HarnessResult<()> {
+            let Some(request) = requests.iter().find(|request| {
+                request.request_id == response.request_id && !is_approval_request(request)
+            }) else {
+                return Ok(());
+            };
+            if request.kind == adam_protocol::InputRequestKind::SessionLimit
+                && !session_limit_answer_matches_requester(
+                    &session,
+                    &request.request_id,
+                    responder.as_ref(),
+                )
+            {
+                return Ok(());
+            }
+            if let Some(selector) = delivery_selector(input, &carrier)?
+                && selected.is_none_or(|map| !map.plain_responses.contains(&Some(selector)))
+            {
+                record_delivery_decision(
+                    input,
+                    carrier,
+                    &response.request_id,
+                    Some(response),
+                    batches
+                        .iter()
+                        .find(|batch| batch.request_ids().any(|id| id == response.request_id))
+                        .and_then(|batch| batch.event.as_ref()),
+                    SessionDeliveryDecisionOutcome::Ignored {
+                        reason: "This answer was superseded by the selected response carrier."
+                            .into(),
+                    },
+                )?;
+            }
+            Ok(())
+        };
+        for (index, response) in input.input_responses.iter().flatten().enumerate() {
+            observe(
+                SessionDeliveryCarrierSelection::PlainResponse { index },
+                response,
+                current_responder(),
+            )?;
+        }
+        for (index, entry) in input
+            .attributed_input_responses
+            .iter()
+            .flatten()
+            .enumerate()
+        {
+            observe(
+                SessionDeliveryCarrierSelection::AttributedResponse { index },
+                &entry.response,
+                entry.auth.clone(),
+            )?;
+        }
+    }
     // New candidates commit before any authorizer runs. Repeated answers and direct
     // settlements need no new pass, so they must not skip already-persisted candidates.
     if did_commit {
@@ -740,6 +1164,14 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
                         session,
                     )
                     .session;
+                    record_candidate_carrier(
+                        step_input.as_ref(),
+                        &session,
+                        &candidate.candidate_id,
+                        SessionDeliveryDecisionOutcome::Refused {
+                            reason: TEMPORARILY_UNAVAILABLE_FEEDBACK.into(),
+                        },
+                    )?;
                     did_commit = true;
                     continue;
                 }
@@ -759,6 +1191,47 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             unavailable_requests.push(request.request_id.clone());
         }
         session = processed.session;
+        if processed.did_commit {
+            let audit = get_approval_audit_state(session.state.as_ref());
+            if let Some(settlement) = audit.settlements.iter().find(|settlement| {
+                settlement.candidate_id.as_deref() == Some(candidate.candidate_id.as_str())
+            }) {
+                record_candidate_carrier(
+                    step_input.as_ref(),
+                    &session,
+                    &candidate.candidate_id,
+                    SessionDeliveryDecisionOutcome::ApprovalSettled {
+                        outcome: settlement.outcome,
+                        candidate_id: Some(candidate.candidate_id.clone()),
+                    },
+                )?;
+                session = retain_settled_candidate_carrier(
+                    session,
+                    &candidate.candidate_id,
+                    &candidate.request_id,
+                )?;
+            } else if let Some(terminal) = audit.candidate_history.iter().find(|terminal| {
+                terminal.candidate_id == candidate.candidate_id
+                    && matches!(
+                        terminal.status,
+                        ApprovalCandidateStatus::Rejected
+                            | ApprovalCandidateStatus::Failed
+                            | ApprovalCandidateStatus::TimedOut
+                    )
+            }) {
+                record_candidate_carrier(
+                    step_input.as_ref(),
+                    &session,
+                    &candidate.candidate_id,
+                    SessionDeliveryDecisionOutcome::Refused {
+                        reason: terminal
+                            .reason
+                            .clone()
+                            .unwrap_or_else(|| TEMPORARILY_UNAVAILABLE_FEEDBACK.into()),
+                    },
+                )?;
+            }
+        }
         did_commit |= processed.did_commit;
         challenges.extend(processed.challenges);
     }
@@ -769,7 +1242,8 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
             .into_iter()
             .filter(|settlement| pending_request_ids.contains(&settlement.request_id))
             .collect();
-    let resumed_step_input = append_settled_responses(remaining_step_input, &pending_settlements);
+    let resumed_step_input =
+        append_settled_responses(remaining_step_input, &pending_settlements, &session)?;
     if !unavailable_requests.is_empty() {
         let mut result = delivery_result(
             session,
@@ -1057,9 +1531,10 @@ fn has_meaningful_input(step_input: Option<&StepInput>) -> bool {
 fn append_settled_responses(
     step_input: Option<StepInput>,
     settlements: &[ApprovalSettlementAuditRecord],
-) -> Option<StepInput> {
+    session: &HarnessSession,
+) -> HarnessResult<Option<StepInput>> {
     if settlements.is_empty() {
-        return step_input;
+        return Ok(step_input);
     }
     let existing_request_ids: HashSet<String> = all_responses(step_input.as_ref())
         .into_iter()
@@ -1070,10 +1545,34 @@ fn append_settled_responses(
         .filter(|settlement| !existing_request_ids.contains(settlement.request_id.as_str()))
         .collect();
     if missing_settlements.is_empty() {
-        return step_input;
+        return Ok(step_input);
     }
     let mut input = step_input.unwrap_or_default();
     let mut responses = input.input_responses.take().unwrap_or_default();
+    let saved = approval_carriers(session)?;
+    for (offset, settlement) in missing_settlements.iter().enumerate() {
+        let selector = saved
+            .get(&format!("settled:{}", settlement.request_id))
+            .map(|saved| saved.selector.clone());
+        if selector.is_some() && input.session_delivery_carriers.is_none() {
+            input.session_delivery_carriers =
+                Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+                    plain_responses: vec![None; responses.len() + offset],
+                    attributed_responses: vec![
+                        None;
+                        input
+                            .attributed_input_responses
+                            .iter()
+                            .flatten()
+                            .count()
+                    ],
+                    message: None,
+                }));
+        }
+        if let Some(carriers) = &mut input.session_delivery_carriers {
+            carriers.plain_responses.push(selector);
+        }
+    }
     responses.extend(missing_settlements.into_iter().map(|settlement| {
         InputResponse {
             option_id: Some(
@@ -1089,7 +1588,7 @@ fn append_settled_responses(
         }
     }));
     input.input_responses = Some(responses);
-    Some(input)
+    Ok(Some(input))
 }
 
 fn remove_consumed_responses(
@@ -1116,6 +1615,26 @@ fn remove_consumed_responses(
         })
         .unwrap_or_default();
     let mut result = input.clone();
+    result.session_delivery_carriers = crate::usage_handoff::project_delivery_carriers(
+        input,
+        &input
+            .input_responses
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, response)| !consumed.contains(&response.request_id))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>(),
+        &input
+            .attributed_input_responses
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, entry)| !consumed.contains(&entry.response.request_id))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>(),
+        true,
+    );
     result.attributed_input_responses = attributed;
     result.input_responses = Some(plain);
     Some(result)
@@ -1142,6 +1661,7 @@ fn project_nonapproval_responses(
 ) -> Option<StepInput> {
     let mut input = step_input?;
     let attributed = input.attributed_input_responses.take();
+    let mut carriers = input.session_delivery_carriers.take();
     let budget_ids: HashSet<&str> = requests
         .iter()
         .filter(|request| request.kind == adam_protocol::InputRequestKind::SessionLimit)
@@ -1149,8 +1669,12 @@ fn project_nonapproval_responses(
         .collect();
     if let Some(plain) = input.input_responses.as_mut() {
         let current = current_responder();
+        let mut position = 0;
+        let mut kept_positions = Vec::new();
         plain.retain(|response| {
-            !budget_ids.contains(response.request_id.as_str())
+            let index = position;
+            position += 1;
+            let keep = !budget_ids.contains(response.request_id.as_str())
                 || (!attributed
                     .iter()
                     .flatten()
@@ -1159,8 +1683,18 @@ fn project_nonapproval_responses(
                         session,
                         &response.request_id,
                         current.as_ref(),
-                    ))
+                    ));
+            if keep {
+                kept_positions.push(index);
+            }
+            keep
         });
+        if let Some(carriers) = &mut carriers {
+            carriers.plain_responses = kept_positions
+                .into_iter()
+                .map(|index| carriers.plain_responses.get(index).cloned().flatten())
+                .collect();
+        }
     }
     if let Some(attributed) = attributed {
         let nonapproval_ids: HashSet<&str> = requests
@@ -1169,7 +1703,7 @@ fn project_nonapproval_responses(
             .map(|request| request.request_id.as_str())
             .collect();
         let plain = input.input_responses.get_or_insert_with(Vec::new);
-        for entry in &attributed {
+        for (index, entry) in attributed.iter().enumerate() {
             // A recorded wrapper is authoritative, including explicit anonymous attribution.
             // Never replace a refused budget actor with the ambient session principal.
             if nonapproval_ids.contains(entry.response.request_id.as_str())
@@ -1182,10 +1716,16 @@ fn project_nonapproval_responses(
                 && !plain.contains(&entry.response)
             {
                 plain.push(entry.response.clone());
+                if let Some(carriers) = &mut carriers {
+                    carriers
+                        .plain_responses
+                        .push(carriers.attributed_responses.get(index).cloned().flatten());
+                }
             }
         }
         input.attributed_input_responses = Some(attributed);
     }
+    input.session_delivery_carriers = carriers;
     Some(input)
 }
 

@@ -73,7 +73,8 @@ async fn callback_hook_resume_never_follows_a_disposed_token_to_another_consumer
                     resolved,
                     json!("late-reply"),
                     None,
-                    Some(HookPurpose::RemoteReply)
+                    Some(HookPurpose::RemoteReply),
+                    None,
                 )
                 .await
                 .is_err()

@@ -1215,3 +1215,309 @@ mod tests {
         }
     }
 }
+
+/// Explicit projection selection; unsupported requests never silently downgrade.
+pub fn delivery_profile(request: &ChannelRequest) -> Result<bool, ChannelResponse> {
+    match request.header(EVE_STREAM_VERSION_HEADER) {
+        None | Some("25") => Ok(false),
+        Some("27") => Ok(true),
+        Some(_) => Err(delivery_rejection(
+            bad_request("Unsupported session stream version."),
+            "DELIVERY_PROFILE_UNSUPPORTED",
+        )),
+    }
+}
+
+/// Marks only a proven pre-admission refusal. Never use this after a runtime dispatch.
+pub fn delivery_rejection(mut response: ChannelResponse, code: &str) -> ChannelResponse {
+    let mut value = response
+        .body_json::<JsonValue>()
+        .unwrap_or_else(|_| serde_json::json!({"error":"Delivery request refused."}));
+    if !value.is_object() {
+        value = serde_json::json!({"error":"Delivery request refused."});
+    }
+    value["ok"] = false.into();
+    value["code"] = code.into();
+    response.body = adam_channel::http::ResponseBody::Bytes(Bytes::from(
+        serde_json::to_vec(&value).expect("JSON response"),
+    ));
+    response
+        .with_header(EVE_STREAM_VERSION_HEADER, "27")
+        .with_header("content-type", "application/json")
+        .with_header("cache-control", "no-store")
+}
+
+/// Stable public identity from a provided key; payload contents are never an identity.
+pub fn delivery_id_from_key(key: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"eve:delivery:");
+    hash.update(key.as_bytes());
+    let digest = hash.finalize();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes).to_string()
+}
+
+pub fn delivery_idempotency_key(payload: &JsonObject) -> Result<Option<String>, ChannelResponse> {
+    let key = match payload.get("idempotencyKey") {
+        None => None,
+        Some(JsonValue::String(key)) => Some(key.clone()),
+        Some(_) => {
+            return Err(delivery_rejection(
+                bad_request("Expected a nonempty idempotencyKey."),
+                "DELIVERY_INVALID_INPUT",
+            ));
+        }
+    };
+    adam_protocol::session::validate_delivery_idempotency_key(key.as_deref()).map_err(|_| {
+        delivery_rejection(
+            bad_request("Invalid idempotencyKey."),
+            "DELIVERY_INVALID_INPUT",
+        )
+    })?;
+    Ok(key)
+}
+
+/// Converts modern answer names into the same validated native answer parser as legacy sends.
+pub fn parse_delivery_message_body(
+    payload: &JsonObject,
+) -> Result<ParsedSessionMessageBody, ChannelResponse> {
+    if payload.contains_key("inputResponses") || payload.contains_key("deliveryId") {
+        return Err(delivery_rejection(
+            bad_request("Use answers and idempotencyKey with the delivery profile."),
+            "DELIVERY_INVALID_INPUT",
+        ));
+    }
+    let mut native = payload.clone();
+    if let Some(answers) = native.remove("answers") {
+        if payload.contains_key("turnPolicy") || payload.contains_key("taskDeliveryPolicy") {
+            return Err(delivery_rejection(
+                bad_request("Answers cannot change turn or task policy."),
+                "DELIVERY_INVALID_INPUT",
+            ));
+        }
+        let answers = answers
+            .as_array()
+            .filter(|answers| !answers.is_empty())
+            .ok_or_else(|| {
+                delivery_rejection(
+                    bad_request("Expected a nonempty answers array."),
+                    "DELIVERY_INVALID_INPUT",
+                )
+            })?;
+        let mut converted = Vec::with_capacity(answers.len());
+        for answer in answers {
+            let mut answer = answer.as_object().cloned().ok_or_else(|| {
+                delivery_rejection(bad_request("Invalid answer."), "DELIVERY_INVALID_INPUT")
+            })?;
+            if answer
+                .keys()
+                .any(|key| !matches!(key.as_str(), "interactionId" | "optionId" | "text"))
+            {
+                return Err(delivery_rejection(
+                    bad_request("Unexpected answer field."),
+                    "DELIVERY_INVALID_INPUT",
+                ));
+            }
+            let id = answer
+                .remove("interactionId")
+                .and_then(|value| {
+                    value
+                        .as_str()
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned)
+                })
+                .ok_or_else(|| {
+                    delivery_rejection(
+                        bad_request("An answer requires interactionId."),
+                        "DELIVERY_INVALID_INPUT",
+                    )
+                })?;
+            answer.insert("requestId".into(), id.into());
+            converted.push(JsonValue::Object(answer));
+        }
+        native.insert("inputResponses".into(), converted.into());
+    }
+    parse_session_message_body(&native)
+        .map_err(|response| delivery_rejection(response, "DELIVERY_INVALID_INPUT"))
+}
+
+pub async fn create_delivery_stream_response(
+    request: &ChannelRequest,
+    session: &Session,
+) -> ChannelResponse {
+    if !session.runtime().supports_delivery_publication() {
+        return delivery_rejection(
+            json_error(StatusCode::CONFLICT, "Delivery publication is unavailable."),
+            "DELIVERY_PROFILE_UNSUPPORTED",
+        );
+    }
+    match session
+        .runtime()
+        .has_session_publication_baseline(&session.id)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            return delivery_rejection(
+                json_error(
+                    StatusCode::CONFLICT,
+                    "Session has no delivery publication baseline.",
+                ),
+                "DELIVERY_SESSION_UNSUPPORTED",
+            );
+        }
+        Err(error) => return session_history_error_response(error.as_ref()),
+    }
+    let requested = match parse_start_index(request) {
+        Ok(index) => index,
+        Err(response) => return delivery_rejection(response, "DELIVERY_INVALID_INPUT"),
+    };
+    let include_tail = parse_include_tail_index(request);
+    let tail = if include_tail || requested.is_some_and(|index| index < 0) {
+        match session.get_session_line_tail().await {
+            Ok(tail) => Some(tail),
+            Err(error) => return session_history_error_response(error.as_ref()),
+        }
+    } else {
+        None
+    };
+    let start = requested.map(|index| {
+        if index < 0 {
+            (tail.unwrap_or(-1) + 1 + index).max(0)
+        } else {
+            index
+        }
+    });
+    let lines = match session
+        .get_session_lines(adam_channel::delivery::SessionLineReadOptions { start_index: start })
+        .await
+    {
+        Ok(lines) => lines,
+        Err(error) => return session_history_error_response(error.as_ref()),
+    };
+    let limit = if include_tail {
+        stream_event_limit(start, tail)
+    } else {
+        None
+    };
+    let mut response = ChannelResponse::stream(
+        StatusCode::OK,
+        serialize_delivery_lines(lines, request.abort.clone(), limit),
+    )
+    .with_header("cache-control", "no-store, no-transform")
+    .with_header("content-type", EVE_MESSAGE_STREAM_CONTENT_TYPE)
+    .with_header("x-accel-buffering", "no")
+    .with_header(EVE_SESSION_ID_HEADER, &session.id)
+    .with_header(EVE_STREAM_FORMAT_HEADER, EVE_MESSAGE_STREAM_FORMAT)
+    .with_header(EVE_STREAM_VERSION_HEADER, "27");
+    if include_tail && let Some(tail) = tail {
+        response = response.with_header(EVE_STREAM_TAIL_INDEX_HEADER, &tail.to_string());
+    }
+    response
+}
+
+fn serialize_delivery_lines(
+    mut lines: adam_channel::delivery::SessionLineStream,
+    abort: adam_definitions::CancelToken,
+    limit: Option<u64>,
+) -> BoxStream<'static, Result<Bytes, BoxError>> {
+    Box::pin(async_stream::stream! {
+        yield Ok(Bytes::from_static(b"\n"));
+        if limit == Some(0) { return; }
+        let deadline = tokio::time::Instant::now() + SESSION_STREAM_LEASE;
+        let mut count = 0;
+        loop {
+            tokio::select! {
+                biased;
+                _ = abort.cancelled() => return,
+                _ = tokio::time::sleep_until(deadline) => {
+                    yield Ok(Bytes::from_static(b"{\"$eve\":\"stream.lease-ended\"}\n")); return;
+                },
+                next = lines.next() => match next {
+                    Some(Ok(bytes)) => {
+                        let mut bytes = bytes.to_vec();
+                        if !bytes.ends_with(b"\n") { bytes.push(b'\n'); }
+                        yield Ok(Bytes::from(bytes));
+                        count += 1;
+                        if limit == Some(count) { return; }
+                    },
+                    Some(Err(error)) => { yield Err(error); return; },
+                    None => { yield Ok(Bytes::from_static(b"{\"$eve\":\"stream.ended\"}\n")); return; },
+                },
+                _ = tokio::time::sleep(SESSION_STREAM_HEARTBEAT) => {
+                    yield Ok(Bytes::from_static(b"{\"$eve\":\"heartbeat\"}\n"));
+                },
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod delivery_contract_tests {
+    use super::*;
+    use http::Method;
+
+    #[test]
+    fn modern_projection_is_explicit_and_unknown_versions_refuse() {
+        let request = ChannelRequest::new(
+            Method::GET,
+            "http://localhost/eve/v1/session/s/stream".parse().unwrap(),
+        );
+        assert!(!delivery_profile(&request).unwrap());
+        assert!(
+            delivery_profile(&request.clone().with_header(EVE_STREAM_VERSION_HEADER, "27"))
+                .unwrap()
+        );
+        let refusal =
+            delivery_profile(&request.with_header(EVE_STREAM_VERSION_HEADER, "26")).unwrap_err();
+        assert_eq!(refusal.header(EVE_STREAM_VERSION_HEADER), Some("27"));
+        assert_eq!(
+            refusal.body_json::<JsonValue>().unwrap()["code"],
+            "DELIVERY_PROFILE_UNSUPPORTED"
+        );
+    }
+
+    #[test]
+    fn modern_answers_use_native_validation_and_cannot_change_turn_policy() {
+        let valid =
+            serde_json::json!({"answers":[{"interactionId":"request-a","optionId":"approve"}]})
+                .as_object()
+                .unwrap()
+                .clone();
+        let parsed = parse_delivery_message_body(&valid).unwrap();
+        assert_eq!(parsed.input_responses.unwrap()[0].request_id, "request-a");
+        for extra in [
+            serde_json::json!({"message":"also work"}),
+            serde_json::json!({"turnPolicy":"steer"}),
+            serde_json::json!({"taskDeliveryPolicy":"auto"}),
+        ] {
+            let mut mixed = valid.clone();
+            mixed.extend(extra.as_object().unwrap().clone());
+            assert_eq!(
+                parse_delivery_message_body(&mixed).unwrap_err().status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert!(parse_delivery_message_body(serde_json::json!({"answers":[{"interactionId":"r","requestId":"foreign","optionId":"approve"}]}).as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn provided_keys_have_stable_bounded_public_identity() {
+        let a = delivery_id_from_key("same-provided-key");
+        assert_eq!(a, "3b294292-e043-8671-bcbd-6853be734137");
+        assert_eq!(a, delivery_id_from_key("same-provided-key"));
+        assert_ne!(a, delivery_id_from_key("another-key"));
+        assert_eq!(uuid::Uuid::parse_str(&a).unwrap().get_version_num(), 8);
+        assert!(
+            delivery_idempotency_key(
+                serde_json::json!({"idempotencyKey":""})
+                    .as_object()
+                    .unwrap()
+            )
+            .is_err()
+        );
+    }
+}

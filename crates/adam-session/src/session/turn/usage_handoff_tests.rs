@@ -190,7 +190,8 @@ fn registry(
                     auth:Some(Some(actor())),payloads:vec![DeliverPayload{message:Some(UserContent::text("original input")),..Default::default()}],..Default::default()
                 })),
             };
-            let result=execution.run_turn_step(input).await.map_err(|error|adam_workflow::WorkflowError::failed(error.to_string()))?;
+            let (result,source)=execution.run_turn_step(input).await.map_err(|error|adam_workflow::WorkflowError::failed(error.to_string()))?;
+            assert_eq!(source.output,serde_json::to_value(&result).unwrap());
             if lag { ctx.sleep(chrono::Duration::seconds(60)).await?; }
             Ok(serde_json::to_value(result).unwrap())
         })

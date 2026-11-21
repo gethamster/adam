@@ -1,0 +1,32 @@
+{
+  "source_commit": "c6fb362dc8221f5d907ff579e55e382e1d639cd0",
+  "gap_keys": [
+    "session-delivery-outcomes"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/delivery-outcomes-native/final-c6fb362d/qualification-receipt.json",
+  "worker_receipt_sha256": "288645d9922732bf37bc3af4a54d2261ef0b8a9406302d6f183a58ae6a3798ec",
+  "source_manifest_sha256": "ad365f0e744e9e8949bc8c6b500834ac8cefdd493a0eb360edc8ac0c047d0e7f",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/delivery-outcomes-native/final-c6fb362d/candidate.patch",
+  "source_patch_sha256": "0b6960152d2babbb57c70b96d3d2834a8909feb8d5836a5d8d4ba55353475433",
+  "artifact_manifest_sha256": "2bacbc03142fd27ddd308183703447ddf2beff867b889889a5e9c2a63063742e",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/delivery-outcomes-native/root-native-verification-c6fb362d.json",
+  "root_verification_sha256": "2c53617dd046853be44df562e22819aaceefb383335acb3ef5d92bbcf4ddc5b4",
+  "acceptance_and_limits": {
+    "behavior": "Mandatory session/delivery receipts and independently reusable stream/result/follow reads for send/respond/cancel/clear/compact/end across HTTP, in-process addresses and native stores; separate request outcome/status/sessionEnded, typed absent/null output, actual reply/interactions/failure and same-key HTTP receipt/settlement.",
+    "actual": "Source-owned native admission and atomic settlement verified through real Engine, authenticated HTTP, custom adapters, Memory/SQLite, proxy children, physical write faults, cold reload, cancellation and terminal lifecycle. Independent aborted readers do not cancel accepted work; answer-only responses retain turn policy; explicit-null cancellation is a recorded no-op.",
+    "dependency_scope": "Implements the v27-delivery-line-facts subset required by this gap: owned complete modern delivery lines, framing, cursor/fold and final native transaction. The broader coalesced v27 gap remains Open.",
+    "limits": "Explicitly negotiated v27 delivery subset; supported default/headerless legacy protocol preserved. Broader remote protocol, unsupported controls, universal resume/cache, trace/call/task/lifecycle/pruning/budget-fact and general stack gaps stay separate. No SDK consumer, System, tenant or Hamster deployment; component publication recorded separately."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "3,155 distinct named passes across15 complete targets: nine owning libraries2,982, four Client integrations145, Workflow receipt3 and the unfiltered real native target25 in225.65s. Two existing Session tests ignored. Root verified95 exact Git/worktree/archive/full-index patch paths,615 artifact files and574 retained external files. Raw test sets are deduplicated; failed/partial/focused runs and internal fixture phases add no credit. Production strict covers10 affected libraries, actual integration strict and docs-snippets compile pass;92 Rust files format and diff checks pass. Exact compiled44c-to-final bridge contains two factual unit-fixture corrections plus mechanically equivalent Clippy changes, with explicit lock lifetime preservation; no executable relabelling. Actual25 covers both proxy modes and native child ownership, source/auth-bound custom reverse/drop adapters, foreign/unmapped answer rejection before policy/effect, queued aliases without duplicate effects, all known prewarm controls and end-before-first-message at actual final commit, original and generic address ownership, explicitnull cancel, real seed/consumed cancellation, genuine unconsumed withdrawal behind End in FIFO order, failed compaction with paid usage, lost ACK and terminal/admin fault rollback/commit/cold replay. Scoped owned tasks separate normalized publication/store mutation from default-stack callbacks without changing authored callback context or permissions. Atomic private publication validates native run/step/attempt/input and owner; arbitrary public facts/EOF/ACK are not settlement authority. Protected runtime128/eval12/lock/financial/xtask remain. Required failed executables and SQLite proof retained within the recorded1.75GiB output class; copied disposable originals retired only after hash/identity/quiescence verification. Component publication is pending; no Hamster deployment."
+}

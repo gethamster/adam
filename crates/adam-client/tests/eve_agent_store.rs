@@ -2866,3 +2866,172 @@ async fn reset_during_control_headers_aborts_old_waiters_without_posting_or_reta
 
 #[path = "eve_agent_store/named_unread_settlement.rs"]
 mod named_unread_settlement;
+
+mod delivery_store_facade {
+    use adam_client::clock::TokioSleeper;
+    use adam_client::transport::{ScriptedResponse, ScriptedTransport};
+    use adam_client::types::ClientOptions;
+    use adam_client::{
+        Client, DeliveryCommandOptions, DeliveryDispatchError, DeliveryReadOptions,
+        DeliverySavedLine, DeliverySendOptions, DeliveryStore, DeliveryStoreInit,
+    };
+    use adam_protocol::{
+        CommitLine, DeliveryReceipt, DeliverySessionState, RequestStatus, SessionStreamVersion27,
+        StoredSessionLine,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn state(next_line: u64) -> DeliverySessionState {
+        DeliverySessionState {
+            stream_version: SessionStreamVersion27,
+            session_id: "s".into(),
+            next_line,
+        }
+    }
+    fn context(transport: Arc<ScriptedTransport>) -> adam_client::SessionContext {
+        Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport,
+            Arc::new(TokioSleeper),
+        )
+        .sessions
+        .context()
+    }
+
+    #[tokio::test]
+    async fn store_follows_receipts_from_its_own_complete_prefix_with_one_shared_follower() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            ScriptedResponse::text(200, "{\"$eve\":\"stream.ended\"}\n")
+                .header("x-eve-stream-version", "27")
+                .header("x-eve-session-id", "s")
+                .header("x-eve-stream-tail-index", "3")
+        }));
+        let lines = vec![
+            DeliverySavedLine {
+                line: Some(0),
+                next_line: 1,
+                stored: Some(StoredSessionLine::Commit(CommitLine {
+                    at: "now".into(),
+                    facts: vec![
+                        json!({"type":"delivery.admitted","data":{"deliveryId":"d"}}),
+                        json!({"type":"delivery.settled","data":{"deliveryId":"d","outcome":"applied"}}),
+                    ],
+                })),
+            },
+            DeliverySavedLine {
+                line: None,
+                stored: None,
+                next_line: 4,
+            },
+        ];
+        let store = DeliveryStore::new(
+            context(transport.clone()),
+            DeliveryStoreInit {
+                session: Some(state(99)),
+                lines,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            store.snapshot().session.unwrap().next_line,
+            4,
+            "shared handle cannot claim unconsumed coverage"
+        );
+        let receipt = DeliveryReceipt {
+            session_id: "s".into(),
+            delivery_id: "d".into(),
+        };
+        let first = store.follow(receipt.clone()).unwrap();
+        let second = store.follow(receipt).unwrap();
+        let (a, b) = tokio::join!(
+            first.result::<serde_json::Value>(DeliveryReadOptions::default()),
+            second.result::<serde_json::Value>(DeliveryReadOptions::default())
+        );
+        assert_eq!(a.unwrap().status, RequestStatus::Completed);
+        assert_eq!(b.unwrap().status, RequestStatus::Completed);
+        tokio::task::yield_now().await;
+        assert_eq!(transport.requests.lock().await.len(), 1);
+        assert!(
+            transport.requests.lock().await[0]
+                .url
+                .contains("startIndex=4")
+        );
+        assert_eq!(store.snapshot().session.unwrap().next_line, 4);
+        assert!(
+            store
+                .follow(DeliveryReceipt {
+                    session_id: "foreign".into(),
+                    delivery_id: "d".into()
+                })
+                .is_err()
+        );
+        store.detach();
+    }
+
+    #[tokio::test]
+    async fn unknown_create_ack_pins_the_known_identity_and_blocks_automatic_recreation() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            ScriptedResponse::json(
+                202,
+                json!({"ok":true,"status":"accepted","sessionId":"s","deliveryId":"accepted"}),
+            )
+        }));
+        let store =
+            DeliveryStore::new(context(transport.clone()), DeliveryStoreInit::default()).unwrap();
+        for _ in 0..2 {
+            assert!(
+                matches!(store.send("hello".into(),DeliverySendOptions::default()).await,
+                Err(DeliveryDispatchError::PotentiallyCommitted { session_id:Some(ref id),delivery_id:Some(ref delivery),.. }) if id == "s" && delivery == "accepted")
+            );
+        }
+        assert_eq!(
+            transport.requests.lock().await.len(),
+            1,
+            "uncertain admission never becomes a second create"
+        );
+        assert_eq!(store.snapshot().session.unwrap().session_id, "s");
+        assert!(store.snapshot().error.is_some());
+    }
+
+    #[tokio::test]
+    async fn reset_revokes_preparation_and_controls_waiting_in_the_same_command_queue() {
+        let transport = Arc::new(ScriptedTransport::new(vec![]));
+        let store =
+            DeliveryStore::new(context(transport.clone()), DeliveryStoreInit::default()).unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let notify = entered.clone();
+        store.set_prepare_send(Some(Arc::new(move |input| {
+            let notify = notify.clone();
+            let release = release.clone();
+            Box::pin(async move {
+                notify.notify_one();
+                release.notified().await;
+                input
+            })
+        })));
+        let sending = store.clone();
+        let send = tokio::spawn(async move {
+            sending
+                .send("hello".into(), DeliverySendOptions::default())
+                .await
+        });
+        entered.notified().await;
+        let controlling = store.clone();
+        let control =
+            tokio::spawn(async move { controlling.clear(DeliveryCommandOptions::default()).await });
+        tokio::task::yield_now().await;
+        store.new_session();
+        assert!(matches!(
+            send.await.unwrap(),
+            Err(DeliveryDispatchError::Aborted)
+        ));
+        assert!(matches!(
+            control.await.unwrap(),
+            Err(DeliveryDispatchError::Aborted)
+        ));
+        assert!(transport.requests.lock().await.is_empty());
+        assert!(store.snapshot().session.is_none());
+    }
+}

@@ -52,6 +52,143 @@ use crate::session::turn_step_types::{
     DurableStepAction, DurableStepResult, DurableStepResultFields, TurnStepControl, TurnStepInput,
 };
 
+fn validate_native_delivery_indices(
+    result: &StepInput,
+    payload: &adam_protocol::session::DeliverPayload,
+    source_indices: &Option<adam_channel::adapter::DeliveryInputIndices>,
+    native_origin: Option<&super::delivery_state::DeliveryOrigin>,
+) -> SessionResult<()> {
+    if native_origin.is_some()
+        && result
+            .input_responses
+            .as_ref()
+            .is_some_and(|responses| !responses.is_empty())
+    {
+        let indices = source_indices.as_ref().ok_or_else(|| {
+            super::delivery_publication::source_refusal(
+                "The channel response has no native source coordinates.",
+            )
+        })?;
+        let responses = result
+            .input_responses
+            .as_ref()
+            .expect("checked response vector");
+        if indices.input_responses.len() != responses.len()
+            || responses
+                .iter()
+                .zip(&indices.input_responses)
+                .any(|(response, index)| {
+                    index.and_then(|index| {
+                        payload
+                            .input_responses
+                            .as_ref()
+                            .and_then(|responses| responses.get(index))
+                    }) != Some(response)
+                })
+        {
+            return Err(super::delivery_publication::source_refusal(
+                "The channel response changed its native answer coordinates.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn bind_native_delivery_carriers(
+    result: &mut StepInput,
+    payload: &adam_protocol::session::DeliverPayload,
+    source_indices: &Option<adam_channel::adapter::DeliveryInputIndices>,
+    origin: &super::delivery_state::DeliveryOrigin,
+) {
+    let mut carriers = adam_protocol::SessionDeliveryCarriers::default();
+    if result.message.is_some()
+        && payload.message.is_some()
+        && source_indices
+            .as_ref()
+            .is_some_and(|indices| indices.message)
+    {
+        carriers.message = Some(adam_protocol::SessionDeliveryCarrier {
+            source_event_id: origin.event_id.clone(),
+            payload_index: origin.payload_index,
+            response_index: None,
+            kind: adam_protocol::SessionDeliveryCarrierKind::Message,
+        });
+    }
+    carriers.attributed_responses = source_indices
+        .as_ref()
+        .map(|indices| {
+            indices
+                .input_responses
+                .iter()
+                .map(|index| {
+                    index
+                        .and_then(|index| origin.response_indices.get(index).copied())
+                        .map(|native_index| adam_protocol::SessionDeliveryCarrier {
+                            source_event_id: origin.event_id.clone(),
+                            payload_index: origin.payload_index,
+                            response_index: native_index,
+                            kind: if native_index.is_some() {
+                                adam_protocol::SessionDeliveryCarrierKind::InputResponse
+                            } else {
+                                adam_protocol::SessionDeliveryCarrierKind::Message
+                            },
+                        })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if carriers.message.is_none() {
+        result.text_responses_disabled = true;
+    }
+    result.session_delivery_carriers = Some(Box::new(carriers));
+}
+
+fn retain_native_delivery_ids(
+    guard: &mut adam_context::ContextContainer,
+    raw_delivery: &adam_protocol::DeliverHookPayload,
+    initial_emission_state: &adam_context::emission_state::HarnessEmissionState,
+) {
+    guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::None);
+    let has_turn_input = raw_delivery.payloads.iter().any(|payload| {
+        payload.message.is_some()
+            || payload
+                .input_responses
+                .as_ref()
+                .is_some_and(|responses| !responses.is_empty())
+    });
+    if has_turn_input {
+        let ids: Vec<String> = raw_delivery
+            .delivery_metadata
+            .iter()
+            .flatten()
+            .map(|entry| entry.metadata.delivery_id.clone())
+            .collect();
+        // A task notification continues the accepted parent answer; without its own
+        // public delivery IDs it must not replace that inherited ownership.
+        if !ids.is_empty() || raw_delivery.task_delivery_id.is_none() {
+            let next = if initial_emission_state.turn_id.is_empty() {
+                ids
+            } else {
+                let mut merged = guard
+                    .get(&TURN_DELIVERY_IDS_KEY)
+                    .cloned()
+                    .unwrap_or_default();
+                for id in ids {
+                    if !merged.contains(&id) {
+                        merged.push(id);
+                    }
+                }
+                merged
+            };
+            guard.set(&TURN_DELIVERY_IDS_KEY, next);
+        }
+    } else if !initial_emission_state.session_started
+        && let Some(delivery) = guard.get(&CHANNEL_DELIVERY_KEY).cloned()
+    {
+        guard.set(&TURN_DELIVERY_IDS_KEY, vec![delivery.delivery_id]);
+    }
+}
+
 /// Extra wiring one turn step needs that never crosses the durable boundary.
 #[derive(Clone)]
 pub struct TurnStepDependencies {
@@ -361,13 +498,64 @@ async fn run_session_step_with_completion_journal(
     let identity_stage = deps.history_identity_stage.clone();
     #[cfg(not(feature = "test-seams"))]
     let identity_stage = None;
-    let provider_call_ids = super::provider_call_ids::seed(
+    let provider_call_ids = match super::provider_call_ids::seed(
         workflow_ctx,
         &deps.session_writable,
         &initial_session,
         input.abort.as_ref(),
     )
-    .await?;
+    .await
+    {
+        Ok(ids) => ids,
+        Err(error) if error.is_turn_cancellation() => {
+            let retained = if foreign_active_delivery {
+                None
+            } else {
+                delivery.as_ref().and_then(|delivery| {
+                    delivery
+                        .payloads
+                        .iter()
+                        .filter_map(|payload| {
+                            let message = payload.message.clone()?;
+                            let input = StepInput {
+                                message: Some(message),
+                                ..Default::default()
+                            };
+                            Some(
+                                if adam_tasks::delivery_context::background_task_delivery_id(
+                                    delivery,
+                                )
+                                .is_some()
+                                {
+                                    adam_tasks::delivery_context::mark_background_task_step_input(
+                                        input,
+                                    )
+                                } else {
+                                    input
+                                },
+                            )
+                        })
+                        .reduce(|left, right| coalesce_turn_inputs(&left, &right))
+                })
+            };
+            if let Some(raw_delivery) = &raw_delivery {
+                retain_native_delivery_ids(
+                    &mut container,
+                    raw_delivery,
+                    &input.session_state.emission_state,
+                );
+            }
+            return create_cancelled_model_call_batch_result(
+                &input.serialized_context,
+                None,
+                &share(container),
+                &initial_session,
+                retained.as_ref(),
+            )
+            .await;
+        }
+        Err(error) => return Err(error),
+    };
     let history = ExecutionHistoryView::with_identity_stage(&initial_session, identity_stage)?;
     let initial_emission_state = input.session_state.emission_state.clone();
 
@@ -588,20 +776,53 @@ async fn run_session_step_with_completion_journal(
             if foreign_active_delivery {
                 ctx.lock().set(&AUTH_KEY, delivered_auth.clone());
             }
-            let outcome = if adapter.behavior.has_deliver() {
+            let projected = if adapter.behavior.has_deliver() {
                 scoped(
                     ctx.clone(),
-                    adapter.behavior.deliver(payload, &sink.adapter_ctx),
+                    adapter
+                        .behavior
+                        .deliver_with_source_indices(payload, &sink.adapter_ctx),
                 )
                 .await
                 .map_err(SessionError::from_box)?
             } else {
-                default_deliver_result(payload)
+                adam_channel::adapter::AdapterDelivery {
+                    input: default_deliver_result(payload),
+                    source_indices: Some(adam_channel::adapter::DeliveryInputIndices::identity(
+                        payload,
+                    )),
+                }
             };
+            let source_indices = projected.source_indices;
+            let outcome = projected.input;
+            if outcome.is_none()
+                && let (Some(capture), Some(origin)) = (
+                    adam_harness::usage_handoff::current_session_delivery_sink(),
+                    input.input.as_ref().and_then(|input| {
+                        input
+                            .delivery_origins
+                            .iter()
+                            .find(|origin| origin.selected_index == payload_index)
+                    }),
+                )
+            {
+                capture.record_skipped_delivery(&origin.event_id, origin.payload_index)?;
+            }
+
             if foreign_active_delivery {
                 ctx.lock().set(&AUTH_KEY, previous_auth.clone().flatten());
             }
             if let Some(mut result) = outcome {
+                // Adapter/serialized selectors cannot choose a native carrier.
+                result.session_delivery_carriers = None;
+                let native_origin = input.input.as_ref().and_then(|input| {
+                    input
+                        .delivery_origins
+                        .iter()
+                        .find(|origin| origin.selected_index == payload_index)
+                });
+                validate_native_delivery_indices(&result, payload, &source_indices, native_origin)?;
+
                 // Adapter output cannot choose the authenticated responder attribution.
                 result.attributed_input_responses =
                     result.input_responses.take().map(|responses| {
@@ -647,12 +868,23 @@ async fn run_session_step_with_completion_journal(
                     delivered_auth.clone(),
                     response_source.clone(),
                 );
+                if let Some(origin) = input.input.as_ref().and_then(|input| {
+                    input
+                        .delivery_origins
+                        .iter()
+                        .find(|origin| origin.selected_index == payload_index)
+                }) {
+                    bind_native_delivery_carriers(&mut result, payload, &source_indices, origin);
+                }
                 if foreign_active_delivery {
                     // A responder's button answer cannot steer through adapter-added text.
                     result.message = None;
                     result.message_auth = None;
                     result.input_text = None;
                     result.message_source_delivery_id = None;
+                    if let Some(carriers) = result.session_delivery_carriers.as_mut() {
+                        carriers.message = None;
+                    }
                     result.context = None;
                     result.client_context = None;
                     result.output_schema = None;
@@ -694,45 +926,7 @@ async fn run_session_step_with_completion_journal(
             }
         }
         if !ignored_active_delivery && let Some(raw_delivery) = &raw_delivery {
-            guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::None);
-            let has_turn_input = raw_delivery.payloads.iter().any(|payload| {
-                payload.message.is_some()
-                    || payload
-                        .input_responses
-                        .as_ref()
-                        .is_some_and(|responses| !responses.is_empty())
-            });
-            if has_turn_input {
-                let ids: Vec<String> = raw_delivery
-                    .delivery_metadata
-                    .iter()
-                    .flatten()
-                    .map(|entry| entry.metadata.delivery_id.clone())
-                    .collect();
-                // A task notification continues the accepted parent answer; without its own
-                // public delivery IDs it must not replace that inherited ownership.
-                if !ids.is_empty() || raw_delivery.task_delivery_id.is_none() {
-                    let next = if initial_emission_state.turn_id.is_empty() {
-                        ids
-                    } else {
-                        let mut merged = guard
-                            .get(&TURN_DELIVERY_IDS_KEY)
-                            .cloned()
-                            .unwrap_or_default();
-                        for id in ids {
-                            if !merged.contains(&id) {
-                                merged.push(id);
-                            }
-                        }
-                        merged
-                    };
-                    guard.set(&TURN_DELIVERY_IDS_KEY, next);
-                }
-            } else if !initial_emission_state.session_started
-                && let Some(delivery) = guard.get(&CHANNEL_DELIVERY_KEY).cloned()
-            {
-                guard.set(&TURN_DELIVERY_IDS_KEY, vec![delivery.delivery_id]);
-            }
+            retain_native_delivery_ids(&mut guard, raw_delivery, &initial_emission_state);
         }
         if raw_delivery.is_some() {
             let state = sink.adapter_ctx.state_snapshot();
@@ -938,11 +1132,11 @@ async fn run_session_step_with_completion_journal(
     let authorization_reports: Arc<
         parking_lot::Mutex<Vec<Arc<adam_harness::authorization::CompletionReport>>>,
     > = Arc::default();
-    let outcome = {
-        // A signal already aborted at entry (cancellation during an in-line runtime-action wait)
-        // must settle before the park-resume stages run, or the pending batch would re-park and
-        // later re-dispatch.
-        throw_if_turn_aborted(input.abort.as_ref())?;
+    // Entry cancellation uses the same durable cancellation conversion as a cancelled batch.
+    // It must settle before park-resume stages without escaping as a failed native attempt.
+    let outcome = if let Err(error) = throw_if_turn_aborted(input.abort.as_ref()) {
+        Err(SessionError::from(error))
+    } else {
         let resolved_for_batch = resolved.clone();
         run_model_call_batch(
             input.steering.as_ref(),

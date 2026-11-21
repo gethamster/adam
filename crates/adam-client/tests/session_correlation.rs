@@ -318,3 +318,116 @@ async fn preserves_the_saved_cursor_when_posting_the_new_request_fails() {
     assert!(error.to_string().contains("network failed"), "{error}");
     assert_eq!(resumed.state().stream_index, 0);
 }
+
+mod delivery_commits {
+    use adam_client::cancel::CancelSignal;
+    use adam_client::clock::TokioSleeper;
+    use adam_client::transport::{ScriptedResponse, ScriptedTransport};
+    use adam_client::types::ClientOptions;
+    use adam_client::{Client, DeliveryObservationError, DeliveryReadOptions};
+    use adam_protocol::{
+        DeliveryReceipt, DeliverySessionState, OutputPresence, RequestStatus,
+        SessionStreamVersion27,
+    };
+    use futures::StreamExt;
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    fn commits() -> String {
+        let first = json!({"at":"2026-01-01T00:00:00Z","facts":[
+            {"type":"session.started","data":{}},
+            {"type":"delivery.admitted","data":{"deliveryId":"d"}},
+            {"type":"delivery.consumed","data":{"deliveryId":"d","turnId":"t","parts":[]}},
+            {"type":"turn.started","data":{"turnId":"t","cause":{"deliveryId":"d"},"follows":null}}
+        ]});
+        let last = json!({"at":"2026-01-01T00:00:01Z","facts":[
+            {"type":"delivery.settled","data":{"deliveryId":"d","outcome":"handled","turnId":"t"}},
+            {"type":"content.completed","scope":{"turnId":"t"},"data":{"partId":"r","kind":"result","phase":"reply","value":null}},
+            {"type":"content.completed","scope":{"turnId":"t"},"data":{"partId":"text","kind":"text","phase":"reply","value":"exact reply"}},
+            {"type":"turn.settled","data":{"turnId":"t","outcome":"completed","reply":["text","r"]}},
+            {"type":"session.ended","data":{"outcome":"completed"}},
+            {"type":"future.fact","data":{}}
+        ]});
+        format!("{first}\n{last}\n{{\"$eve\":\"stream.ended\"}}\n")
+    }
+
+    #[tokio::test]
+    async fn delivery_readers_are_reusable_independent_and_finish_the_whole_terminal_commit() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            ScriptedResponse::text(200, commits())
+                .header("x-eve-stream-version", "27")
+                .header("x-eve-session-id", "s")
+        }));
+        let client = Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport.clone(),
+            Arc::new(TokioSleeper),
+        );
+        let session = client
+            .delivery_sessions()
+            .attach(DeliverySessionState {
+                stream_version: SessionStreamVersion27,
+                session_id: "s".into(),
+                next_line: 0,
+            })
+            .unwrap();
+        let delivery = session
+            .delivery(DeliveryReceipt {
+                session_id: "s".into(),
+                delivery_id: "d".into(),
+            })
+            .unwrap();
+        let abort = CancelSignal::new();
+        let mut abandoned = delivery.stream(DeliveryReadOptions {
+            signal: Some(abort.clone()),
+        });
+        assert_eq!(
+            abandoned.next().await.unwrap().unwrap().record.record_type,
+            "session.started"
+        );
+        assert_eq!(
+            session.state().next_line,
+            0,
+            "partial admitting line must be replayed"
+        );
+        abort.cancel();
+        assert!(matches!(
+            abandoned.next().await,
+            Some(Err(DeliveryObservationError::Aborted))
+        ));
+        drop(abandoned);
+        let (result, events) = tokio::join!(
+            delivery.result::<Option<String>>(DeliveryReadOptions::default()),
+            delivery
+                .stream(DeliveryReadOptions::default())
+                .collect::<Vec<_>>()
+        );
+        let result = result.unwrap();
+        assert_eq!(result.data, OutputPresence::Value(None));
+        assert_eq!(result.reply.as_deref(), Some("exact reply"));
+        assert_eq!(result.status, RequestStatus::Completed);
+        assert!(result.session_ended);
+        let events: Vec<_> = events.into_iter().collect::<Result<_, _>>().unwrap();
+        assert_eq!(events.last().unwrap().record.record_type, "session.ended");
+        assert!(events.last().unwrap().meta.end_of_line);
+        assert_eq!(
+            events.last().unwrap().meta.position.index,
+            4,
+            "unknown fact retains its source slot"
+        );
+        assert_eq!(session.state().next_line, 2);
+        assert!(
+            delivery
+                .result::<String>(DeliveryReadOptions::default())
+                .await
+                .is_err(),
+            "JSON null must not become absent on decode failure"
+        );
+        let again = delivery
+            .result::<Value>(DeliveryReadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(again.data, OutputPresence::Value(Value::Null));
+        assert_eq!(transport.requests.lock().await.len(), 5);
+    }
+}

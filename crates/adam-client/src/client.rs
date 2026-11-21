@@ -132,6 +132,11 @@ impl Client {
         }
     }
 
+    /// Modern collection sharing this client's transport and authenticated header resolver.
+    pub fn delivery_sessions(&self) -> crate::delivery_session::DeliverySessions {
+        crate::delivery_session::DeliverySessions::new(self.sessions.context())
+    }
+
     pub fn host(&self) -> &str {
         &self.host
     }

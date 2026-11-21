@@ -156,6 +156,11 @@ pub fn finish_resolved_input(input: FinishResolvedInput) -> ResolvePendingInputR
         deferred.client_context = client_context;
         has_deferred = true;
     }
+    deferred.session_delivery_carriers = delivery_carriers_for_responses(
+        resolved,
+        &input.leftover_responses,
+        deferred.message.is_some(),
+    );
     let consumed_message = resolved.is_some_and(|r| r.message_consumed);
     if has_deferred {
         return ResolvePendingInputResult {
@@ -183,12 +188,31 @@ pub fn finish_resolved_input(input: FinishResolvedInput) -> ResolvePendingInputR
     }
 }
 
+pub(crate) fn delivery_carriers_for_responses(
+    resolved: Option<&ResolvedStepInput>,
+    responses: &[InputResponse],
+    message: bool,
+) -> Option<Box<adam_protocol::SessionDeliveryCarriers>> {
+    let input = &resolved?.input;
+    let plain = input.input_responses.as_deref().unwrap_or_default();
+    let kept: Vec<usize> = crate::input_requests::canonical_response_positions(plain)
+        .into_iter()
+        .filter(|index| {
+            responses
+                .iter()
+                .any(|response| response.request_id == plain[*index].request_id)
+        })
+        .collect();
+    crate::usage_handoff::project_delivery_carriers(input, &kept, &[], message)
+}
+
 /// The deferrable projection of a resolved step input (`compactStepInput`).
 pub fn compact_step_input(input: Option<&ResolvedStepInput>) -> ResolvedStepInput {
     let Some(input) = input else {
         return ResolvedStepInput::default();
     };
     let mut result = StepInput {
+        session_delivery_carriers: input.input.session_delivery_carriers.clone(),
         attributed_input_responses: input.input.attributed_input_responses.clone(),
         native_approval_receipts: input.input.native_approval_receipts.clone(),
         ..Default::default()

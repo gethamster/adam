@@ -243,3 +243,10 @@ async fn snapshot_reads_the_full_prefix_without_advancing_the_handle() {
     // The originating handle's own cursor is untouched.
     assert_eq!(session.state().stream_index, 5);
 }
+
+/// Restore a cursor carrying explicit stream-27 provenance; legacy state fails to decode.
+pub fn restore_delivery_cursor(
+    saved: &str,
+) -> Result<adam_protocol::DeliverySessionState, serde_json::Error> {
+    serde_json::from_str(saved)
+}

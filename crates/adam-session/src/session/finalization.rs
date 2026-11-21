@@ -121,6 +121,14 @@ async fn finalize_session_with_checkpoint(
             "terminal sandbox cleanup remains unresolved"
         );
     }
+    if let Ok(entry) = &result {
+        super::delivery_settlement::stage_terminal_ready(
+            context.ctx,
+            super::delivery_publication::enabled(context.serialized_context),
+            &serde_json::to_value(entry)?,
+        )
+        .await?;
+    }
     result
 }
 

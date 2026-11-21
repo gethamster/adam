@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use tracing::Instrument;
 
 use crate::clock::{SharedClock, SystemClock};
 use crate::error::{WorkflowError, WorldError};
@@ -21,6 +22,20 @@ use crate::worker::{Worker, WorkerHandle};
 #[cfg(test)]
 #[path = "callback_hook_tests.rs"]
 mod callback_hook_tests;
+
+struct HookWriteTask {
+    handle: tokio::task::JoinHandle<Result<EventResult, WorldError>>,
+    armed: bool,
+}
+
+impl Drop for HookWriteTask {
+    fn drop(&mut self) {
+        if self.armed {
+            // An abort request cannot prove that a transaction did not already commit.
+            self.handle.abort();
+        }
+    }
+}
 
 /// Engine-wide settings.
 #[derive(Clone, Debug)]
@@ -182,6 +197,38 @@ impl Engine {
         input: JsonValue,
         options: StartOptions,
     ) -> Result<RunHandle, WorkflowError> {
+        self.start_with_session_projection(workflow_id, input, options, None)
+            .await
+    }
+
+    /// Starts a Session with its native publication baseline in the same event transaction.
+    /// The carrier is native source data, not a deserialized command capability.
+    pub async fn start_session_publication(
+        self: &Arc<Self>,
+        workflow_id: &str,
+        input: JsonValue,
+        options: StartOptions,
+        projection: SessionPublicationStart,
+    ) -> Result<RunHandle, WorkflowError> {
+        if !self.store.supports_atomic_publication() {
+            return Err(WorldError::ExecutionFencingUnsupported.into());
+        }
+        self.start_with_session_projection(
+            workflow_id,
+            input,
+            options,
+            Some(NativeSessionEventProjection::Start(projection)),
+        )
+        .await
+    }
+
+    async fn start_with_session_projection(
+        self: &Arc<Self>,
+        workflow_id: &str,
+        input: JsonValue,
+        options: StartOptions,
+        projection: Option<NativeSessionEventProjection>,
+    ) -> Result<RunHandle, WorkflowError> {
         if options.start_hook.is_some() && !self.store.supports_atomic_start_hook() {
             return Err(WorldError::InvalidRequest(
                 "The workflow store does not support atomic start hooks.".into(),
@@ -222,18 +269,19 @@ impl Engine {
                 execution_context: options.execution_context,
             },
         );
-        let result = self
-            .store
-            .create_event(
-                None,
-                request,
-                CreateEventParams {
-                    event_count: None,
-                    run_id: Some(run_id),
-                    start_hook: options.start_hook,
-                },
-            )
-            .await?;
+        let params = CreateEventParams {
+            event_count: None,
+            run_id: Some(run_id),
+            start_hook: options.start_hook,
+        };
+        let result = match projection {
+            Some(projection) => {
+                self.store
+                    .create_session_event(None, request, params, projection)
+                    .await?
+            }
+            None => self.store.create_event(None, request, params).await?,
+        };
         Ok(RunHandle {
             engine: Arc::clone(self),
             run_id: result.run.run_id,
@@ -263,7 +311,17 @@ impl Engine {
             .await
         {
             Ok(result) => self.purge_terminal_payloads(&result.run).await,
-            Err(WorldError::EntityConflict(_) | WorldError::RunExpired(_)) => Ok(()),
+            Err(error @ (WorldError::EntityConflict(_) | WorldError::RunExpired(_))) => {
+                // A source/publication conflict is not proof that cancellation happened.
+                // Only an actual terminal run and its native closure receipt can make this
+                // administrative retry successful. Explicit-Zero tombstones are verified by
+                // the backend without resurrecting their purged payloads.
+                let metadata = self.store.get_run_metadata(run_id).await?;
+                if !metadata.status.is_terminal() {
+                    return Err(error);
+                }
+                self.store.verify_session_terminal_publication(run_id).await
+            }
             Err(error) => Err(error),
         }
     }
@@ -303,7 +361,7 @@ impl Engine {
         resume_id: Option<String>,
     ) -> Result<ResumedHook, WorldError> {
         let hook = self.store.get_hook_by_token(token).await?;
-        self.resume_resolved_hook(hook, payload, resume_id, None)
+        self.resume_resolved_hook(hook, payload, resume_id, None, None)
             .await
     }
 
@@ -325,7 +383,7 @@ impl Engine {
             return Err(WorldError::HookNotFound(token.to_string()));
         }
         let purpose = hook.purpose;
-        self.resume_resolved_hook(hook, payload, None, purpose)
+        self.resume_resolved_hook(hook, payload, None, purpose, None)
             .await
     }
 
@@ -338,6 +396,42 @@ impl Engine {
         payload: JsonValue,
         purpose: HookPurpose,
     ) -> Result<ResumedHook, WorldError> {
+        self.resume_exact_hook(run_id, hook_id, token, payload, purpose, None)
+            .await
+    }
+
+    /// Registers the actual accepted Session command with its guarded HookReceived event.
+    pub async fn resume_session_publication(
+        &self,
+        run_id: &str,
+        hook_id: &str,
+        token: &str,
+        payload: JsonValue,
+        projection: SessionIngressProjection,
+    ) -> Result<ResumedHook, WorldError> {
+        if !self.store.supports_atomic_publication() {
+            return Err(WorldError::ExecutionFencingUnsupported);
+        }
+        self.resume_exact_hook(
+            run_id,
+            hook_id,
+            token,
+            payload,
+            HookPurpose::SessionInbox,
+            Some(NativeSessionEventProjection::Ingress(projection)),
+        )
+        .await
+    }
+
+    async fn resume_exact_hook(
+        &self,
+        run_id: &str,
+        hook_id: &str,
+        token: &str,
+        payload: JsonValue,
+        purpose: HookPurpose,
+        projection: Option<NativeSessionEventProjection>,
+    ) -> Result<ResumedHook, WorldError> {
         let hook = self.store.get_hook(hook_id).await?;
         if hook.run_id != run_id
             || hook.token != token
@@ -347,7 +441,7 @@ impl Engine {
         {
             return Err(WorldError::HookNotFound(hook_id.into()));
         }
-        self.resume_resolved_hook(hook, payload, None, Some(purpose))
+        self.resume_resolved_hook(hook, payload, None, Some(purpose), projection)
             .await
     }
 
@@ -357,6 +451,7 @@ impl Engine {
         payload: JsonValue,
         resume_id: Option<String>,
         expected_purpose: Option<HookPurpose>,
+        projection: Option<NativeSessionEventProjection>,
     ) -> Result<ResumedHook, WorldError> {
         let mut request = CreateEvent::new(
             Some(&hook.hook_id),
@@ -369,10 +464,40 @@ impl Engine {
         if let Some(resume_id) = resume_id {
             request = request.with_resume_id(resume_id);
         }
-        let result = self
-            .store
-            .create_event(Some(&hook.run_id), request, CreateEventParams::default())
-            .await?;
+        #[cfg(debug_assertions)]
+        crate::body_guard::assert_outside_body(if projection.is_some() {
+            "create_session_event"
+        } else {
+            "create_event"
+        });
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+            WorldError::Storage("Native hook writes require an active Tokio runtime".into())
+        })?;
+        let store = self.store.clone();
+        let run_id = hook.run_id.clone();
+        let params = CreateEventParams::default();
+        let handle = runtime.spawn(
+            async move {
+                match projection {
+                    Some(projection) => {
+                        store
+                            .create_session_event(Some(&run_id), request, params, projection)
+                            .await
+                    }
+                    None => store.create_event(Some(&run_id), request, params).await,
+                }
+            }
+            .instrument(tracing::Span::current()),
+        );
+        let mut pending = HookWriteTask {
+            handle,
+            armed: true,
+        };
+        let result = (&mut pending.handle).await;
+        pending.armed = false;
+        let result = result.map_err(|_| {
+            WorldError::Storage("Native hook write task did not return an acknowledgement".into())
+        })??;
         Ok(ResumedHook {
             run_id: hook.run_id,
             hook_id: hook.hook_id,
@@ -544,5 +669,41 @@ impl RunHandle {
 
     pub fn engine(&self) -> &Arc<Engine> {
         &self.engine
+    }
+}
+
+#[cfg(test)]
+mod hook_write_task_tests {
+    use super::*;
+
+    struct TaskDropped(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for TaskDropped {
+        fn drop(&mut self) {
+            if let Some(signal) = self.0.take() {
+                let _ = signal.send(());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_hook_write_guard_aborts_its_started_task() {
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (signal, dropped) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _signal = TaskDropped(Some(signal));
+            entered.send(()).unwrap();
+            std::future::pending::<Result<EventResult, WorldError>>().await
+        });
+        let guard = HookWriteTask {
+            handle,
+            armed: true,
+        };
+        started.await.unwrap();
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), dropped)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

@@ -34,6 +34,14 @@ pub struct SessionStateTransition {
     pub session_state: Option<DurableSessionState>,
 }
 
+/// Native filter coordinates; data must be revalidated against the completed routing step.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoutedPayloadIndices {
+    pub payload_index: usize,
+    pub response_indices: Vec<Option<usize>>,
+}
+
 /// A Session-owned publication, executed only inside its existing routing step.
 /// The writable is retained from the owning cursor, never reconstructed from event data.
 #[derive(Clone)]
@@ -47,6 +55,7 @@ pub struct SessionEventPublication {
             + Sync,
     >,
     step: Option<adam_workflow::StepCtx>,
+    route_indices: Arc<parking_lot::Mutex<Option<Vec<RoutedPayloadIndices>>>>,
 }
 
 /// Explicit native publication supplied by an embedder or standalone transport fixture.
@@ -107,6 +116,7 @@ impl SessionEventPublication {
                 })
             }),
             step: None,
+            route_indices: Arc::default(),
         }
     }
 
@@ -117,6 +127,7 @@ impl SessionEventPublication {
         Self {
             publish: Arc::new(move |_, input| publish(input)),
             step: None,
+            route_indices: Arc::default(),
         }
     }
 
@@ -124,7 +135,15 @@ impl SessionEventPublication {
         Self {
             publish: self.publish.clone(),
             step: Some(step),
+            route_indices: self.route_indices.clone(),
         }
+    }
+
+    pub fn record_remainder_indices(&self, indices: Vec<RoutedPayloadIndices>) {
+        *self.route_indices.lock() = Some(indices);
+    }
+    pub fn remainder_indices(&self) -> Option<Vec<RoutedPayloadIndices>> {
+        self.route_indices.lock().clone()
     }
 
     /// Publishes through the required native callback. A Session-owned callback rejects unbound use.
@@ -215,8 +234,21 @@ pub trait ChildSessionRuntime: Send + Sync {
         _session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
         _receipt_evidence: &'a [crate::session::delivery_receipts::DeliveryReceiptEvidence],
-        _publication: SessionEventPublication,
+        publication: SessionEventPublication,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
+        publication.record_remainder_indices(
+            delivery
+                .payloads
+                .iter()
+                .enumerate()
+                .map(|(payload_index, payload)| RoutedPayloadIndices {
+                    payload_index,
+                    response_indices: (0..payload.input_responses.as_ref().map_or(0, Vec::len))
+                        .map(Some)
+                        .collect(),
+                })
+                .collect(),
+        );
         Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) })
     }
 

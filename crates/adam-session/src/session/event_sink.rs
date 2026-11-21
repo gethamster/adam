@@ -63,6 +63,7 @@ pub struct SessionEventSink {
 #[derive(Clone)]
 struct SessionWriter {
     writable: RunWritable,
+    publication: Option<Arc<dyn adam_harness::usage_handoff::SessionDeliveryDecisionSink>>,
     failure: Arc<parking_lot::Mutex<Option<SessionStreamWriteError>>>,
     append: Arc<tokio::sync::Mutex<()>>,
 }
@@ -71,12 +72,16 @@ impl SessionWriter {
     fn new(writable: RunWritable) -> Self {
         Self {
             writable,
+            publication: adam_harness::usage_handoff::current_session_delivery_sink(),
             failure: Arc::default(),
             append: Arc::default(),
         }
     }
 
     fn ensure_live(&self) -> HarnessResult<()> {
+        if let Some(publication) = &self.publication {
+            publication.ensure_publication_live()?;
+        }
         match self.failure.lock().as_ref() {
             Some(error) => Err(HarnessError::SessionStreamWrite(error.clone())),
             None => Ok(()),
@@ -109,10 +114,15 @@ impl SessionWriter {
         Ok(())
     }
 
-    async fn write(&self, bytes: bytes::Bytes) -> HarnessResult<u64> {
-        // No authored or adapter callback runs under this gate; only physical append does.
+    async fn write_normalized(&self, event: &StreamEvent) -> HarnessResult<u64> {
+        let bytes = encode_message_stream_event(event);
         let _append = self.append.lock().await;
         self.ensure_live()?;
+        if let Some(publication) = &self.publication
+            && let Some(position) = publication.publish_normalized(event, bytes.clone()).await?
+        {
+            return Ok(position);
+        }
         match self.writable.write(bytes).await {
             Ok(position) => Ok(position),
             Err(cause) => {
@@ -322,7 +332,7 @@ pub fn create_session_event_sink_with_cancellation(
                     .cloned()
                 };
                 let stamped = stamp_message_stream_event(to_emit, delivery_ids.as_deref());
-                let position = stream.write(encode_message_stream_event(&stamped)).await?;
+                let position = stream.write_normalized(&stamped).await?;
                 adam_context::dynamic_resolve_context::record_dynamic_commit(
                     &mut ctx.lock(),
                     &stamped,

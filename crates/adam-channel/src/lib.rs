@@ -33,6 +33,7 @@ pub mod compiled_channel;
 pub mod conversation_context;
 pub mod cross_channel_receive;
 pub mod define_channel;
+pub mod delivery;
 pub mod delivery_metadata;
 pub mod forwarded_principal;
 pub mod http;
@@ -76,6 +77,11 @@ pub use compiled_channel::*;
 pub use conversation_context::*;
 pub use cross_channel_receive::*;
 pub use define_channel::*;
+pub use delivery::{
+    AcceptedCommand, CancelTarget, Delivery, DeliveryCommand, DeliveryControl,
+    DeliveryControlOptions, DeliveryReadOptions, DeliveryRuntimeError, SessionLineReadOptions,
+    SessionLineStream,
+};
 pub use delivery_metadata::*;
 pub use forwarded_principal::*;
 pub use http::*;

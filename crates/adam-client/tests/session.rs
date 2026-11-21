@@ -1666,3 +1666,193 @@ async fn end_failure_never_falls_back_to_reset_or_creates_another_session() {
         assert_eq!(path(&requests[0].url), "/eve/v1/session/session_1/end");
     }
 }
+
+mod delivery_commands {
+    use adam_client::clock::TokioSleeper;
+    use adam_client::transport::{ScriptedResponse, ScriptedTransport};
+    use adam_client::types::ClientOptions;
+    use adam_client::{
+        Client, DeliveryAnswer, DeliveryCancelTarget, DeliveryCommandOptions,
+        DeliveryDispatchError, DeliveryRespondOptions, DeliverySendOptions,
+    };
+    use adam_protocol::{DeliverySessionState, SessionStreamVersion27};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    fn client(transport: Arc<ScriptedTransport>) -> Client {
+        Client::with_transport(
+            ClientOptions::new("https://eve.test"),
+            transport,
+            Arc::new(TokioSleeper),
+        )
+    }
+    fn state() -> DeliverySessionState {
+        DeliverySessionState {
+            stream_version: SessionStreamVersion27,
+            session_id: "fixed".into(),
+            next_line: 0,
+        }
+    }
+    fn ack() -> ScriptedResponse {
+        ScriptedResponse::json(
+            202,
+            json!({"ok":true,"status":"accepted","sessionId":"fixed","deliveryId":"delivery"}),
+        )
+        .header("x-eve-stream-version", "27")
+    }
+
+    #[tokio::test]
+    async fn all_controls_return_receipts_and_keep_explicit_null_distinct_from_omission() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| ack()));
+        let session = client(transport.clone())
+            .delivery_sessions()
+            .attach(state())
+            .unwrap();
+        session
+            .cancel(
+                DeliveryCancelTarget::Current,
+                DeliveryCommandOptions::default(),
+            )
+            .await
+            .unwrap();
+        session
+            .cancel(
+                DeliveryCancelTarget::NoTurn,
+                DeliveryCommandOptions::default(),
+            )
+            .await
+            .unwrap();
+        session
+            .clear(DeliveryCommandOptions::default())
+            .await
+            .unwrap();
+        session
+            .compact(DeliveryCommandOptions::default())
+            .await
+            .unwrap();
+        let end = session
+            .end(Some("done".into()), DeliveryCommandOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(end.session_id(), "fixed");
+        let requests = transport.requests.lock().await;
+        let bodies: Vec<Value> = requests
+            .iter()
+            .map(|r| serde_json::from_slice(r.body.as_ref().unwrap()).unwrap())
+            .collect();
+        assert!(bodies[0].get("turnId").is_none());
+        assert_eq!(bodies[1]["turnId"], Value::Null);
+        assert_eq!(bodies[2], json!({}));
+        assert_eq!(bodies[3], json!({}));
+        assert_eq!(bodies[4], json!({"reason":"done"}));
+        assert!(
+            requests
+                .iter()
+                .all(|r| r.headers.iter().any(|(name, value)| name
+                    .eq_ignore_ascii_case("x-eve-stream-version")
+                    && value == "27"))
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_use_answer_only_options_and_preserve_idempotency_identity() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| ack()));
+        let session = client(transport.clone())
+            .delivery_sessions()
+            .attach(state())
+            .unwrap();
+        session
+            .respond(
+                vec![DeliveryAnswer {
+                    interaction_id: "interaction".into(),
+                    option_id: Some("yes".into()),
+                    text: None,
+                }],
+                DeliveryRespondOptions {
+                    command: DeliveryCommandOptions {
+                        idempotency_key: Some("operation".into()),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let requests = transport.requests.lock().await;
+        let body: Value = serde_json::from_slice(requests[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"answers":[{"interactionId":"interaction","optionId":"yes"}],"idempotencyKey":"operation"})
+        );
+    }
+
+    #[tokio::test]
+    async fn old_peer_create_ack_is_potentially_committed_and_never_retried() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            ScriptedResponse::json(
+                202,
+                json!({"ok":true,"status":"accepted","sessionId":"actual","deliveryId":"accepted"}),
+            )
+        }));
+        let result = client(transport.clone())
+            .delivery_sessions()
+            .create("hello".into(), DeliverySendOptions::default())
+            .await;
+        assert!(
+            matches!(result, Err(DeliveryDispatchError::PotentiallyCommitted { session_id:Some(ref s), delivery_id:Some(ref d), .. }) if s == "actual" && d == "accepted")
+        );
+        assert_eq!(transport.requests.lock().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn delivery_keys_do_not_turn_creation_into_an_unsupported_identity_request() {
+        let transport = Arc::new(ScriptedTransport::with_handler(|_| {
+            panic!("an unsupported create identity must not reach the transport")
+        }));
+        let sessions = client(transport.clone()).delivery_sessions();
+        assert!(matches!(
+            sessions
+                .create(
+                    "hello".into(),
+                    DeliverySendOptions {
+                        idempotency_key: Some("delivery-key".into()),
+                        ..Default::default()
+                    },
+                )
+                .await,
+            Err(DeliveryDispatchError::Invalid(_))
+        ));
+        assert!(matches!(
+            sessions
+                .prewarm(DeliveryCommandOptions {
+                    idempotency_key: Some("delivery-key".into()),
+                    ..Default::default()
+                })
+                .await,
+            Err(DeliveryDispatchError::Invalid(_))
+        ));
+        assert!(transport.requests.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_profile_header_cannot_turn_a_missing_or_foreign_receipt_into_acceptance() {
+        for value in [
+            json!({"ok":true,"status":"accepted","deliveryId":"d"}),
+            json!({"ok":true,"status":"accepted","sessionId":"foreign","deliveryId":"d"}),
+        ] {
+            let transport = Arc::new(ScriptedTransport::new(vec![
+                ScriptedResponse::json(202, value).header("x-eve-stream-version", "27"),
+            ]));
+            let session = client(transport.clone())
+                .delivery_sessions()
+                .attach(state())
+                .unwrap();
+            assert!(matches!(
+                session.clear(DeliveryCommandOptions::default()).await,
+                Err(DeliveryDispatchError::PotentiallyCommitted { .. })
+            ));
+            assert_eq!(session.state(), state());
+            assert_eq!(transport.requests.lock().await.len(), 1);
+        }
+    }
+}

@@ -159,6 +159,15 @@ impl Session {
         message: impl Into<UserContent>,
         options: SessionSendOptions,
     ) -> Result<SessionSendCommandResult, BoxError> {
+        let command = self.prepare_send_command(message, options)?;
+        self.runtime.send_to_session(&self.id, command).await
+    }
+
+    fn prepare_send_command(
+        &self,
+        message: impl Into<UserContent>,
+        options: SessionSendOptions,
+    ) -> Result<SendCommand, BoxError> {
         adam_protocol::session::validate_delivery_idempotency_key(
             options.delivery.idempotency_key.as_deref(),
         )?;
@@ -194,7 +203,7 @@ impl Session {
             title: options.title,
             ..Default::default()
         };
-        self.runtime.send_to_session(&self.id, command).await
+        Ok(command)
     }
 
     /// Answers pending input requests on this exact session ID.
@@ -203,6 +212,15 @@ impl Session {
         input_responses: Vec<InputResponse>,
         options: SessionRespondOptions,
     ) -> Result<SessionSendCommandResult, BoxError> {
+        let command = self.prepare_respond_command(input_responses, options)?;
+        self.runtime.send_to_session(&self.id, command).await
+    }
+
+    fn prepare_respond_command(
+        &self,
+        input_responses: Vec<InputResponse>,
+        options: SessionRespondOptions,
+    ) -> Result<SendCommand, BoxError> {
         adam_protocol::session::validate_delivery_idempotency_key(
             options.idempotency_key.as_deref(),
         )?;
@@ -234,7 +252,7 @@ impl Session {
             request_id: self.metadata.request_id.clone(),
             ..Default::default()
         };
-        self.runtime.send_to_session(&self.id, command).await
+        Ok(command)
     }
 
     /// Requests cancellation of this exact session's active turn and optionally its owned tasks.
@@ -263,6 +281,132 @@ impl Session {
     /// Compatibility entry point for ending this exact session ID.
     pub async fn reset(&self, reason: Option<String>) -> Result<ResetSessionResult, BoxError> {
         self.end(reason).await
+    }
+
+    /// Sends accepted work through the same validated command builder as legacy sends.
+    pub async fn send_delivery(
+        &self,
+        message: impl Into<UserContent>,
+        options: SessionSendOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        let command = self.prepare_send_command(message, options)?;
+        let accepted = self
+            .runtime
+            .dispatch_delivery_session(&self.id, crate::delivery::DeliveryCommand::Send(command))
+            .await?;
+        self.accepted_delivery(accepted)
+    }
+
+    /// Answers published interactions while retaining the actual native responder identity.
+    pub async fn respond_delivery(
+        &self,
+        responses: Vec<InputResponse>,
+        options: SessionRespondOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        let command = self.prepare_respond_command(responses, options)?;
+        let accepted = self
+            .runtime
+            .dispatch_delivery_session(&self.id, crate::delivery::DeliveryCommand::Respond(command))
+            .await?;
+        self.accepted_delivery(accepted)
+    }
+
+    fn accepted_delivery(
+        &self,
+        accepted: crate::delivery::AcceptedCommand,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        if !accepted.receipt.belongs_to(&self.id) {
+            return Err(adam_protocol::DeliveryReadError::ReceiptMismatch.into());
+        }
+        crate::delivery::Delivery::new(accepted, self.runtime.clone())
+    }
+
+    /// Observes a retained receipt on this exact session without submitting more work.
+    pub fn follow_delivery(
+        &self,
+        receipt: adam_protocol::DeliveryReceipt,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.accepted_delivery(crate::delivery::AcceptedCommand {
+            receipt,
+            acknowledgement: None,
+        })
+    }
+
+    /// Dispatches one typed control and returns its independently observable acceptance.
+    pub async fn control_delivery(
+        &self,
+        action: crate::delivery::DeliveryControl,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        adam_protocol::session::validate_delivery_idempotency_key(
+            options.idempotency_key.as_deref(),
+        )?;
+        let delivery = self.create_delivery(options.delivery_id.as_deref());
+        let command = crate::delivery::DeliveryCommand::Control {
+            action,
+            auth: options.auth,
+            idempotency_key: options.idempotency_key,
+            delivery_id: options.delivery_id,
+            delivery,
+        };
+        let accepted = self
+            .runtime
+            .dispatch_delivery_session(&self.id, command)
+            .await?;
+        self.accepted_delivery(accepted)
+    }
+
+    pub async fn cancel_delivery(
+        &self,
+        target: crate::delivery::CancelTarget,
+        task_id: Option<String>,
+        tasks: Option<bool>,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(
+            crate::delivery::DeliveryControl::Cancel {
+                target,
+                task_id,
+                tasks,
+            },
+            options,
+        )
+        .await
+    }
+
+    pub async fn clear_delivery(
+        &self,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(crate::delivery::DeliveryControl::Clear, options)
+            .await
+    }
+
+    pub async fn compact_delivery(
+        &self,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(crate::delivery::DeliveryControl::Compact, options)
+            .await
+    }
+
+    pub async fn end_delivery(
+        &self,
+        reason: Option<String>,
+        options: crate::delivery::DeliveryControlOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        self.control_delivery(crate::delivery::DeliveryControl::End { reason }, options)
+            .await
+    }
+
+    pub async fn get_session_lines(
+        &self,
+        options: crate::delivery::SessionLineReadOptions,
+    ) -> Result<crate::delivery::SessionLineStream, BoxError> {
+        self.runtime.get_session_lines(&self.id, options).await
+    }
+    pub async fn get_session_line_tail(&self) -> Result<i64, BoxError> {
+        self.runtime.get_session_line_tail(&self.id).await
     }
 
     pub async fn get_event_stream(

@@ -1,0 +1,803 @@
+//! Real owned HTTP/native delivery publication, independent observation, and cold SQLite reads.
+
+use super::end_control::{client, owner_is_alice, ready, session_ids, terminal};
+use super::*;
+use adam_client::{
+    Delivery, DeliveryAnswer, DeliveryCancelTarget, DeliveryCommandOptions, DeliveryReadOptions,
+    DeliveryRespondOptions, DeliverySendOptions, DeliveryStore, DeliveryStoreInit,
+};
+use adam_protocol::{
+    DeliveryOutcome, DeliveryReceipt, DeliveryResult, DeliverySessionState, RequestStatus,
+    SessionStreamFact, SessionStreamVersion27,
+};
+use adam_workflow::testing::{ChaosMode, ChaosStore};
+use adam_workflow::{
+    Event, EventData, EventType, PUBLICATION_RECEIPTS_STREAM, SESSION_LINES_STREAM,
+    SessionJournalRecord, SessionNativeSource, WorldStore,
+};
+
+type FaultHandle = Arc<Mutex<Option<Arc<ChaosStore>>>>;
+
+impl Fixture {
+    /// This mode alone authorizes Alice's actual tool approval and retains the native journal.
+    pub(super) async fn start_delivery(
+        directory: tempfile::TempDir,
+        fault: Option<(ChaosMode, FaultHandle)>,
+    ) -> Self {
+        Self::start_with_routes(
+            move |app, observed| configure_delivery_app(app, observed, fault),
+            true,
+            Some(directory),
+        )
+        .await
+    }
+}
+
+fn configure_delivery_app(
+    app: TestApp,
+    observed: Arc<Observations>,
+    fault: Option<(ChaosMode, FaultHandle)>,
+) -> TestApp {
+    use adam_definitions::agent::{
+        AgentDefinition, Experimental, WorkflowConfig, WorkflowRetention,
+    };
+    let mut definition = tool(observed.clone());
+    let Some(Approval::Configured { response, .. }) = &mut definition.approval else {
+        unreachable!()
+    };
+    *response = Some(Arc::new(move |ctx| {
+        let observed = observed.clone();
+        Box::pin(async move {
+            assert_eq!(ctx.request.tool_name, TOOL);
+            assert_eq!(ctx.request.tool_input, Some(json!({"service":"api"})));
+            assert_eq!(
+                ctx.session
+                    .initiator
+                    .as_ref()
+                    .map(|auth| auth.principal_id.as_str()),
+                Some("alice")
+            );
+            observed.policies.lock().unwrap().push(PolicyObservation {
+                request: ctx.request.request_id.clone(),
+                call: ctx.request.call_id.clone(),
+                requester: ctx
+                    .request
+                    .principal
+                    .as_ref()
+                    .map(|auth| auth.principal_id.clone()),
+                responder: ctx.responder.principal_id.clone(),
+                decision: ctx.response.decision,
+            });
+            Ok(
+                if ctx.responder.principal_id == "alice"
+                    && ctx.response.decision == ApprovalResponseKind::Approve
+                {
+                    ApprovalResponseDecision::Allowed
+                } else {
+                    ApprovalResponseDecision::Rejected {
+                        reason: "Only Alice approves this delivery fixture.".into(),
+                    }
+                },
+            )
+        })
+    }));
+    let tools = app
+        .tools
+        .iter()
+        .filter(|(name, _)| name != TOOL)
+        .cloned()
+        .collect();
+    let mut app = TestApp { tools, ..app }.with_tool(TOOL, definition);
+    let agent = AgentDefinition {
+        experimental: Some(Experimental {
+            workflow: Some(WorkflowConfig {
+                retention: Some(WorkflowRetention::Default),
+                ..Default::default()
+            }),
+        }),
+        ..AgentDefinition::new(app.model.clone())
+    };
+    if let Some((mode, output)) = fault {
+        // Compose the fixture's actual file store; replacing this wrapper with the
+        // TestRuntime default would stop testing fixture.database altogether.
+        let original = app
+            .store_wrapper
+            .take()
+            .expect("existing SQLite fixture wrapper");
+        app = app.with_store(move |inner| {
+            let wrapped = Arc::new(ChaosStore::new(original(inner), usize::MAX, mode));
+            *output.lock().unwrap() = Some(wrapped.clone());
+            wrapped
+        });
+    }
+    app.with_agent(agent)
+}
+
+pub(super) fn command(key: &str) -> DeliveryCommandOptions {
+    DeliveryCommandOptions {
+        idempotency_key: Some(key.into()),
+        ..Default::default()
+    }
+}
+fn send_options(key: &str) -> DeliverySendOptions {
+    DeliverySendOptions {
+        idempotency_key: Some(key.into()),
+        ..Default::default()
+    }
+}
+pub(super) fn answer(interaction: &str, option: &str) -> Vec<DeliveryAnswer> {
+    vec![DeliveryAnswer {
+        interaction_id: interaction.into(),
+        option_id: Some(option.into()),
+        text: None,
+    }]
+}
+pub(super) async fn result(delivery: &Delivery) -> DeliveryResult<Value> {
+    bounded(delivery.result(DeliveryReadOptions::default()))
+        .await
+        .unwrap()
+}
+async fn facts(delivery: &Delivery) -> Vec<SessionStreamFact> {
+    bounded(
+        delivery
+            .stream(DeliveryReadOptions::default())
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .into_iter()
+    .collect::<Result<_, _>>()
+    .unwrap()
+}
+fn count(facts: &[SessionStreamFact], kind: &str, receipt: &DeliveryReceipt) -> usize {
+    facts
+        .iter()
+        .filter(|fact| {
+            fact.record.record_type == kind && fact.record.data["deliveryId"] == receipt.delivery_id
+        })
+        .count()
+}
+pub(super) async fn native(fixture: &Fixture, id: &str) -> Vec<Event> {
+    adam_workflow::load_all_events(fixture.database.as_ref(), id)
+        .await
+        .unwrap()
+}
+pub(super) async fn chunks(
+    fixture: &Fixture,
+    id: &str,
+    name: &str,
+) -> Vec<tokio_util::bytes::Bytes> {
+    let tail = fixture
+        .database
+        .stream_info(id, name)
+        .await
+        .unwrap()
+        .tail_index;
+    let mut offset = 0;
+    let mut chunks = Vec::new();
+    while offset <= tail {
+        let page = fixture
+            .database
+            .stream_chunks(id, name, offset as u64, 256)
+            .await
+            .unwrap();
+        assert_eq!(page.start_index, offset as u64);
+        assert!(!page.chunks.is_empty());
+        offset += page.chunks.len() as i64;
+        chunks.extend(page.chunks);
+    }
+    assert_eq!(chunks.len() as i64, tail + 1);
+    chunks
+}
+
+/// Strict receipt framing and exact native source positions are the proof, not client labels.
+pub(super) async fn evidence(fixture: &Fixture, id: &str, label: &str) -> Value {
+    let events = native(fixture, id).await;
+    let raw = chunks(fixture, id, PUBLICATION_RECEIPTS_STREAM).await;
+    let mut journal = Vec::new();
+    for (position, bytes) in raw.iter().enumerate() {
+        let record = SessionJournalRecord::decode(bytes, position as u64).unwrap();
+        match &record {
+            SessionJournalRecord::NativeStart(record)
+            | SessionJournalRecord::NativeIngress(record)
+            | SessionJournalRecord::NativeTerminal(record) => {
+                let event = events
+                    .iter()
+                    .find(|event| event.event_id == record.event_id)
+                    .expect("actual native publication source");
+                assert_eq!(event.slot, record.event_slot);
+                for registered in &record.registered {
+                    assert_eq!(
+                        registered
+                            .principal
+                            .as_ref()
+                            .map(|principal| principal.id.as_str()),
+                        Some("alice")
+                    );
+                    let event_id = match &registered.source {
+                        SessionNativeSource::Initial { event_id, .. } => event_id,
+                        SessionNativeSource::Inbox {
+                            event_id, hook_id, ..
+                        } => {
+                            assert!(events.iter().any(|source| source.event_id == *event_id
+                                && source.correlation_id.as_ref() == Some(hook_id)
+                                && matches!(
+                                    source.data,
+                                    EventData::HookReceived {
+                                        expected_purpose: Some(
+                                            adam_workflow::HookPurpose::SessionInbox
+                                        ),
+                                        ..
+                                    }
+                                )));
+                            event_id
+                        }
+                    };
+                    assert!(events.iter().any(|source| source.event_id == *event_id));
+                }
+            }
+            SessionJournalRecord::Publication(record) => {
+                assert!(events.iter().any(|event| event.correlation_id.as_ref()
+                    == Some(&record.key.step_id)
+                    && matches!(event.data, EventData::StepStarted { .. })));
+                let transition: adam_workflow::SessionPublicationTransition =
+                    serde_json::from_slice(&record.transition).unwrap();
+                if let Some(ready) = transition.terminal.ready {
+                    for source in ready.sources {
+                        assert!(events.iter().any(|event| event.correlation_id.as_ref() == Some(&source.step_id)
+                            && matches!(&event.data,EventData::StepCreated { input,.. } if input == &source.input)));
+                        assert!(events.iter().any(|event| event.correlation_id.as_ref() == Some(&source.step_id)
+                            && matches!(&event.data,EventData::StepCompleted { result,.. } if result == &source.output)));
+                    }
+                }
+            }
+        }
+        for (append, range) in record.appends().iter().zip(record.ranges()) {
+            assert_eq!(append.name, range.name);
+            assert_eq!(append.chunks.len() as u64, range.chunk_count);
+            if range.chunk_count > 0 {
+                let actual = fixture
+                    .database
+                    .stream_chunks(
+                        id,
+                        &range.name,
+                        range.first_index,
+                        range.chunk_count as usize,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(actual.start_index, range.first_index);
+                assert_eq!(
+                    actual
+                        .chunks
+                        .iter()
+                        .map(|bytes| bytes.to_vec())
+                        .collect::<Vec<_>>(),
+                    append.chunks
+                );
+            }
+        }
+        journal.push(json!({"position":position,"record":record}));
+    }
+    assert!(
+        !journal.is_empty(),
+        "real owned Session has a protected publication baseline"
+    );
+    let info = fixture
+        .database
+        .stream_info(id, SESSION_LINES_STREAM)
+        .await
+        .unwrap();
+    let output = json!({"label":label,"sessionId":id,"nativeEvents":events,"journal":journal,
+        "modernInfo":{"tailIndex":info.tail_index,"done":info.done},
+        "modernChunks":chunks(fixture,id,SESSION_LINES_STREAM).await.iter().map(|bytes| std::str::from_utf8(bytes).unwrap()).collect::<Vec<_>>()});
+    eprintln!("native_delivery_evidence={output}");
+    output
+}
+/// Qualifies the alias journey after actual terminal publication and a joined-worker cold reopen.
+pub(super) async fn assert_alias_terminal_and_cold(
+    mut fixture: Fixture,
+    deliveries: Vec<(DeliveryReceipt, DeliveryResult<Value>)>,
+    models: usize,
+) {
+    let id = deliveries[0].0.session_id.clone();
+    terminal(&fixture, &id).await;
+    let proof = assert_terminal_source(&fixture, &id, EventType::RunCompleted).await;
+    let observed = fixture.observed.clone();
+    assert_eq!(observed.models.load(Ordering::SeqCst), models);
+    assert_eq!(observed.effects.load(Ordering::SeqCst), 1);
+    assert_eq!(observed.policies.lock().unwrap().len(), 1);
+    let directory = fixture._directory.take().unwrap();
+    fixture.close().await;
+    let fixture = Fixture::start_delivery(directory, None).await;
+    let alice = client(&fixture, Some("alice"));
+    let session = alice
+        .delivery_sessions()
+        .attach(DeliverySessionState {
+            stream_version: SessionStreamVersion27,
+            session_id: id.clone(),
+            next_line: 0,
+        })
+        .unwrap();
+    for (receipt, expected) in deliveries {
+        assert_eq!(result(&session.delivery(receipt).unwrap()).await, expected);
+    }
+    let cold = assert_terminal_source(&fixture, &id, EventType::RunCompleted).await;
+    assert_eq!(cold["nativeEvents"], proof["nativeEvents"]);
+    assert_eq!(cold["journal"], proof["journal"]);
+    assert_eq!(observed.models.load(Ordering::SeqCst), models);
+    assert_eq!(observed.effects.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    assert!(fixture.observed.policies.lock().unwrap().is_empty());
+    drop((session, alice));
+    fixture.close().await;
+}
+
+async fn assert_terminal_source(fixture: &Fixture, id: &str, kind: EventType) -> Value {
+    let proof = evidence(fixture, id, "terminal").await;
+    let events = native(fixture, id).await;
+    let terminal = events
+        .iter()
+        .filter(|event| event.event_type() == kind)
+        .collect::<Vec<_>>();
+    assert_eq!(terminal.len(), 1, "one actual native terminal source");
+    let raw = chunks(fixture, id, PUBLICATION_RECEIPTS_STREAM).await;
+    let last = SessionJournalRecord::decode(raw.last().unwrap(), (raw.len() - 1) as u64).unwrap();
+    let SessionJournalRecord::NativeTerminal(record) = last else {
+        panic!("last private receipt must be native terminal")
+    };
+    assert_eq!(record.event_id, terminal[0].event_id);
+    assert_eq!(record.event_slot, terminal[0].slot);
+    assert!(record.close.iter().any(|name| name == SESSION_LINES_STREAM));
+    assert!(
+        fixture
+            .database
+            .stream_info(id, SESSION_LINES_STREAM)
+            .await
+            .unwrap()
+            .done
+    );
+    proof
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owned_http_delivery_retry_answers_and_independent_reads_survive_cold_reopen() {
+    let mut fixture = Fixture::start_delivery(tempfile::tempdir().unwrap(), None).await;
+    let alice = client(&fixture, Some("alice"));
+    let session = bounded(
+        alice
+            .delivery_sessions()
+            .prewarm(DeliveryCommandOptions::default()),
+    )
+    .await
+    .unwrap();
+    let id = session.id().to_string();
+    ready(&fixture, &id).await;
+    owner_is_alice(&fixture, &id).await;
+    let before = native(&fixture, &id).await;
+    let before_hooks: Vec<_> = before
+        .iter()
+        .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+        .map(|event| &event.event_id)
+        .collect();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (caller, status) in [(Some("bob"), 403), (None, 401)] {
+        let mut request = http
+            .post(format!("{}/eve/v1/session/{id}", fixture.host))
+            .header("x-eve-stream-version", "27")
+            .json(&json!({"message":"Must not enter Alice's Session."}));
+        if let Some(caller) = caller {
+            request = request.header(HEADER, caller);
+        }
+        let denied = bounded(request.send()).await.unwrap();
+        assert_eq!(denied.status().as_u16(), status);
+        let after = native(&fixture, &id).await;
+        assert_eq!(
+            after
+                .iter()
+                .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+                .map(|event| &event.event_id)
+                .collect::<Vec<_>>(),
+            before_hooks
+        );
+        for (index, bytes) in chunks(&fixture, &id, PUBLICATION_RECEIPTS_STREAM)
+            .await
+            .iter()
+            .enumerate()
+        {
+            assert!(
+                !matches!(
+                    SessionJournalRecord::decode(bytes, index as u64).unwrap(),
+                    SessionJournalRecord::NativeIngress(_)
+                ),
+                "denied HTTP command has no committed native ingress registration"
+            );
+        }
+        assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+    }
+    let delivery = bounded(session.send(
+        "Prepare the authorized change.".into(),
+        send_options("message-operation"),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(delivery.session_id(), id);
+    let abort = adam_client::cancel::CancelSignal::new();
+    let mut abandoned = delivery.stream(DeliveryReadOptions {
+        signal: Some(abort.clone()),
+    });
+    assert!(bounded(abandoned.next()).await.unwrap().is_ok());
+    abort.cancel();
+    drop(abandoned);
+    let (left, right, stream) = bounded(async {
+        tokio::join!(
+            delivery.result::<Value>(DeliveryReadOptions::default()),
+            delivery.result::<Value>(DeliveryReadOptions::default()),
+            facts(&delivery)
+        )
+    })
+    .await;
+    let waiting = left.unwrap();
+    assert_eq!(waiting, right.unwrap());
+    assert_eq!(waiting.status, RequestStatus::AwaitingInput);
+    assert_eq!(waiting.outcome, DeliveryOutcome::AwaitingInput);
+    assert!(!waiting.session_ended);
+    assert_eq!(count(&stream, "delivery.admitted", delivery.receipt()), 1);
+    assert_eq!(count(&stream, "delivery.settled", delivery.receipt()), 1);
+    assert!(stream.last().unwrap().meta.end_of_line);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    let models = fixture.observed.models.load(Ordering::SeqCst);
+    let retry = bounded(session.send(
+        "Prepare the authorized change.".into(),
+        send_options("message-operation"),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(retry.receipt(), delivery.receipt());
+    assert_eq!(result(&retry).await, waiting);
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), models);
+    let interaction = stream
+        .iter()
+        .find(|fact| {
+            fact.record.record_type == "interaction.opened"
+                && fact.record.data["subject"]["callId"] == CALL
+        })
+        .expect("published approval retains the actual native tool-call identity")
+        .record
+        .data["interactionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        waiting
+            .interactions
+            .iter()
+            .any(|entry| entry.interaction_id == interaction && entry.turn_id.is_some())
+    );
+    let refused = bounded(session.respond(
+        answer(&interaction, "cancel"),
+        DeliveryRespondOptions {
+            command: command("refused-answer"),
+            ..Default::default()
+        },
+    ))
+    .await
+    .unwrap();
+    assert_ne!(refused.delivery_id(), delivery.delivery_id());
+    assert_eq!(result(&refused).await.outcome, DeliveryOutcome::Refused);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    let accepted = bounded(session.respond(
+        answer(&interaction, "approve"),
+        DeliveryRespondOptions {
+            command: command("approved-answer"),
+            ..Default::default()
+        },
+    ))
+    .await
+    .unwrap();
+    let settled = result(&accepted).await;
+    assert_eq!(settled.status, RequestStatus::Completed);
+    assert_eq!(settled.outcome, DeliveryOutcome::Handled);
+    assert_eq!(settled.reply.as_deref(), Some("CHANGE-SETTLED"));
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 1);
+    let models = fixture.observed.models.load(Ordering::SeqCst);
+    let policy_count = fixture.observed.policies.lock().unwrap().len();
+    let repeated = bounded(session.respond(
+        answer(&interaction, "approve"),
+        DeliveryRespondOptions {
+            command: command("approved-answer"),
+            ..Default::default()
+        },
+    ))
+    .await
+    .unwrap();
+    assert_eq!(repeated.receipt(), accepted.receipt());
+    assert_eq!(result(&repeated).await, settled);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), models);
+    assert_eq!(
+        fixture.observed.policies.lock().unwrap().len(),
+        policy_count
+    );
+    let stale = bounded(session.respond(
+        answer(&interaction, "approve"),
+        DeliveryRespondOptions {
+            command: command("different-stale-carrier"),
+            ..Default::default()
+        },
+    ))
+    .await
+    .unwrap();
+    assert_ne!(stale.receipt(), accepted.receipt());
+    assert_eq!(result(&stale).await.outcome, DeliveryOutcome::Ignored);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 1);
+    let ended = bounded(session.end(
+        Some("Delivery fixture complete.".into()),
+        command("end-operation"),
+    ))
+    .await
+    .unwrap();
+    let end_result = result(&ended).await;
+    assert_eq!(end_result.outcome, DeliveryOutcome::Applied);
+    assert!(end_result.session_ended);
+    terminal(&fixture, &id).await;
+    let proof = assert_terminal_source(&fixture, &id, EventType::RunCompleted).await;
+    let all = native(&fixture, &id).await;
+    assert!(
+        all.iter()
+            .any(|event| matches!(event.data, EventData::StepCompleted { .. }))
+    );
+    let original_receipt = accepted.receipt().clone();
+    let end_receipt = ended.receipt().clone();
+    let observed = fixture.observed.clone();
+    let directory = fixture._directory.take().unwrap();
+    drop((
+        delivery, retry, refused, accepted, repeated, stale, ended, session, alice, http,
+    ));
+    fixture.close().await; // Joins the worker/ProcessLock and closes the real pool before reopen.
+    let fixture = Fixture::start_delivery(directory, None).await;
+    let alice = client(&fixture, Some("alice"));
+    let store = DeliveryStore::new(
+        alice.sessions.context(),
+        DeliveryStoreInit {
+            session: Some(DeliverySessionState {
+                stream_version: SessionStreamVersion27,
+                session_id: id.clone(),
+                next_line: 0,
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let followed = store.follow(original_receipt).unwrap();
+    assert_eq!(
+        result(&followed).await,
+        settled,
+        "later Session end does not rewrite an earlier delivery result"
+    );
+    assert_eq!(
+        result(&store.follow(end_receipt).unwrap()).await,
+        end_result
+    );
+    bounded(store.resume()).await.unwrap();
+    let view = store.snapshot();
+    assert_eq!(view.session.unwrap().session_id, id);
+    assert!(
+        view.facts
+            .iter()
+            .any(|fact| fact.record.record_type == "session.ended")
+    );
+    assert!(
+        view.facts
+            .iter()
+            .any(|fact| fact.record.data.get("value") == Some(&json!("CHANGE-SETTLED")))
+    );
+    assert_eq!(session_ids(&fixture).await, vec![id.clone()]);
+    let cold = assert_terminal_source(&fixture, &id, EventType::RunCompleted).await;
+    assert_eq!(cold["nativeEvents"], proof["nativeEvents"]);
+    assert_eq!(cold["journal"], proof["journal"]);
+    assert_eq!(observed.effects.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    store.detach();
+    drop((followed, store, alice));
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_process_reads_and_owned_http_null_cancel_withdraw_and_maintenance_share_sources() {
+    let fixture = Fixture::start_delivery(tempfile::tempdir().unwrap(), None).await;
+    let alice = client(&fixture, Some("alice"));
+    let session = bounded(
+        alice
+            .delivery_sessions()
+            .prewarm(DeliveryCommandOptions::default()),
+    )
+    .await
+    .unwrap();
+    let id = session.id().to_string();
+    ready(&fixture, &id).await;
+    owner_is_alice(&fixture, &id).await;
+    let attached = create_attach_session_fn(
+        fixture.runtime.as_ref().unwrap().runtime.clone(),
+        SessionHandleMetadata::default(),
+    )(&id);
+    let delivery = bounded(attached.send_delivery(
+        UserContent::text("Prepare in-process owned work."),
+        adam_channel::session::SessionSendOptions::with_auth(Some(actor("alice"))),
+    ))
+    .await
+    .unwrap();
+    let abort = adam_definitions::CancelToken::new();
+    let mut one = delivery.stream(adam_channel::delivery::DeliveryReadOptions {
+        signal: Some(abort.clone()),
+    });
+    assert!(bounded(one.next()).await.unwrap().is_ok());
+    abort.cancel();
+    drop(one);
+    let followed = attached
+        .follow_delivery(delivery.receipt().clone())
+        .unwrap();
+    let waiting = bounded(followed.result::<Value>(Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(waiting.outcome, DeliveryOutcome::AwaitingInput);
+    assert_eq!(
+        bounded(delivery.result::<Value>(Default::default()))
+            .await
+            .unwrap(),
+        waiting
+    );
+    let models = fixture.observed.models.load(Ordering::SeqCst);
+    let no_turn = bounded(session.cancel(DeliveryCancelTarget::NoTurn, command("explicit-null")))
+        .await
+        .unwrap();
+    assert_eq!(result(&no_turn).await.outcome, DeliveryOutcome::Ignored);
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), models);
+    let pending = fixture.history(&id).await;
+    assert!(
+        matching(&pending, "input.resolved").is_empty(),
+        "explicit null does not answer or cancel the held interaction"
+    );
+    let queued = bounded(session.send(
+        "Withdraw this queued carrier.".into(),
+        DeliverySendOptions {
+            options: SendTurnOptions {
+                turn_policy: Some(adam_client::types::TurnPolicy::Queue),
+                ..Default::default()
+            },
+            idempotency_key: Some("queued-carrier".into()),
+        },
+    ))
+    .await
+    .unwrap();
+    let queued_step = bounded(async {
+        loop {
+            if let Some(step) = fixture
+                .database
+                .list_steps(&id)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|step| {
+                    step.step_name == "turnStep"
+                        && step.status == adam_workflow::StepStatus::Running
+                        && step.input["input"]["delivery"]["payloads"]
+                            .as_array()
+                            .is_some_and(|payloads| {
+                                payloads.iter().any(|payload| {
+                                    payload["message"] == "Withdraw this queued carrier."
+                                })
+                            })
+                })
+            {
+                return step.step_id;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let cancelled =
+        bounded(session.cancel(DeliveryCancelTarget::Current, command("cancel-current")))
+            .await
+            .unwrap();
+    assert_eq!(result(&cancelled).await.outcome, DeliveryOutcome::Applied);
+    let consumed = result(&queued).await;
+    assert_eq!(consumed.outcome, DeliveryOutcome::Handled);
+    assert_eq!(consumed.status, RequestStatus::Cancelled);
+    assert!(consumed.reply.is_none());
+    assert!(matches!(
+        consumed.data,
+        adam_protocol::OutputPresence::Absent
+    ));
+    assert!(consumed.error.is_none());
+    assert_eq!(
+        fixture.observed.models.load(Ordering::SeqCst),
+        models,
+        "identity-seed cancellation admits no additional provider"
+    );
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    let checkpoint = fixture.database.get_step(&id, &queued_step).await.unwrap();
+    assert_eq!(checkpoint.status, adam_workflow::StepStatus::Completed);
+    let original: adam_session::durable_session_store::DurableSessionState =
+        serde_json::from_value(checkpoint.input["sessionState"].clone()).unwrap();
+    let original_usage =
+        adam_harness::turn_tag_state::try_get_turn_usage_state(original.session_state()).unwrap();
+    assert!(original_usage.session.input_tokens > 0);
+    let checkpoint: adam_session::session::turn_step_types::DurableStepResult =
+        serde_json::from_value(checkpoint.output.unwrap()).unwrap();
+    assert_eq!(
+        adam_harness::turn_tag_state::try_get_turn_usage_state(
+            checkpoint.fields.session_state.session_state()
+        )
+        .unwrap(),
+        original_usage
+    );
+    assert_eq!(
+        checkpoint.fields.serialized_context["eve.auth"]["principalId"],
+        "alice"
+    );
+    assert!(
+        checkpoint.fields.serialized_context["eve.turnDeliveryIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(queued.receipt().delivery_id))
+    );
+    assert!(matches!(
+        checkpoint.action,
+        adam_session::session::turn_step_types::DurableStepAction::Cancelled
+    ));
+    assert_eq!(checkpoint.fields.session_state.session().history.iter().filter(|message| {
+        matches!(message, adam_protocol::ModelMessage::User { content: adam_protocol::UserMessageContent::Text(text), .. }
+            if text == "Withdraw this queued carrier.")
+    }).count(), 1, "a consumed message survives pre-model cancellation exactly once");
+    let clear = bounded(session.clear(command("clear-current")))
+        .await
+        .unwrap();
+    assert_eq!(result(&clear).await.outcome, DeliveryOutcome::Applied);
+    let compact = bounded(session.compact(command("compact-empty-history")))
+        .await
+        .unwrap();
+    assert_eq!(result(&compact).await.outcome, DeliveryOutcome::Applied);
+    let native_events = native(&fixture, &id).await;
+    let cancel_payloads: Vec<_> = native_events
+        .iter()
+        .filter_map(|event| match &event.data {
+            EventData::HookReceived { payload, .. } if payload["kind"] == "cancel" => Some(payload),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        cancel_payloads
+            .iter()
+            .any(|payload| payload.get("turnId").is_some_and(Value::is_null)),
+        "actual ingress retains explicit null"
+    );
+    assert!(
+        cancel_payloads
+            .iter()
+            .any(|payload| payload.get("turnId").is_none()),
+        "current-target command preserves omission"
+    );
+    let ended = bounded(session.end(None, command("end-maintained")))
+        .await
+        .unwrap();
+    assert!(result(&ended).await.session_ended);
+    terminal(&fixture, &id).await;
+    assert_terminal_source(&fixture, &id, EventType::RunCompleted).await;
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    fixture.close().await;
+    delivery_cancel_controls::unconsumed_remainder_ignores_at_real_session_end().await;
+}
+
+#[path = "delivery_cancel_controls.rs"]
+mod delivery_cancel_controls;
+
+#[path = "delivery_terminal.rs"]
+mod delivery_terminal;
+
+#[path = "delivery_adapter.rs"]
+mod delivery_adapter;
+
+#[path = "delivery_prewarm.rs"]
+mod delivery_prewarm;
