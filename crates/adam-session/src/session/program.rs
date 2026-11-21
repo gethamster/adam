@@ -225,7 +225,8 @@ async fn run_session_loop(
     }
     let mut turn_index: u64 = 0;
 
-    let outcome = run_loop_body(
+    // Keep the active loop's large future out of its pump and workflow-entry carriers.
+    let outcome = Box::pin(run_loop_body(
         ctx,
         boot,
         cursor,
@@ -234,7 +235,7 @@ async fn run_session_loop(
         &execution,
         &mut queue,
         &mut turn_index,
-    )
+    ))
     .await;
     if let Some(timeout) = progress.timeout.as_mut() {
         timeout.dispose().await?;
@@ -295,7 +296,9 @@ async fn run_loop_body(
             let held =
                 super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
                     .is_some();
-            if !(held && queue.has_queued_reset()) {
+            // Reset ends the session. Keep its caller for terminal settlement instead of
+            // publishing an ordinary cancelled-turn reply and letting the parent end first.
+            if !queue.has_queued_reset() {
                 let reported_held = progress.caller.is_some() && held;
                 let settled = if reported_held {
                     Some(cursor.unreported_session_usage())

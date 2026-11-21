@@ -1,0 +1,38 @@
+{
+  "source_commit": "f3977439b48d0da3584133dfc2b625a18586d66f",
+  "gap_keys": [
+    "cancellable-relayed-answer-and-report-hooks"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/owned-report-cancellation-native/qualification-receipt.json",
+  "worker_receipt_sha256": "43eb705d6f06a611d62cbb303a0be8fda7ca879081830cd36b6fc46215ec9f85",
+  "source_manifest_sha256": "9b4c692e66e6a67696c39e33fce4123b41f3ab08835b9e1d564773dcce759589",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/owned-report-cancellation-native/frozen-source-f3977439/source.full.patch",
+  "source_patch_sha256": "17c37191776b9a347cd6ffcbc252b1b1f780324dc37211adf037e9487e55bb6b",
+  "artifact_manifest_sha256": "11377c1baf9914556e2e53863e6f00a7d258e0d6fd53dee074d3d3583e4d44a7",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-owned-report-final-verification-f3977439.json",
+  "root_verification_sha256": "d3e4d913ebce183852deecad28999afc7aa9068af827e87060865604250125f6",
+  "acceptance_and_limits": [
+    "Existing accepted direct Task/local driver and Current3 question/approval receipts remain prerequisites: consumed typed-answer cancellation precedes forwarding, source/caller/fanout are retained, useful later input and background ineligibility are proven. Exact prerequisite hashes retained.",
+    "New actual local delegated and real second-runtime native-unversioned child-own reports cancel only the original active child turn, keep original caller/initiator/publication tuple, preserve subscriber fanout, refuse old settled handlers, and permit genuine later input and cold completed/pending reentry. Parent stores do not own the remote child and parent report-looking events never gain cancellation authority.",
+    "Failed hook and physical BeforeCommit/AfterCommit append faults never authorize authored results or callbacks; persisted failures and completed hooks adopt unchanged on cold restore. Background task reports do not cancel an actual later foreground turn with its recorded original native caller.",
+    "Necessary reset repair retains the caller until terminal settlement; parent folds first100 plus only unreported150, child terminal remains cumulative250/delta150 with error, including cold restore. Ordinary cancellation usage returns its unreported delta without prematurely advancing the watermark.",
+    "Actual default-stack failures were pinned to binary UUIDs and measured poll frames. Heap-owning the session-loop body passes both actual local/remote journeys on unchanged default stack/threading; an ineffective inner wait box was reverted.",
+    "Recorded supported-native4744/4746 acceptance only; actual report transport is NativeUnversioned, not Current3. No opaque peer cooperation, general remote protocol/v27/backfill or latest-parent authority claim.",
+    "No migration or rewriting of old completed workflow outputs or pre-fix journals; new-source cold/retry behavior is verified.",
+    "No generic stack/JSON/OS fix claim, provider eval, SDK consumer, System, tenant or Hamster deployment.",
+    "All failed/partial/repeated runs and ignored isolated child helpers excluded from distinct881."
+  ],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "881 distinct passing tests across five complete targets: Session452, Subagents401, session_workflow_tool_run7, tasks_parent_hitl_proxy_steps12 and all nine actual nested/report cases in54.98s. Four existing skipped/isolated helper cases excluded; failures and repeats excluded. Two strict commands, six-file rustfmt and diff checks pass. Actual direct/typed-answer canonical prerequisites plus local and real NativeUnversioned peer child-own reports prove supported-native4744/4746: cancellation before forwarding/result admission, original caller/initiator/turn/source, fanout, later input, background ineligibility, failed-hook/physical append faults and cold adoption. Reset keeps caller for terminal failure and folds first100 plus unreported150; child cumulative250/delta150 survives cold restore. Measured heap-owned loop future resolves actual default-stack local/remote failures without global stack/threading changes; ineffective inner box reverted. Exact six-path source,286 artifact files, native images/SQLite and Root proof sealed;91 verified copied closed report roots retired. No Current3-report, opaque-peer, historical journal/backfill, general stack, SDK consumer or Hamster claim. CLI publication pending separately."
+}

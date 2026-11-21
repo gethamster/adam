@@ -20,7 +20,7 @@ use adam_harness::handles::transitions::{
 use adam_harness::proxy_input_requests::{
     clear_all_proxy_input_requests, get_proxy_input_requests, has_proxy_input_requests,
 };
-use adam_harness::turn_tag_state::{get_turn_usage_state, to_usage};
+use adam_harness::turn_tag_state::{get_turn_usage_state, take_session_usage_delta};
 use adam_protocol::{JsonObject, TokenUsage};
 use adam_tasks::workflow_tool_runs::{
     get_blocking_workflow_tool_runs, remove_blocking_workflow_tool_runs,
@@ -380,7 +380,10 @@ async fn settle_cancelled_turn_with_log(
         reconcile_session_continuation_token(&*guard, &session)
     };
     let session = set_harness_emission_state(&session, &emission_state);
-    let usage = get_turn_usage_state(session.state.as_ref()).map(|state| to_usage(&state.session));
+    // Cancellation reports only usage not already delivered to the caller. The caller
+    // notification owns advancing the watermark; keep this settlement's state unchanged.
+    let usage =
+        get_turn_usage_state(session.state.as_ref()).map(|_| take_session_usage_delta(&session).0);
     Ok(CancelledTurnSettleResult {
         transition: SessionStateTransition {
             serialized_context: Some(serialize_context(&ctx.lock())?),

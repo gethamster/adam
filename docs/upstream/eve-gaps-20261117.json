@@ -5833,7 +5833,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L214",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn.ts#L172"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "f3977439b48d0da3584133dfc2b625a18586d66f",
+        "verification": "881 distinct passing tests across five complete targets: Session452, Subagents401, session_workflow_tool_run7, tasks_parent_hitl_proxy_steps12 and all nine actual nested/report cases in54.98s. Four existing skipped/isolated helper cases excluded; failures and repeats excluded. Two strict commands, six-file rustfmt and diff checks pass. Actual direct/typed-answer canonical prerequisites plus local and real NativeUnversioned peer child-own reports prove supported-native4744/4746: cancellation before forwarding/result admission, original caller/initiator/turn/source, fanout, later input, background ineligibility, failed-hook/physical append faults and cold adoption. Reset keeps caller for terminal failure and folds first100 plus unreported150; child cumulative250/delta150 survives cold restore. Measured heap-owned loop future resolves actual default-stack local/remote failures without global stack/threading changes; ineffective inner box reverted. Exact six-path source,286 artifact files, native images/SQLite and Root proof sealed;91 verified copied closed report roots retired. No Current3-report, opaque-peer, historical journal/backfill, general stack, SDK consumer or Hamster claim. CLI publication pending separately.",
+        "evidence": "docs/upstream/integration/eve-owned-report-cancellation-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "connection-callback-approver-context",
@@ -22979,18 +22988,17 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "03e281ddf15009070f7d0993a59a1458ab5e2722",
-    "implemented_gap_entries": 152,
-    "open_gap_entries": 496,
-    "evidence": "docs/upstream/integration/eve-keyed-threadless-sends-20261121.json",
+    "source_commit": "f3977439b48d0da3584133dfc2b625a18586d66f",
+    "implemented_gap_entries": 153,
+    "open_gap_entries": 495,
+    "evidence": "docs/upstream/integration/eve-owned-report-cancellation-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
     "hamster_deployment": "excluded_by_user",
     "in_progress_gap_entries": [
       "brokered-github-shell",
-      "eve-4511-80",
-      "cancellable-relayed-answer-and-report-hooks"
+      "eve-4511-80"
     ],
     "batches": [
       {
@@ -24039,6 +24047,14 @@
           "keyed-threadless-scheduled-send-identity"
         ],
         "evidence": "docs/upstream/integration/eve-keyed-threadless-sends-20261121.json"
+      },
+      {
+        "source_commit": "f3977439b48d0da3584133dfc2b625a18586d66f",
+        "gap_entries": 1,
+        "gap_keys": [
+          "cancellable-relayed-answer-and-report-hooks"
+        ],
+        "evidence": "docs/upstream/integration/eve-owned-report-cancellation-20261121.json"
       }
     ],
     "partial_batches": [

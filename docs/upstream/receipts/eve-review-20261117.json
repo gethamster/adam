@@ -9919,9 +9919,10 @@
       "source_merge_commit": "eadacaa0bdd0ee252f906eb1eb78660d10af8df5",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Further partial native implementation: fresh Question lifecycle/answer cancellation and root-owned blocking-report cancellation verified at f079abaefc7cd46f6818f4ae1285d214cfeed8fb. Delegated/remote child-own workflow-report qualification remains unproved; broader relay gap stays open. See docs/upstream/integration/eve-held-question-lifecycle-20261120.json. Hamster deployment excluded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-owned-report-cancellation-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-owned-report-cancellation-20261121.json",
           "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
           "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
@@ -9931,7 +9932,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L214",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/turn.ts#L172"
         ],
-        "adam_commit": null,
+        "adam_commit": "f3977439b48d0da3584133dfc2b625a18586d66f",
         "release": null
       }
     },
@@ -9959,9 +9960,10 @@
       "source_merge_commit": "ee0c6c02aeecef680e4939b76256f33554a4d981",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Further partial native implementation: fresh Question lifecycle/answer cancellation and root-owned blocking-report cancellation verified at f079abaefc7cd46f6818f4ae1285d214cfeed8fb. Delegated/remote child-own workflow-report qualification remains unproved; broader relay gap stays open. See docs/upstream/integration/eve-held-question-lifecycle-20261120.json. Hamster deployment excluded.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-owned-report-cancellation-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-owned-report-cancellation-20261121.json",
           "docs/upstream/integration/eve-held-question-lifecycle-20261120.json",
           "docs/upstream/integration/eve-hook-turn-cancellation-20261120.json",
           "docs/upstream/eve-review-20261117.json",
@@ -9970,7 +9972,7 @@
           "https://github.com/vercel/eve/commit/ee0c6c02aeecef680e4939b76256f33554a4d981.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L214"
         ],
-        "adam_commit": null,
+        "adam_commit": "f3977439b48d0da3584133dfc2b625a18586d66f",
         "release": null
       }
     },

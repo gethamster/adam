@@ -30,11 +30,39 @@ mod authored;
 mod fixture;
 #[path = "nested_delegation_parent/http_host.rs"]
 mod http_host;
+#[path = "nested_delegation_parent/reports.rs"]
+mod reports;
 use fixture::Fixture;
+use reports::report_tool;
 
 static GLOBALS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const DELEGATE: &str = "workflow//nested-parent//delegate";
 const WORKER: &str = "workflow//nested-parent//worker";
+
+fn report_fixture_directory() -> tempfile::TempDir {
+    let diagnostics = std::env::var_os("ADAM_OWNED_REPORT_DIAGNOSTIC_OUTPUT");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("native-owned-report-");
+    let mut directory = match &diagnostics {
+        Some(root) => builder.tempdir_in(root),
+        None => builder.tempdir(),
+    }
+    .unwrap();
+    if diagnostics.is_some() {
+        directory.disable_cleanup(true);
+    }
+    directory
+}
+
+fn retain_peer_diagnostic_markers(output: &std::process::Output) {
+    if std::env::var_os("ADAM_OWNED_REPORT_DIAGNOSTIC_OUTPUT").is_some() {
+        for line in String::from_utf8_lossy(&output.stderr).lines() {
+            if line.starts_with("native_owned_report_SQLite_diagnostics=") {
+                eprintln!("{line}");
+            }
+        }
+    }
+}
 
 fn eve_channel() -> adam_channel::compiled_channel::Channel {
     let auth = adam_channel_auth::AuthFn::new(|request| async move {
@@ -57,11 +85,15 @@ fn eve_channel() -> adam_channel::compiled_channel::Channel {
 struct Observations {
     gates: Arc<Mutex<BTreeMap<String, String>>>,
     received: Arc<Mutex<Vec<Value>>>,
+    report_hooks: Arc<Mutex<Vec<Value>>>,
+    report_models: Arc<Mutex<Vec<Value>>>,
+    report_finished: Arc<Mutex<Vec<String>>>,
+    late_hooks: Arc<Mutex<Vec<Arc<adam_definitions::hook::HookContext>>>>,
 }
 
 fn schema() -> JsonObject {
     json!({"type":"object","additionalProperties":false,"properties":{
-        "target":{"type":"string"},"terminal":{"type":"boolean"},"label":{"type":"string"}}})
+        "target":{"type":"string"},"terminal":{"type":"boolean"},"label":{"type":"string"},"report":{"type":"string"}}})
     .as_object()
     .unwrap()
     .clone()
@@ -134,7 +166,12 @@ fn delegate_tool(observations: Observations) -> ToolDefinition {
                         target,
                         AgentInput {
                             agent_id,
-                            message: UserContent::text("CHILD HELD"),
+                            message: UserContent::text(
+                                input["report"]
+                                    .as_str()
+                                    .map(|label| format!("CHILD REPORT {label}"))
+                                    .unwrap_or_else(|| "CHILD HELD".into()),
+                            ),
                             output_schema: None,
                         },
                     )
@@ -186,6 +223,8 @@ fn worker_tool(observations: Observations) -> ToolDefinition {
         true,
     )
 }
+
+const REPORT: &str = "workflow//nested-parent//owned-report";
 
 fn response(text: &str, labels: &[&str], tokens: u64) -> MockModelResponse {
     MockModelResponse {
@@ -255,7 +294,7 @@ fn model() -> MockModel {
 }
 
 async fn success(target: &str) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = report_fixture_directory();
     let observations = Observations::default();
     authored::install(observations.clone(), None).await;
     let model = model();
@@ -317,7 +356,7 @@ async fn declared_local_parent_waits_for_actual_nested_work_and_folds_the_final_
 }
 
 async fn terminal_local(expire: bool) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = report_fixture_directory();
     let path = directory.path().join("terminal-parent.sqlite");
     let observations = Observations::default();
     authored::install(observations.clone(), None).await;
@@ -367,17 +406,7 @@ async fn terminal_local(expire: bool) {
         250,
         "actual parent folds first100 + only unreported150 on terminal reply"
     );
-    let child_result: WorkflowEntryResult = serde_json::from_value(
-        fixture
-            .engine
-            .store()
-            .get_run(&child)
-            .await
-            .unwrap()
-            .output
-            .unwrap(),
-    )
-    .unwrap();
+    let child_result = fixture.result(&child).await;
     assert_eq!(child_result.usage.as_ref().unwrap().input_tokens, 250);
     assert_eq!(child_result.usage_delta.as_ref().unwrap().input_tokens, 150);
     assert_eq!(child_result.is_error, Some(true));
@@ -423,7 +452,7 @@ async fn expiry_of_a_real_yielded_child_reaches_the_parent_with_only_unreported_
     reason = "bounded native subprocess orchestration outside workflow bodies"
 )]
 async fn remote_parent_waits_for_a_second_native_runtime_and_deduplicates_its_real_callback() {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = report_fixture_directory();
     let output = tokio::time::timeout(
         Duration::from_secs(90),
         tokio::process::Command::new(std::env::current_exe().unwrap())
@@ -438,6 +467,10 @@ async fn remote_parent_waits_for_a_second_native_runtime_and_deduplicates_its_re
             .env("ADAM_NESTED_PARENT_CHILD", "1")
             .env("ADAM_DEV", "1")
             .env("TMPDIR", directory.path())
+            .envs(
+                std::env::var_os("ADAM_OWNED_REPORT_DIAGNOSTIC_OUTPUT")
+                    .map(|value| ("ADAM_OWNED_REPORT_DIAGNOSTIC_OUTPUT", value)),
+            )
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|value| ("LLVM_PROFILE_FILE", value)))
             .kill_on_drop(true)
             .output(),
@@ -445,6 +478,7 @@ async fn remote_parent_waits_for_a_second_native_runtime_and_deduplicates_its_re
     .await
     .unwrap()
     .unwrap();
+    retain_peer_diagnostic_markers(&output);
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -467,7 +501,7 @@ async fn remote_parent_process() {
 }
 
 async fn remote_journey(terminal: bool) {
-    let directory = tempfile::tempdir().unwrap();
+    let directory = report_fixture_directory();
     let parent_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let parent_origin = format!("http://{}", parent_listener.local_addr().unwrap());
