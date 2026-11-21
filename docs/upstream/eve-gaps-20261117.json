@@ -2995,7 +2995,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-inbox/handle.ts#L61"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "9f0ab144ebd986b11f30d82f1e8ac2041c32317a",
+        "verification": "649 distinct named passes across seven complete targets: Session library 449, Workflow library 42, Workflow engine 34, hook-delivery receipts 5, Session runtime 39, Session steps 45, and the complete unfiltered native 35-case target in 627.61 seconds. Two pre-existing Session ignores are excluded. Four strict groups, formatting 11 Rust files and diff check pass. The earlier 614 passes retain their exact compiled sources with explicit fixture/attribute-only bridges; the final actual target ran on frozen 9f0ab144. Failed, compile-only, focused and partial runs add no count. The historical first actual filename said 34 but its unfiltered inventory was 35 (33 passed, two failed); final raw all-35 results are authoritative. Root verified all 11 source/index/archive/patch identities, exact metadata-only composition onto canonical 916dc4fe, raw test/check provenance and 248 retained external file hashes. Fixture repairs use actual adopted-start alias/canonical hook identity, compare each registration with its exact original native principal including anonymous events, and warm prewarm through actual acknowledgement before observing outcomes after genuine End. Original caller, ownership, usage, zero model/effect, uncertain-write/no-retarget and cold-replay assertions remain intact. All production bodies match corrected author source except a narrow private-method lint annotation. Native verified logical gzip readbacks for the actual executable and database/support evidence, retained failed images and state pins, and retired 121 verified original roots plus three subsumed passing roots. The new output class contains 188,746,424 bytes under 256 MiB; shared 36 GiB cache, accepted lock, protected runtime and sealed prior D1 evidence remain intact. Component publication pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-guarded-session-resume-cache-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "exhausted-turn-step-recovery",
@@ -22916,10 +22925,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
-    "implemented_gap_entries": 145,
-    "open_gap_entries": 503,
-    "evidence": "docs/upstream/integration/eve-late-provider-settlement-20261121.json",
+    "source_commit": "9f0ab144ebd986b11f30d82f1e8ac2041c32317a",
+    "implemented_gap_entries": 146,
+    "open_gap_entries": 502,
+    "evidence": "docs/upstream/integration/eve-guarded-session-resume-cache-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23916,6 +23925,14 @@
           "eve-5647-211"
         ],
         "evidence": "docs/upstream/integration/eve-late-provider-settlement-20261121.json"
+      },
+      {
+        "source_commit": "9f0ab144ebd986b11f30d82f1e8ac2041c32317a",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-6506-244"
+        ],
+        "evidence": "docs/upstream/integration/eve-guarded-session-resume-cache-20261121.json"
       }
     ],
     "partial_batches": [

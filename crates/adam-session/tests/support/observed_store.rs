@@ -37,6 +37,32 @@ pub struct Observed {
     pub faulted: bool,
 }
 
+/// Counts actual routing/history read entry points, including failed reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoutingReads {
+    pub hook_by_token: usize,
+    pub hook_by_id: usize,
+    pub run: usize,
+    pub run_metadata: usize,
+}
+
+/// Pauses one selected read after the actual inner snapshot, before returning it.
+pub struct RunReadBarrier {
+    run_id: String,
+    entered: tokio::sync::Notify,
+    released: tokio::sync::Notify,
+}
+
+impl RunReadBarrier {
+    pub async fn entered(&self) {
+        self.entered.notified().await;
+    }
+
+    pub fn release(&self) {
+        self.released.notify_one();
+    }
+}
+
 type FaultPredicate = Box<dyn Fn(&Observed) -> bool + Send + Sync>;
 type EventRewrite = Box<dyn Fn(Event) -> Event + Send + Sync>;
 
@@ -49,9 +75,13 @@ pub struct ObservedStore {
     log: parking_lot::Mutex<Vec<Observed>>,
     fault: parking_lot::Mutex<Option<(FaultPredicate, String, bool)>>,
     rewrite: parking_lot::Mutex<Option<Arc<EventRewrite>>>,
+    hook_not_found_after: parking_lot::Mutex<Option<FaultPredicate>>,
     /// Fails every `get_hook_by_token` read with a storage error carrying this message.
     read_fault: parking_lot::Mutex<Option<String>>,
     run_read_fault: parking_lot::Mutex<Option<String>>,
+    metadata_read_fault: parking_lot::Mutex<Option<String>>,
+    routing_reads: parking_lot::Mutex<RoutingReads>,
+    run_read_barrier: parking_lot::Mutex<Option<Arc<RunReadBarrier>>>,
     stream_write_fault: parking_lot::Mutex<Option<String>>,
     stream_read_fault: parking_lot::Mutex<Option<String>>,
     observed_stream_fault: parking_lot::Mutex<Option<(FaultPredicate, String, bool)>>,
@@ -68,8 +98,12 @@ impl ObservedStore {
             log: parking_lot::Mutex::new(Vec::new()),
             fault: parking_lot::Mutex::new(None),
             rewrite: parking_lot::Mutex::new(None),
+            hook_not_found_after: parking_lot::Mutex::new(None),
             read_fault: parking_lot::Mutex::new(None),
             run_read_fault: parking_lot::Mutex::new(None),
+            metadata_read_fault: parking_lot::Mutex::new(None),
+            routing_reads: parking_lot::Mutex::new(RoutingReads::default()),
+            run_read_barrier: parking_lot::Mutex::new(None),
             stream_write_fault: parking_lot::Mutex::new(None),
             stream_read_fault: parking_lot::Mutex::new(None),
             observed_stream_fault: parking_lot::Mutex::new(None),
@@ -131,6 +165,25 @@ impl ObservedStore {
         *self.fault.lock() = Some((Box::new(predicate), message.into(), true));
     }
 
+    /// A custom store may lose an ACK with a typed route error after committing the write.
+    /// Consume this one-shot fault only after the real inner transaction succeeds.
+    pub fn fail_after_hook_not_found_when(
+        &self,
+        predicate: impl Fn(&Observed) -> bool + Send + Sync + 'static,
+    ) {
+        *self.hook_not_found_after.lock() = Some(Box::new(predicate));
+    }
+
+    fn committed_hook_fault(&self, observed: &Observed) -> Option<WorldError> {
+        let mut fault = self.hook_not_found_after.lock();
+        if fault.as_ref().is_some_and(|predicate| predicate(observed)) {
+            *fault = None;
+            Some(WorldError::HookNotFound("committed typed ACK lost".into()))
+        } else {
+            None
+        }
+    }
+
     /// Rewrites every event the executor reads back (never the committed log itself) — a way
     /// to hand a run's replay an event the store would refuse to accept from a client.
     #[allow(dead_code)]
@@ -151,7 +204,32 @@ impl ObservedStore {
         *self.run_read_fault.lock() = Some(message.into());
     }
 
+    pub fn routing_reads(&self) -> RoutingReads {
+        *self.routing_reads.lock()
+    }
+
+    pub fn reset_routing_reads(&self) {
+        *self.routing_reads.lock() = RoutingReads::default();
+    }
+
+    /// This targets the payload-free metadata API, independently of `get_run`.
+    pub fn fail_run_metadata_reads(&self, message: impl Into<String>) {
+        *self.metadata_read_fault.lock() = Some(message.into());
+    }
+
+    pub fn pause_next_run_read(&self, run_id: &str) -> Arc<RunReadBarrier> {
+        let barrier = Arc::new(RunReadBarrier {
+            run_id: run_id.into(),
+            entered: tokio::sync::Notify::new(),
+            released: tokio::sync::Notify::new(),
+        });
+        *self.run_read_barrier.lock() = Some(barrier.clone());
+        barrier
+    }
+
     pub fn disarm(&self) {
+        *self.hook_not_found_after.lock() = None;
+        *self.metadata_read_fault.lock() = None;
         *self.run_read_fault.lock() = None;
         *self.read_fault.lock() = None;
         *self.fault.lock() = None;
@@ -345,8 +423,12 @@ impl WorldStore for ObservedStore {
                 .create_session_event(run_id, request, params, projection)
                 .await;
             if result.is_ok() {
+                let typed_fault = self.committed_hook_fault(&observed);
                 self.log.lock().push(observed);
                 self.changed.notify_waiters();
+                if let Some(error) = typed_fault {
+                    return Err(error);
+                }
                 if let Some((message, true)) = failure {
                     return Err(WorldError::Storage(message));
                 }
@@ -382,8 +464,12 @@ impl WorldStore for ObservedStore {
             }
             let result = self.inner.create_event(run_id, request, params).await;
             if result.is_ok() {
+                let typed_fault = self.committed_hook_fault(&observed);
                 self.log.lock().push(observed);
                 self.changed.notify_waiters();
+                if let Some(error) = typed_fault {
+                    return Err(error);
+                }
                 if let Some((message, true)) = failure {
                     return Err(WorldError::Storage(message));
                 }
@@ -416,8 +502,12 @@ impl WorldStore for ObservedStore {
                 .create_event_owned(run_id, request, params, owner)
                 .await;
             if result.is_ok() {
+                let typed_fault = self.committed_hook_fault(&observed);
                 self.log.lock().push(observed);
                 self.changed.notify_waiters();
+                if let Some(error) = typed_fault {
+                    return Err(error);
+                }
                 if let Some((message, true)) = failure {
                     return Err(WorldError::Storage(message));
                 }
@@ -441,19 +531,43 @@ impl WorldStore for ObservedStore {
         })
     }
     fn get_run<'a>(&'a self, run_id: &'a str) -> BoxFuture<'a, StoreResult<WorkflowRun>> {
+        self.routing_reads.lock().run += 1;
         let fault = self.run_read_fault.lock().clone();
+        let barrier = {
+            let mut pending = self.run_read_barrier.lock();
+            if pending
+                .as_ref()
+                .is_some_and(|barrier| barrier.run_id == run_id)
+            {
+                pending.take()
+            } else {
+                None
+            }
+        };
         Box::pin(async move {
             if let Some(message) = fault {
                 return Err(WorldError::Storage(message));
             }
-            self.inner.get_run(run_id).await
+            let result = self.inner.get_run(run_id).await;
+            if let Some(barrier) = barrier {
+                barrier.entered.notify_one();
+                barrier.released.notified().await;
+            }
+            result
         })
     }
     fn get_run_metadata<'a>(
         &'a self,
         run_id: &'a str,
     ) -> BoxFuture<'a, StoreResult<adam_workflow::WorkflowRunMetadata>> {
-        self.inner.get_run_metadata(run_id)
+        self.routing_reads.lock().run_metadata += 1;
+        let fault = self.metadata_read_fault.lock().clone();
+        Box::pin(async move {
+            if let Some(message) = fault {
+                return Err(WorldError::Storage(message));
+            }
+            self.inner.get_run_metadata(run_id).await
+        })
     }
     fn list_runs<'a>(
         &'a self,
@@ -487,9 +601,11 @@ impl WorldStore for ObservedStore {
         self.inner.list_steps(run_id)
     }
     fn get_hook<'a>(&'a self, hook_id: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        self.routing_reads.lock().hook_by_id += 1;
         self.inner.get_hook(hook_id)
     }
     fn get_hook_by_token<'a>(&'a self, token: &'a str) -> BoxFuture<'a, StoreResult<Hook>> {
+        self.routing_reads.lock().hook_by_token += 1;
         if let Some(message) = self.read_fault.lock().clone() {
             return Box::pin(async move { Err(WorldError::Storage(message)) });
         }

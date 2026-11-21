@@ -396,7 +396,22 @@ impl Engine {
         payload: JsonValue,
         purpose: HookPurpose,
     ) -> Result<ResumedHook, WorldError> {
-        self.resume_exact_hook(run_id, hook_id, token, payload, purpose, None)
+        self.resume_hook_by_id_for_purpose_with_id(run_id, hook_id, token, payload, purpose, None)
+            .await
+    }
+
+    /// Delivers to the exact guarded hook, deduplicating only an identical supplied identity.
+    /// A repeated id must retain the hook, purpose, token, and complete caller-bearing payload.
+    pub async fn resume_hook_by_id_for_purpose_with_id(
+        &self,
+        run_id: &str,
+        hook_id: &str,
+        token: &str,
+        payload: JsonValue,
+        purpose: HookPurpose,
+        resume_id: Option<String>,
+    ) -> Result<ResumedHook, WorldError> {
+        self.resume_exact_hook(run_id, hook_id, token, payload, purpose, None, resume_id)
             .await
     }
 
@@ -409,6 +424,21 @@ impl Engine {
         payload: JsonValue,
         projection: SessionIngressProjection,
     ) -> Result<ResumedHook, WorldError> {
+        self.resume_session_publication_with_id(run_id, hook_id, token, payload, projection, None)
+            .await
+    }
+
+    /// Atomically registers a guarded Session command with an exact repeatable transport identity.
+    /// The identity binds the entire HookReceived payload, including its original caller.
+    pub async fn resume_session_publication_with_id(
+        &self,
+        run_id: &str,
+        hook_id: &str,
+        token: &str,
+        payload: JsonValue,
+        projection: SessionIngressProjection,
+        resume_id: Option<String>,
+    ) -> Result<ResumedHook, WorldError> {
         if !self.store.supports_atomic_publication() {
             return Err(WorldError::ExecutionFencingUnsupported);
         }
@@ -419,10 +449,15 @@ impl Engine {
             payload,
             HookPurpose::SessionInbox,
             Some(NativeSessionEventProjection::Ingress(projection)),
+            resume_id,
         )
         .await
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keeps the exact hook owner, purpose, projection and transport identity together"
+    )]
     async fn resume_exact_hook(
         &self,
         run_id: &str,
@@ -431,6 +466,7 @@ impl Engine {
         payload: JsonValue,
         purpose: HookPurpose,
         projection: Option<NativeSessionEventProjection>,
+        resume_id: Option<String>,
     ) -> Result<ResumedHook, WorldError> {
         let hook = self.store.get_hook(hook_id).await?;
         if hook.run_id != run_id
@@ -441,7 +477,7 @@ impl Engine {
         {
             return Err(WorldError::HookNotFound(hook_id.into()));
         }
-        self.resume_resolved_hook(hook, payload, None, Some(purpose), projection)
+        self.resume_resolved_hook(hook, payload, resume_id, Some(purpose), projection)
             .await
     }
 

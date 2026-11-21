@@ -2537,3 +2537,684 @@ async fn id_fallback_requires_a_session_workflow_and_its_committed_typed_identit
         SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive { retryable: None })
     );
 }
+
+/// Guarded resume is transport deduplication, independent of public delivery and queue keys.
+mod guarded_transport {
+    use super::*;
+    use adam_protocol::{AcceptedDeliveryReceipt, ChannelDeliveryMetadata, SessionAuthContext};
+    use adam_workflow::{Event, EventData, SharedStore};
+    use atomic_observed_store::ObservedStore;
+
+    fn auth(principal: &str) -> SessionAuthContext {
+        SessionAuthContext {
+            authenticator: "fixture".into(),
+            principal_type: "user".into(),
+            principal_id: principal.into(),
+            attributes: Default::default(),
+            issuer: None,
+            subject: None,
+        }
+    }
+
+    fn input(alias: &str) -> RunInput {
+        let mut input = run_input("initial");
+        input.continuation_token = Some(alias.into());
+        input.auth = Some(auth("alice"));
+        input
+    }
+
+    fn send(id: Option<&str>, queue_key: Option<&str>) -> SessionCommand {
+        SessionCommand::Send(SendCommand {
+            delivery_id: id.map(str::to_owned),
+            idempotency_key: queue_key.map(str::to_owned),
+            auth: Some(Some(auth("alice"))),
+            payload: DeliverPayload {
+                message: Some(UserContent::text("followup")),
+                ..Default::default()
+            },
+            delivery: Some(ChannelDeliveryMetadata {
+                accepted_deployment_id: None,
+                channel_kind: "http".into(),
+                channel_name: "fixture".into(),
+                delivery_id: "dlv_same_public_identity".into(),
+                request_id: None,
+                request_trace_context: None,
+            }),
+            ..Default::default()
+        })
+    }
+
+    fn receipt(result: SessionCommandResult) -> AcceptedDeliveryReceipt {
+        match result {
+            SessionCommandResult::Send(SessionSendCommandResult::Accepted {
+                session_id,
+                delivery_id,
+                receipt: Some(receipt),
+            }) => {
+                assert_eq!(session_id, receipt.session_id);
+                assert_eq!(delivery_id.as_deref(), Some("dlv_same_public_identity"));
+                receipt
+            }
+            result => panic!("expected native acceptance, got {result:?}"),
+        }
+    }
+
+    async fn ingress(store: &SharedStore, session: &str) -> Vec<Event> {
+        store
+            .list_events(session, 0, 1000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+            .collect()
+    }
+
+    fn pending_harness(store: SharedStore) -> Harness {
+        harness_with_store(
+            MockModel::respond::<&str>(|_| {
+                panic!("preboot transport test must not invoke the model")
+            }),
+            None,
+            store,
+        )
+    }
+
+    async fn dispatch(
+        h: &Harness,
+        alias: &str,
+        command: SessionCommand,
+    ) -> AcceptedDeliveryReceipt {
+        receipt(
+            h.runtime
+                .dispatch_continuation(alias, command)
+                .await
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn supplied_transport_identity_preserves_full_tuple_on_memory_and_file_sqlite() {
+        let _globals = install_bundle().await;
+        let directory = tempfile::tempdir().unwrap();
+        let sqlite = Arc::new(
+            adam_workflow::SqliteStore::open(directory.path().join("transport.sqlite"))
+                .await
+                .unwrap(),
+        );
+        let stores: Vec<SharedStore> = vec![Arc::new(MemoryStore::new()), sqlite.clone()];
+        for inner in stores {
+            let observed = ObservedStore::new(inner.clone());
+            let h = pending_harness(observed.clone());
+            let handle = h
+                .runtime
+                .create_session(input("http:guarded-tuple"))
+                .await
+                .unwrap();
+            let session = handle.session_id.clone();
+            drop(handle.events);
+            // Whitespace and punctuation must be retained, rather than normalized or replaced
+            // with the queue/public delivery identity.
+            let command = send(Some(" transport:exact/ID "), Some("queue-key"));
+            let expected_payload = serde_json::to_value(&command).unwrap();
+            let first = dispatch(&h, "http:guarded-tuple", command.clone()).await;
+            assert_eq!(
+                dispatch(&h, "http:guarded-tuple", command.clone()).await,
+                first
+            );
+            let events = ingress(&inner, &session).await;
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].resume_id.as_deref(), Some(" transport:exact/ID "));
+            assert_eq!(events[0].event_id, first.receipt_id);
+            assert!(
+                matches!(&events[0].data, EventData::HookReceived { payload, .. }
+                if payload == &expected_payload)
+            );
+
+            let mut changed_auth = command.clone();
+            if let SessionCommand::Send(send) = &mut changed_auth {
+                send.auth = Some(Some(auth("bob")));
+            }
+            let mut changed_payload = command.clone();
+            if let SessionCommand::Send(send) = &mut changed_payload {
+                send.payload.message = Some(UserContent::text("different"));
+            }
+            let mut changed_caller = command.clone();
+            if let SessionCommand::Send(send) = &mut changed_caller {
+                send.caller = Some(adam_protocol::TurnCaller {
+                    activity_observer: None,
+                    call_id: "other-call".into(),
+                    subagent_name: "other-caller".into(),
+                    task_id: None,
+                    reply_to: adam_protocol::TurnReplyTo::Hook {
+                        token: "reply:other".into(),
+                    },
+                });
+            }
+            for changed in [changed_auth, changed_payload, changed_caller] {
+                assert!(
+                    h.runtime
+                        .dispatch_continuation("http:guarded-tuple", changed)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(ingress(&inner, &session).await, events);
+            }
+            // Public metadata alone and the recent queue key never become native resume IDs.
+            let mut receipts = vec![first];
+            for command in [
+                send(None, None),
+                send(None, None),
+                send(None, Some("queue-key")),
+                send(None, Some("queue-key")),
+                send(Some("transport:second"), Some("queue-key")),
+            ] {
+                receipts.push(dispatch(&h, "http:guarded-tuple", command).await);
+            }
+            let unique: std::collections::BTreeSet<_> =
+                receipts.iter().map(|r| &r.receipt_id).collect();
+            assert_eq!(unique.len(), receipts.len());
+            let events = ingress(&inner, &session).await;
+            assert_eq!(events.len(), receipts.len());
+            assert_eq!(events.iter().filter(|e| e.resume_id.is_none()).count(), 4);
+            assert_eq!(
+                inner.get_run(&session).await.unwrap().status,
+                adam_workflow::RunStatus::Pending
+            );
+            assert!(
+                !inner
+                    .list_events(&session, 0, 1000)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e.data, EventData::RunStarted { .. }))
+            );
+        }
+        sqlite.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn lost_commit_ack_propagates_and_explicit_same_tuple_survives_cold_pool_reopen() {
+        let _globals = install_bundle().await;
+        for typed in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("ack.sqlite");
+            let sqlite = Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap());
+            let command = send(Some("transport:lost-ack"), None);
+            let (session, committed) = {
+                let inner: SharedStore = sqlite.clone();
+                let observed = ObservedStore::new(inner.clone());
+                let h = pending_harness(observed.clone());
+                let handle = h
+                    .runtime
+                    .create_session(input("http:lost-ack"))
+                    .await
+                    .unwrap();
+                let session = handle.session_id.clone();
+                drop(handle.events);
+                if typed {
+                    observed.fail_after_hook_not_found_when(|event| event.kind == "hook_received");
+                } else {
+                    observed.fail_after_when("committed ACK lost", |event| {
+                        event.kind == "hook_received"
+                    });
+                }
+                let error = h
+                    .runtime
+                    .dispatch_continuation("http:lost-ack", command.clone())
+                    .await
+                    .unwrap_err();
+                assert!(
+                    error.to_string().contains(if typed {
+                        "committed typed ACK lost"
+                    } else {
+                        "committed ACK lost"
+                    }),
+                    "{error}"
+                );
+                assert_eq!(
+                    observed
+                        .log()
+                        .iter()
+                        .filter(|e| e.kind == "hook_received")
+                        .count(),
+                    1,
+                    "a write-stage failure must not retry either token or ID addressing"
+                );
+                let native = ingress(&inner, &session).await;
+                assert_eq!(native.len(), 1);
+                observed.disarm();
+                let repeated = dispatch(&h, "http:lost-ack", command.clone()).await;
+                assert_eq!(repeated.receipt_id, native[0].event_id);
+                assert_eq!(ingress(&inner, &session).await, native);
+                (session, native[0].clone())
+            };
+            // No worker/body owns a connection or lock; close the real pool before reopening.
+            sqlite.pool().close().await;
+            drop(sqlite);
+            let reopened = Arc::new(adam_workflow::SqliteStore::open(&path).await.unwrap());
+            {
+                let inner: SharedStore = reopened.clone();
+                let h = pending_harness(inner.clone());
+                let repeated =
+                    receipt(h.runtime.dispatch_session(&session, command).await.unwrap());
+                assert_eq!(repeated.session_id, session);
+                assert_eq!(repeated.receipt_id, committed.event_id);
+                assert_eq!(ingress(&inner, &session).await, vec![committed]);
+                assert_eq!(
+                    inner.get_run(&session).await.unwrap().status,
+                    adam_workflow::RunStatus::Pending
+                );
+            }
+            reopened.pool().close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn warm_descriptor_skips_token_lookup_but_not_hook_run_or_history_metadata_reads() {
+        let _globals = install_bundle().await;
+        let inner: SharedStore = Arc::new(MemoryStore::new());
+        let observed = ObservedStore::new(inner.clone());
+        let h = pending_harness(observed.clone());
+        let handle = h
+            .runtime
+            .create_session(input("http:warm-reads"))
+            .await
+            .unwrap();
+        let session = handle.session_id.clone();
+        drop(handle.events);
+        dispatch(&h, "http:warm-reads", send(Some("warm:first"), None)).await;
+        observed.reset_routing_reads();
+        observed.fail_hook_reads("token lookup must be skipped on a warm descriptor");
+        dispatch(&h, "http:warm-reads", send(Some("warm:second"), None)).await;
+        let reads = observed.routing_reads();
+        assert_eq!(reads.hook_by_token, 0, "{reads:?}");
+        assert!(reads.hook_by_id > 0 && reads.run > 0, "{reads:?}");
+        assert_eq!(
+            reads.run_metadata, 0,
+            "dispatch eligibility needs the full fresh run"
+        );
+        observed.disarm();
+        let before = ingress(&inner, &session).await;
+        observed.fail_run_reads("fresh run unavailable");
+        let error = h
+            .runtime
+            .dispatch_continuation("http:warm-reads", send(Some("warm:read-fault"), None))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("fresh run unavailable"),
+            "{error}"
+        );
+        assert_eq!(ingress(&inner, &session).await, before);
+        observed.disarm();
+
+        observed.reset_routing_reads();
+        h.runtime.get_stream_tail_index(&session).await.unwrap();
+        h.runtime.get_stream_tail_index(&session).await.unwrap();
+        assert_eq!(observed.routing_reads().run_metadata, 2);
+        observed.fail_run_metadata_reads("metadata independently unavailable");
+        let error = h.runtime.get_stream_tail_index(&session).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metadata independently unavailable"),
+            "{error}"
+        );
+        assert_eq!(observed.routing_reads().run_metadata, 3);
+        assert_eq!(ingress(&inner, &session).await, before);
+        observed.disarm();
+
+        // Builder/new Runtime instances cannot inherit another Runtime's cached descriptor.
+        let second = pending_harness(observed.clone());
+        observed.reset_routing_reads();
+        observed.fail_hook_reads("new runtime requires its own resolution");
+        let error = second
+            .runtime
+            .dispatch_continuation("http:warm-reads", send(Some("warm:new-runtime"), None))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("new runtime requires its own resolution"),
+            "{error}"
+        );
+        assert!(observed.routing_reads().hook_by_token > 0);
+        assert_eq!(ingress(&inner, &session).await, before);
+    }
+
+    #[tokio::test]
+    async fn deployment_eligibility_is_per_engine_and_never_inherited_from_a_warm_runtime() {
+        let _globals = install_bundle().await;
+        let inner: SharedStore = Arc::new(MemoryStore::new());
+        let observed = ObservedStore::new(inner.clone());
+        let h = pending_harness(observed.clone());
+        let handle = h
+            .runtime
+            .create_session(input("http:deployment"))
+            .await
+            .unwrap();
+        let session = handle.session_id.clone();
+        drop(handle.events);
+        dispatch(&h, "http:deployment", send(Some("deployment:first"), None)).await;
+        let before = ingress(&inner, &session).await;
+        let foreign = harness_with_engine_config(
+            MockModel::respond(|_| "unused"),
+            None,
+            observed.clone(),
+            EngineConfig::for_deployment("build:foreign"),
+        );
+        observed.reset_routing_reads();
+        let result = foreign
+            .runtime
+            .dispatch_continuation("http:deployment", send(Some("deployment:foreign"), None))
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            SessionCommandResult::Send(SessionSendCommandResult::SessionNotActive { .. })
+        ));
+        assert!(observed.routing_reads().hook_by_token > 0 && observed.routing_reads().run > 0);
+        assert_eq!(ingress(&inner, &session).await, before);
+        let compatible = harness_with_engine_config(
+            MockModel::respond(|_| "unused"),
+            None,
+            observed.clone(),
+            EngineConfig {
+                compatible_deployments: vec!["build:test".into()],
+                ..EngineConfig::for_deployment("build:compatible")
+            },
+        );
+        assert_eq!(
+            dispatch(
+                &compatible,
+                "http:deployment",
+                send(Some("deployment:compatible"), None)
+            )
+            .await
+            .session_id,
+            session
+        );
+        assert_eq!(ingress(&inner, &session).await.len(), before.len() + 1);
+    }
+
+    #[tokio::test]
+    async fn unpinned_read_only_refresh_selects_a_fresh_owner_but_write_races_and_exact_pins_do_not()
+     {
+        let _globals = install_bundle().await;
+        for race_after_read in [false, true] {
+            let inner: SharedStore = Arc::new(MemoryStore::new());
+            let observed = ObservedStore::new(inner.clone());
+            let h = pending_harness(observed.clone());
+            let handle = h
+                .runtime
+                .create_session(input("slack:moved"))
+                .await
+                .unwrap();
+            let original = handle.session_id.clone();
+            drop(handle.events);
+            dispatch(&h, "slack:moved", send(Some("replacement:warm"), None)).await;
+            receipt(
+                h.runtime
+                    .dispatch_session(&original, send(Some("replacement:pinned-warm"), None))
+                    .await
+                    .unwrap(),
+            );
+            let before = ingress(&inner, &original).await;
+            let command = send(
+                Some("replacement:same-operation"),
+                Some("unchanged-queue-key"),
+            );
+            let expected = serde_json::to_value(&command).unwrap();
+            let suspended = if race_after_read {
+                let barrier = observed.pause_next_run_read(&original);
+                let task = tokio::spawn({
+                    let runtime = h.runtime.clone();
+                    let command = command.clone();
+                    async move { runtime.dispatch_continuation("slack:moved", command).await }
+                });
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "external deterministic native read barrier"
+                )]
+                tokio::time::timeout(std::time::Duration::from_secs(3), barrier.entered())
+                    .await
+                    .unwrap();
+                Some((barrier, task))
+            } else {
+                None
+            };
+            h.engine
+                .cancel_run(&original, Some("real owner replacement".into()))
+                .await
+                .unwrap();
+            let successor = h
+                .runtime
+                .create_session(input("slack:moved"))
+                .await
+                .unwrap();
+            let next = successor.session_id.clone();
+            drop(successor.events);
+            assert_ne!(next, original);
+            observed.reset_routing_reads();
+            let attempted = if let Some((barrier, task)) = suspended {
+                barrier.release();
+                task.await.unwrap()
+            } else {
+                h.runtime
+                    .dispatch_continuation("slack:moved", command)
+                    .await
+            };
+            assert_eq!(ingress(&inner, &original).await, before);
+            let accepted_before_pin = ingress(&inner, &next).await;
+            if race_after_read {
+                assert!(
+                    attempted.is_err(),
+                    "a write-capable call's failure cannot select successorB"
+                );
+                assert!(accepted_before_pin.is_empty());
+            } else {
+                let accepted = receipt(attempted.unwrap());
+                assert_eq!(accepted.session_id, next);
+                assert_eq!(
+                    accepted_before_pin.len(),
+                    1,
+                    "same operation has one exact write to freshly preflightedB"
+                );
+                assert_eq!(accepted_before_pin[0].event_id, accepted.receipt_id);
+                assert_eq!(
+                    accepted_before_pin[0].resume_id.as_deref(),
+                    Some("replacement:same-operation")
+                );
+                assert!(
+                    matches!(&accepted_before_pin[0].data, EventData::HookReceived { payload, .. } if payload == &expected)
+                );
+                let reads = observed.routing_reads();
+                assert!(
+                    reads.hook_by_token > 0 && reads.hook_by_id > 0 && reads.run > 0,
+                    "B's actual hook/run/deployment eligibility must be read after staleA: {reads:?}"
+                );
+            }
+            let pinned = h
+                .runtime
+                .dispatch_session(&original, send(Some("replacement:exact-pin"), None))
+                .await;
+            assert!(!matches!(
+                pinned,
+                Ok(SessionCommandResult::Send(
+                    SessionSendCommandResult::Accepted { .. }
+                ))
+            ));
+            assert_eq!(ingress(&inner, &original).await, before);
+            assert_eq!(
+                ingress(&inner, &next).await,
+                accepted_before_pin,
+                "exactA never switches toB"
+            );
+            // A later explicit unpinned operation is distinct from either the failed write or
+            // the previous accepted transport mutation; it can independently select currentB.
+            let accepted = dispatch(
+                &h,
+                "slack:moved",
+                send(Some("replacement:explicit-next"), None),
+            )
+            .await;
+            assert_eq!(accepted.session_id, next);
+            assert_eq!(
+                ingress(&inner, &next).await.len(),
+                accepted_before_pin.len() + 1
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn unpinned_read_only_refresh_rechecks_the_successors_actual_deployment_before_writing() {
+        let _globals = install_bundle().await;
+        let inner: SharedStore = Arc::new(MemoryStore::new());
+        let observed = ObservedStore::new(inner.clone());
+        let h = pending_harness(observed.clone());
+        let original = h
+            .runtime
+            .create_session(input("slack:moved-foreign"))
+            .await
+            .unwrap();
+        let old = original.session_id.clone();
+        drop(original.events);
+        dispatch(&h, "slack:moved-foreign", send(Some("foreign:warmA"), None)).await;
+        h.engine
+            .cancel_run(&old, Some("real owner replacement".into()))
+            .await
+            .unwrap();
+        let foreign = harness_with_engine_config(
+            MockModel::respond::<&str>(|_| panic!("preflight must not run a model")),
+            None,
+            observed.clone(),
+            EngineConfig::for_deployment("build:foreign-successor"),
+        );
+        let next = foreign
+            .runtime
+            .create_session(input("slack:moved-foreign"))
+            .await
+            .unwrap();
+        let new = next.session_id.clone();
+        drop(next.events);
+        assert_eq!(
+            inner.get_run(&new).await.unwrap().deployment_id,
+            "build:foreign-successor"
+        );
+        observed.reset_routing_reads();
+        let refused = h
+            .runtime
+            .dispatch_continuation(
+                "slack:moved-foreign",
+                send(Some("foreign:same-operation"), None),
+            )
+            .await;
+        assert!(!matches!(
+            refused,
+            Ok(SessionCommandResult::Send(
+                SessionSendCommandResult::Accepted { .. }
+            ))
+        ));
+        assert!(observed.routing_reads().run > 0 && observed.routing_reads().hook_by_token > 0);
+        assert!(
+            ingress(&inner, &new).await.is_empty(),
+            "an ineligibleB cannot inherit cachedA's admission"
+        );
+        assert_eq!(ingress(&inner, &old).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn adopted_start_alias_and_registered_inbox_keep_the_same_session_and_fresh_history() {
+        let _globals = install_bundle().await;
+        let inner: SharedStore = Arc::new(MemoryStore::new());
+        let observed = ObservedStore::new(inner.clone());
+        let h = harness_with_store(MockModel::respond(|_| "ok"), None, observed.clone());
+        let handle = h
+            .runtime
+            .create_session(input("http:hook-migration"))
+            .await
+            .unwrap();
+        let session = handle.session_id.clone();
+        drop(handle.events);
+        dispatch(
+            &h,
+            "http:hook-migration",
+            send(Some("migration:before-boot"), None),
+        )
+        .await;
+        let old_hook = inner
+            .get_hook(&adam_workflow::start_hook_id(&session))
+            .await
+            .unwrap();
+        drive(&h.engine, &session).await;
+        // Boot adopts the reserved continuation hook; it does not dispose this live alias.
+        let adopted = inner.get_hook(&old_hook.hook_id).await.unwrap();
+        assert!(!adopted.disposed);
+        assert_eq!(adopted.run_id, session);
+        assert_eq!(
+            adopted.purpose,
+            Some(adam_workflow::HookPurpose::SessionInbox)
+        );
+        let accepted = dispatch(
+            &h,
+            "http:hook-migration",
+            send(Some("migration:after-boot"), None),
+        )
+        .await;
+        assert_eq!(accepted.session_id, session);
+        let alias_events = ingress(&inner, &session).await;
+        assert_eq!(alias_events.len(), 2);
+        assert_eq!(
+            alias_events[1].correlation_id.as_deref(),
+            Some(old_hook.hook_id.as_str())
+        );
+        let canonical_token = adam_session::session_inbox::session_inbox_hook_token(
+            &adam_session::session_inbox::session_command_hook_token(&session),
+        );
+        let canonical = inner.get_hook_by_token(&canonical_token).await.unwrap();
+        assert_ne!(canonical.hook_id, old_hook.hook_id);
+        assert_eq!(canonical.run_id, session);
+        assert_eq!(
+            canonical.purpose,
+            Some(adam_workflow::HookPurpose::SessionInbox)
+        );
+        assert!(!canonical.disposed);
+        let accepted = receipt(
+            h.runtime
+                .dispatch_session(&session, send(Some("migration:canonical"), None))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(accepted.session_id, session);
+        let before = ingress(&inner, &session).await;
+        assert_eq!(before.len(), 3);
+        assert_eq!(
+            before[2].correlation_id.as_deref(),
+            Some(canonical.hook_id.as_str())
+        );
+        h.engine
+            .cancel_run(&session, Some("actual terminal transition".into()))
+            .await
+            .unwrap();
+        let result = h
+            .runtime
+            .dispatch_continuation(
+                "http:hook-migration",
+                send(Some("migration:terminal"), None),
+            )
+            .await;
+        assert!(!matches!(
+            result,
+            Ok(SessionCommandResult::Send(
+                SessionSendCommandResult::Accepted { .. }
+            ))
+        ));
+        assert_eq!(ingress(&inner, &session).await, before);
+        inner.purge_run(&session, chrono::Utc::now()).await.unwrap();
+        assert!(
+            h.runtime.get_stream_tail_index(&session).await.is_err(),
+            "expired history is rechecked after a warm routing hit"
+        );
+    }
+}

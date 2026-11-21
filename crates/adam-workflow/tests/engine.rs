@@ -1467,12 +1467,117 @@ async fn resume_ids_deduplicate_repeated_deliveries() {
             .await
             .unwrap();
         assert_eq!(a.event.slot, a_again.event.slot, "{}", fixture.name);
+        // The generic token API deliberately retains historical first-write-wins semantics.
+        let changed = engine
+            .resume_hook_with_id("dedup", json!("changed"), Some("resume-1".into()))
+            .await
+            .unwrap();
+        assert_eq!(changed.event, a.event, "{}", fixture.name);
         engine
             .resume_hook_with_id("dedup", json!("two"), Some("resume-2".into()))
             .await
             .unwrap();
         engine.execute_once(run.run_id()).await.unwrap();
         assert_eq!(run.return_value().await.unwrap(), json!(["one", "two"]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn guarded_resume_ids_atomically_acknowledge_one_exact_delivery() {
+    for fixture in fixtures().await {
+        let engine = engine(fixture.store.clone(), WorkflowRegistry::new());
+        let run = engine
+            .start(
+                "guarded-owner",
+                json!(null),
+                atomic_start_options("guarded-owner", "guarded-address"),
+            )
+            .await
+            .unwrap();
+        let hook_id = start_hook_id(run.run_id());
+        let payload = json!({"text":"same message", "auth":{"principal":{"id":"alice"}}});
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut contenders = Vec::new();
+        for _ in 0..8 {
+            let engine = engine.clone();
+            let barrier = barrier.clone();
+            let hook_id = hook_id.clone();
+            let payload = payload.clone();
+            contenders.push(tokio::spawn(async move {
+                barrier.wait().await;
+                engine
+                    .resume_hook_by_id_for_purpose_with_id(
+                        "guarded-owner",
+                        &hook_id,
+                        "guarded-address",
+                        payload,
+                        HookPurpose::SessionInbox,
+                        Some("guarded-delivery".into()),
+                    )
+                    .await
+                    .unwrap()
+            }));
+        }
+        let mut receipts = Vec::new();
+        for contender in contenders {
+            receipts.push(contender.await.unwrap());
+        }
+        let first = &receipts[0];
+        for receipt in &receipts {
+            assert_eq!(receipt.event, first.event, "{}", fixture.name);
+            assert_eq!(receipt.hook_id, hook_id, "{}", fixture.name);
+            assert_eq!(receipt.metadata, Some(json!({"sessionId":"guarded-owner"})));
+        }
+        let after_repeat = fixture
+            .store
+            .list_events(run.run_id(), 0, 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            after_repeat
+                .iter()
+                .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+                .count(),
+            1,
+            "{}",
+            fixture.name
+        );
+
+        let mut distinct = Vec::new();
+        for resume_id in [Some("another-id".into()), None, None] {
+            distinct.push(
+                engine
+                    .resume_hook_by_id_for_purpose_with_id(
+                        run.run_id(),
+                        &hook_id,
+                        "guarded-address",
+                        payload.clone(),
+                        HookPurpose::SessionInbox,
+                        resume_id,
+                    )
+                    .await
+                    .unwrap()
+                    .event,
+            );
+        }
+        let mut slots = std::collections::BTreeSet::from([first.event.slot]);
+        for event in distinct {
+            assert!(slots.insert(event.slot), "{}", fixture.name);
+        }
+        let events = fixture
+            .store
+            .list_events(run.run_id(), 0, 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+                .count(),
+            4,
+            "{}",
+            fixture.name
+        );
     }
 }
 

@@ -86,6 +86,34 @@ pub fn materialize_append(
     if request.resume_id.is_some()
         && let Some(existing) = view.existing_resume_event
     {
+        if let EventData::HookReceived {
+            token,
+            expected_purpose: Some(purpose),
+            ..
+        } = &request.data
+        {
+            let hook_id = request.correlation_id.as_deref().ok_or_else(|| {
+                WorldError::InvalidRequest("hook_received requires a correlationId".into())
+            })?;
+            validate_received_hook(
+                &view.hook,
+                &run_id,
+                hook_id,
+                token.as_deref(),
+                Some(*purpose),
+            )?;
+            // Generic first-write-wins records have no guarded purpose binding and cannot
+            // acknowledge this route. Compare the complete payload, including the caller.
+            if existing.run_id != run_id
+                || existing.correlation_id != request.correlation_id
+                || existing.resume_id != request.resume_id
+                || existing.data != request.data
+            {
+                return Err(WorldError::InvalidRequest(
+                    "resume id is already bound to a different guarded hook delivery".into(),
+                ));
+            }
+        }
         return Ok(Materialized {
             event: existing,
             run,
@@ -302,21 +330,13 @@ pub fn materialize_append(
             ..
         } => {
             let hook_id = require_correlation()?;
-            let existing = view
-                .hook
-                .clone()
-                .ok_or_else(|| WorldError::HookNotFound(hook_id.clone()))?;
-            if existing.disposed
-                || existing.run_id != run_id
-                || token.as_ref().is_some_and(|token| token != &existing.token)
-                || expected_purpose.is_some_and(|purpose| {
-                    existing.purpose != Some(purpose)
-                        || existing.is_webhook
-                        || existing.is_system != (purpose == HookPurpose::SessionInbox)
-                })
-            {
-                return Err(WorldError::HookNotFound(existing.token.clone()));
-            }
+            validate_received_hook(
+                &view.hook,
+                &run_id,
+                &hook_id,
+                token.as_deref(),
+                *expected_purpose,
+            )?;
             wake_at = Some(now);
         }
         EventData::HookDisposed { .. } => {
@@ -389,6 +409,32 @@ pub fn materialize_append(
         wake_at,
         deduplicated: false,
     })
+}
+
+/// Validates the actual current hook before accepting or acknowledging a guarded repeat.
+fn validate_received_hook(
+    hook: &Option<Hook>,
+    run_id: &str,
+    hook_id: &str,
+    token: Option<&str>,
+    expected_purpose: Option<HookPurpose>,
+) -> Result<(), WorldError> {
+    let hook = hook
+        .as_ref()
+        .ok_or_else(|| WorldError::HookNotFound(hook_id.into()))?;
+    if hook.disposed
+        || hook.hook_id != hook_id
+        || hook.run_id != run_id
+        || token.is_some_and(|token| token != hook.token)
+        || expected_purpose.is_some_and(|purpose| {
+            hook.purpose != Some(purpose)
+                || hook.is_webhook
+                || hook.is_system != (purpose == HookPurpose::SessionInbox)
+        })
+    {
+        return Err(WorldError::HookNotFound(hook.token.clone()));
+    }
+    Ok(())
 }
 
 /// Builds the run and its `run_created` event.

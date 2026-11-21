@@ -24191,16 +24191,17 @@
       "source_merge_commit": "7e865547310ec805aac143c426aecd18ca91597c",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native resume_session_inbox derives the physical token and calls Engine.resume_hook every time; token-addressed sends then read returned metadata to obtain the session ID. It does not retain bounded process-local owner descriptors or reuse guarded owner resumes. This is a concrete missing latency optimization, not inferred from protocol-version difference. Confirmed remaining behavior: Cache recent validated session inbox owners per process, invalidate on refusal/failure, and use guarded deduplicated resume with remembered session identity.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-guarded-session-resume-cache-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-guarded-session-resume-cache-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session_inbox/resume.rs:61",
           "crates/adam-session/src/session_inbox/resume.rs:71",
           "https://github.com/vercel/eve/commit/7e865547310ec805aac143c426aecd18ca91597c",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-inbox/handle.ts#L61"
         ],
-        "adam_commit": null,
+        "adam_commit": "9f0ab144ebd986b11f30d82f1e8ac2041c32317a",
         "release": null
       }
     },

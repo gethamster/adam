@@ -1,0 +1,31 @@
+{
+  "source_commit": "9f0ab144ebd986b11f30d82f1e8ac2041c32317a",
+  "gap_keys": [
+    "eve-6506-244"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/guarded-session-resume-cache-native/worker-qualification-receipt.json",
+  "worker_receipt_sha256": "0644dbb421eb18a00ee6bc9169f1884159d490b0294b89eeeab1c5e517559df7",
+  "source_manifest_sha256": "f44551f2d3ea73058d8016d7708e220ed961fb74cdc1106250db968305b266ec",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/guarded-session-resume-cache-native/frozen-source-9f0ab144/source.patch",
+  "source_patch_sha256": "faae6c6a12b6dbd90909394b9f3a5d66174d1fb0bcad1e323dc6903f3ffd7a6e",
+  "artifact_manifest_sha256": "0366a4a7f45a69cdb0a0834c3a370f304fad5e3e5052c8168747ced24a7ce963",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-guarded-session-resume-cache-final-verification-9f0ab144.json",
+  "root_verification_sha256": "d017481dedd6478bcdd1d56a6832fbaac14943d09a91df5c88a8dd696578c6c6",
+  "acceptance_and_limits": {
+    "behavior": "Supported native routing caches recent validated session inbox owner descriptors, revalidates current owner/run/purpose/caller boundaries on every use, and evicts on refusal or failure. Supplied native transport IDs use guarded deduplicated resume with the remembered session identity; the full owner/hook/purpose/caller-bearing tuple is checked before duplicate acknowledgement.",
+    "actual": "Memory/SQLite and actual native client journeys cover cached owner hits and invalidation, full guard mismatches, deduplicated transport IDs, owner races, cold reads, live adopted aliases and canonical SessionID routing, terminal/purge refusals, and an actual committed End followed by an uncertain error. Explicit pinned-session commands never retarget; actual owner B remains untouched until separately addressed.",
+    "limits": "Only a definitely stale read-only preflight of an unpinned logical Token may refresh and preflight a new owner before one exact write. Every post-invocation or unknown-acknowledgement error evicts and propagates without automatic retry, retarget or creation. Exact Session pins remain exact. No-ID operations remain distinct; public logical IDs and queue keys never create transport identity. No new HTTP owner callback or generic/opaque-SDK guarantee, protocol migration, model/policy change, SDK consumer, System, tenant or Hamster deployment."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "649 distinct named passes across seven complete targets: Session library 449, Workflow library 42, Workflow engine 34, hook-delivery receipts 5, Session runtime 39, Session steps 45, and the complete unfiltered native 35-case target in 627.61 seconds. Two pre-existing Session ignores are excluded. Four strict groups, formatting 11 Rust files and diff check pass. The earlier 614 passes retain their exact compiled sources with explicit fixture/attribute-only bridges; the final actual target ran on frozen 9f0ab144. Failed, compile-only, focused and partial runs add no count. The historical first actual filename said 34 but its unfiltered inventory was 35 (33 passed, two failed); final raw all-35 results are authoritative. Root verified all 11 source/index/archive/patch identities, exact metadata-only composition onto canonical 916dc4fe, raw test/check provenance and 248 retained external file hashes. Fixture repairs use actual adopted-start alias/canonical hook identity, compare each registration with its exact original native principal including anonymous events, and warm prewarm through actual acknowledgement before observing outcomes after genuine End. Original caller, ownership, usage, zero model/effect, uncertain-write/no-retarget and cold-replay assertions remain intact. All production bodies match corrected author source except a narrow private-method lint annotation. Native verified logical gzip readbacks for the actual executable and database/support evidence, retained failed images and state pins, and retired 121 verified original roots plus three subsumed passing roots. The new output class contains 188,746,424 bytes under 256 MiB; shared 36 GiB cache, accepted lock, protected runtime and sealed prior D1 evidence remain intact. Component publication pending; no Hamster deployment."
+}

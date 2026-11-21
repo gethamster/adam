@@ -69,14 +69,22 @@ pub async fn resume_session_inbox(
     resume_session_inbox_projected(engine, address, command, None).await
 }
 
-pub(crate) async fn resume_session_inbox_projected(
+/// Validated routing data only. Current hook, run and caller admission remain live checks.
+/// Never serialize this descriptor as a permission or share it across Runtime/Engine instances.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionInboxOwner {
+    pub run_id: String,
+    pub hook_id: String,
+    pub token: String,
+    pub session_id: String,
+    pub start_address: Option<String>,
+}
+
+async fn resolve_session_inbox_hook(
     engine: &Engine,
     address: &SessionAddress,
-    command: JsonValue,
-    projection: Option<adam_workflow::SessionIngressProjection>,
-) -> SessionResult<ResumedSessionInboxHook> {
-    let token = address.logical_token()?;
-    let physical = session_inbox_hook_token(&token);
+) -> SessionResult<(Hook, Option<String>)> {
+    let physical = session_inbox_hook_token(&address.logical_token()?);
     let resolved = engine.get_hook_by_token(&physical).await;
     let initial_owner = match &resolved {
         Ok(hook) if hook.hook_id == adam_workflow::start_hook_id(&hook.run_id) => {
@@ -85,7 +93,7 @@ pub(crate) async fn resume_session_inbox_projected(
         Err(WorldError::HookNotFound(_)) => address.session_id().map(str::to_string),
         _ => None,
     };
-    let (resumed, start_address) = if let Some(session_id) = initial_owner {
+    let (hook, start_address) = if let Some(session_id) = initial_owner {
         let hook = resolve_session_start_hook(engine, &session_id).await?;
         if let Ok(resolved) = &resolved
             && (resolved.hook_id != hook.hook_id || resolved.token != hook.token)
@@ -95,57 +103,113 @@ pub(crate) async fn resume_session_inbox_projected(
         let logical = hook
             .token
             .strip_prefix("eve:inbox:v1:")
-            .expect("validated physical session token")
-            .to_string();
-        let resumed = match projection {
-            Some(projection) => {
-                engine
-                    .resume_session_publication(
-                        &session_id,
-                        &hook.hook_id,
-                        &hook.token,
-                        command,
-                        projection,
-                    )
-                    .await
-            }
-            None => {
-                engine
-                    .resume_hook_by_id_for_purpose(
-                        &session_id,
-                        &hook.hook_id,
-                        &hook.token,
-                        command,
-                        HookPurpose::SessionInbox,
-                    )
-                    .await
-            }
-        }
-        .map_err(|error| map_hook_error(error, &physical))?;
-        (resumed, Some(logical))
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| SessionError::HookNotFound(physical.clone()))?
+            .to_owned();
+        (hook, Some(logical))
     } else {
-        let hook = resolved.map_err(|error| map_hook_error(error, &physical))?;
-        let resumed = match projection {
-            Some(projection) => {
-                engine
-                    .resume_session_publication(
-                        &hook.run_id,
-                        &hook.hook_id,
-                        &hook.token,
-                        command,
-                        projection,
-                    )
-                    .await
-            }
-            None => engine.resume_hook(&physical, command).await,
-        }
-        .map_err(|error| map_hook_error(error, &physical))?;
-        (resumed, None)
+        (
+            resolved.map_err(|error| map_hook_error(error, &physical))?,
+            None,
+        )
     };
+    Ok((hook, start_address))
+}
+
+pub(crate) async fn resolve_session_inbox_owner(
+    engine: &Engine,
+    address: &SessionAddress,
+) -> SessionResult<SessionInboxOwner> {
+    let physical = session_inbox_hook_token(&address.logical_token()?);
+    let (hook, start_address) = resolve_session_inbox_hook(engine, address).await?;
+    let session_id = require_session_id(hook.metadata.as_ref())?;
+    if hook.purpose != Some(HookPurpose::SessionInbox)
+        || !hook.is_system
+        || hook.is_webhook
+        || hook.disposed
+        || address
+            .session_id()
+            .is_some_and(|expected| expected != session_id)
+    {
+        return Err(SessionError::HookNotFound(physical));
+    }
+    Ok(SessionInboxOwner {
+        run_id: hook.run_id,
+        hook_id: hook.hook_id,
+        token: hook.token,
+        session_id,
+        start_address,
+    })
+}
+
+/// Rechecks the actual registered hook before the write-capable API is invoked. This is the
+/// only point at which a cache refusal can be treated as a proved read-only stale route.
+pub(crate) async fn validate_session_inbox_owner(
+    engine: &Engine,
+    address: &SessionAddress,
+    owner: &SessionInboxOwner,
+) -> SessionResult<()> {
+    let hook = engine
+        .store()
+        .get_hook(&owner.hook_id)
+        .await
+        .map_err(|error| map_hook_error(error, &owner.token))?;
+    if hook.run_id != owner.run_id
+        || hook.hook_id != owner.hook_id
+        || hook.token != owner.token
+        || hook.disposed
+        || hook.purpose != Some(HookPurpose::SessionInbox)
+        || !hook.is_system
+        || hook.is_webhook
+        || require_session_id(hook.metadata.as_ref()).ok().as_deref()
+            != Some(owner.session_id.as_str())
+        || address
+            .session_id()
+            .is_some_and(|expected| expected != owner.session_id)
+    {
+        return Err(SessionError::HookNotFound(owner.token.clone()));
+    }
+    Ok(())
+}
+
+// Existing no-ID low-level API: metadata laziness/accepted-identity errors remain compatible.
+// Its unbound routing data is never inserted into the Runtime's validated descriptor cache.
+pub(crate) async fn resume_session_inbox_projected(
+    engine: &Engine,
+    address: &SessionAddress,
+    command: JsonValue,
+    projection: Option<adam_workflow::SessionIngressProjection>,
+) -> SessionResult<ResumedSessionInboxHook> {
+    let physical = session_inbox_hook_token(&address.logical_token()?);
+    let (hook, start_address) = resolve_session_inbox_hook(engine, address).await?;
+    let resumed = match projection {
+        Some(projection) => {
+            engine
+                .resume_session_publication(
+                    &hook.run_id,
+                    &hook.hook_id,
+                    &hook.token,
+                    command,
+                    projection,
+                )
+                .await
+        }
+        None if start_address.is_some() => {
+            engine
+                .resume_hook_by_id_for_purpose(
+                    &hook.run_id,
+                    &hook.hook_id,
+                    &hook.token,
+                    command,
+                    HookPurpose::SessionInbox,
+                )
+                .await
+        }
+        None => engine.resume_hook(&hook.token, command).await,
+    }
+    .map_err(|error| map_hook_error(error, &physical))?;
     let session_id = match address.session_id() {
         Some(session_id) => session_id.to_string(),
-        // eve's `AcceptedSessionIdentityError`: the command is already accepted at this point, so
-        // the failure names that instead of looking like a rejected delivery.
         None => require_session_id(resumed.metadata.as_ref()).map_err(|_| {
             SessionError::message(
                 "Session command accepted, but its session identity could not be resolved.",
@@ -168,6 +232,79 @@ pub(crate) async fn resume_session_inbox_projected(
         session_id,
         receipt,
         start_address,
+    })
+}
+
+/// Writes only the exact descriptor used by preflight. After entering the Engine call every
+/// failure is a possibly write-stage failure, including custom stores' typed HookNotFound.
+/// Never turn it into token fallback, new-owner resolution, automatic retry or creation.
+pub(crate) async fn resume_session_inbox_owner(
+    engine: &Engine,
+    address: &SessionAddress,
+    owner: &SessionInboxOwner,
+    command: JsonValue,
+    projection: Option<adam_workflow::SessionIngressProjection>,
+    resume_id: Option<String>,
+) -> SessionResult<ResumedSessionInboxHook> {
+    if address
+        .session_id()
+        .is_some_and(|expected| expected != owner.session_id)
+    {
+        return Err(SessionError::HookNotFound(owner.token.clone()));
+    }
+    let resumed = match projection {
+        Some(projection) => {
+            engine
+                .resume_session_publication_with_id(
+                    &owner.run_id,
+                    &owner.hook_id,
+                    &owner.token,
+                    command,
+                    projection,
+                    resume_id,
+                )
+                .await
+        }
+        None => {
+            engine
+                .resume_hook_by_id_for_purpose_with_id(
+                    &owner.run_id,
+                    &owner.hook_id,
+                    &owner.token,
+                    command,
+                    HookPurpose::SessionInbox,
+                    resume_id,
+                )
+                .await
+        }
+    }
+    .map_err(SessionError::from)?;
+    if resumed.run_id != owner.run_id
+        || resumed.hook_id != owner.hook_id
+        || resumed.token != owner.token
+        || require_session_id(resumed.metadata.as_ref())
+            .ok()
+            .as_deref()
+            != Some(owner.session_id.as_str())
+    {
+        return Err(SessionError::message(
+            "Session command accepted, but its pinned session identity could not be verified.",
+        ));
+    }
+    let receipt = adam_protocol::AcceptedDeliveryReceipt::new(
+        owner.session_id.clone(),
+        resumed.event.event_id,
+    )
+    .ok_or_else(|| {
+        SessionError::message(
+            "Session command accepted, but its acknowledgement could not be verified.",
+        )
+    })?;
+    Ok(ResumedSessionInboxHook {
+        owner_run_id: resumed.run_id,
+        session_id: owner.session_id.clone(),
+        receipt: Some(receipt),
+        start_address: owner.start_address.clone(),
     })
 }
 

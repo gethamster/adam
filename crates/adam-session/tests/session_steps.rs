@@ -1726,3 +1726,110 @@ mod inbox {
         assert_eq!(finish(&world, &owner).await, json!(messages));
     }
 }
+
+/// The existing public low-level wrapper keeps its unkeyed, uncached behavior.
+mod unkeyed_resume_compatibility {
+    use super::*;
+    use adam_session::session_inbox::resume::{SessionAddress, resume_session_inbox};
+    use adam_workflow::{EventData, WorldStore};
+
+    #[tokio::test]
+    async fn repeated_legacy_control_payloads_are_distinct_actual_native_receipts() {
+        let world = world();
+        let _owner =
+            start_inbox_owner(&world, "owner-unkeyed", "public-session", "alias:unkeyed").await;
+        let address = SessionAddress::Token("alias:unkeyed".into());
+        let payload = json!({"kind":"clear"});
+        let first = resume_session_inbox(&world.engine, &address, payload.clone())
+            .await
+            .unwrap();
+        let second = resume_session_inbox(&world.engine, &address, payload.clone())
+            .await
+            .unwrap();
+        assert_eq!(first.owner_run_id, "owner-unkeyed");
+        assert_eq!(first.session_id, "public-session");
+        assert_eq!(second.owner_run_id, first.owner_run_id);
+        assert_eq!(second.session_id, first.session_id);
+        let events = world
+            .store
+            .list_events("owner-unkeyed", 0, 100)
+            .await
+            .unwrap();
+        let received: Vec<_> = events
+            .iter()
+            .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+            .collect();
+        assert_eq!(received.len(), 2);
+        assert_ne!(received[0].event_id, received[1].event_id);
+        for event in received {
+            assert_eq!(event.resume_id, None);
+            assert!(
+                matches!(&event.data, EventData::HookReceived { payload: actual, .. } if actual == &payload)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn committed_low_level_ack_loss_propagates_without_retry_and_next_call_resolves_fresh() {
+        let world = world();
+        let _first =
+            start_inbox_owner(&world, "first-owner", "first-public", "alias:ack-loss").await;
+        let address = SessionAddress::Token("alias:ack-loss".into());
+        world
+            .store
+            .fail_after_when("low-level ACK lost", |entry| entry.kind == "hook_received");
+        let error = resume_session_inbox(&world.engine, &address, json!({"kind":"compact"}))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("low-level ACK lost"), "{error}");
+        let native = world
+            .store
+            .list_events("first-owner", 0, 100)
+            .await
+            .unwrap();
+        assert_eq!(
+            native
+                .iter()
+                .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            world
+                .store
+                .resumes_of(&session_inbox_hook_token("alias:ack-loss"))
+                .len(),
+            1
+        );
+        world.store.disarm();
+        world
+            .engine
+            .cancel_run("first-owner", Some("actual replacement".into()))
+            .await
+            .unwrap();
+        let _second =
+            start_inbox_owner(&world, "second-owner", "second-public", "alias:ack-loss").await;
+        assert!(
+            !world
+                .store
+                .list_events("second-owner", 0, 100)
+                .await
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.data, EventData::HookReceived { .. }))
+        );
+        let accepted = resume_session_inbox(&world.engine, &address, json!({"kind":"clear"}))
+            .await
+            .unwrap();
+        assert_eq!(accepted.owner_run_id, "second-owner");
+        assert_eq!(accepted.session_id, "second-public");
+        assert_eq!(
+            world
+                .store
+                .resumes_of(&session_inbox_hook_token("alias:ack-loss"))
+                .len(),
+            2,
+            "only the explicit second call may write to the successor"
+        );
+    }
+}

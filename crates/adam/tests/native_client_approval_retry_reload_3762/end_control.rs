@@ -391,12 +391,158 @@ async fn store_end_retains_its_original_view_and_terminal_stream() {
     fixture.close().await;
 }
 
+/// An uncertain write evicts advisory routing; it cannot change a pinned public Session ID.
+/// The native lost-ACK/dedup primitive itself is exercised by the owning Workflow fixtures.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinned_owner_after_uncertain_end_never_retargets_an_explicit_successor() {
+    use super::delivery_outcomes::{command, native, result};
+    use adam_client::{DeliveryCancelTarget, DeliveryCommandOptions, DeliverySendOptions};
+    use adam_workflow::testing::ChaosMode;
+
+    let fault = Arc::new(Mutex::new(None));
+    let fixture = Fixture::start_delivery(
+        tempfile::tempdir().unwrap(),
+        Some((ChaosMode::AfterCommit, fault.clone())),
+    )
+    .await;
+    let alice = client(&fixture, Some("alice"));
+    let old = bounded(
+        alice
+            .delivery_sessions()
+            .prewarm(DeliveryCommandOptions::default()),
+    )
+    .await
+    .unwrap();
+    let id = old.id().to_string();
+    ready(&fixture, &id).await;
+    owner_is_alice(&fixture, &id).await;
+    let warmed = bounded(old.cancel(DeliveryCancelTarget::NoTurn, command("warm-pinned-A")))
+        .await
+        .unwrap();
+    // The ACK warms routing; this prewarm control settles only at the real terminal boundary.
+    assert_eq!(warmed.session_id(), id);
+    let fault = fault.lock().unwrap().clone().unwrap();
+    fault.arm_event_failure(&id, adam_workflow::EventType::HookReceived, 1);
+    assert!(
+        bounded(old.end(
+            Some("Unknown ACK stays bound to A.".into()),
+            command("uncertain-end-A")
+        ))
+        .await
+        .is_err(),
+        "actual after-commit fault must reach the HTTP caller"
+    );
+    assert_eq!(fault.failures(), 1);
+    let ended = bounded(
+        fixture
+            .database
+            .wait_for_terminal_status(&id, Duration::from_secs(20)),
+    )
+    .await
+    .unwrap();
+    assert!(
+        ended.is_terminal(),
+        "the failed acknowledgement still committed A's actual End"
+    );
+    assert_eq!(
+        result(&warmed).await.outcome,
+        adam_protocol::DeliveryOutcome::Ignored
+    );
+    let retired = native(&fixture, &id).await;
+    let ends: Vec<_> = retired
+        .iter()
+        .filter(|event| {
+            matches!(&event.data,
+        EventData::HookReceived {payload,..} if payload["kind"] == "reset")
+        })
+        .collect();
+    assert_eq!(ends.len(), 1);
+
+    // B exists only because Alice explicitly creates it after A retired.
+    let successor = bounded(
+        alice
+            .delivery_sessions()
+            .prewarm(DeliveryCommandOptions::default()),
+    )
+    .await
+    .unwrap();
+    assert_ne!(successor.id(), id);
+    ready(&fixture, successor.id()).await;
+    owner_is_alice(&fixture, successor.id()).await;
+    let warm_b = bounded(successor.cancel(
+        DeliveryCancelTarget::NoTurn,
+        DeliveryCommandOptions::default(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(warm_b.session_id(), successor.id());
+    let before = native(&fixture, successor.id()).await;
+    let sources = |events: &[adam_workflow::Event]| {
+        events
+            .iter()
+            .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+            .map(|event| event.event_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let before_sources = sources(&before);
+    let sessions = session_ids(&fixture).await;
+    // Terminal recovery may refuse; no assertion forces an ACK after A's retirement.
+    if let Ok(recovered) = bounded(old.end(
+        Some("Unknown ACK stays bound to A.".into()),
+        command("uncertain-end-A"),
+    ))
+    .await
+    {
+        assert_eq!(recovered.session_id(), id);
+        assert!(result(&recovered).await.session_ended);
+    }
+    assert!(
+        bounded(old.send(
+            "Do not deliver old A work into B.".into(),
+            DeliverySendOptions::default()
+        ))
+        .await
+        .is_err()
+    );
+    assert_eq!(old.id(), id);
+    assert_eq!(
+        sources(&native(&fixture, successor.id()).await),
+        before_sources
+    );
+    assert_eq!(
+        session_ids(&fixture).await,
+        sessions,
+        "no implicit replacement Session"
+    );
+    assert_eq!(
+        native(&fixture, &id).await,
+        retired,
+        "terminal A receives no new ingress"
+    );
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    assert!(fixture.observed.policies.lock().unwrap().is_empty());
+    let ended_b = bounded(successor.end(None, DeliveryCommandOptions::default()))
+        .await
+        .unwrap();
+    assert!(result(&ended_b).await.session_ended);
+    assert_eq!(
+        result(&warm_b).await.outcome,
+        adam_protocol::DeliveryOutcome::Ignored
+    );
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), 0);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+    assert!(fixture.observed.policies.lock().unwrap().is_empty());
+    fixture.close().await;
+}
+
 #[path = "delivery_alias_barrier.rs"]
 mod delivery_alias_barrier;
 
 mod delivery_alias {
     use super::super::delivery_outcomes::{
-        answer, assert_alias_terminal_and_cold, chunks, command, evidence, native, result,
+        answer, assert_alias_terminal_and_cold, chunks, command, evidence, native,
+        native_ingress_ids, result,
     };
     use super::*;
     use adam_channel::delivery::{AcceptedCommand, CancelTarget, DeliveryCommand, DeliveryControl};
@@ -437,15 +583,10 @@ mod delivery_alias {
         payload
     }
 
-    async fn replay(
-        fixture: &Fixture,
-        id: &str,
-        original: &Event,
-        work_key: Option<String>,
-    ) -> AcceptedCommand {
+    fn replay_command(original: &Event, work_key: Option<String>) -> DeliveryCommand {
         let source = payload(original);
         assert!(source.get("idempotencyKey").is_none_or(Value::is_null));
-        let command = if source["kind"] == "send" {
+        if source["kind"] == "send" {
             let mut send: SendCommand = serde_json::from_value(source.clone()).unwrap();
             assert!(send.idempotency_key.is_none());
             send.delivery_id = work_key;
@@ -467,7 +608,16 @@ mod delivery_alias {
                 delivery_id: work_key,
                 delivery: Some(serde_json::from_value(source["delivery"].clone()).unwrap()),
             }
-        };
+        }
+    }
+
+    async fn replay(
+        fixture: &Fixture,
+        id: &str,
+        original: &Event,
+        work_key: Option<String>,
+    ) -> AcceptedCommand {
+        let command = replay_command(original, work_key);
         bounded(
             fixture
                 .runtime
@@ -478,6 +628,87 @@ mod delivery_alias {
         )
         .await
         .unwrap()
+    }
+
+    async fn same_transport_repeats_and_changed_sources_refuse(
+        fixture: &Fixture,
+        id: &str,
+        original: &Event,
+        accepted: &AcceptedCommand,
+        key: &str,
+    ) {
+        let hook_ids = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+                .map(|event| event.event_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let before = hook_ids(&native(fixture, id).await);
+        let admissions = native_ingress_ids(fixture, id).await;
+        let duplicate = replay(fixture, id, original, Some(key.into())).await;
+        assert_eq!(duplicate.receipt, accepted.receipt);
+        assert_eq!(
+            duplicate.acknowledgement, accepted.acknowledgement,
+            "one actual transport identity returns the exact committed acknowledgement"
+        );
+        assert_eq!(hook_ids(&native(fixture, id).await), before);
+        assert_eq!(native_ingress_ids(fixture, id).await, admissions);
+        let actual = native(fixture, id)
+            .await
+            .into_iter()
+            .find(|event| event.event_id == accepted.acknowledgement.as_ref().unwrap().receipt_id)
+            .unwrap();
+        assert_eq!(
+            actual.resume_id.as_deref(),
+            Some(key),
+            "existing transport ID passes unchanged"
+        );
+        assert_eq!(
+            payload(&actual)["delivery"],
+            payload(original)["delivery"],
+            "public logical delivery metadata stays unchanged across distinct transport ingress"
+        );
+        for change_auth in [false, true] {
+            let mut changed = replay_command(original, Some(key.into()));
+            match &mut changed {
+                DeliveryCommand::Send(send) | DeliveryCommand::Respond(send) if change_auth => {
+                    send.auth = Some(Some(actor("bob")));
+                }
+                DeliveryCommand::Send(send) | DeliveryCommand::Respond(send) => {
+                    send.payload.message = Some(UserContent::text(
+                        "Changed source body under the same transport ID.",
+                    ))
+                }
+                DeliveryCommand::Control { auth, .. } if change_auth => {
+                    *auth = Some(Some(actor("bob")))
+                }
+                DeliveryCommand::Control { action, .. } => *action = DeliveryControl::Clear,
+            }
+            assert!(
+                bounded(
+                    fixture
+                        .runtime
+                        .as_ref()
+                        .unwrap()
+                        .runtime
+                        .dispatch_delivery_session(id, changed)
+                )
+                .await
+                .is_err(),
+                "same transport ID cannot acknowledge changed caller/body as the original source"
+            );
+            assert_eq!(
+                hook_ids(&native(fixture, id).await),
+                before,
+                "a conflicting source is refused before native ingress"
+            );
+            assert_eq!(
+                native_ingress_ids(fixture, id).await,
+                admissions,
+                "conflicting source cannot register a delivery admission"
+            );
+        }
     }
 
     async fn classified(fixture: &Fixture, accepted: &AcceptedCommand, canonical: &Event) {
@@ -700,9 +931,27 @@ mod delivery_alias {
         let original = ingress(&fixture, canonical.receipt()).await;
         let mut aliases = Vec::new();
         for work_key in [None, Some(format!("alias-work-{}", original.event_id))] {
-            let alias = replay(&fixture, id, &original, work_key).await;
+            let alias = replay(&fixture, id, &original, work_key.clone()).await;
             assert_eq!(&alias.receipt, canonical.receipt());
             classified(&fixture, &alias, &original).await;
+            if let Some(key) = work_key.as_deref() {
+                same_transport_repeats_and_changed_sources_refuse(
+                    &fixture, id, &original, &alias, key,
+                )
+                .await;
+            } else {
+                let actual = super::super::delivery_outcomes::native(&fixture, id)
+                    .await
+                    .into_iter()
+                    .find(|event| {
+                        event.event_id == alias.acknowledgement.as_ref().unwrap().receipt_id
+                    })
+                    .unwrap();
+                assert!(
+                    actual.resume_id.is_none(),
+                    "logical delivery identity is not a native resume ID"
+                );
+            }
             assert!(
                 consumptions(&fixture, canonical.receipt()).await.is_empty(),
                 "registered aliases were classified before the canonical carrier was consumed"
@@ -802,9 +1051,27 @@ mod delivery_alias {
             None,
             Some(format!("cancel-alias-work-{}", original.event_id)),
         ] {
-            let alias = replay(&fixture, id, &original, work_key).await;
+            let alias = replay(&fixture, id, &original, work_key.clone()).await;
             assert_eq!(&alias.receipt, cancelled.receipt());
             classified(&fixture, &alias, &original).await;
+            if let Some(key) = work_key.as_deref() {
+                same_transport_repeats_and_changed_sources_refuse(
+                    &fixture, id, &original, &alias, key,
+                )
+                .await;
+            } else {
+                let actual = native(&fixture, id)
+                    .await
+                    .into_iter()
+                    .find(|event| {
+                        event.event_id == alias.acknowledgement.as_ref().unwrap().receipt_id
+                    })
+                    .unwrap();
+                assert!(
+                    actual.resume_id.is_none(),
+                    "logical delivery identity is not a native resume ID"
+                );
+            }
             let followed = adam_channel::delivery::Delivery::new(
                 alias,
                 fixture.runtime.as_ref().unwrap().runtime.clone(),

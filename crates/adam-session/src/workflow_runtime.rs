@@ -40,7 +40,8 @@ use crate::session::entry_input::{
 use crate::session::timeout::DEFAULT_SESSION_TIMEOUT_MS;
 use crate::session_inbox::address::{session_command_hook_token, session_inbox_hook_token};
 use crate::session_inbox::resume::{
-    SessionAddress, resolve_session_inbox, resume_session_inbox, wait_for_hook_release,
+    SessionAddress, SessionInboxOwner, resolve_session_inbox, resolve_session_inbox_owner,
+    resume_session_inbox_owner, validate_session_inbox_owner, wait_for_hook_release,
     wait_for_run_settled,
 };
 
@@ -99,10 +100,33 @@ impl Default for SessionRuntimeConfig {
     }
 }
 
+const INBOX_OWNER_CACHE_CAPACITY: usize = 10_000;
+
+/// Runtime-local insertion order, not an LRU or a permission/lease cache.
+#[derive(Default)]
+struct InboxOwners(parking_lot::Mutex<indexmap::IndexMap<String, SessionInboxOwner>>);
+
+impl InboxOwners {
+    fn get(&self, token: &str) -> Option<SessionInboxOwner> {
+        self.0.lock().get(token).cloned()
+    }
+    fn remove(&self, token: &str) {
+        self.0.lock().shift_remove(token);
+    }
+    fn insert(&self, token: String, owner: SessionInboxOwner) {
+        let mut entries = self.0.lock();
+        if !entries.contains_key(&token) && entries.len() == INBOX_OWNER_CACHE_CAPACITY {
+            entries.shift_remove_index(0);
+        }
+        entries.insert(token, owner);
+    }
+}
+
 /// The workflow-backed runtime: one durable run per session.
 pub struct SessionRuntime {
     engine: Arc<Engine>,
     config: SessionRuntimeConfig,
+    inbox_owners: InboxOwners,
     /// Dynamic `defineAgent` result every session this runtime starts runs under
     /// (`createWorkflowRuntime({ dynamicSubagentAgentConfig })`). Set only on the child runtime a
     /// dynamic subagent dispatch builds.
@@ -126,6 +150,7 @@ impl SessionRuntime {
         Arc::new(SessionRuntime {
             engine,
             config,
+            inbox_owners: InboxOwners::default(),
             dynamic_subagent_agent_config: None,
             agent_session_runtime_overrides: None,
         })
@@ -142,6 +167,7 @@ impl SessionRuntime {
         Arc::new(SessionRuntime {
             engine: self.engine.clone(),
             config: self.config.clone(),
+            inbox_owners: InboxOwners::default(),
             dynamic_subagent_agent_config: config,
             agent_session_runtime_overrides: self.agent_session_runtime_overrides.clone(),
         })
@@ -155,6 +181,7 @@ impl SessionRuntime {
         Arc::new(Self {
             engine: self.engine.clone(),
             config: self.config.clone(),
+            inbox_owners: InboxOwners::default(),
             dynamic_subagent_agent_config: self.dynamic_subagent_agent_config.clone(),
             agent_session_runtime_overrides: overrides,
         })
@@ -617,28 +644,84 @@ impl SessionRuntime {
         }))
     }
 
-    /// Whether this process's worker would run the session that owns `address`. A run pinned to
-    /// a build that is neither this one nor an admitted compatible one is never claimed, so a
-    /// message resumed into it would wait forever. A failed lookup answers `true`: the resume
-    /// that follows reports that failure itself.
-    async fn claims_inbox_owner(&self, address: &SessionAddress) -> bool {
-        let Ok(token) = address.logical_token() else {
-            return true;
-        };
-        let Ok(hook) = self
-            .engine
-            .get_hook_by_token(&session_inbox_hook_token(&token))
-            .await
-        else {
-            return true;
-        };
-        let Ok(run) = self.engine.store().get_run(&hook.run_id).await else {
-            return true;
-        };
-        self.engine.config().claims_deployment(&run.deployment_id)
+    async fn preflight_inbox_owner(
+        &self,
+        address: &SessionAddress,
+        owner: &SessionInboxOwner,
+    ) -> SessionResult<()> {
+        validate_session_inbox_owner(&self.engine, address, owner).await?;
+        let run =
+            self.engine
+                .store()
+                .get_run(&owner.run_id)
+                .await
+                .map_err(|error| match error {
+                    WorldError::RunNotFound(_) | WorldError::RunExpired(_) => {
+                        SessionError::HookNotFound(owner.token.clone())
+                    }
+                    other => other.into(),
+                })?;
+        if run.is_terminal()
+            || run.expired_at.is_some()
+            || run.workflow_name != workflow_entry_workflow_id()
+            || !self.engine.config().claims_deployment(&run.deployment_id)
+        {
+            return Err(SessionError::HookNotFound(owner.token.clone()));
+        }
+        Ok(())
+    }
+
+    async fn dispatch_owner(&self, address: &SessionAddress) -> SessionResult<SessionInboxOwner> {
+        let key = address.logical_token()?;
+        let remembered = self.inbox_owners.get(&key);
+        if let Some(owner) = &remembered {
+            match self.preflight_inbox_owner(address, owner).await {
+                Ok(()) => return Ok(owner.clone()),
+                Err(error) => {
+                    self.inbox_owners.remove(&key);
+                    // Only this read-only, typed stale-route refusal permits another lookup.
+                    if !error.is_inactive_command_target() {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        let owner = resolve_session_inbox_owner(&self.engine, address).await?;
+        // A logical token may have a new owner after a definite read-only refusal. Exact
+        // Session addresses stay pinned; every freshly resolved owner is preflighted below.
+        if matches!(address, SessionAddress::Session(_))
+            && remembered
+                .as_ref()
+                .is_some_and(|prior| prior.session_id != owner.session_id)
+        {
+            return Err(SessionError::HookNotFound(owner.token));
+        }
+        self.preflight_inbox_owner(address, &owner).await?;
+        self.inbox_owners.insert(key, owner.clone());
+        Ok(owner)
     }
 
     async fn dispatch_modern(
+        &self,
+        address: SessionAddress,
+        command: adam_channel::delivery::DeliveryCommand,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        let key = address.logical_token()?;
+        let ends = matches!(
+            &command,
+            adam_channel::delivery::DeliveryCommand::Control {
+                action: adam_channel::delivery::DeliveryControl::End { .. },
+                ..
+            }
+        );
+        let result = self.dispatch_modern_owned(address, command).await;
+        if result.is_err() || ends {
+            self.inbox_owners.remove(&key);
+        }
+        result
+    }
+
+    async fn dispatch_modern_owned(
         &self,
         address: SessionAddress,
         command: adam_channel::delivery::DeliveryCommand,
@@ -655,27 +738,9 @@ impl SessionRuntime {
                 "Response deliveries cannot change turn or task delivery policy.",
             )));
         }
-        let target = match crate::session_inbox::resume::resolve_session_inbox(
-            &self.engine,
-            &address.logical_token()?,
-        )
-        .await
-        {
-            Ok(target) => target,
-            Err(error) => match (&address, &error) {
-                (SessionAddress::Session(exact), SessionError::HookNotFound(_)) => {
-                    // A winning address claim is already durable before the worker registers
-                    // its ID inbox. Validate that exact run's live start hook; never resolve a
-                    // successor or repeat a write after an uncertain acknowledgement.
-                    crate::session_inbox::resume::resolve_session_start_hook(
-                        &self.engine,
-                        &exact.session_id,
-                    )
-                    .await?;
-                    exact.clone()
-                }
-                _ => return Err(Box::new(error)),
-            },
+        let owner = self.dispatch_owner(&address).await?;
+        let target = crate::session_inbox::address::SessionInboxAddress {
+            session_id: owner.session_id.clone(),
         };
         if address
             .session_id()
@@ -758,11 +823,18 @@ impl SessionRuntime {
             }
         };
         let projection = crate::session::delivery_state::ingress_projection(&payload)?;
-        let resumed = crate::session_inbox::resume::resume_session_inbox_projected(
+        // Only a supplied transport mutation identity, never the public logical delivery ID.
+        let resume_id = payload
+            .get("deliveryId")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned);
+        let resumed = resume_session_inbox_owner(
             &self.engine,
             &address,
+            &owner,
             payload,
             Some(projection),
+            resume_id,
         )
         .await?;
         let acknowledgement = resumed
@@ -789,20 +861,38 @@ impl SessionRuntime {
         address: SessionAddress,
         command: SessionCommand,
     ) -> SessionResult<SessionCommandResult> {
+        let key = address.logical_token()?;
         if let SessionCommand::Send(send) = &command {
             adam_protocol::session::validate_delivery_idempotency_key(
                 send.idempotency_key.as_deref(),
             )
-            .map_err(|error| SessionError::message(error.to_string()))?;
+            .map_err(|error| {
+                self.inbox_owners.remove(&key);
+                SessionError::message(error.to_string())
+            })?;
         }
-        // Refused before anything is enqueued, so the caller can start a new session instead.
-        if matches!(command, SessionCommand::Send(_)) && !self.claims_inbox_owner(&address).await {
-            return Ok(inactive_command_result(&command));
-        }
+        let owner = match self.dispatch_owner(&address).await {
+            Ok(owner) => owner,
+            Err(error) => {
+                self.inbox_owners.remove(&key);
+                return if error.is_inactive_command_target() {
+                    Ok(inactive_command_result(&command))
+                } else {
+                    Err(error)
+                };
+            }
+        };
+        let resume_id = match &command {
+            SessionCommand::Send(send) => send.delivery_id.clone(),
+            _ => None,
+        };
         let payload = serde_json::to_value(&command)?;
-        match resume_session_inbox(&self.engine, &address, payload).await {
+        match resume_session_inbox_owner(&self.engine, &address, &owner, payload, None, resume_id)
+            .await
+        {
             Ok(resumed) => {
                 if matches!(command, SessionCommand::Reset(_)) {
+                    self.inbox_owners.remove(&key);
                     // eve's `dispatchWorkflowCommand`: a reset reports success only after the
                     // retired owner released both its own inbox and the addressed one.
                     let addressed = address.logical_token()?;
@@ -835,10 +925,10 @@ impl SessionRuntime {
                     resumed.receipt,
                 ))
             }
-            Err(error) if error.is_inactive_command_target() => {
-                Ok(inactive_command_result(&command))
+            Err(error) => {
+                self.inbox_owners.remove(&key);
+                Err(error)
             }
-            Err(error) => Err(error),
         }
     }
 }
@@ -1331,5 +1421,69 @@ mod invocation_attribute_tests {
         assert_eq!(owner_key.len(), 64);
         assert_eq!(normalized[INVOCATION_OWNER_ATTRIBUTE], owner_key);
         assert_eq!(normalized[INVOCATION_TOKEN_ATTRIBUTE], "invocation:token");
+    }
+}
+
+#[cfg(test)]
+mod inbox_owner_cache_tests {
+    use super::*;
+    fn owner(id: usize) -> SessionInboxOwner {
+        SessionInboxOwner {
+            run_id: format!("run-{id}"),
+            hook_id: format!("hook-{id}"),
+            token: format!("token-{id}"),
+            session_id: format!("session-{id}"),
+            start_address: None,
+        }
+    }
+    #[test]
+    fn cache_bounds_insertion_order_without_refreshing_hits_or_replacements() {
+        let cache = InboxOwners::default();
+        for id in 0..INBOX_OWNER_CACHE_CAPACITY {
+            cache.insert(id.to_string(), owner(id));
+        }
+        assert_eq!(cache.get("0"), Some(owner(0)));
+        cache.insert("1".into(), owner(1));
+        cache.insert(
+            INBOX_OWNER_CACHE_CAPACITY.to_string(),
+            owner(INBOX_OWNER_CACHE_CAPACITY),
+        );
+        assert!(cache.get("0").is_none());
+        assert_eq!(cache.0.lock().len(), INBOX_OWNER_CACHE_CAPACITY);
+        assert_eq!(cache.0.lock().get_index(0).unwrap().0, "1");
+        cache.remove("1");
+        cache.insert("1".into(), owner(1));
+        assert_eq!(cache.0.lock().last().unwrap().0, "1");
+    }
+    #[test]
+    fn runtime_and_derived_configuration_instances_never_share_descriptors() {
+        let engine = Engine::new(
+            Arc::new(adam_workflow::MemoryStore::new()),
+            adam_workflow::WorkflowRegistry::new(),
+            adam_workflow::EngineConfig::for_deployment("cache-tests"),
+        );
+        let first = SessionRuntime::new(engine.clone(), SessionRuntimeConfig::default());
+        first.inbox_owners.insert("same-token".into(), owner(1));
+        assert!(
+            SessionRuntime::new(engine, SessionRuntimeConfig::default())
+                .inbox_owners
+                .get("same-token")
+                .is_none()
+        );
+        assert!(
+            first
+                .with_dynamic_subagent_agent_config(None)
+                .inbox_owners
+                .get("same-token")
+                .is_none()
+        );
+        assert!(
+            first
+                .with_agent_session_runtime_overrides(None)
+                .inbox_owners
+                .get("same-token")
+                .is_none()
+        );
+        assert_eq!(first.inbox_owners.get("same-token"), Some(owner(1)));
     }
 }

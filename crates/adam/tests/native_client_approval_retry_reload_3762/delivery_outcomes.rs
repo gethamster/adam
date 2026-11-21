@@ -148,6 +148,94 @@ async fn facts(delivery: &Delivery) -> Vec<SessionStreamFact> {
     .collect::<Result<_, _>>()
     .unwrap()
 }
+pub(super) async fn native_ingress_ids(fixture: &Fixture, id: &str) -> Vec<String> {
+    chunks(fixture, id, PUBLICATION_RECEIPTS_STREAM)
+        .await
+        .iter()
+        .enumerate()
+        .filter_map(|(index, bytes)| {
+            match SessionJournalRecord::decode(bytes, index as u64).unwrap() {
+                SessionJournalRecord::NativeIngress(record) => Some(record.event_id),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// A previous authenticated acceptance warms this Runtime's advisory owner descriptor. Every
+/// later HTTP command still authenticates against the actual pinned Session owner.
+async fn denied_after_owned_acceptance(fixture: &Fixture, id: &str, interaction: &str) {
+    let source_ids = |events: &[Event]| {
+        events
+            .iter()
+            .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+            .map(|event| event.event_id.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = source_ids(&native(fixture, id).await);
+    let admissions = native_ingress_ids(fixture, id).await;
+    let sessions = session_ids(fixture).await;
+    let models = fixture.observed.models.load(Ordering::SeqCst);
+    let effects = fixture.observed.effects.load(Ordering::SeqCst);
+    let policies = fixture.observed.policies.lock().unwrap().len();
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let commands = [
+        (
+            "send",
+            "",
+            json!({"message":"A foreign cache hit must not enter."}),
+        ),
+        (
+            "respond",
+            "",
+            json!({"answers":[{"interactionId":interaction,"optionId":"approve"}]}),
+        ),
+        ("cancel", "/cancel", json!({})),
+        ("clear", "/clear", json!({})),
+        ("compact", "/compact", json!({})),
+        ("end", "/end", json!({})),
+    ];
+    for (caller, status) in [(Some("bob"), 403), (None, 401)] {
+        for (operation, suffix, body) in &commands {
+            let mut request = http
+                .post(format!("{}/eve/v1/session/{id}{suffix}", fixture.host))
+                .header("x-eve-stream-version", "27")
+                .json(body);
+            if let Some(caller) = caller {
+                request = request.header(HEADER, caller);
+            }
+            let response = bounded(request.send()).await.unwrap();
+            assert_eq!(
+                response.status().as_u16(),
+                status,
+                "{operation} must check the current authenticated owner after Alice warmed routing"
+            );
+            assert_eq!(
+                source_ids(&native(fixture, id).await),
+                before,
+                "denied {operation} must not commit HookReceived/native admission"
+            );
+            assert_eq!(
+                native_ingress_ids(fixture, id).await,
+                admissions,
+                "denied {operation} cannot register native delivery admission"
+            );
+            assert_eq!(
+                session_ids(fixture).await,
+                sessions,
+                "denied {operation} cannot create a replacement"
+            );
+            assert_eq!(fixture.observed.models.load(Ordering::SeqCst), models);
+            assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), effects);
+            assert_eq!(fixture.observed.policies.lock().unwrap().len(), policies);
+        }
+    }
+}
+
 fn count(facts: &[SessionStreamFact], kind: &str, receipt: &DeliveryReceipt) -> usize {
     facts
         .iter()
@@ -189,6 +277,38 @@ pub(super) async fn chunks(
     chunks
 }
 
+fn native_source_principal(
+    events: &[Event],
+    source: &SessionNativeSource,
+) -> Option<adam_workflow::SessionProjectionPrincipal> {
+    let event_id = match source {
+        SessionNativeSource::Initial { event_id, .. }
+        | SessionNativeSource::Inbox { event_id, .. } => event_id,
+    };
+    let event = events
+        .iter()
+        .find(|event| &event.event_id == event_id)
+        .expect("exact original native principal source");
+    let auth = match (source, &event.data) {
+        (SessionNativeSource::Initial { .. }, EventData::RunCreated { input, .. }) => input
+            .get("serializedContext")
+            .and_then(|context| context.get("eve.auth")),
+        (SessionNativeSource::Inbox { .. }, EventData::HookReceived { payload, .. }) => {
+            payload.get("auth")
+        }
+        _ => panic!("native principal source kind differs"),
+    };
+    auth.filter(|auth| !auth.is_null()).map(|auth| {
+        let auth: adam_protocol::SessionAuthContext =
+            serde_json::from_value(auth.clone()).expect("original native caller");
+        adam_workflow::SessionProjectionPrincipal {
+            id: auth.principal_id,
+            principal_type: auth.principal_type,
+            issuer: auth.issuer,
+        }
+    })
+}
+
 /// Strict receipt framing and exact native source positions are the proof, not client labels.
 pub(super) async fn evidence(fixture: &Fixture, id: &str, label: &str) -> Value {
     let events = native(fixture, id).await;
@@ -207,11 +327,9 @@ pub(super) async fn evidence(fixture: &Fixture, id: &str, label: &str) -> Value 
                 assert_eq!(event.slot, record.event_slot);
                 for registered in &record.registered {
                     assert_eq!(
-                        registered
-                            .principal
-                            .as_ref()
-                            .map(|principal| principal.id.as_str()),
-                        Some("alice")
+                        registered.principal,
+                        native_source_principal(&events, &registered.source),
+                        "private principal must match the exact original native caller"
                     );
                     let event_id = match &registered.source {
                         SessionNativeSource::Initial { event_id, .. } => event_id,
@@ -441,6 +559,7 @@ async fn owned_http_delivery_retry_answers_and_independent_reads_survive_cold_re
     assert_eq!(waiting, right.unwrap());
     assert_eq!(waiting.status, RequestStatus::AwaitingInput);
     assert_eq!(waiting.outcome, DeliveryOutcome::AwaitingInput);
+    denied_after_owned_acceptance(&fixture, &id, &waiting.interactions[0].interaction_id).await;
     assert!(!waiting.session_ended);
     assert_eq!(count(&stream, "delivery.admitted", delivery.receipt()), 1);
     assert_eq!(count(&stream, "delivery.settled", delivery.receipt()), 1);
@@ -642,6 +761,7 @@ async fn in_process_reads_and_owned_http_null_cancel_withdraw_and_maintenance_sh
         .await
         .unwrap();
     assert_eq!(waiting.outcome, DeliveryOutcome::AwaitingInput);
+    denied_after_owned_acceptance(&fixture, &id, &waiting.interactions[0].interaction_id).await;
     assert_eq!(
         bounded(delivery.result::<Value>(Default::default()))
             .await
@@ -751,6 +871,35 @@ async fn in_process_reads_and_owned_http_null_cancel_withdraw_and_maintenance_sh
         matches!(message, adam_protocol::ModelMessage::User { content: adam_protocol::UserMessageContent::Text(text), .. }
             if text == "Withdraw this queued carrier.")
     }).count(), 1, "a consumed message survives pre-model cancellation exactly once");
+    let legacy = alice.sessions.attach(id.clone(), None).unwrap();
+    let before_legacy: Vec<_> = native(&fixture, &id)
+        .await
+        .into_iter()
+        .filter(|event| matches!(event.data, EventData::HookReceived { .. }))
+        .map(|event| event.event_id)
+        .collect();
+    for _ in 0..2 {
+        assert!(matches!(bounded(legacy.cancel(None)).await.unwrap(),
+            CancelTurnResult::Accepted { session_id } if session_id == id));
+    }
+    let legacy_sources: Vec<_> = native(&fixture, &id)
+        .await
+        .into_iter()
+        .filter(|event| {
+            matches!(&event.data, EventData::HookReceived { payload, .. }
+            if payload["kind"] == "cancel")
+                && !before_legacy.contains(&event.event_id)
+        })
+        .collect();
+    assert_eq!(
+        legacy_sources.len(),
+        2,
+        "no-ID legacy controls are separate native operations"
+    );
+    assert_ne!(legacy_sources[0].event_id, legacy_sources[1].event_id);
+    assert!(legacy_sources.iter().all(|event| event.resume_id.is_none()));
+    assert_eq!(fixture.observed.models.load(Ordering::SeqCst), models);
+    assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
     let clear = bounded(session.clear(command("clear-current")))
         .await
         .unwrap();
