@@ -3790,8 +3790,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Read both the small merge delta and full nine-path original PR. Upstream retains taskId metadata, leaves task call parts running after their start receipt, and settles them from task.settled including late receipt order. Native tool metadata has no task ID, reducer ignores task events and ActionResult always produces an output state; metadata merge also predates the partial-patch change. Current Eve retains call/task liveness through the newer session projection; historical event names themselves are superseded. Confirmed remaining behavior: Track task identity in message tool metadata; preserve running state through start receipt and settle from task outcome, including out-of-order late receipt. Update TUI task-aware tool state alongside reducer.",
+        "reason": "Partial implementation update: eve-3965-39 shipped at 0c458ac2841e8eeb80f8c063c963e3e7d641304c, with focused behavior verification in docs/upstream/integration/eve-task-identity-lifecycle-20261121.json. This source still contributes open gaps: eve-3965-40. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-task-identity-lifecycle-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-client/src/message_reducer_types.rs:220",
           "crates/adam-client/src/message_reducer.rs:280",

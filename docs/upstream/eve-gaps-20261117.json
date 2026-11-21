@@ -2503,7 +2503,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/session-projection/selectors.ts#L101"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "0c458ac2841e8eeb80f8c063c963e3e7d641304c",
+        "verification": "4,445 distinct named passes across 14 complete targets: Protocol 167, Harness 1319, Session 449, Client 260, Evals 457, Subagents 397, Tasks 6, TUI 1292, Session task settlement 7, parent delegation 5, parent tool execution 17, workflow tool runtime 30, background settlement instrumentation 4, and the unfiltered actual native HTTP 35-case target in 507.73 seconds on default stack/thread settings. Two pre-existing Session ignores are excluded. All four affected strict groups, formatting 39 Rust files and diff check pass. Earlier complete targets retain their actual compiled source; the only postfunctional production change combines the same Active receipt guard into an equivalent let-chain. Partial/failed/focused runs add no count. Tests cover owned admission/first terminal success, failure and cancellation, native references, both receipt/outcome orders, raw/hydrated cancellation, real Session callback ownership, protocol/client/TUI compatibility and actual native cold/authorization/delivery regressions. The workflow-tool target uses live in-memory SQLite, and background instrumentation uses the real Session settlement seam; file-backed cold proof belongs to the separate actual native target, not those two fixtures. Fixture corrections use actual claimed-hook admission, typed native receipts, truthful history tails, scoped cancel expectations, retained task references, explicit test retention and coherent question observation; production approval/caller/source/cancellation policies are preserved. Root verified all 39 source blobs/archive/index/full-index patch and exact composition onto accepted b707b375, raw source-specific results/guards, and 175 retained external files. Seven failed/qualified executable images and 61 final database roots have verified gzip readbacks. Native retired 52 proven originals; nine uncertain small originals remain unchanged with complete verified copies and explicit Root/Native ownership. Output evidence is 210,852,657 bytes under 256 MiB; shared cache and protected state remain intact. Original automatic component build a4360a8d940a74cd45a17aeaebafb95abb67bc20345dbf40ccf386c2606dfb8c is running; component publication pending. No SDK consumer, System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-task-identity-lifecycle-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4283-55",
@@ -22925,10 +22934,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "9f0ab144ebd986b11f30d82f1e8ac2041c32317a",
-    "implemented_gap_entries": 146,
-    "open_gap_entries": 502,
-    "evidence": "docs/upstream/integration/eve-guarded-session-resume-cache-20261121.json",
+    "source_commit": "0c458ac2841e8eeb80f8c063c963e3e7d641304c",
+    "implemented_gap_entries": 147,
+    "open_gap_entries": 501,
+    "evidence": "docs/upstream/integration/eve-task-identity-lifecycle-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23933,6 +23942,14 @@
           "eve-6506-244"
         ],
         "evidence": "docs/upstream/integration/eve-guarded-session-resume-cache-20261121.json"
+      },
+      {
+        "source_commit": "0c458ac2841e8eeb80f8c063c963e3e7d641304c",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-3965-39"
+        ],
+        "evidence": "docs/upstream/integration/eve-task-identity-lifecycle-20261121.json"
       }
     ],
     "partial_batches": [
