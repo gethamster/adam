@@ -25,8 +25,44 @@
     "Whole keyed-threadless/event-send5372, named scopes, deferred-tool catalog/P2 and broad remote/v27 parity remain Open. Registered Slack collection foundation does not close missing generic on_event key carrier."
   ],
   "cli_component_publication": {
-    "status": "pending",
-    "hamster_deployment": "excluded_by_user"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "8247bae204f46befc4590768a7dedbfed6c4b9bc",
+    "product_source": "abc5f36f480501d010d6bf7c3ddc4980492759a1",
+    "build_id": "803b06066d02f9c079ab9cee4fecd2bee74bbe74f34206fabd5510aeb2af3b35",
+    "publication_generation": 6997,
+    "artifact": {
+      "bytes": 23206503,
+      "sha256": "2864a1e91932d079ca3e2af904ec53d927922f95cc9590791fc69537d7b27af6",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/8247bae204f46befc4590768a7dedbfed6c4b9bc/2864a1e91932d079ca3e2af904ec53d927922f95cc9590791fc69537d7b27af6/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "87c8d6ad76fadbc0e80a717ce38730891594d2ed28de273962c3f933177b849e",
+      "signature_verified": true,
+      "preview_generation": 6997,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "8247bae204f46befc4590768a7dedbfed6c4b9bc",
+        "version": "8247bae204f46befc4590768a7dedbfed6c4b9bc"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "e58c9d4c57a6926875adb5c4c84ee1b9608eea8807ab91fef2fc81b423d1ee08",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/8247bae204f46befc4590768a7dedbfed6c4b9bc/2864a1e91932d079ca3e2af904ec53d927922f95cc9590791fc69537d7b27af6.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-schedule-send-identity/managed-adam-publication-proof.json",
+    "proof_sha256": "01cad112942eabe1f8c88cea80dfa147b67ab8568d20a0584eba6c7f5c3901c5",
+    "artifact_manifest_sha256": "888a367236c9d5251486dcbf7e6298eca11b9156c03e53bba6834ddb5d34ef9e",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-schedule-send-publication-verification.json",
+    "root_verification_sha256": "a8deea6c7465f44b20b4cc198aead12e7d10168a483e85189d628905646dc8b6",
+    "fresh_packaging_smoke_completed_at": "2026-11-21T14:41:22.764410+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 235.76441,
+    "queue_wait_seconds": 9,
+    "build_execution_seconds": 184,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "New CLI archive2864a1e9 freshly executed under exact acceptedsource signed binding. Native1407 separately proven. Generic5372/namedscopes/deferredcatalog and broadremote/v27 remainOpen; no SDKconsumer/System/tenant/Hamster deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
