@@ -20,8 +20,44 @@
     "Necessary positive fixture consumers now use actual session writer owner and native admitted request; negative controls remain. No production policy relaxation."
   ],
   "cli_component_publication": {
-    "status": "pending",
-    "hamster_deployment": "excluded_by_user"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "722542a59da16f7303819f46b6c74f71a5d9501c",
+    "product_source": "f12382b0ca079cddee3532ae91c620a49bd2779f",
+    "build_id": "ed61d806881f3049f5c78a7b72f968c533c14dd93028ff7650d6a56ffb6c0d53",
+    "publication_generation": 6994,
+    "artifact": {
+      "bytes": 23206505,
+      "sha256": "a6cf3f57cab46a06eadf327cfc746669f07c87e6cc836a73b4a5eb233f09b8bc",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/722542a59da16f7303819f46b6c74f71a5d9501c/a6cf3f57cab46a06eadf327cfc746669f07c87e6cc836a73b4a5eb233f09b8bc/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "284793755564eac864f5c8107e63f9a3ca201c2228fabfd620aac7633d5a60fc",
+      "signature_verified": true,
+      "preview_generation": 6994,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "722542a59da16f7303819f46b6c74f71a5d9501c",
+        "version": "722542a59da16f7303819f46b6c74f71a5d9501c"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "d94e67ce0ef64aedc7228050f3eb3e4987f5b79195416857aaae769a0e3681b8",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/722542a59da16f7303819f46b6c74f71a5d9501c/a6cf3f57cab46a06eadf327cfc746669f07c87e6cc836a73b4a5eb233f09b8bc.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-child-interaction-sources/managed-adam-publication-proof.json",
+    "proof_sha256": "da0ec904bebed7c47d7c2afb59d2067de286f09de13b4656728a2033364fe393",
+    "artifact_manifest_sha256": "8e7bb3979840b5e0dc6adc6843bea4959ca1dfafe09eb6ea3e5b49d75befb9df",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-child-interaction-sources-publication-verification.json",
+    "root_verification_sha256": "cfb92c6b220ac8d434cff0bf7fac025ee7963ef511f63fff82d6d69de65560db",
+    "fresh_packaging_smoke_completed_at": "2026-11-21T13:59:51.800995+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 582.800995,
+    "queue_wait_seconds": 46,
+    "build_execution_seconds": 477,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "New archive a6cf3f57 freshly executed with exact accepted source and signed binding. Native2802 behavior separately proven. Partial-answer response settlement4280 and broad remote/v27 parity remainOpen; no SDKconsumer/System/tenant/Hamster deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
