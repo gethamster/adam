@@ -20,8 +20,41 @@
     "Only partial-relayed-answer-settlement closes;4744/4746, current remote/v27 and all other keys remain separate."
   ],
   "cli_component_publication": {
-    "status": "pending",
-    "hamster_deployment": "excluded_by_user"
+    "status": "qualified",
+    "accepted_source_commit": "82c51284e7255f10ffd7bf2dea077260e1a15978",
+    "product_commit": "7626bbc2b7f1a20321d5023bbd7b180c6a156dd7",
+    "source_tree": "ae3bbcc56dde559241b103bf5ac6374a6fff1404",
+    "original_build_id": "db09f013186cb333fb0f9fc238a3126ef3047fc801c911aa83f98266e1318d2d",
+    "signed_generation": 7011,
+    "artifact": {
+      "bytes": 23206643,
+      "sha256": "0d8c5f625f2d13399a2a3579d9a889b6980b71ddaae13d7c0e2b76c17b96960f",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/82c51284e7255f10ffd7bf2dea077260e1a15978/0d8c5f625f2d13399a2a3579d9a889b6980b71ddaae13d7c0e2b76c17b96960f/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_previous": true,
+    "trusted_prior_release_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_and_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-21T18:09:46+00:00",
+      "queued": "2026-11-21T18:10:00+00:00",
+      "started": "2026-11-21T18:10:16+00:00",
+      "finished": "2026-11-21T18:19:57+00:00",
+      "independent_publication_observed": "2026-11-21T18:20:41.072618+00:00",
+      "fresh_cli_smoke": "2026-11-21T18:20:46.272559+00:00"
+    },
+    "queue_wait_seconds": 16,
+    "build_execution_seconds": 581,
+    "commit_to_cli_packaging_smoke_seconds": 660.272559,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-partial-relayed-answer-settlement/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "9e109270ca65228fe97d5838f687cb2ff54f94260e7c68283a47db445c46b050",
+    "packet_manifest_sha256": "ffa42c5082fc7119a9d54bd8c1752bb24845d5933fcb8f5e0f54beaabcd1d5f7",
+    "root_verification_sha256": "77a0f5b4b30dec2f0f2142426dd418738792d715a5bd694b5cafdbc19ecd8f14",
+    "packet_files": 17,
+    "observer": "85200 completedexit0; neverpoll",
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic component publication and fresh CLI packaging only; no SDK consumer, System or tenant deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
