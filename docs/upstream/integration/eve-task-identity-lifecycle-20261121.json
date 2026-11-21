@@ -14,7 +14,44 @@
     "limits": "Supported native adaptation on the existing action.result envelope; headerless v25 and retained v27 regression journeys remain supported without a new wire union or whole-v27 claim. No JSON lookalike/history identity inference, product model or policy change, arbitrary stack workaround, SDK consumer, System, tenant or Hamster deployment. Component publication and runtime SDK verification are recorded separately."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "b707b37598e13924f4a896072f17bfef68f332a6",
+    "product_source": "0c458ac2841e8eeb80f8c063c963e3e7d641304c",
+    "build_id": "a4360a8d940a74cd45a17aeaebafb95abb67bc20345dbf40ccf386c2606dfb8c",
+    "publication_generation": 6988,
+    "artifact": {
+      "bytes": 23174281,
+      "sha256": "c2d0bc019ef8304f579bf4d7429f2e5677a8f18603b11fef2c1412255091c3f3",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b707b37598e13924f4a896072f17bfef68f332a6/c2d0bc019ef8304f579bf4d7429f2e5677a8f18603b11fef2c1412255091c3f3/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "336f4340bcb57dbc60ea1294133402991c704c2edf0e6513bdf8316166648d6e",
+      "signature_verified": true,
+      "preview_generation": 6988,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "b707b37598e13924f4a896072f17bfef68f332a6",
+        "version": "b707b37598e13924f4a896072f17bfef68f332a6"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "96e5cd8c64e9d32a32010067760ecea85d28c57415fa71fc09f4d2d40dfbf97d",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/b707b37598e13924f4a896072f17bfef68f332a6/c2d0bc019ef8304f579bf4d7429f2e5677a8f18603b11fef2c1412255091c3f3.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-task-identity-lifecycle/managed-adam-publication-proof.json",
+    "proof_sha256": "d1f909c9f176b1592ae9c224a8073ad50dc7ea87733eec8055260bbf41997691",
+    "artifact_manifest_sha256": "896a3c05bde9a5bbee0f53571966c65588aa948379f516ae6669c367794b00b2",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-task-identity-lifecycle-publication-verification.json",
+    "root_verification_sha256": "4a3a9946f3c157277d09a3a0f9c38ce95170b709da9ae7497b3ab3de74ada8dc",
+    "fresh_packaging_smoke_completed_at": "2026-11-21T11:14:42.396336+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 922.396336,
+    "queue_wait_seconds": 16,
+    "build_execution_seconds": 861,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "New CLI archive c2d0bc01 freshly executed with exact accepted-source signed binding. Native behavior is separately proven by 4,445 tests; no SDK consumer, System, tenant or Hamster deployment, whole-v27 guarantee or generic stack claim."
   },
   "canonical_source_commit": "b707b37598e13924f4a896072f17bfef68f332a6",
   "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/task-identity-lifecycle-native/worker-qualification-receipt.json",
@@ -28,5 +65,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "4,445 distinct named passes across 14 complete targets: Protocol 167, Harness 1319, Session 449, Client 260, Evals 457, Subagents 397, Tasks 6, TUI 1292, Session task settlement 7, parent delegation 5, parent tool execution 17, workflow tool runtime 30, background settlement instrumentation 4, and the unfiltered actual native HTTP 35-case target in 507.73 seconds on default stack/thread settings. Two pre-existing Session ignores are excluded. All four affected strict groups, formatting 39 Rust files and diff check pass. Earlier complete targets retain their actual compiled source; the only postfunctional production change combines the same Active receipt guard into an equivalent let-chain. Partial/failed/focused runs add no count. Tests cover owned admission/first terminal success, failure and cancellation, native references, both receipt/outcome orders, raw/hydrated cancellation, real Session callback ownership, protocol/client/TUI compatibility and actual native cold/authorization/delivery regressions. The workflow-tool target uses live in-memory SQLite, and background instrumentation uses the real Session settlement seam; file-backed cold proof belongs to the separate actual native target, not those two fixtures. Fixture corrections use actual claimed-hook admission, typed native receipts, truthful history tails, scoped cancel expectations, retained task references, explicit test retention and coherent question observation; production approval/caller/source/cancellation policies are preserved. Root verified all 39 source blobs/archive/index/full-index patch and exact composition onto accepted b707b375, raw source-specific results/guards, and 175 retained external files. Seven failed/qualified executable images and 61 final database roots have verified gzip readbacks. Native retired 52 proven originals; nine uncertain small originals remain unchanged with complete verified copies and explicit Root/Native ownership. Output evidence is 210,852,657 bytes under 256 MiB; shared cache and protected state remain intact. Original automatic component build a4360a8d940a74cd45a17aeaebafb95abb67bc20345dbf40ccf386c2606dfb8c is running; component publication pending. No SDK consumer, System, tenant or Hamster deployment."
+  "verification": "4,445 distinct named passes across 14 complete targets: Protocol 167, Harness 1319, Session 449, Client 260, Evals 457, Subagents 397, Tasks 6, TUI 1292, Session task settlement 7, parent delegation 5, parent tool execution 17, workflow tool runtime 30, background settlement instrumentation 4, and the unfiltered actual native HTTP 35-case target in 507.73 seconds on default stack/thread settings. Two pre-existing Session ignores are excluded. All four affected strict groups, formatting 39 Rust files and diff check pass. Earlier complete targets retain their actual compiled source; the only postfunctional production change combines the same Active receipt guard into an equivalent let-chain. Partial/failed/focused runs add no count. Tests cover owned admission/first terminal success, failure and cancellation, native references, both receipt/outcome orders, raw/hydrated cancellation, real Session callback ownership, protocol/client/TUI compatibility and actual native cold/authorization/delivery regressions. The workflow-tool target uses live in-memory SQLite, and background instrumentation uses the real Session settlement seam; file-backed cold proof belongs to the separate actual native target, not those two fixtures. Fixture corrections use actual claimed-hook admission, typed native receipts, truthful history tails, scoped cancel expectations, retained task references, explicit test retention and coherent question observation; production approval/caller/source/cancellation policies are preserved. Root verified all 39 source blobs/archive/index/full-index patch and exact composition onto accepted b707b375, raw source-specific results/guards, and 175 retained external files. Seven failed/qualified executable images and 61 final database roots have verified gzip readbacks. Native retired 52 proven originals; nine uncertain small originals remain unchanged with complete verified copies and explicit Root/Native ownership. Output evidence is 210,852,657 bytes under 256 MiB; shared cache and protected state remain intact. Original automatic build a4360a8d is publication-qualified through signed generation 6988. Fresh actual Linux CLI version/help passed at 2026-11-21T11:14:42.396336Z, 922.396336 seconds from commit (16 seconds queued, 861 seconds building). Root verified 17 sealed files including the manifest, both saved signatures against the established prior key, and exact accepted source/tree/recipe/descriptor/retained-public archive bindings. The new CLI archive is c2d0bc019ef8304f579bf4d7429f2e5677a8f18603b11fef2c1412255091c3f3. Native SDK behavior remains separately proven by 4,445 tests; no SDK consumer, System, tenant or Hamster deployment."
 }
