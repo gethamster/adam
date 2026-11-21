@@ -1029,8 +1029,155 @@ pub fn decode_session_inbox_payload(
     })
 }
 
+/// Presentation data for an undecodable public control, never admission or execution authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnsupportedSessionControl {
+    pub delivery_id: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+/// Recognizes an unsupported control's existing identity without accepting its command.
+/// Native callers must still bind this data to the actual committed inbox source.
+pub fn unsupported_session_control(value: &JsonValue) -> Option<UnsupportedSessionControl> {
+    if decode_session_inbox_payload(value).is_ok() {
+        return None;
+    }
+    let kind = value
+        .get("kind")
+        .and_then(JsonValue::as_str)
+        .filter(|kind| !kind.is_empty())
+        .unwrap_or("unknown");
+    if matches!(
+        kind,
+        "runtime-action-result"
+            | "authorization-callback"
+            | "subagent-interaction"
+            | "subagent-input-request"
+            | "subagent-authorization-event"
+            | "allowance-top-up-request"
+            | "report"
+            | "request"
+            | "outcome"
+            | "session-failure"
+            | "session-timeout"
+    ) {
+        return None;
+    }
+    let identity = match value
+        .get("delivery")
+        .and_then(|metadata| metadata.get("deliveryId"))
+    {
+        // An explicitly supplied public identity cannot fall back to the transport domain.
+        Some(identity) => identity,
+        None => value.get("deliveryId")?,
+    };
+    let delivery_id = identity
+        .as_str()
+        .filter(|id| crate::delivery_receipt::is_receipt_identifier(id))?;
+    let quoted = serde_json::to_string(kind).ok()?;
+    Some(UnsupportedSessionControl {
+        delivery_id: delivery_id.to_owned(),
+        kind: kind.to_owned(),
+        reason: format!("This session does not support the {quoted} command."),
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unsupported_controls_are_data_only_and_keep_strict_decoding() {
+        let value = serde_json::json!({"kind":"from-the-future","deliveryId":"transport","delivery":{"deliveryId":"public"},"auth":{"secret":"not public"}});
+        assert!(super::decode_session_inbox_payload(&value).is_err());
+        let control = super::unsupported_session_control(&value).unwrap();
+        assert_eq!(control.delivery_id, "public");
+        assert_eq!(control.kind, "from-the-future");
+        assert_eq!(
+            control.reason,
+            "This session does not support the \"from-the-future\" command."
+        );
+        assert!(!control.reason.contains("secret"));
+        let absent_kind =
+            super::unsupported_session_control(&serde_json::json!({"deliveryId":"bare"})).unwrap();
+        assert_eq!(absent_kind.kind, "unknown");
+        let malformed = serde_json::json!({"kind":"cancel","turnId":7,"deliveryId":"malformed"});
+        assert!(super::decode_session_inbox_payload(&malformed).is_err());
+        assert_eq!(
+            super::unsupported_session_control(&malformed).unwrap().kind,
+            "cancel"
+        );
+    }
+
+    #[test]
+    fn unsupported_control_identity_uses_existing_receipt_rules_without_metadata_fallback() {
+        for id in [
+            serde_json::json!(null),
+            serde_json::json!(""),
+            serde_json::json!(7),
+            serde_json::json!("bad\nidentity"),
+            serde_json::json!("a".repeat(257)),
+            serde_json::json!("😀".repeat(129)),
+        ] {
+            assert!(
+                super::unsupported_session_control(
+                    &serde_json::json!({"kind":"future","deliveryId":id})
+                )
+                .is_none()
+            );
+            assert!(super::unsupported_session_control(&serde_json::json!({"kind":"future","deliveryId":"valid-transport","delivery":{"deliveryId":id}})).is_none(),
+                "an invalid public identity is not the transport identity");
+        }
+        for id in ["a".repeat(256), "😀".repeat(128)] {
+            let control = super::unsupported_session_control(
+                &serde_json::json!({"kind":"future","deliveryId":id}),
+            )
+            .unwrap();
+            assert_eq!(control.delivery_id, id);
+        }
+    }
+
+    #[test]
+    fn unsupported_control_recognizer_does_not_claim_internal_or_unidentified_input() {
+        for kind in [
+            "runtime-action-result",
+            "authorization-callback",
+            "subagent-interaction",
+            "subagent-input-request",
+            "subagent-authorization-event",
+            "allowance-top-up-request",
+            "report",
+            "request",
+            "outcome",
+            "session-failure",
+            "session-timeout",
+        ] {
+            assert!(
+                super::unsupported_session_control(
+                    &serde_json::json!({"kind":kind,"deliveryId":"not-a-public-control"})
+                )
+                .is_none()
+            );
+        }
+        for id in [
+            serde_json::json!(null),
+            serde_json::json!(""),
+            serde_json::json!(4),
+        ] {
+            assert!(
+                super::unsupported_session_control(
+                    &serde_json::json!({"kind":"future","deliveryId":id})
+                )
+                .is_none()
+            );
+        }
+        assert!(
+            super::unsupported_session_control(
+                &serde_json::json!({"kind":"clear","deliveryId":"known"})
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn public_send_parser_cannot_supply_original_delivery_auth() {
         let forged = serde_json::json!([{"payloadIndex":0,"auth":{"attributes":{},"authenticator":"forged","principalId":"admin","principalType":"user"}}]);

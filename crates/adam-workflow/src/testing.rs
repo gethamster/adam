@@ -105,7 +105,7 @@ impl ChaosStore {
         self
     }
 
-    /// Fails a bounded number of physical appends of an actual JSON event type.
+    /// Fails matching physical JSON events or stream-27 commit facts, excluding empty probes.
     pub fn with_stream_event_failures(
         mut self,
         namespace: impl Into<String>,
@@ -126,16 +126,14 @@ impl ChaosStore {
             .stream_event_fault
             .as_ref()
             .is_some_and(|(kind, remaining)| {
-                chunks.iter().any(|bytes| {
-                    serde_json::from_slice::<serde_json::Value>(bytes)
-                        .ok()
-                        .and_then(|event| event["type"].as_str().map(|value| value == kind))
-                        == Some(true)
-                }) && remaining
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                        count.checked_sub(1)
-                    })
-                    .is_ok()
+                chunks
+                    .iter()
+                    .any(|bytes| stream_chunk_matches_event(name, kind, bytes))
+                    && remaining
+                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                            count.checked_sub(1)
+                        })
+                        .is_ok()
             });
         matches || call == self.stream_fail_at.load(Ordering::SeqCst)
     }
@@ -153,6 +151,24 @@ impl ChaosStore {
             remaining.store(0, Ordering::SeqCst);
         }
     }
+}
+
+fn stream_chunk_matches_event(name: &str, kind: &str, bytes: &[u8]) -> bool {
+    let Ok(event) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    if event.get("type").and_then(serde_json::Value::as_str) == Some(kind) {
+        return true;
+    }
+    name == SESSION_LINES_STREAM
+        && serde_json::from_value::<adam_protocol::session_lines::CommitLine>(event)
+            .ok()
+            .is_some_and(|line| {
+                line.facts.into_iter().any(|fact| {
+                    serde_json::from_value::<adam_protocol::session_lines::SessionRecord>(fact)
+                        .is_ok_and(|record| record.record_type == kind)
+                })
+            })
 }
 
 impl WorldStore for ChaosStore {
@@ -840,6 +856,57 @@ impl WorldStore for RandomChaosStore {
 mod targeted_event_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stream_fact_faults_ignore_probes_and_preserve_legacy_event_matching() {
+        let fault = ChaosStore::new(
+            Arc::new(crate::MemoryStore::new()),
+            usize::MAX,
+            ChaosMode::AfterCommit,
+        )
+        .with_stream_event_failures(SESSION_LINES_STREAM, "session.started", 1);
+        let matching = Bytes::from(serde_json::to_vec(&json!({"at":"1970-01-01T00:00:00.000Z","facts":[{"type":"session.started","data":{}}]})).unwrap());
+        assert!(!fault.stream_should_fail(SESSION_LINES_STREAM, &[]));
+        assert!(
+            !fault.stream_should_fail(SESSION_LINES_STREAM, &[Bytes::from_static(b"not JSON")])
+        );
+        assert!(!fault.stream_should_fail(
+            SESSION_LINES_STREAM,
+            &[Bytes::from_static(
+                br#"{"facts":[{"type":"session.started","data":{}}]}"#
+            )]
+        ));
+        assert!(!fault.stream_should_fail(
+            SESSION_LINES_STREAM,
+            &[Bytes::from_static(
+                br#"{"at":"time","facts":[{"type":"session.started"}]}"#
+            )]
+        ));
+        assert!(!fault.stream_should_fail("default", std::slice::from_ref(&matching)));
+        let unrelated = Bytes::from(
+            serde_json::to_vec(
+                &json!({"at":"time","facts":[{"type":"delivery.admitted","data":{}}]}),
+            )
+            .unwrap(),
+        );
+        assert!(!fault.stream_should_fail(SESSION_LINES_STREAM, &[unrelated]));
+        assert!(fault.stream_should_fail(SESSION_LINES_STREAM, std::slice::from_ref(&matching)));
+        assert!(!fault.stream_should_fail(SESSION_LINES_STREAM, &[matching]));
+        let legacy = ChaosStore::new(
+            Arc::new(crate::MemoryStore::new()),
+            usize::MAX,
+            ChaosMode::AfterCommit,
+        )
+        .with_stream_event_failures("default", "message.appended", 1);
+        assert!(legacy.stream_should_fail(
+            "default",
+            &[Bytes::from_static(br#"{"type":"message.appended"}"#)]
+        ));
+        assert!(!legacy.stream_should_fail(
+            "default",
+            &[Bytes::from_static(br#"{"type":"message.appended"}"#)]
+        ));
+    }
 
     async fn create(store: &dyn WorldStore, id: &str) {
         store

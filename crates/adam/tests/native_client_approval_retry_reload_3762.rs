@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use adam_channel::cross_channel_receive::{create_cross_channel_to_fn, to_cross_channel_targets};
@@ -41,6 +41,11 @@ use adam_test_runtime::{TestApp, TestRuntime};
 use adam_workflow::SqliteStore;
 use futures::{FutureExt, StreamExt};
 use serde_json::{Value, json};
+
+// Some fault journeys stop the native worker while their HTTP/address host stays alive.
+// Keep process-global app/model setup exclusive until the entire fixture is closed/dropped.
+static FIXTURE_SCOPE: LazyLock<Arc<tokio::sync::Mutex<()>>> =
+    LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
 
 const TOOL: &str = "authorized_change";
 const CALL: &str = "call-native-3762";
@@ -175,6 +180,8 @@ struct Fixture {
     host: String,
     observed: Arc<Observations>,
     _directory: Option<tempfile::TempDir>,
+    // Declared last so runtime/server/directory fields drop before global setup is released.
+    _scope: tokio::sync::OwnedMutexGuard<()>,
 }
 impl Fixture {
     async fn start() -> Self {
@@ -220,6 +227,7 @@ impl Fixture {
         directory: Option<tempfile::TempDir>,
         adapter: Option<adam_channel::adapter::ChannelAdapter>,
     ) -> Self {
+        let scope = FIXTURE_SCOPE.clone().lock_owned().await;
         let explicit_directory = directory.is_some();
         let root = std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT");
         let preserve_explicit = explicit_directory && root.is_some();
@@ -336,6 +344,7 @@ impl Fixture {
             host,
             observed,
             _directory: directory,
+            _scope: scope,
         }
     }
     fn store(&self, session: Option<ClientSessionState>) -> Store {

@@ -240,6 +240,11 @@ accepted before its first message retain their receipts and settle `ignored` aft
 starts the session, without running maintenance. Ending before the first message publishes the
 start, pending admissions, final outcomes, and closure in the actual native terminal transaction.
 
+An unsupported or malformed control with a recognizable delivery ID settles `failed`, with a
+reason naming its command. Before a prewarmed session starts, this settlement waits for the first
+message; if the session ends first, it belongs to the native terminal transaction. Inputs without
+a recognizable delivery ID are dropped without a generated receipt.
+
 Admission, consumption and settlement come from native command and execution records. Terminal
 cancellation or failure publishes the final outcomes and closes the modern stream in the same
 native terminal transaction. Explicit zero retention still purges those payloads; an expired or

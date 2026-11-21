@@ -525,7 +525,29 @@ fn derive_session_ingress(
     use adam_protocol::session::{DecodedSessionInbox, decode_session_inbox_payload};
     let decoded = match decode_session_inbox_payload(payload) {
         Ok(decoded) => decoded,
-        Err(_) => return Ok(None),
+        Err(_) => {
+            let Some(control) = adam_protocol::session::unsupported_session_control(payload) else {
+                return Ok(None);
+            };
+            let principal =
+                projection_principal(payload.get("auth").filter(|value| !value.is_null()))?;
+            return Ok(Some(NativeSessionEventProjection::Ingress(
+                SessionIngressProjection {
+                    original_payload: payload.clone(),
+                    deliveries: vec![SessionProjectionItem {
+                        payload_ordinal: 0,
+                        delivery_id: Some(control.delivery_id),
+                        kind: SessionProjectionKind::UnsupportedControl,
+                        principal,
+                        channel: payload
+                            .get("delivery")
+                            .and_then(|metadata| metadata.get("channelKind"))
+                            .and_then(JsonValue::as_str)
+                            .map(str::to_owned),
+                    }],
+                },
+            )));
+        }
     };
     let principal = projection_principal(payload.get("auth").filter(|value| !value.is_null()))?;
     let deliveries = match decoded {
@@ -688,6 +710,9 @@ fn register_items(
     }
     .filter(|value| !value.is_null());
     let principal = projection_principal(auth)?;
+    let unsupported = (!initial)
+        .then(|| adam_protocol::session::unsupported_session_control(payload))
+        .flatten();
     let mut ordinals = std::collections::HashSet::new();
     let mut registered = Vec::new();
     for item in items {
@@ -696,7 +721,15 @@ fn register_items(
                 "projection principal or ordinal differs from native source",
             ));
         }
-        let (metadata, actual_kind) = if initial {
+        let (metadata, actual_kind) = if unsupported.is_some() {
+            if item.payload_ordinal != 0 {
+                return Err(session_error("unsupported control ordinal differs"));
+            }
+            (
+                payload.get("delivery"),
+                SessionProjectionKind::UnsupportedControl,
+            )
+        } else if initial {
             if item.payload_ordinal != 0
                 || payload
                     .get("input")
@@ -770,9 +803,14 @@ fn register_items(
             });
             (metadata, kind)
         };
-        let actual_id = metadata
-            .and_then(|metadata| metadata.get("deliveryId"))
-            .and_then(JsonValue::as_str);
+        let actual_id = unsupported
+            .as_ref()
+            .map(|control| control.delivery_id.as_str())
+            .or_else(|| {
+                metadata
+                    .and_then(|metadata| metadata.get("deliveryId"))
+                    .and_then(JsonValue::as_str)
+            });
         let actual_channel = metadata
             .and_then(|metadata| metadata.get("channelKind"))
             .and_then(JsonValue::as_str);
@@ -840,6 +878,79 @@ fn verify_registered(
     Ok(())
 }
 
+fn control_semantics(payload: &JsonValue) -> StoreResult<JsonValue> {
+    let mut semantic = payload
+        .as_object()
+        .cloned()
+        .ok_or_else(|| session_error("control is not an object"))?;
+    for field in [
+        "auth",
+        "delivery",
+        "deliveryId",
+        "requestId",
+        "requestTraceContext",
+    ] {
+        semantic.remove(field);
+    }
+    Ok(JsonValue::Object(semantic))
+}
+
+fn unsupported_control_source(
+    run_id: &str,
+    delivery: &SessionTerminalDelivery,
+    events: &[Event],
+) -> StoreResult<Option<adam_protocol::session::UnsupportedSessionControl>> {
+    if delivery.kind != SessionProjectionKind::UnsupportedControl {
+        return Ok(None);
+    }
+    let Some(SessionNativeSource::Inbox {
+        event_id,
+        hook_id,
+        payload_ordinal: 0,
+    }) = delivery.sources.first()
+    else {
+        return Err(session_error(
+            "unsupported control has no native inbox source",
+        ));
+    };
+    let event = session_event(events, run_id, event_id)?;
+    let EventData::HookReceived { payload, .. } = &event.data else {
+        return Err(session_error("unsupported control source differs"));
+    };
+    if event.correlation_id.as_deref() != Some(hook_id) {
+        return Err(session_error("unsupported control hook differs"));
+    }
+    let control = adam_protocol::session::unsupported_session_control(payload)
+        .filter(|control| control.delivery_id == delivery.delivery_id)
+        .ok_or_else(|| session_error("unsupported control identity differs"))?;
+    Ok(Some(control))
+}
+
+fn verify_unsupported_settlement(
+    run_id: &str,
+    deliveries: &[SessionTerminalDelivery],
+    decision: &SessionDeliverySettlement,
+    events: &[Event],
+) -> StoreResult<()> {
+    let Some(delivery) = deliveries
+        .iter()
+        .find(|delivery| delivery.delivery_id == decision.delivery_id)
+    else {
+        return Err(session_error("settlement lacks native registration"));
+    };
+    if let Some(control) = unsupported_control_source(run_id, delivery, events)?
+        && (decision.outcome != adam_protocol::DeliveryOutcome::Failed
+            || decision.turn_id.is_some()
+            || decision.reason.as_deref() != Some(control.reason.as_str())
+            || decision.error.is_some())
+    {
+        return Err(session_error(
+            "unsupported control settlement differs from native source",
+        ));
+    }
+    Ok(())
+}
+
 fn source_semantics(
     events: &[Event],
     run_id: &str,
@@ -865,6 +976,9 @@ fn source_semantics(
                 .and_then(JsonValue::as_str)
                 .unwrap_or("");
             match kind {
+                _ if adam_protocol::session::unsupported_session_control(payload).is_some() => {
+                    return control_semantics(payload);
+                }
                 "send" => (
                     payload
                         .get("payload")
@@ -882,20 +996,7 @@ fn source_semantics(
                     Some(payload),
                 ),
                 _ => {
-                    let mut semantic = payload
-                        .as_object()
-                        .cloned()
-                        .ok_or_else(|| session_error("control is not an object"))?;
-                    for field in [
-                        "auth",
-                        "delivery",
-                        "deliveryId",
-                        "requestId",
-                        "requestTraceContext",
-                    ] {
-                        semantic.remove(field);
-                    }
-                    return Ok(JsonValue::Object(semantic));
+                    return control_semantics(payload);
                 }
             }
         }
@@ -1110,6 +1211,7 @@ impl SessionTerminalState {
                 .find(|delivery| delivery.delivery_id == consumption.delivery_id)
                 .ok_or_else(|| session_error("consumption lacks native registration"))?;
             if !delivery.admitted
+                || delivery.kind == SessionProjectionKind::UnsupportedControl
                 || delivery.consumed_turn.is_some()
                 || delivery.settlement.is_some()
                 || !steps.iter().any(|step| {
@@ -1175,6 +1277,12 @@ impl SessionTerminalState {
             }
         }
         for settlement in &delta.settled {
+            verify_unsupported_settlement(
+                &self.session_run_id,
+                &self.deliveries,
+                settlement,
+                events,
+            )?;
             self.settle(settlement)?;
         }
         if let Some(ready) = &delta.ready {
@@ -1205,6 +1313,12 @@ impl SessionTerminalState {
                 delivery.admitted = true;
             }
             for decision in &ready.decisions {
+                verify_unsupported_settlement(
+                    &self.session_run_id,
+                    &self.deliveries,
+                    decision,
+                    events,
+                )?;
                 proposed.settle(decision)?;
             }
             self.ready = Some(ready.clone());
@@ -1330,6 +1444,25 @@ pub(crate) fn validate_session_transition(
                     .any(|entry| Some(entry.as_str()) == id) =>
             {
                 return Err(session_error("admission is absent from private transition"));
+            }
+            "delivery.admitted" => {
+                let delivery = state
+                    .deliveries
+                    .iter()
+                    .find(|delivery| Some(delivery.delivery_id.as_str()) == id)
+                    .ok_or_else(|| session_error("admission lacks native registration"))?;
+                if let Some(control) =
+                    unsupported_control_source(&state.session_run_id, delivery, events)?
+                    && data
+                        .get("source")
+                        .and_then(|source| source.get("control"))
+                        .and_then(JsonValue::as_str)
+                        != Some(control.kind.as_str())
+                {
+                    return Err(session_error(
+                        "unsupported control admission name differs from native source",
+                    ));
+                }
             }
             "delivery.consumed" => {
                 let turn = data.get("turnId").and_then(JsonValue::as_str);
@@ -1492,6 +1625,7 @@ fn wire_source(delivery: &SessionTerminalDelivery) -> Option<AdmissionSource<'_>
         | SessionProjectionKind::End => Some(AdmissionSource::Control {
             control: delivery.kind,
         }),
+        SessionProjectionKind::UnsupportedControl => None,
         SessionProjectionKind::Send | SessionProjectionKind::Respond => delivery
             .channel
             .as_deref()
@@ -1499,13 +1633,19 @@ fn wire_source(delivery: &SessionTerminalDelivery) -> Option<AdmissionSource<'_>
     }
 }
 
-fn admission_fact(delivery: &SessionTerminalDelivery) -> StoreResult<JsonValue> {
+fn admission_fact(
+    run_id: &str,
+    delivery: &SessionTerminalDelivery,
+    events: &[Event],
+) -> StoreResult<JsonValue> {
     let mut data = serde_json::json!({"deliveryId":delivery.delivery_id});
     if let Some(principal) = &delivery.principal {
         data["principal"] = serde_json::to_value(wire_principal(principal))
             .map_err(|_| session_error("admission principal could not be encoded"))?;
     }
-    if let Some(source) = wire_source(delivery) {
+    if let Some(control) = unsupported_control_source(run_id, delivery, events)? {
+        data["source"] = serde_json::json!({"control":control.kind});
+    } else if let Some(source) = wire_source(delivery) {
         data["source"] = serde_json::to_value(source)
             .map_err(|_| session_error("admission source could not be encoded"))?;
     }
@@ -1714,7 +1854,7 @@ pub(crate) fn prepare_session_native_record(
     }
     for delivery in &mut state.deliveries {
         if !delivery.admitted {
-            facts.push(admission_fact(delivery)?);
+            facts.push(admission_fact(&run.run_id, delivery, events)?);
             delivery.admitted = true;
         }
     }
@@ -1791,12 +1931,20 @@ pub(crate) fn prepare_session_native_record(
             );
             for delivery in &mut state.deliveries {
                 if delivery.settlement.is_none() {
+                    let unsupported = unsupported_control_source(&run.run_id, delivery, events)?;
                     let decision = SessionDeliverySettlement {
                         delivery_id: delivery.delivery_id.clone(),
                         outcome: adam_protocol::DeliveryOutcome::Failed,
                         turn_id: delivery.consumed_turn.clone(),
-                        reason: Some(public.message.clone()),
-                        error: Some(public.clone()),
+                        reason: Some(unsupported.as_ref().map_or_else(
+                            || public.message.clone(),
+                            |control| control.reason.clone(),
+                        )),
+                        error: if unsupported.is_some() {
+                            None
+                        } else {
+                            Some(public.clone())
+                        },
                     };
                     facts.push(settlement_fact(&decision)?);
                     delivery.settlement = Some(decision);
@@ -1812,15 +1960,18 @@ pub(crate) fn prepare_session_native_record(
         EventData::RunCancelled { .. } => {
             for delivery in &mut state.deliveries {
                 if delivery.settlement.is_none() {
+                    let unsupported = unsupported_control_source(&run.run_id, delivery, events)?;
                     let decision = SessionDeliverySettlement {
                         delivery_id: delivery.delivery_id.clone(),
-                        outcome: if delivery.consumed_turn.is_some() {
+                        outcome: if unsupported.is_some() {
+                            adam_protocol::DeliveryOutcome::Failed
+                        } else if delivery.consumed_turn.is_some() {
                             adam_protocol::DeliveryOutcome::Handled
                         } else {
                             adam_protocol::DeliveryOutcome::Ignored
                         },
                         turn_id: delivery.consumed_turn.clone(),
-                        reason: None,
+                        reason: unsupported.map(|control| control.reason),
                         error: None,
                     };
                     facts.push(settlement_fact(&decision)?);
@@ -2923,6 +3074,156 @@ mod publication_tests {
                     None
                 ));
             }
+        }
+    }
+
+    async fn receive_control(
+        store: &SharedStore,
+        id: &str,
+        payload: JsonValue,
+    ) -> StoreResult<EventResult> {
+        let hook = store.get_hook_by_token("native-session-inbox").await?;
+        store
+            .create_event(
+                Some(id),
+                CreateEvent::new(
+                    Some(hook.hook_id.as_str()),
+                    EventData::HookReceived {
+                        token: Some(hook.token),
+                        expected_purpose: Some(HookPurpose::SessionInbox),
+                        payload,
+                    },
+                ),
+                CreateEventParams::default(),
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn unsupported_native_control_registers_and_fails_with_original_name_on_cancel() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, false).await;
+            let payload = json!({"kind":"from-the-future","deliveryId":"bare-public-id","auth":{"attributes":{},"authenticator":"native-host","principalId":"alice","principalType":"user"}});
+            let accepted = receive_control(&store, &id, payload.clone()).await.unwrap();
+            let journal = store
+                .stream_chunks(&id, PUBLICATION_RECEIPTS_STREAM, 0, 100)
+                .await
+                .unwrap();
+            let SessionJournalRecord::NativeIngress(record) =
+                SessionJournalRecord::decode(&journal.chunks[1], 1).unwrap()
+            else {
+                panic!("actual ingress");
+            };
+            assert_eq!(record.event_id, accepted.event.event_id);
+            assert_eq!(record.registered[0].delivery_id, "bare-public-id");
+            assert_eq!(
+                record.registered[0].kind,
+                SessionProjectionKind::UnsupportedControl
+            );
+            let before = store.get_run(&id).await.unwrap().event_count;
+            let mut conflict = payload.clone();
+            conflict["auth"]["authenticator"] = json!("another-host");
+            assert!(receive_control(&store, &id, conflict).await.is_err());
+            assert_eq!(store.get_run(&id).await.unwrap().event_count, before);
+            receive_control(&store, &id, payload).await.unwrap();
+            cancel(&store, &id).await.unwrap();
+            let facts = final_facts(&store, &id).await;
+            assert_eq!(facts[0]["type"], "session.started");
+            assert_eq!(
+                facts[1]["data"],
+                json!({"deliveryId":"bare-public-id","principal":{"id":"alice","type":"user"},"source":{"control":"from-the-future"}})
+            );
+            assert_eq!(
+                facts[2]["data"],
+                json!({"deliveryId":"bare-public-id","outcome":"failed","reason":"This session does not support the \"from-the-future\" command."})
+            );
+            assert_eq!(facts.last().unwrap()["type"], "session.ended");
+            assert_eq!(
+                facts
+                    .iter()
+                    .filter(|fact| fact["type"] == "delivery.admitted")
+                    .count(),
+                1
+            );
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn unrecognizable_and_reserved_controls_do_not_get_generated_public_receipts() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, false).await;
+            for payload in [
+                json!({"kind":"future"}),
+                json!({"kind":"future","deliveryId":""}),
+                json!({"kind":"future","deliveryId":7}),
+                json!({"kind":"authorization-callback","deliveryId":"internal","payloads":[]}),
+            ] {
+                receive_control(&store, &id, payload).await.unwrap();
+                assert_eq!(
+                    store
+                        .stream_info(&id, PUBLICATION_RECEIPTS_STREAM)
+                        .await
+                        .unwrap()
+                        .tail_index,
+                    0
+                );
+            }
+            cancel(&store, &id).await.unwrap();
+            let facts = final_facts(&store, &id).await;
+            assert!(facts.iter().all(|fact| !matches!(
+                fact["type"].as_str(),
+                Some("delivery.admitted" | "delivery.settled")
+            )));
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_control_keeps_public_identity_and_native_failure_reason() {
+        for (store, _directory) in stores().await {
+            let id = session(&store, false).await;
+            let payload = json!({"kind":"cancel","turnId":9,"deliveryId":"transport","delivery":{"deliveryId":"public","channelKind":"http"}});
+            assert!(adam_protocol::decode_session_inbox_payload(&payload).is_err());
+            receive_control(&store, &id, payload.clone()).await.unwrap();
+            let mut alias = payload.clone();
+            alias["deliveryId"] = json!("another-transport");
+            receive_control(&store, &id, alias).await.unwrap();
+            store
+                .create_event(
+                    Some(&id),
+                    CreateEvent::new(
+                        None,
+                        EventData::RunFailed {
+                            error: crate::error::StructuredError::new("private native failure"),
+                            error_code: None,
+                        },
+                    ),
+                    CreateEventParams::default(),
+                )
+                .await
+                .unwrap();
+            let facts = final_facts(&store, &id).await;
+            let settled = facts
+                .iter()
+                .find(|fact| fact["type"] == "delivery.settled")
+                .unwrap();
+            assert_eq!(
+                settled["data"],
+                json!({"deliveryId":"public","outcome":"failed","reason":"This session does not support the \"cancel\" command."})
+            );
+            assert_eq!(facts[1]["data"]["source"], json!({"control":"cancel"}));
+            assert!(
+                !serde_json::to_string(settled)
+                    .unwrap()
+                    .contains("private native failure")
+            );
+            store
+                .verify_session_terminal_publication(&id)
+                .await
+                .unwrap();
         }
     }
 

@@ -267,6 +267,7 @@ fn deferred_control(
             adam_workflow::SessionProjectionKind::Cancel
                 | adam_workflow::SessionProjectionKind::Clear
                 | adam_workflow::SessionProjectionKind::Compact
+                | adam_workflow::SessionProjectionKind::UnsupportedControl
         )
         && source_slot(state, delivery)
             .is_some_and(|slot| first_message_slot(state).is_none_or(|first| slot < first))
@@ -304,13 +305,18 @@ fn flush_prewarm_controls(
     {
         if !delivery.admitted {
             delta.admitted.push(delivery.delivery_id.clone());
-            facts.push(admission_fact(delivery)?);
+            facts.push(admission_fact(state, delivery)?);
         }
+        let unsupported = unsupported_control(state, delivery)?;
         let decision = adam_workflow::store::SessionDeliverySettlement {
             delivery_id: delivery.delivery_id.clone(),
-            outcome: adam_protocol::DeliveryOutcome::Ignored,
+            outcome: if unsupported.is_some() {
+                adam_protocol::DeliveryOutcome::Failed
+            } else {
+                adam_protocol::DeliveryOutcome::Ignored
+            },
             turn_id: None,
-            reason: None,
+            reason: unsupported.map(|control| control.reason),
             error: None,
         };
         facts.push(settlement_fact(&decision)?);
@@ -371,7 +377,7 @@ pub(crate) async fn admit(
                     });
                     if selected && !delivery.admitted {
                         delta.admitted.push(delivery.delivery_id.clone());
-                        facts.push(admission_fact(delivery).map_err(step_error)?);
+                        facts.push(admission_fact(&state, delivery).map_err(step_error)?);
                         if input.get("ignored").and_then(JsonValue::as_bool) == Some(true) {
                             let decision = adam_workflow::store::SessionDeliverySettlement {
                                 delivery_id: delivery.delivery_id.clone(),
@@ -689,7 +695,7 @@ pub(crate) async fn begin_step(
             .ok_or_else(invalid)?;
         if !delivery.admitted {
             delta.admitted.push(id.clone());
-            facts.push(admission_fact(delivery)?);
+            facts.push(admission_fact(&state, delivery)?);
         }
         if !control && delivery.consumed_turn.is_none() && delivery.settlement.is_none() {
             delta
@@ -862,11 +868,111 @@ pub(crate) fn is_publication_failure(error: &(dyn std::error::Error + 'static)) 
     false
 }
 
+/// Reads presentation data only from this registered command's immutable native source.
+pub(crate) fn unsupported_control(
+    state: &DeliveryState,
+    delivery: &adam_workflow::store::SessionTerminalDelivery,
+) -> SessionResult<Option<adam_protocol::session::UnsupportedSessionControl>> {
+    if delivery.kind != adam_workflow::SessionProjectionKind::UnsupportedControl {
+        return Ok(None);
+    }
+    let Some(adam_workflow::store::SessionNativeSource::Inbox {
+        event_id,
+        payload_ordinal: 0,
+        ..
+    }) = delivery.sources.first()
+    else {
+        return Err(invalid());
+    };
+    let event = state
+        .events
+        .iter()
+        .find(|event| event.event_id == *event_id && event.run_id == state.terminal.session_run_id)
+        .ok_or_else(invalid)?;
+    let adam_workflow::EventData::HookReceived { payload, .. } = &event.data else {
+        return Err(invalid());
+    };
+    let control =
+        adam_protocol::session::unsupported_session_control(payload).ok_or_else(invalid)?;
+    if control.delivery_id != delivery.delivery_id {
+        return Err(invalid());
+    }
+    Ok(Some(control))
+}
+
+/// Settles only a backend-registered unsupported source; caller JSON supplies no authority.
+pub(crate) async fn settle_unsupported_control(
+    workflow: &WorkflowCtx,
+    enabled: bool,
+    event_id: &str,
+) -> SessionResult<bool> {
+    if !enabled {
+        return Ok(false);
+    }
+    let output = workflow
+        .step(
+            "settleUnsupportedSessionControl",
+            serde_json::json!({"eventId":event_id}),
+            |step, input| async move {
+                let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id)
+                    .await
+                    .map_err(step_error)?
+                else {
+                    return Ok(JsonValue::Bool(false));
+                };
+                let id = input["eventId"]
+                    .as_str()
+                    .ok_or_else(|| step_error(invalid()))?;
+                let delivery = state
+                    .terminal
+                    .deliveries
+                    .iter()
+                    .find(|delivery| {
+                        delivery.sources.iter().any(|source| {
+                            matches!(source,
+            adam_workflow::store::SessionNativeSource::Inbox { event_id, .. } if event_id == id)
+                        })
+                    })
+                    .ok_or_else(|| step_error(invalid()))?;
+                let control = unsupported_control(&state, delivery)
+                    .map_err(step_error)?
+                    .ok_or_else(|| step_error(invalid()))?;
+                if delivery.settlement.is_some() || deferred_control(&state, delivery) {
+                    return Ok(JsonValue::Bool(true));
+                }
+                let mut delta = SessionTerminalDelta::default();
+                let mut facts = Vec::new();
+                if !delivery.admitted {
+                    delta.admitted.push(delivery.delivery_id.clone());
+                    facts.push(admission_fact(&state, delivery).map_err(step_error)?);
+                }
+                let decision = adam_workflow::store::SessionDeliverySettlement {
+                    delivery_id: delivery.delivery_id.clone(),
+                    outcome: adam_protocol::DeliveryOutcome::Failed,
+                    turn_id: None,
+                    reason: Some(control.reason),
+                    error: None,
+                };
+                facts.push(settlement_fact(&decision).map_err(step_error)?);
+                delta.settled.push(decision);
+                publish(&step, &input, 0, delta, facts, Vec::new())
+                    .await
+                    .map_err(step_error)?;
+                Ok(JsonValue::Bool(true))
+            },
+        )
+        .await?;
+    output.as_bool().ok_or_else(invalid)
+}
+
 pub(crate) fn admission_fact(
+    state: &DeliveryState,
     delivery: &adam_workflow::store::SessionTerminalDelivery,
 ) -> SessionResult<JsonValue> {
     let mut data = serde_json::json!({"deliveryId":delivery.delivery_id});
-    if matches!(
+    if let Some(control) = unsupported_control(state, delivery)? {
+        data["source"] = serde_json::json!({"control":control.kind});
+    } else if matches!(
         delivery.kind,
         adam_workflow::SessionProjectionKind::Cancel
             | adam_workflow::SessionProjectionKind::Clear

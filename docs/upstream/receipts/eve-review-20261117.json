@@ -16965,9 +16965,10 @@
       "source_merge_commit": "17c30d7406cd9b4a707306635e730646f495fe7a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Unknown inbox controls in current Eve settle failed using the sender delivery ID, including idle and prewarm paths. Adam admission catches decode failure, reports it, and returns Consumed, losing the terminal settlement the sender awaits. Confirmed remaining behavior: Settle recognizable unsupported control delivery IDs failed, preserving prewarm ordering.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-unsupported-controls-20261120.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-unsupported-controls-20261120.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/admission.rs:119",
           "crates/adam-session/src/session_inbox/protocol.rs:61",
@@ -16975,7 +16976,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/admission.ts#L108",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/next-input.ts#L81"
         ],
-        "adam_commit": null,
+        "adam_commit": "56dab0b57651840e30fee8a35e3c2a3ee0df4ae7",
         "release": null
       }
     },

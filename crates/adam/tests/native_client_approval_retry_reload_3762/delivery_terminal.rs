@@ -660,6 +660,12 @@ async fn actual_address_write_ack_loss_never_creates_or_follows_a_replacement_im
     .unwrap();
     let next = successor.receipt().session_id.clone();
     assert_ne!(next, old);
+    let successor_run = fixture.database.get_run(&next).await.unwrap();
+    assert_eq!(
+        successor_run.retention,
+        adam_workflow::RunRetention::Default
+    );
+    assert!(successor_run.expired_at.is_none());
     assert_eq!(
         bounded(address.resolve_session())
             .await

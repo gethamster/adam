@@ -665,14 +665,17 @@ pub(crate) async fn stage_terminal_ready(
                 }
                 let mut final_decisions=Vec::new();let mut final_skipped=Vec::new();
                 for source in &sources {let (_,decisions,skipped,_)=normalized(&state,source,None).map_err(step_error)?;final_decisions.extend(decisions);final_skipped.extend(skipped);}
-                let decisions=state.terminal.deliveries.iter().filter(|delivery|delivery.settlement.is_none()).map(|delivery| {
+                let decisions=state.terminal.deliveries.iter().filter(|delivery|delivery.settlement.is_none()).map(|delivery| -> SessionResult<SessionDeliverySettlement> {
+                    if let Some(control) = super::delivery_publication::unsupported_control(&state, delivery)? {
+                        return Ok(SessionDeliverySettlement { delivery_id: delivery.delivery_id.clone(), outcome: DeliveryOutcome::Failed, turn_id: None, reason: Some(control.reason), error: None });
+                    }
                     let matching=|selector:&adam_protocol::SessionDeliveryCarrier|delivery.sources.iter().any(|source|match source{adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal}|adam_workflow::store::SessionNativeSource::Inbox{event_id,payload_ordinal,..}=>event_id==&selector.source_event_id && *payload_ordinal==selector.payload_index});
                     let dropped=final_skipped.iter().any(|origin|delivery.sources.iter().any(|source|match source{adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal}|adam_workflow::store::SessionNativeSource::Inbox{event_id,payload_ordinal,..}=>event_id==&origin.event_id && *payload_ordinal==origin.payload_index}));
                     let mut outcome=if dropped || delivery.consumed_turn.is_none(){if delivery.kind==adam_workflow::SessionProjectionKind::End{DeliveryOutcome::Applied}else{DeliveryOutcome::Ignored}}else if delivery.kind==adam_workflow::SessionProjectionKind::Respond && !final_decisions.iter().any(|decision|decision.selector.as_ref().is_some_and(matching)){DeliveryOutcome::Ignored}else{DeliveryOutcome::Handled};
                     let mut reason=None;
                     for decision in final_decisions.iter().filter(|decision|decision.selector.as_ref().is_some_and(matching)){use adam_harness::usage_handoff::SessionDeliveryDecisionOutcome as Outcome;match &decision.outcome{Outcome::Ignored{reason:why}|Outcome::Refused{reason:why}=>{outcome=if matches!(&decision.outcome,Outcome::Ignored{..}){DeliveryOutcome::Ignored}else{DeliveryOutcome::Refused};reason=Some(why.clone());},Outcome::InputResolved{outcome:adam_protocol::InputResolutionOutcome::Ignored}=>outcome=DeliveryOutcome::Ignored,Outcome::InputResolved{outcome:adam_protocol::InputResolutionOutcome::Invalid}=>outcome=DeliveryOutcome::Refused,_=>{outcome=DeliveryOutcome::Handled;reason=None;}}}
-                    SessionDeliverySettlement{delivery_id:delivery.delivery_id.clone(),outcome,turn_id:delivery.consumed_turn.clone(),reason,error:None}
-                }).collect();
+                    Ok(SessionDeliverySettlement{delivery_id:delivery.delivery_id.clone(),outcome,turn_id:delivery.consumed_turn.clone(),reason,error:None})
+                }).collect::<SessionResult<Vec<_>>>().map_err(step_error)?;
                 let mut published_parts = std::collections::BTreeSet::new();
                 for record in &state.records {
                     for append in record

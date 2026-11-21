@@ -86,7 +86,7 @@ pub fn is_interrupt(payload: &SessionInboxPayload) -> bool {
     matches!(
         payload_kind(payload),
         "cancel" | "reset" | "clear" | "session-timeout"
-    )
+    ) && adam_protocol::decode_session_inbox_payload(payload).is_ok()
 }
 
 /// Payloads that carry model-visible input.
@@ -720,7 +720,10 @@ mod tests {
     fn classifies_payload_kinds() {
         assert!(is_interrupt(&json!({ "kind": "cancel" })));
         assert!(is_interrupt(&json!({ "kind": "reset" })));
-        assert!(is_interrupt(&json!({ "kind": "session-timeout" })));
+        assert!(is_interrupt(
+            &json!({ "kind": "session-timeout", "ownerRunId": "owner" })
+        ));
+        assert!(!is_interrupt(&json!({ "kind": "session-timeout" })));
         assert!(!is_interrupt(&json!({ "kind": "deliver" })));
         assert!(is_delivery(&json!({ "kind": "send" })));
         assert!(is_delivery(&json!({ "kind": "deliver" })));
@@ -729,5 +732,27 @@ mod tests {
         assert!(is_workflow_message(&json!({ "kind": "outcome" })));
         assert!(!is_workflow_message(&json!({ "kind": "deliver" })));
         assert_eq!(payload_kind(&json!({})), "");
+    }
+}
+
+#[cfg(test)]
+mod malformed_control_tests {
+    use super::is_interrupt;
+    use serde_json::json;
+    #[test]
+    fn malformed_named_controls_do_not_interrupt_before_admission() {
+        for kind in ["cancel", "clear", "reset"] {
+            assert!(is_interrupt(&json!({"kind":kind})));
+            assert!(!is_interrupt(
+                &json!({"kind":kind,"deliveryId":"recognized","taskDeliveryPolicy":"unsupported"})
+            ));
+        }
+        assert!(!is_interrupt(
+            &json!({"kind":"cancel","turnId":42,"deliveryId":"recognized"})
+        ));
+        assert!(!is_interrupt(&json!({"kind":"cancel","turnId":null})));
+        assert!(!is_interrupt(
+            &json!({"kind":"from-the-future","deliveryId":"recognized"})
+        ));
     }
 }

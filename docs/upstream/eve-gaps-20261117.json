@@ -1906,7 +1906,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/admission.ts#L108",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session/next-input.ts#L81"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "56dab0b57651840e30fee8a35e3c2a3ee0df4ae7",
+        "verification": "675 distinct named tests across five complete targets: Protocol166, Session439 (two pre-existing ignored), Workflow39, unfiltered actual Session/SQLite target28 in263.37s, and Workflow receipt integration3. Two scoped strict commands and formatting12 Rust files/fullpatch/Markdown whitespace pass. Root verified13 exact Git/worktree/archive/full-index patch paths,84 nonoutput artifacts,137 retained external files and lossless logical readback of three executables plus119 SQLite/WAL/support database files, without creating derived database copies. Initial failed Session subset, two27/1 actual runs, focused repeats and internal journeys add no count. Strict decoding remains strict; presentation recognizer uses existing identifier bounds and public-metadata identity precedence without transport fallback on malformed metadata. Only backend-registered original HookReceived source/principal/ordinal/kind can admit; store guards reject consumption and any unsupported settlement other than Failed/turnNone/exact original reason/errorNone. Shared admission handles idle/active paths; immutable prewarm and real native terminal transactions retain ordered start/admission/failure across normal end, RunFailed and RunCancelled. Internal/reserved or unrecognized-ID input receives no fabricated receipt; invalid controls cannot eagerly interrupt the live provider. Actual SQLite verifies original approval and effect once, no steering/policy change, named failure and live session, deferred unknown with known controls, end-before-first-message, admin faults, physical postcommit ACK loss, cold exact receipt reads and source negatives. Qualification corrected the test fault matcher to target typed CommitLine facts instead of an empty ownership probe, preserving legacy matching. It also fixed a test-only Fixture lifetime gap: process setup now remains exclusive through HTTP/server/runtime/database cleanup; old successor receipt tests additionally require Default retention and no expiry. Production retention and TestRuntime API remain unchanged. Final actual source729→56 differs only by three mechanically equivalent Clippy guards in two files, explicitly bridged without executable relabelling. Required failures and final proof remain within the unchanged256MiB output class (259433117B);117 exact verified disposable original directories retired, sealed copies and protected runtime128/eval12/lock/financial/xtask/6257 preserved. Component publication is pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-unsupported-controls-20261120.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "remote-agent-protocol-negotiation-and-legacy-caller",
@@ -22898,10 +22907,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "c6fb362dc8221f5d907ff579e55e382e1d639cd0",
-    "implemented_gap_entries": 143,
-    "open_gap_entries": 505,
-    "evidence": "docs/upstream/integration/eve-session-delivery-outcomes-20261120.json",
+    "source_commit": "56dab0b57651840e30fee8a35e3c2a3ee0df4ae7",
+    "implemented_gap_entries": 144,
+    "open_gap_entries": 504,
+    "evidence": "docs/upstream/integration/eve-unsupported-controls-20261120.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23882,6 +23891,14 @@
           "session-delivery-outcomes"
         ],
         "evidence": "docs/upstream/integration/eve-session-delivery-outcomes-20261120.json"
+      },
+      {
+        "source_commit": "56dab0b57651840e30fee8a35e3c2a3ee0df4ae7",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5622-203"
+        ],
+        "evidence": "docs/upstream/integration/eve-unsupported-controls-20261120.json"
       }
     ],
     "partial_batches": [

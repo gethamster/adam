@@ -48,6 +48,21 @@ pub(crate) async fn admit_received_session_inbox_payload(
     let Some(fresh) = fresh_inbox_payload(received.payload(), received.aliases()) else {
         return Ok(SessionAdmission::Consumed);
     };
+    if super::delivery_publication::enabled(input.cursor.serialized_context())
+        && adam_protocol::session::unsupported_session_control(&fresh).is_some()
+        && let Some(receipt) = received.receipt()
+        && super::delivery_publication::settle_unsupported_control(
+            input.ctx,
+            true,
+            &receipt.receipt_id,
+        )
+        .await?
+    {
+        if let Err(error) = decode_session_inbox_payload(&fresh) {
+            report_dropped_wire_payload("session-inbox", &error.0);
+        }
+        return Ok(SessionAdmission::Consumed);
+    }
     if matches!(
         payload_kind(received.payload()),
         "cancel" | "clear" | "compact"

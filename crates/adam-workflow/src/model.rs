@@ -733,6 +733,8 @@ pub enum SessionProjectionKind {
     Clear,
     Compact,
     End,
+    /// A recognizable control that strict decoding rejects; its actual kind stays in its source.
+    UnsupportedControl,
 }
 
 /// Presentation fields only; the immutable source's full auth remains the caller binding.
