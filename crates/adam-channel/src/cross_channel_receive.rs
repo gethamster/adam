@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use adam_definitions::channel::ChannelExport;
-use adam_protocol::{JsonValue, SessionAuthContext, TaskDeliveryPolicy, TurnPolicy, UserContent};
+use adam_protocol::{JsonValue, TaskDeliveryPolicy, TurnPolicy, UserContent};
 
 use crate::BoxError;
 use crate::adapter::ChannelAdapter;
@@ -15,17 +15,7 @@ use crate::resolved::ResolvedChannelDefinition;
 use crate::runtime::SharedRuntime;
 use crate::session::Session;
 
-/// Options for sending a message to a channel selected with `ctx.to(...)`.
-#[derive(Clone, Debug, Default)]
-pub struct CrossChannelSendOptions {
-    /// Stable send key, validated before invoking the receiving channel.
-    pub idempotency_key: Option<String>,
-    pub auth: Option<SessionAuthContext>,
-    pub turn_policy: Option<TurnPolicy>,
-    /// Updates the session policy; omission preserves it. New sessions default to `auto`,
-    /// schedules to `cohort`.
-    pub task_delivery_policy: Option<TaskDeliveryPolicy>,
-}
+pub use adam_definitions::channel::CrossChannelSendOptions;
 
 /// Channel record consumed by the receiver; keeps the `definition` reference so callers can
 /// identify a target by value.

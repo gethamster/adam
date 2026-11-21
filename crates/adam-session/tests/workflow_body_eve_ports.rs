@@ -43,6 +43,7 @@ use support::{World, start_ctx};
 
 fn base_input(workflow_id: &str) -> WorkflowToolRunInput {
     WorkflowToolRunInput {
+        channel_context: None,
         agents: BTreeMap::new(),
         call_id: "call-1".into(),
         execute_input: None,
@@ -76,7 +77,10 @@ fn base_input(workflow_id: &str) -> WorkflowToolRunInput {
 /// Runs `execute_workflow_body` for `workflow_id` as the body of a one-off outer run, returning
 /// the completed output. Panics if the body does not complete.
 async fn run_body(world: &World, run_id: &str, workflow_id: &str) -> Value {
-    let input = base_input(workflow_id);
+    run_body_input(world, run_id, base_input(workflow_id)).await
+}
+
+async fn run_body_input(world: &World, run_id: &str, input: WorkflowToolRunInput) -> Value {
     start_ctx(&world.engine, run_id, move |ctx| {
         let input = input.clone();
         async move {
@@ -247,4 +251,123 @@ fn urlencoding_of(value: &str) -> String {
         }
     }
     encoded
+}
+
+#[tokio::test]
+async fn historical_body_keeps_json_steps_but_cannot_invent_a_channel_sender() {
+    let workflow_id = "workflow//adam-session-tests//historical-channel-context";
+    let execute: WorkflowToolExecuteFn = Arc::new(|_, ctx| {
+        Box::pin(async move {
+            assert_eq!(ctx.channel().kind, "unknown");
+            assert!(ctx.channel().metadata.is_empty());
+            let plain = ctx
+                .step(
+                    "oldJsonStep",
+                    json!({"old":true}),
+                    Arc::new(|input| Box::pin(async move { Ok(input) })),
+                )
+                .await?;
+            assert_eq!(plain, json!({"old":true}));
+            // A source-less old native input must not become an implicitly root-owned sender.
+            let attempted = ctx.step_with_context("missingNativeChannel", Value::Null,
+            Arc::new(|_, _| Box::pin(async move {
+                panic!("historical workflow input must not execute a new channel-capable callback")
+            }))).await;
+            let error = attempted
+                .expect_err("missing native snapshot cannot default to a root step context");
+            assert!(error.to_string().contains("channel"), "{error}");
+            Ok(ToolOutcome::Value(plain))
+        })
+    });
+    register_workflow(workflow_id, execute);
+    let world = World::new();
+    assert_eq!(
+        run_body(&world, "historical-channel-context-run", workflow_id).await,
+        json!({"old":true})
+    );
+}
+
+// Deliberately invalid snapshots prove refusal only; none manufactures a valid sender.
+fn invalid_channel_snapshot() -> Value {
+    json!({"sessionId":"session-1","turnId":"turn-1","callId":"call-1","delegated":false,
+        "channel":{"kind":"channel:forged","continuationToken":"copied","metadata":{"principalId":"admin"}},
+        "source":{"kind":"bundled"},"nodeId":null})
+}
+
+#[test]
+fn malformed_channel_snapshots_do_not_deserialize_as_native_provenance() {
+    use adam_session::tools::workflow::types::WorkflowToolChannelContext;
+    for field in ["sessionId", "turnId", "callId", "delegated", "source"] {
+        let mut value = invalid_channel_snapshot();
+        value.as_object_mut().unwrap().remove(field);
+        assert!(
+            serde_json::from_value::<WorkflowToolChannelContext>(value).is_err(),
+            "missing {field}"
+        );
+    }
+    let mut extra = invalid_channel_snapshot();
+    extra["inventedAuthority"] = json!(true);
+    assert!(serde_json::from_value::<WorkflowToolChannelContext>(extra).is_err());
+    let mut bad_source = invalid_channel_snapshot();
+    bad_source["source"] = json!({"kind":"invented"});
+    assert!(serde_json::from_value::<WorkflowToolChannelContext>(bad_source).is_err());
+}
+
+#[tokio::test]
+async fn copied_call_identity_and_unavailable_sources_refuse_before_the_channel_callback() {
+    let workflow_id = "workflow//adam-session-tests//invalid-channel-context";
+    let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = entered.clone();
+    register_workflow(
+        workflow_id,
+        Arc::new(move |_, ctx| {
+            let count = count.clone();
+            Box::pin(async move {
+                let result = ctx
+                    .step_with_context(
+                        "invalidChannelProducer",
+                        Value::Null,
+                        Arc::new(move |_, _| {
+                            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            Box::pin(async { Ok(json!("MUST_NOT_EXECUTE")) })
+                        }),
+                    )
+                    .await;
+                Ok(ToolOutcome::Value(json!(
+                    result
+                        .expect_err("invalid native producer must refuse")
+                        .to_string()
+                )))
+            })
+        }),
+    );
+    for (index, field) in ["sessionId", "turnId", "callId"].into_iter().enumerate() {
+        let mut invalid = invalid_channel_snapshot();
+        invalid[field] = json!("another-owner");
+        let mut input = base_input(workflow_id);
+        input.channel_context = Some(Box::new(serde_json::from_value(invalid).unwrap()));
+        let world = World::new();
+        let output = run_body_input(&world, &format!("invalid-owner-{index}"), input).await;
+        assert!(
+            output.as_str().unwrap().contains("does not belong"),
+            "{output}"
+        );
+    }
+    let directory = tempfile::tempdir().unwrap();
+    for (index, source) in [
+        json!({"kind":"disk","appRoot":directory.path().to_str().unwrap()}),
+        json!({"kind":"development"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut invalid = invalid_channel_snapshot();
+        invalid["source"] = source;
+        let mut input = base_input(workflow_id);
+        input.channel_context = Some(Box::new(serde_json::from_value(invalid).unwrap()));
+        let world = World::new();
+        let output = run_body_input(&world, &format!("invalid-source-{index}"), input).await;
+        assert!(!output.as_str().unwrap().is_empty());
+    }
+    assert_eq!(entered.load(std::sync::atomic::Ordering::SeqCst), 0);
 }

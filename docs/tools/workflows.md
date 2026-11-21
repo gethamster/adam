@@ -113,6 +113,26 @@ error — background tools must use `#[adam::workflow_tool(background)]`. To sta
 channel or schedule, use the [channel operations](../channels/custom#channel-operations-and-session-handles)
 or [schedule handler](../schedules) APIs instead.
 
+### Send from a durable step
+
+A workflow body can read `ctx.channel()` as a snapshot of the original calling channel.
+Sending directly from the body is unavailable because body replay must not repeat the effect.
+Use `ctx.step_with_context(name, input, body)` for a channel send. Its callback receives the
+step input and a narrow context with the original session, call ID, tool name, cancellation,
+channel projection, and `to` capability. It does not expose workflow control, sandbox access,
+or credential lookup. The existing JSON-only `ctx.step` API is unchanged.
+
+The step's `to(channel, target)?.send(message, options)` runs the real channel receiver in a
+fresh scope. Supply an explicit session-scoped idempotency key to protect retries after an
+uncertain result. A completed step returns its journaled output without invoking the receiver
+again. The recipient's own session survives completion or cancellation of the sending tool;
+that cancellation is not a rollback of an accepted destination effect.
+
+Root-only send eligibility comes from the original native call context, not channel metadata or
+an absent parent field. Both blocking and background calls preserve that context. Historical
+workflow inputs without this captured context keep their existing operations, but cannot gain
+a root sender by default. Delegated calls must return work to their root caller instead.
+
 ### Add a runtime-generated workflow tool
 
 Export the provided `workflow` factory from `crates/adam-tools/src/tools/workflow.rs` when the

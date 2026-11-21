@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use adam_protocol::SessionAuthContext;
 use parking_lot::Mutex;
 use serde_json::json;
 
@@ -344,5 +345,36 @@ async fn rejects_invalid_proactive_keys_before_entering_the_authored_receiver() 
     assert_eq!(
         channel.calls.lock()[0].idempotency_key.as_deref(),
         Some(key.as_str())
+    );
+}
+
+#[tokio::test]
+async fn layer_neutral_send_options_use_the_same_registered_receiver_and_key_validation() {
+    let registered = make_channel("native-options");
+    let to = to_fn(vec![registered.target.clone()]);
+    let options = adam_definitions::channel::CrossChannelSendOptions {
+        idempotency_key: Some("session-a:call-a:handoff".into()),
+        auth: Some(auth("recipient")),
+        turn_policy: None,
+        task_delivery_policy: None,
+    };
+    let session = to(&*registered.definition, json!({"channelId":"C1"}))
+        .unwrap()
+        .send("native-neutral-options", options)
+        .await
+        .unwrap();
+    assert_eq!(session.id, "sess_1");
+    assert_eq!(registered.calls.lock().len(), 1);
+    assert_eq!(
+        registered.calls.lock()[0].idempotency_key.as_deref(),
+        Some("session-a:call-a:handoff")
+    );
+    assert_eq!(
+        registered.calls.lock()[0]
+            .auth
+            .as_ref()
+            .unwrap()
+            .principal_id,
+        "recipient"
     );
 }

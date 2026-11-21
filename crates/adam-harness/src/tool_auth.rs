@@ -136,6 +136,17 @@ impl SessionContext for HarnessToolContext {
 }
 
 impl ToolContext for HarnessToolContext {
+    fn channel(&self) -> adam_definitions::channel::ToolChannelInfo {
+        self.base.channel()
+    }
+    fn to(
+        &self,
+        channel: &dyn adam_definitions::channel::ChannelExport,
+        target: JsonValue,
+    ) -> Result<Box<dyn adam_definitions::channel::ToolChannelTarget>, BoxError> {
+        self.base.to(channel, target)
+    }
+
     fn completion_lease(&self) -> Option<Arc<dyn adam_definitions::tool::ToolCompletionLease>> {
         self.completion_lease.clone()
     }

@@ -190,22 +190,7 @@ async fn read_turn_events(router: &axum::Router, session_id: &str) -> Vec<Value>
     events
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn runs_an_authored_workflow_tool_through_the_development_server() {
-    let app = TestApp::named("weather-agent-workflow-tool")
-        .with_tool(
-            "deploy_service",
-            workflow_tool(
-                "dev-server-workflow-tool-scenario/deploy_service",
-                "Deploy a service after planning it durably.",
-                deploy_service_input_schema(),
-                false,
-                deploy_service_workflow(),
-            ),
-        )
-        .with_model(Arc::new(deploy_service_model()) as SharedModel);
-    let test_runtime = TestRuntime::start(app).await;
-
+fn native_router(test_runtime: &TestRuntime) -> axum::Router {
     let shared_runtime: SharedRuntime = test_runtime.runtime.clone();
     let all_channels = Arc::new(eve_routes());
     let cross_channel_to = create_cross_channel_to_fn(
@@ -234,7 +219,26 @@ async fn runs_an_authored_workflow_tool_through_the_development_server() {
         agent_name: "weather-agent-workflow-tool".into(),
         config,
     });
-    let router = adam_host::dispatch::mount(state);
+    adam_host::dispatch::mount(state)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runs_an_authored_workflow_tool_through_the_development_server() {
+    let app = TestApp::named("weather-agent-workflow-tool")
+        .with_tool(
+            "deploy_service",
+            workflow_tool(
+                "dev-server-workflow-tool-scenario/deploy_service",
+                "Deploy a service after planning it durably.",
+                deploy_service_input_schema(),
+                false,
+                deploy_service_workflow(),
+            ),
+        )
+        .with_model(Arc::new(deploy_service_model()) as SharedModel);
+    let test_runtime = TestRuntime::start(app).await;
+
+    let router = native_router(&test_runtime);
 
     let create_response = router
         .clone()
@@ -289,3 +293,6 @@ async fn runs_an_authored_workflow_tool_through_the_development_server() {
 
     test_runtime.shutdown().await;
 }
+
+#[path = "dev_server_workflow_tool_scenario/tool_channels.rs"]
+mod tool_channels;

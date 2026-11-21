@@ -25,6 +25,7 @@ use crate::error::ContextResult;
 #[derive(Clone, Debug)]
 pub struct BaseToolContext {
     pub callback: CallbackContext,
+    pub channel: Option<adam_definitions::channel::ToolChannelContext>,
     pub abort: CancelToken,
     pub call_id: String,
     pub tool_name: String,
@@ -41,6 +42,10 @@ pub struct BuildBaseToolContextInput {
 pub fn build_base_tool_context(input: BuildBaseToolContextInput) -> ContextResult<BaseToolContext> {
     Ok(BaseToolContext {
         callback: build_callback_context()?,
+        channel: crate::container::current_context().and_then(|ctx| {
+            use crate::ContextReaderExt;
+            ctx.lock().get(&crate::keys::TOOL_CHANNEL_KEY).cloned()
+        }),
         abort: input.abort.unwrap_or_default(),
         call_id: input.tool_call_id,
         tool_name: input.tool_name,
@@ -63,6 +68,24 @@ impl SessionContext for BaseToolContext {
 }
 
 impl ToolContext for BaseToolContext {
+    fn channel(&self) -> adam_definitions::channel::ToolChannelInfo {
+        self.channel
+            .as_ref()
+            .map(|context| context.channel.clone())
+            .unwrap_or_default()
+    }
+    fn to(
+        &self,
+        channel: &dyn adam_definitions::channel::ChannelExport,
+        target: serde_json::Value,
+    ) -> Result<Box<dyn adam_definitions::channel::ToolChannelTarget>, BoxError> {
+        let context = self
+            .channel
+            .as_ref()
+            .ok_or("ctx.to() is unavailable outside its native tool turn.")?;
+        (context.to)(channel, target)
+    }
+
     fn abort(&self) -> &CancelToken {
         &self.abort
     }

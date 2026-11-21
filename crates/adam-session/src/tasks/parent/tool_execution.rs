@@ -574,7 +574,31 @@ impl BackgroundToolExecutionScope {
         let owner = WorkflowToolRunOwner {
             inbox: session_inbox_hook_token(&session_command_hook_token(&parent_session_id)),
         };
+        let channel_context = self
+            .context
+            .as_ref()
+            .map(|context| {
+                let context = context.lock();
+                if context
+                    .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+                    .is_none()
+                {
+                    Ok(None)
+                } else {
+                    crate::tools::channel_to::capture(
+                        &context,
+                        &parent_session_id,
+                        &parent_turn_id,
+                        &call_id,
+                    )
+                    .map(|snapshot| Some(Box::new(snapshot)))
+                }
+            })
+            .transpose()
+            .map_err(|error: crate::error::SessionError| ToolError::message(error.to_string()))?
+            .flatten();
         let run_input = WorkflowToolRunInput {
+            channel_context,
             agents: self.agents.clone(),
             call_id: call_id.clone(),
             execute_input: definition

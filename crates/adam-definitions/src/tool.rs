@@ -11,8 +11,8 @@
 //!   narrower `WorkflowStepToolContext` without them. adam enforces the same shape structurally,
 //!   checked by `cargo build`/`cargo doc` rather than a runtime test: [`WorkflowToolContext`]
 //!   requires [`ToolContext`], which has no `agent`/`agents`/`ask` methods, and
-//!   [`WorkflowToolContext::step`]'s body (`WorkflowStepFn`) takes no context parameter at all — a
-//!   stronger guarantee than eve's narrowed type, since the capability is absent by construction.
+//!   the ordinary [`WorkflowToolContext::step`] stays JSON-only, while
+//!   [`WorkflowToolContext::step_with_context`] exposes only [`WorkflowChannelStepContext`].
 //!   The one runtime assertion embedded in these cases, `isWorkflowToolDefinition(...)`, is
 //!   [`ToolExecution::is_workflow`], already exercised by every test that builds a
 //!   [`ToolExecution::Workflow`] or [`ToolExecution::Background`] value.
@@ -264,6 +264,17 @@ impl From<JsonValue> for ToolOutcome {
 
 /// Authored tool context passed as the last argument to `execute`.
 pub trait ToolContext: SessionContext {
+    fn channel(&self) -> crate::channel::ToolChannelInfo {
+        Default::default()
+    }
+    fn to(
+        &self,
+        _channel: &dyn crate::channel::ChannelExport,
+        _target: JsonValue,
+    ) -> Result<Box<dyn crate::channel::ToolChannelTarget>, BoxError> {
+        Err("ctx.to() is only available while a native session turn runs the tool.".into())
+    }
+
     /// Cancelled when the work this tool is doing is cancelled.
     fn abort(&self) -> &CancelToken;
     /// Id of the current tool call, the same `callId` carried by the call's stream events.
@@ -349,6 +360,21 @@ pub trait WorkflowToolContext: ToolContext {
             "`createWebhook()` can only be called inside a workflow function",
         ))
     }
+    /// Runs channel work inside its own durable step. The workflow body cannot send directly.
+    fn step_with_context(
+        &self,
+        name: &str,
+        input: JsonValue,
+        body: WorkflowChannelStepFn,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        let _ = (name, input, body);
+        Box::pin(async {
+            Err(ToolError::message(
+                "A contextual step requires a native workflow tool.",
+            ))
+        })
+    }
+
     /// Runs `body` as a durable step (a `"use step"` function): at least once, with its result
     /// journaled so a replayed body never repeats the side effect.
     fn step(
@@ -955,3 +981,26 @@ mod tests {
         assert!(tool.has_execute());
     }
 }
+
+/// Narrow context for a channel-capable workflow step. No sandbox, credentials or workflow control.
+pub trait WorkflowChannelStepContext: Send + Sync {
+    fn session(&self) -> &crate::context::SessionInfo;
+    fn call_id(&self) -> &str;
+    fn tool_name(&self) -> &str;
+    fn abort(&self) -> &CancelToken;
+    fn channel(&self) -> crate::channel::ToolChannelInfo;
+    fn to(
+        &self,
+        channel: &dyn crate::channel::ChannelExport,
+        target: JsonValue,
+    ) -> Result<Box<dyn crate::channel::ToolChannelTarget>, BoxError>;
+}
+
+pub type WorkflowChannelStepFn = Arc<
+    dyn Fn(
+            JsonValue,
+            Arc<dyn WorkflowChannelStepContext>,
+        ) -> BoxFuture<'static, Result<JsonValue, ToolError>>
+        + Send
+        + Sync,
+>;

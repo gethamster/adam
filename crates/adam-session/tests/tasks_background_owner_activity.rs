@@ -69,6 +69,7 @@ fn work() -> ActivityWorkIdentityV1 {
 
 fn owner_input(activity_observer: Option<ActivityObserverConfig>) -> WorkflowToolRunInput {
     WorkflowToolRunInput {
+        channel_context: None,
         agents: Default::default(),
         call_id: "call-1".into(),
         execute_input: None,

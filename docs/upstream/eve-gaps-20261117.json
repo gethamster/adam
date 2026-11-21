@@ -7178,7 +7178,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/channel-to.ts#L10",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/step-context.ts#L12",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tools/definition.ts#L218"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "6afde6ef4b8833c6f72dbc751b8b458b79cc490f",
+        "verification": "2,647 distinct passes across eleven full targets and two scoped groups: Session452 (+2 preexisting ignored), Context28, Channel313, Definitions80, Harness1323, Runtime377, native6 in18.46s (+1 isolated helper exercised by outer), workflow body6, background owner1, context/provider23, credential integration22, principal scopes15 and provider-error/no-anonymous-fallback1. Both strict groups and25-file formatting pass; two mechanical Eve/Shell consumer targets compile. Actual source/destination/approval identity, fresh receiver scope, root-only inline/workflow/background authority, real local/root-copy/NativeUnversioned peer refusal, independent recipient cancellation lifetime, explicit-key fault recovery and cold replay pass. Missing/malformed/original-call/unavailable-source controls refuse before callback; existing current admitted-generation resolver tests pass. Real inline capability loss at provider virtual-context reset reproduced and fixed by binding inside actual harness execution after reset/delivery projection. Exact frozen6afde6ef source, saved runtime images/SQLite and182 sealed artifacts verified by Root. No SDK consumer or Hamster deployment; CLI publication pending.",
+        "evidence": "docs/upstream/integration/eve-tool-channel-context-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "typed-channel-delivery-preservation",
@@ -22997,10 +23006,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "7c2ff5021930dadc8eebf397cc3d48168ca77d87",
-    "implemented_gap_entries": 154,
-    "open_gap_entries": 494,
-    "evidence": "docs/upstream/integration/eve-named-schedule-scopes-20261121.json",
+    "source_commit": "6afde6ef4b8833c6f72dbc751b8b458b79cc490f",
+    "implemented_gap_entries": 155,
+    "open_gap_entries": 493,
+    "evidence": "docs/upstream/integration/eve-tool-channel-context-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24072,6 +24081,14 @@
           "dynamic-schedule-named-scopes"
         ],
         "evidence": "docs/upstream/integration/eve-named-schedule-scopes-20261121.json"
+      },
+      {
+        "source_commit": "6afde6ef4b8833c6f72dbc751b8b458b79cc490f",
+        "gap_entries": 1,
+        "gap_keys": [
+          "tool-cross-channel-send-context"
+        ],
+        "evidence": "docs/upstream/integration/eve-tool-channel-context-20261121.json"
       }
     ],
     "partial_batches": [

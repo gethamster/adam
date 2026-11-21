@@ -407,3 +407,67 @@ mod tests {
         assert!(normalize_channel_cors(Some(&ChannelCors::Options(bad_status))).is_err());
     }
 }
+
+/// Descriptive channel projection for an authored tool; these fields confer no authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolChannelInfo {
+    pub kind: String,
+    pub continuation_token: Option<String>,
+    pub metadata: adam_protocol::JsonObject,
+}
+impl Default for ToolChannelInfo {
+    fn default() -> Self {
+        Self {
+            kind: "unknown".into(),
+            continuation_token: None,
+            metadata: Default::default(),
+        }
+    }
+}
+
+/// Existing native cross-channel options, shared by routes and authored tools.
+#[derive(Clone, Debug, Default)]
+pub struct CrossChannelSendOptions {
+    pub idempotency_key: Option<String>,
+    pub auth: Option<adam_protocol::SessionAuthContext>,
+    pub turn_policy: Option<adam_protocol::TurnPolicy>,
+    pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolChannelSendResult {
+    pub session_id: String,
+}
+
+/// A selected declared channel target. Sending starts independently owned channel work.
+pub trait ToolChannelTarget: Send + Sync {
+    fn send(
+        &self,
+        message: adam_protocol::UserContent,
+        options: CrossChannelSendOptions,
+    ) -> crate::BoxFuture<'_, Result<ToolChannelSendResult, crate::BoxError>>;
+}
+
+pub type ToolChannelToFn = Arc<
+    dyn Fn(
+            &dyn ChannelExport,
+            serde_json::Value,
+        ) -> Result<Box<dyn ToolChannelTarget>, crate::BoxError>
+        + Send
+        + Sync,
+>;
+
+/// Native transient capability; never serialized into tool inputs or channel metadata.
+#[derive(Clone)]
+pub struct ToolChannelContext {
+    pub channel: ToolChannelInfo,
+    pub to: ToolChannelToFn,
+}
+impl std::fmt::Debug for ToolChannelContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolChannelContext")
+            .field("channel", &self.channel)
+            .finish_non_exhaustive()
+    }
+}

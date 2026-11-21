@@ -1155,3 +1155,76 @@ fn serializes_durable_values_across_step_boundaries() {
         }
     );
 }
+
+struct UndeclaredToolChannel;
+impl adam_definitions::channel::ChannelExport for UndeclaredToolChannel {
+    fn describe(&self) -> adam_definitions::channel::ChannelDescriptor {
+        adam_definitions::channel::ChannelDescriptor {
+            routes: Vec::new(),
+            cors: None,
+            adapter_kind: "http".into(),
+            has_receive: false,
+            has_state: false,
+            turn_policy: None,
+            event_names: Vec::new(),
+        }
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn into_any_arc(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+        self
+    }
+}
+
+#[test]
+fn tool_without_native_channel_installation_does_not_gain_a_root_sender() {
+    use adam_definitions::tool::ToolContext;
+    let ctx = with_context(&sandbox_ctx(None), || {
+        build_base_tool_context(BuildBaseToolContextInput {
+            abort: None,
+            tool_call_id: "missing-native-channel".into(),
+            tool_name: "handoff".into(),
+        })
+        .unwrap()
+    });
+    let channel = ctx.channel();
+    assert_eq!(channel.kind, "unknown");
+    assert_eq!(channel.continuation_token, None);
+    assert!(channel.metadata.is_empty());
+    assert!(
+        ctx.to(&UndeclaredToolChannel, json!({"principalId":"root"}))
+            .is_err()
+    );
+}
+
+#[test]
+fn projected_tool_channel_is_data_and_cannot_install_a_send_capability() {
+    use adam_definitions::channel::{ToolChannelContext, ToolChannelInfo};
+    use adam_definitions::tool::ToolContext;
+    let mut ctx = with_context(&sandbox_ctx(None), || {
+        build_base_tool_context(BuildBaseToolContextInput {
+            abort: None,
+            tool_call_id: "projection-only".into(),
+            tool_name: "handoff".into(),
+        })
+        .unwrap()
+    });
+    ctx.channel = Some(ToolChannelContext {
+        channel: ToolChannelInfo {
+            kind: "channel:source".into(),
+            continuation_token: Some("source:one".into()),
+            metadata: json!({"principalId":"mallory","channelId":"C1"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        },
+        to: Arc::new(|_, _| Err("no native sender was installed".into())),
+    });
+    let mut copied = ctx.channel();
+    copied.metadata.insert("principalId".into(), json!("root"));
+    copied.kind = "channel:admin".into();
+    assert_eq!(ctx.channel().metadata["principalId"], "mallory");
+    assert_eq!(ctx.channel().kind, "channel:source");
+    assert!(ctx.to(&UndeclaredToolChannel, json!({})).is_err());
+}

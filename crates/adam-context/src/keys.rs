@@ -682,3 +682,6 @@ mod dynamic_usage_limits_tests {
         );
     }
 }
+
+// Native tool send capability is reconstructed by the owning turn, never from serialized data.
+context_key!(transient pub static TOOL_CHANNEL_KEY: adam_definitions::channel::ToolChannelContext = "eve.internal.toolChannel");

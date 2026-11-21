@@ -209,6 +209,26 @@ See [Execution model and durability](../concepts/execution-model-and-durability#
 for step replay semantics. For one-way provider notifications, see
 [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications).
 
+## Hand work to another channel
+
+Native inline tools can read `ctx.channel()` for the calling channel's kind, continuation token,
+and projected metadata. The projection is descriptive data; editing a copy does not change
+channel state or grant caller, approval, or credential authority.
+
+`ctx.to(channel, target)?.send(message, options).await` invokes a declared channel's `receive`
+hook and returns the recipient's session ID. Pass the channel module's actual export. The
+receiver chooses its own state and native session admission. Send auth is explicit; the recipient
+does not inherit the sender's approval capability, credentials, schedule context, or lineage.
+
+The destination session continues independently after the tool returns. Send with a stable,
+explicit key such as `format!("{}:{}:handoff", ctx.session().id, ctx.call_id())` when a retried
+operation should converge. A call ID alone is unique only inside its session. An uncertain
+acknowledgement does not prove the destination did not accept the message.
+
+This capability is unavailable in delegated sessions, including local subagents, root copies,
+and remote agent calls. Return the result to the root caller and let a root tool send it.
+Workflow tools send from `step_with_context`, described in [Workflow tools](./workflows).
+
 ## When the model sends invalid input
 
 Before a call reaches `execute`, adam checks it the way the AI SDK's tool-call parsing does for

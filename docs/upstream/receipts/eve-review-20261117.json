@@ -15198,9 +15198,10 @@
       "source_merge_commit": "412b077638b5472fa435130b9bda17fa1238875a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The32-path change exposes ctx.to and projected ctx.channel to inline and workflow tools, captures/restores delegated and channel context across steps, creates fresh cross-channel runtime scope and rejects sends from delegated sessions. Native route handlers have to, but ToolContext/SessionContext do not expose either authored capability. Route APIs are not tool callers. Confirmed remaining behavior: Native tools/workflow tools cannot access typed projected channel metadata or ctx.to cross-channel send with fresh-scope/idempotency and delegated-session restrictions.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-tool-channel-context-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-tool-channel-context-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/tool.rs:257",
           "crates/adam-definitions/src/context.rs:28",
@@ -15209,7 +15210,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/step-context.ts#L12",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/tools/definition.ts#L218"
         ],
-        "adam_commit": null,
+        "adam_commit": "6afde6ef4b8833c6f72dbc751b8b458b79cc490f",
         "release": null
       }
     },

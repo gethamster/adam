@@ -54,7 +54,21 @@ pub async fn start_workflow_task(
     // eve hands the run the turn's `auth` / `initiatorAuth` / `parentSession` read off the
     // durable context: a body's `ctx.get_token` resolves the requester principal from them.
     let serialized = cursor.serialized_context();
+    let channel_context =
+        if serialized.contains_key(adam_context::key_names::BUNDLE_CONTEXT_KEY_NAME) {
+            let native_context = adam_context::deserialize_context(serialized.clone()).await?;
+            Some(Box::new(crate::tools::channel_to::capture(
+                &native_context,
+                &session.session_id,
+                &input.event.turn_id,
+                &input.task.call_id,
+            )?))
+        } else {
+            // Scripted/historical starts retain their old operations without acquiring send authority.
+            None
+        };
     let run_input = WorkflowToolRunInput {
+        channel_context,
         agents: input.agents.clone(),
         call_id: input.task.call_id.clone(),
         execute_input: input.task.execute_input.clone(),

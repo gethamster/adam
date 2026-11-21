@@ -522,6 +522,7 @@ async fn stamped_execute_callback_is_callable_with_snapshotted_vars() {
     let ctx = create_ctx();
     let base: Arc<dyn adam_definitions::tool::ToolContext> =
         Arc::new(adam_context::tool_context::BaseToolContext {
+            channel: None,
             callback: build_callback_context_from(&*ctx.lock()).unwrap(),
             abort: Default::default(),
             call_id: "call_1".into(),

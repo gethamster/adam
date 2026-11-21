@@ -110,6 +110,7 @@ impl Ask {
         registry.register_fn("body", |ctx, _| {
             Box::pin(async move {
                 let input = WorkflowToolRunInput {
+                    channel_context: None,
                     agents: BTreeMap::new(),
                     call_id: "call-1".into(),
                     execute_input: None,

@@ -47,6 +47,7 @@ fn context(session: Arc<dyn SandboxSession>, abort: CancelToken) -> BaseToolCont
         Arc::new(Access(session)) as Arc<dyn SandboxAccess>,
     );
     BaseToolContext {
+        channel: None,
         callback: build_callback_context_from(&container).unwrap(),
         abort,
         call_id: "call".into(),

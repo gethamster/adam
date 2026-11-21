@@ -29,6 +29,10 @@ pub struct WorkflowToolRunInput {
     /// reach the compiled bundle, so the owner resolves this before starting the run.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agents: BTreeMap<String, WorkflowAgentMetadata>,
+    /// Original native producer snapshot; never supplied by authored tool input.
+    #[doc(hidden)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_context: Option<Box<WorkflowToolChannelContext>>,
     pub call_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub execute_input: Option<JsonValue>,
@@ -66,4 +70,17 @@ fn blocking() -> WorkflowToolExecution {
 pub struct WorkflowToolRunAddress {
     pub hook_token: String,
     pub run_id: String,
+}
+
+/// Private native send provenance retained with a workflow call, separate from channel metadata.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WorkflowToolChannelContext {
+    pub(crate) session_id: String,
+    pub(crate) turn_id: String,
+    pub(crate) call_id: String,
+    pub(crate) delegated: bool,
+    pub(crate) channel: adam_definitions::channel::ToolChannelInfo,
+    pub(crate) source: adam_runtime::artifacts_source::DurableCompiledArtifactsSource,
+    pub(crate) node_id: Option<String>,
 }

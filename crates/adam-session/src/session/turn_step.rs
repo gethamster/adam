@@ -192,6 +192,9 @@ fn retain_native_delivery_ids(
 /// Extra wiring one turn step needs that never crosses the durable boundary.
 #[derive(Clone)]
 pub struct TurnStepDependencies {
+    /// Actual turn-step engine; absent for non-native scripted calls.
+    #[doc(hidden)]
+    pub tool_channel_engine: Option<Arc<adam_workflow::Engine>>,
     /// Native per-attempt publication recorder. This handle is never restored from JSON.
     #[doc(hidden)]
     pub held_request_admission: Option<HeldRequestAdmission>,
@@ -254,6 +257,7 @@ pub type TurnStepRunner = Arc<
 impl TurnStepDependencies {
     pub fn new(session_writable: adam_workflow::RunWritable) -> Self {
         TurnStepDependencies {
+            tool_channel_engine: None,
             held_request_admission: None,
             approval_wait_message_policy: Default::default(),
             model_calls_per_step: 1,
@@ -1171,6 +1175,11 @@ fn run_session_step_with_completion_journal<'a>(
                 let completed_model_call = completed_model_call.clone();
                 let authorization_reports = authorization_reports.clone();
                 let background_tool_execution_provider = background_tool_execution_provider.clone();
+                let channel_engine = deps.tool_channel_engine.clone();
+                let channel_bundle = bundle.clone();
+                let channel_session = initial_session.session_id.clone();
+                let channel_turn = active_turn_id(&initial_emission_state);
+
                 let refresh_turn_agent = effective_agent.turn_agent.clone();
                 let refresh_threshold = effective_agent.threshold_percent;
                 let preamble_projector = history.projector();
@@ -1222,6 +1231,20 @@ fn run_session_step_with_completion_journal<'a>(
                             move |session| {
                                 Box::pin(async move {
                                     // Providers clear temporary context before entering this callback.
+                                    // Bind the actual turn capability after that reset and delivery
+                                    // projection, just before executing this native harness scope.
+                                    if let Some(engine) = channel_engine {
+                                        let captured = crate::tools::channel_to::capture(
+                                            &resume_ctx.lock(), &channel_session, &channel_turn, "",
+                                        ).map_err(adam_channel::BoxError::from)?;
+                                        let channel = crate::tools::channel_to::native_context(
+                                            engine, channel_bundle, captured,
+                                            resume_abort.clone().unwrap_or_default(),
+                                        )?;
+                                        resume_ctx.lock().set_virtual_context(
+                                            &adam_context::keys::TOOL_CHANNEL_KEY, channel,
+                                        );
+                                    }
                                     crate::inline_completion::install_inline_completion_journal(
                                         &resume_ctx,
                                         &completion_workflow,

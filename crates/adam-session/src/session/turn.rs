@@ -600,6 +600,7 @@ impl SessionExecution {
                 let session_id = session_id.clone();
                 async move {
                     let deps = TurnStepDependencies {
+                        tool_channel_engine: Some(step.engine().clone()),
                         session_writable: step
                             .bind_writable(&deps.session_writable)
                             .map_err(adam_workflow::StepError::from)?,
@@ -1230,7 +1231,7 @@ fn cancels_turn_payload(payload: &SessionInboxPayload, expected_turn_id: &str) -
 
 /// True when a delegating parent (local or remote) receives this session's input requests
 /// (eve's `hasDelegatedCallerContext`).
-fn has_delegated_caller_context(serialized_context: &adam_protocol::JsonObject) -> bool {
+pub(crate) fn has_delegated_caller_context(serialized_context: &adam_protocol::JsonObject) -> bool {
     if serialized_context.contains_key(SESSION_CALLBACK_CONTEXT_KEY_NAME) {
         return true;
     }

@@ -95,6 +95,7 @@ pub async fn execute_workflow_body(
         tool_name: input.tool_name.clone(),
         call_id: input.call_id.clone(),
         agents: input.agents.clone(),
+        channel_context: input.channel_context.clone(),
         authorization: authorization.clone(),
     });
     let body_input = input
@@ -194,6 +195,7 @@ struct WorkflowBodyContext {
     call_id: String,
     /// The callable-agent snapshot the owner resolved at dispatch (`ctx.agents`).
     agents: std::collections::BTreeMap<String, WorkflowAgentMetadata>,
+    channel_context: Option<Box<crate::tools::workflow::types::WorkflowToolChannelContext>>,
     /// Requester authorization (`ctx.get_token` / `ctx.require_auth`), resolved through the
     /// owning session's stream rather than a live turn context.
     authorization: SharedWorkflowBodyAuthorization,
@@ -224,6 +226,20 @@ impl SessionContext for WorkflowBodyContext {
 }
 
 impl ToolContext for WorkflowBodyContext {
+    fn channel(&self) -> adam_definitions::channel::ToolChannelInfo {
+        self.channel_context
+            .as_ref()
+            .map(|snapshot| snapshot.channel.clone())
+            .unwrap_or_default()
+    }
+    fn to(
+        &self,
+        _channel: &dyn adam_definitions::channel::ChannelExport,
+        _target: JsonValue,
+    ) -> Result<Box<dyn adam_definitions::channel::ToolChannelTarget>, BoxError> {
+        Err(self.unavailable("to()", "use step_with_context to send from a durable step"))
+    }
+
     fn abort(&self) -> &CancelToken {
         &self.abort
     }
@@ -348,6 +364,70 @@ impl WorkflowToolContext for WorkflowBodyContext {
     ) -> Result<Box<dyn WorkflowWebhook>, ToolError> {
         Ok(Box::new(create_body_webhook(&self.ctx, options)))
     }
+    fn step_with_context(
+        &self,
+        name: &str,
+        input: JsonValue,
+        body: adam_definitions::tool::WorkflowChannelStepFn,
+    ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
+        let Some(captured) = self.channel_context.as_deref().cloned() else {
+            return Box::pin(async {
+                Err(ToolError::message(
+                    "This retained workflow has no native channel context.",
+                ))
+            });
+        };
+        if captured.session_id != self.session.id
+            || captured.turn_id != self.session.turn.id
+            || captured.call_id != self.call_id
+        {
+            return Box::pin(async {
+                Err(ToolError::message(
+                    "Workflow channel context does not belong to this original call.",
+                ))
+            });
+        }
+        let session = self.session.clone();
+        let call_id = self.call_id.clone();
+        let tool_name = self.tool_name.clone();
+        let abort = self.abort.clone();
+        let future = self.ctx.step(name, input, move |step, input| {
+            let (captured, session, call_id, tool_name, abort, body) = (
+                captured.clone(),
+                session.clone(),
+                call_id.clone(),
+                tool_name.clone(),
+                abort.clone(),
+                body.clone(),
+            );
+            async move {
+                // The actual current step supplies its engine. No body/global runtime fallback.
+                let channel = crate::tools::channel_to::restore(
+                    step.engine().clone(),
+                    captured,
+                    abort.clone(),
+                )
+                .await
+                .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                let context = Arc::new(ChannelStepContext {
+                    session,
+                    call_id,
+                    tool_name,
+                    abort,
+                    channel,
+                });
+                body(input, context)
+                    .await
+                    .map_err(|error| adam_workflow::StepError::Failed(error.to_string()))
+            }
+        });
+        Box::pin(async move {
+            future
+                .await
+                .map_err(|error| ToolError::message(error.to_string()))
+        })
+    }
+
     fn step(
         &self,
         name: &str,
@@ -473,5 +553,37 @@ mod tests {
             workflow_webhook_url("", "a b/c"),
             "/.well-known/workflow/v1/webhook/a%20b%2Fc"
         );
+    }
+}
+
+struct ChannelStepContext {
+    session: SessionInfo,
+    call_id: String,
+    tool_name: String,
+    abort: CancelToken,
+    channel: adam_definitions::channel::ToolChannelContext,
+}
+impl adam_definitions::tool::WorkflowChannelStepContext for ChannelStepContext {
+    fn session(&self) -> &SessionInfo {
+        &self.session
+    }
+    fn call_id(&self) -> &str {
+        &self.call_id
+    }
+    fn tool_name(&self) -> &str {
+        &self.tool_name
+    }
+    fn abort(&self) -> &CancelToken {
+        &self.abort
+    }
+    fn channel(&self) -> adam_definitions::channel::ToolChannelInfo {
+        self.channel.channel.clone()
+    }
+    fn to(
+        &self,
+        channel: &dyn adam_definitions::channel::ChannelExport,
+        target: JsonValue,
+    ) -> Result<Box<dyn adam_definitions::channel::ToolChannelTarget>, BoxError> {
+        (self.channel.to)(channel, target)
     }
 }

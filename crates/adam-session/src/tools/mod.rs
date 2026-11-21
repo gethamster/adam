@@ -9,3 +9,5 @@ pub mod dynamic_workflow;
 pub mod registry;
 pub mod sleep_workflow;
 pub mod workflow;
+
+pub(crate) mod channel_to;
