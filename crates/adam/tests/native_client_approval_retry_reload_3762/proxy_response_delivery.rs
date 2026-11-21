@@ -5,11 +5,11 @@ use adam_workflow::WorldStore;
 
 const CHILD: &str = "agent";
 const CHILD_REQUEST: &str = "PROXY-CHILD-APPROVED-CHANGE";
-const CHILD_DONE: &str = "PROXY-CHILD-DONE";
-const PARENT_DONE: &str = "PROXY-PARENT-DONE";
+pub(super) const CHILD_DONE: &str = "PROXY-CHILD-DONE";
+pub(super) const PARENT_DONE: &str = "PROXY-PARENT-DONE";
 
 #[derive(Clone, Copy, Debug)]
-enum Ownership {
+pub(super) enum Ownership {
     Background,
     GeneratedProgram,
 }
@@ -401,10 +401,19 @@ async fn proxied_child_approval_retains_accepted_delivery_in_both_parent_ownersh
     }
 }
 
-fn independent_source_app(
+pub(super) fn independent_source_app(
+    app: TestApp,
+    observed: Arc<Observations>,
+    ownership: Ownership,
+) -> TestApp {
+    independent_source_app_with_gate(app, observed, ownership, None)
+}
+
+pub(super) fn independent_source_app_with_gate(
     mut app: TestApp,
     observed: Arc<Observations>,
     ownership: Ownership,
+    gate: Option<Arc<tokio::sync::Notify>>,
 ) -> TestApp {
     use adam_definitions::agent::{
         AgentDefinition, Experimental, WorkflowConfig, WorkflowRetention,
@@ -447,7 +456,7 @@ fn independent_source_app(
             ),
         );
     }
-    let model = MockModel::respond(move |request| {
+    let respond = Arc::new(move |request: adam_model::mock::MockModelRequest| {
         observed.models.fetch_add(1, Ordering::SeqCst);
         let child = request.user_messages.iter().any(|message| {
             message.starts_with("You are the subagent \"agent\".")
@@ -503,6 +512,23 @@ fn independent_source_app(
             ..Default::default()
         }
     });
+    let model = MockModel::respond_async(move |request| {
+        let respond = respond.clone();
+        let gate = gate.clone();
+        Box::pin(async move {
+            let child = request.user_messages.iter().any(|message| {
+                message.starts_with("You are the subagent \"agent\".")
+                    && message.ends_with(CHILD_REQUEST)
+            });
+            if child
+                && request.prior_model_calls == 0
+                && let Some(gate) = gate
+            {
+                gate.notified().await;
+            }
+            Ok(respond(request))
+        })
+    });
     let app = app.with_model(Arc::new(model) as SharedModel);
     let mut agent = AgentDefinition::new(app.model.clone());
     agent.experimental = Some(Experimental {
@@ -514,7 +540,7 @@ fn independent_source_app(
     app.with_agent(agent)
 }
 
-fn route_checkpoint_states(output: &Value) -> [Option<&Value>; 3] {
+pub(super) fn route_checkpoint_states(output: &Value) -> [Option<&Value>; 3] {
     [
         output.get("sessionState"),
         output.get("ok").and_then(|value| value.get("sessionState")),
@@ -525,12 +551,12 @@ fn route_checkpoint_states(output: &Value) -> [Option<&Value>; 3] {
     ]
 }
 
-async fn retained_source_routes(
+pub(super) async fn retained_source_checkpoint(
     fixture: &Fixture,
     parent: &str,
     a: &str,
     b: &str,
-) -> indexmap::IndexMap<String, adam_harness::proxy_input_requests::ProxyInputRequest> {
+) -> adam_session::durable_session_store::DurableSessionState {
     bounded(async {
         loop {
             for step in fixture
@@ -560,9 +586,47 @@ async fn retained_source_routes(
                         && routes.contains_key(a)
                         && routes.contains_key(b)
                     {
-                        return routes;
+                        return state;
                     }
                 }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+}
+
+pub(super) async fn child_question_sources(
+    fixture: &Fixture,
+    parent: &str,
+) -> (String, String, String) {
+    bounded(async {
+        loop {
+            let events = fixture.history(parent).await;
+            let requested = matching(&events, "input.requested");
+            let requests = requested
+                .iter()
+                .flat_map(|event| event["data"]["requests"].as_array().unwrap())
+                .collect::<Vec<_>>();
+            let find = |name: &str| {
+                requests
+                    .iter()
+                    .find(|request| request["action"]["toolName"] == name)
+                    .and_then(|request| request["requestId"].as_str())
+                    .map(str::to_owned)
+            };
+            let called = matching(&events, "subagent.called");
+            if let (Some(a), Some(b), Some(called)) =
+                (find("ask_alice"), find("ask_bob"), called.first())
+            {
+                break (
+                    called["data"]["childSessionId"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    a,
+                    b,
+                );
             }
             tokio::task::yield_now().await;
         }
@@ -594,39 +658,18 @@ async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_p
             .await
             .unwrap();
             let parent = created.session.session_id().to_owned();
-            let (child, alice, bob) = bounded(async {
-                loop {
-                    let events = fixture.history(&parent).await;
-                    let requested = matching(&events, "input.requested");
-                    let requests = requested
-                        .iter()
-                        .flat_map(|event| event["data"]["requests"].as_array().unwrap())
-                        .collect::<Vec<_>>();
-                    let find = |name: &str| {
-                        requests
-                            .iter()
-                            .find(|request| request["action"]["toolName"] == name)
-                            .and_then(|request| request["requestId"].as_str())
-                            .map(str::to_owned)
-                    };
-                    let called = matching(&events, "subagent.called");
-                    if let (Some(a), Some(b), Some(called)) =
-                        (find("ask_alice"), find("ask_bob"), called.first())
-                    {
-                        break (
-                            called["data"]["childSessionId"]
-                                .as_str()
-                                .unwrap()
-                                .to_owned(),
-                            a,
-                            b,
-                        );
-                    }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
-            let before = retained_source_routes(fixture, &parent, &alice, &bob).await;
+            let (child, alice, bob) = child_question_sources(fixture, &parent).await;
+            let original = retained_source_checkpoint(fixture, &parent, &alice, &bob).await;
+            let owner_turn = original.emission_state.turn_id.clone();
+            if matches!(ownership, Ownership::GeneratedProgram) {
+                assert!(
+                    !owner_turn.is_empty(),
+                    "partial response requires an actual live parent turn"
+                );
+            }
+            let before = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                original.session_state(),
+            );
             assert_ne!(before[&alice].input_source, before[&bob].input_source);
             for id in [&alice, &bob] {
                 assert!(
@@ -652,7 +695,11 @@ async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_p
                 .await,
             );
             let fixture = active.as_ref().expect("cold native fixture");
-            let cold = retained_source_routes(fixture, &parent, &alice, &bob).await;
+            let cold_state = retained_source_checkpoint(fixture, &parent, &alice, &bob).await;
+            assert_eq!(cold_state.emission_state.turn_id, owner_turn);
+            let cold = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                cold_state.session_state(),
+            );
             assert_eq!(cold[&alice], before[&alice]);
             assert_eq!(cold[&bob], before[&bob]);
             let http = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -681,7 +728,82 @@ async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_p
                 .filter(|step| step.status == adam_workflow::StepStatus::Completed)
                 .map(|step| step.step_id)
                 .collect::<std::collections::BTreeSet<_>>();
-            answer(alice.clone()).await;
+            if matches!(ownership, Ownership::GeneratedProgram) {
+                let client = super::end_control::client(fixture, Some("alice"));
+                let session = client.sessions.attach(parent.clone(), None).unwrap();
+                let accepted = bounded(session.respond(
+                    vec![InputResponse {
+                        request_id: alice.clone(),
+                        option_id: Some("continue".into()),
+                        text: None,
+                    }],
+                    RespondTurnOptions::default(),
+                ))
+                .await
+                .unwrap();
+                let delivery_id = accepted
+                    .delivery_id
+                    .clone()
+                    .expect("actual accepted answer receipt");
+                let answered: Vec<_> = bounded(accepted.events().collect::<Vec<_>>())
+                    .await
+                    .into_iter()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                assert!(
+                    matches!(
+                        answered.last().map(|event| &event.body),
+                        Some(adam_protocol::StreamEventBody::SessionWaiting(_))
+                    ),
+                    "A's actual client response ends at its rest point before B is answered"
+                );
+                let resolutions = answered
+                    .iter()
+                    .filter_map(|event| match &event.body {
+                        adam_protocol::StreamEventBody::InputResolved(data) => Some((event, data)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    resolutions
+                        .iter()
+                        .flat_map(|(_, data)| &data.resolutions)
+                        .filter(|resolution| resolution.request_id == alice)
+                        .count(),
+                    1
+                );
+                assert!(
+                    !resolutions
+                        .iter()
+                        .flat_map(|(_, data)| &data.resolutions)
+                        .any(|resolution| resolution.request_id == bob)
+                );
+                for event in answered.iter().filter(|event| {
+                    matches!(
+                        event.body,
+                        adam_protocol::StreamEventBody::InputResolved(_)
+                            | adam_protocol::StreamEventBody::SessionWaiting(_)
+                    )
+                }) {
+                    assert!(
+                        event
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.delivery_ids.as_ref())
+                            .is_some_and(|ids| ids.contains(&delivery_id)),
+                        "rest/resolution belongs to A's actual accepted delivery"
+                    );
+                }
+                assert!(!answered.iter().any(|event| matches!(
+                    event.body,
+                    adam_protocol::StreamEventBody::TurnCompleted(_)
+                        | adam_protocol::StreamEventBody::TurnFailed(_)
+                )));
+            } else {
+                // A completed Background parent has no same-turn legacy rest boundary.
+                // Preserve its native routing/cold proof; modern no-live Applied is separate.
+                answer(alice.clone()).await;
+            }
             bounded(async {
                 loop {
                     if fixture.observed.effects.load(Ordering::SeqCst) == 1 {
@@ -692,6 +814,17 @@ async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_p
             })
             .await;
             assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 1);
+            if matches!(ownership, Ownership::GeneratedProgram) {
+                assert!(
+                    !fixture
+                        .history(&parent)
+                        .await
+                        .iter()
+                        .any(|event| event["type"] == "turn.completed"
+                            && event["data"]["turnId"] == owner_turn),
+                    "A cannot finish the original held parent turn"
+                );
+            }
             bounded(async {
                 loop {
                     for step in fixture.database.list_steps(&parent).await.unwrap() {
@@ -717,6 +850,10 @@ async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_p
                                 && !routes.contains_key(&alice)
                                 && routes.get(&bob) == before.get(&bob)
                             {
+                                assert_eq!(
+                                    state.emission_state.turn_id, owner_turn,
+                                    "A leaves the original parent turn held on B"
+                                );
                                 return;
                             }
                         }

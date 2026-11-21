@@ -6346,7 +6346,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L98",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L562",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/session-utils.ts#L56"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "7626bbc2b7f1a20321d5023bbd7b180c6a156dd7",
+        "verification": "2,409 distinct named passes across seven complete targets and two complete scoped groups; two existing Session skips and296 unrelated filtered cases are excluded. Harness1321, Protocol169, Session452, Subagents401, Session workflow7/parent proxy12, client response_delivery6 and Workflow scoped fault selectors3 are source-bound; current affected Session/Subagents/integration checks refresh the production changes, with exact unchanged-crate evidence reused for unaffected owners. The complete38-case native_client_approval_retry_reload_3762 target passes unfiltered/default stack and threading in560.44 seconds on7626bbc2. Four strict groups, formatting18 Rust files, diff and unchanged339 lock pass. Actual native HTTP/fileSQLite and same live Generated parent prove original intake AwaitingInput, response A result/rest before B, exact original B/source/owner retention, cold reentry and one final completion. Explicit genuine ended Background parent applies without inventing turn/rest; prior independent Background coverage remains. Exact-parent physical BeforeCommit retries only proved-uncommitted immutable publication after a fresh fence, lost AfterCommit ACK reconciles exact receipt, and actual publisher completion loss produces attempt2 refusal without callback/forward/effect replay while B stays held. Forwarding records submitted/admitted, not a fabricated child acceptance. Typed native source/receipt/auth/coordinate guards and remainder/cancel waiting predicates remain strict. All failed and selected positive/final images and database copies are preserved: eight executable gzip files and29 database gzip files have matching hashes and lossless readback receipts. Final default-captured full run preserves14 actual task-directed diagnostic directories; explicit outside-root passing-case directories are retained/unenumerated, so no all-full-run DB inventory claim. Earlier failed/focused/repeated runs do not add counts. Current proof class425,404,124 bytes is below measured448MiB cap; same41GiB cache and previous receipts/protected state are preserved. Source and exact current-main composition are verified. Component publication pending; no whole4744/4746, broadv27, historical backfill, SDK consumer, System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-partial-relayed-answer-settlement-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "remote-settled-callback-not-pending",
@@ -22961,10 +22970,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "abc5f36f480501d010d6bf7c3ddc4980492759a1",
-    "implemented_gap_entries": 150,
-    "open_gap_entries": 498,
-    "evidence": "docs/upstream/integration/eve-schedule-send-identity-20261121.json",
+    "source_commit": "7626bbc2b7f1a20321d5023bbd7b180c6a156dd7",
+    "implemented_gap_entries": 151,
+    "open_gap_entries": 497,
+    "evidence": "docs/upstream/integration/eve-partial-relayed-answer-settlement-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24005,6 +24014,14 @@
           "dynamic-schedule-idempotent-sends"
         ],
         "evidence": "docs/upstream/integration/eve-schedule-send-identity-20261121.json"
+      },
+      {
+        "source_commit": "7626bbc2b7f1a20321d5023bbd7b180c6a156dd7",
+        "gap_entries": 1,
+        "gap_keys": [
+          "partial-relayed-answer-settlement"
+        ],
+        "evidence": "docs/upstream/integration/eve-partial-relayed-answer-settlement-20261121.json"
       }
     ],
     "partial_batches": [

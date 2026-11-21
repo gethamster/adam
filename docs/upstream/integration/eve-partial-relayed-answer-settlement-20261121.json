@@ -1,0 +1,33 @@
+{
+  "source_commit": "7626bbc2b7f1a20321d5023bbd7b180c6a156dd7",
+  "gap_keys": [
+    "partial-relayed-answer-settlement"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/partial-relayed-answer-settlement-native/qualification-receipt.json",
+  "worker_receipt_sha256": "35ba3e7309b37a6140fbaa884127aceb5e864ff3d34bfbbd14fb24bf26df1367",
+  "source_manifest_sha256": "734b9fd69e53fdc3fdfe31b1b24f6415edcb9eb0c7660f7e96fb9c753b89e89c",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/partial-relayed-answer-settlement-native/frozen-source-7626bbc2/source.full.patch",
+  "source_patch_sha256": "67c41d5f7b1c1807b8a879cacac31691f2195840143ea2f6dda99f6b43ece7a3",
+  "artifact_manifest_sha256": "a5bb4786a1c7ae14dd4a59c339717306b04a7f8d514109bf677fc0b3ec596937",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-partial-relay-final-verification-7626bbc2.json",
+  "root_verification_sha256": "3e84292770dd59e34257de6c1a73e5e594d9c858cf5c7ccda580c0adfac6ab73",
+  "acceptance_and_limits": [
+    "Same actual live parent settles accepted A response/rest while B remains pending; final B finishes once. Remainder/cancel do not authorize spurious waiting boundary.",
+    "Verified real no-live parent uses Applied without fabricated ownership/rest. Forwarding ACK is submitted/admitted, not child decision authority.",
+    "Callbacks and forwarding never replay after unknown completion; only exact confirmed physical rollback retries same append with fresh fencing. No historical backfill or public JSON/history authority.",
+    "Only partial-relayed-answer-settlement closes;4744/4746, current remote/v27 and all other keys remain separate."
+  ],
+  "cli_component_publication": {
+    "status": "pending",
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "2,409 distinct named passes across seven complete targets and two complete scoped groups; two existing Session skips and296 unrelated filtered cases are excluded. Harness1321, Protocol169, Session452, Subagents401, Session workflow7/parent proxy12, client response_delivery6 and Workflow scoped fault selectors3 are source-bound; current affected Session/Subagents/integration checks refresh the production changes, with exact unchanged-crate evidence reused for unaffected owners. The complete38-case native_client_approval_retry_reload_3762 target passes unfiltered/default stack and threading in560.44 seconds on7626bbc2. Four strict groups, formatting18 Rust files, diff and unchanged339 lock pass. Actual native HTTP/fileSQLite and same live Generated parent prove original intake AwaitingInput, response A result/rest before B, exact original B/source/owner retention, cold reentry and one final completion. Explicit genuine ended Background parent applies without inventing turn/rest; prior independent Background coverage remains. Exact-parent physical BeforeCommit retries only proved-uncommitted immutable publication after a fresh fence, lost AfterCommit ACK reconciles exact receipt, and actual publisher completion loss produces attempt2 refusal without callback/forward/effect replay while B stays held. Forwarding records submitted/admitted, not a fabricated child acceptance. Typed native source/receipt/auth/coordinate guards and remainder/cancel waiting predicates remain strict. All failed and selected positive/final images and database copies are preserved: eight executable gzip files and29 database gzip files have matching hashes and lossless readback receipts. Final default-captured full run preserves14 actual task-directed diagnostic directories; explicit outside-root passing-case directories are retained/unenumerated, so no all-full-run DB inventory claim. Earlier failed/focused/repeated runs do not add counts. Current proof class425,404,124 bytes is below measured448MiB cap; same41GiB cache and previous receipts/protected state are preserved. Source and exact current-main composition are verified. Component publication pending; no whole4744/4746, broadv27, historical backfill, SDK consumer, System, tenant or Hamster deployment."
+}

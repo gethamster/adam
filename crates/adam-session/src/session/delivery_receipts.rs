@@ -43,6 +43,68 @@ impl NativeAnswerSource {
     pub fn delivery_ids(&self) -> &[String] {
         &self.delivery_ids
     }
+
+    pub(crate) fn payload_ordinal(&self) -> u64 {
+        self.payload_ordinal
+    }
+
+    /// Recomputes the original evidence from a verified owning HookReceived event. The
+    /// structural receipt check alone never authorizes a response projection.
+    pub(crate) fn validate_native_response(
+        &self,
+        session_id: &str,
+        event: &adam_workflow::Event,
+        inherited_auth: Option<&JsonValue>,
+        request: &adam_protocol::InputRequest,
+        response: &InputResponse,
+    ) -> crate::error::SessionResult<()> {
+        let refused = || {
+            crate::error::SessionError::message(
+                "The native relay answer source could not be verified.",
+            )
+        };
+        if !self.is_valid_for(session_id)
+            || event.run_id != session_id
+            || event.event_id != self.receipt.receipt_id
+        {
+            return Err(refused());
+        }
+        let adam_workflow::EventData::HookReceived { payload, .. } = &event.data else {
+            return Err(refused());
+        };
+        let adam_protocol::DecodedSessionInbox::Deliver(delivery) =
+            adam_protocol::decode_session_inbox_payload(payload).map_err(|_| refused())?
+        else {
+            return Err(refused());
+        };
+        let expected = capture_delivery_receipts(&delivery, &self.receipt, inherited_auth);
+        if !expected.iter().any(|evidence| evidence.source == *self) {
+            return Err(refused());
+        }
+        let payload = delivery
+            .payloads
+            .get(usize::try_from(self.payload_ordinal).map_err(|_| refused())?)
+            .ok_or_else(refused)?;
+        if response.request_id != request.request_id {
+            return Err(refused());
+        }
+        let structured = payload
+            .input_responses
+            .iter()
+            .flatten()
+            .any(|native| native == response);
+        let typed = payload.input_responses.as_ref().is_none_or(Vec::is_empty)
+            && answer_text(payload)
+                .and_then(|text| {
+                    adam_channel::resolve_text::resolve_text_to_response(text, request)
+                })
+                .as_ref()
+                == Some(response);
+        if !structured && !typed {
+            return Err(refused());
+        }
+        Ok(())
+    }
 }
 
 /// Receipt evidence from the native inbox reader, never decoded from a public delivery.
@@ -319,6 +381,84 @@ pub(crate) fn receipt_for_response(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn completed_relay_projection_requires_exact_native_payload_auth_receipt_and_ordinal() {
+        let delivery:DeliverHookPayload=serde_json::from_value(json!({
+            "kind":"deliver","auth":{"attributes":{},"authenticator":"test","principalType":"user","principalId":"alice"},
+            "deliveryMetadata":[{"payloadIndex":0,"deliveryId":"accepted-answer","channelKind":"http","channelName":"eve"}],
+            "payloads":[{"inputResponses":[{"requestId":"question","optionId":"continue"}]}]
+        })).unwrap();
+        let receipt = AcceptedDeliveryReceipt::new("parent".into(), "event-1".into()).unwrap();
+        let request:adam_protocol::InputRequest=serde_json::from_value(json!({"requestId":"question","kind":"question","prompt":"Continue?","action":{"kind":"tool-call","callId":"native-call","toolName":"ask","input":{}}})).unwrap();
+        let response = delivery.payloads[0].input_responses.as_ref().unwrap()[0].clone();
+        let event = adam_workflow::Event {
+            event_id: "event-1".into(),
+            slot: 1,
+            run_id: "parent".into(),
+            correlation_id: None,
+            created_at: "2026-11-21T00:00:00Z".parse().unwrap(),
+            resume_id: None,
+            spec_version: 1,
+            data: adam_workflow::EventData::HookReceived {
+                token: None,
+                expected_purpose: None,
+                payload: serde_json::to_value(&delivery).unwrap(),
+            },
+        };
+        let inherited = JsonValue::Null;
+        let source = capture_delivery_receipts(&delivery, &receipt, Some(&inherited))[0]
+            .source
+            .clone();
+        assert!(
+            source
+                .validate_native_response("parent", &event, Some(&inherited), &request, &response)
+                .is_ok()
+        );
+        assert!(
+            source
+                .validate_native_response("parent", &event, None, &request, &response)
+                .is_err(),
+            "absent auth must not replace an explicitly null native context"
+        );
+        for field in ["ordinal", "receipt", "digest", "trace"] {
+            let mut changed = source.clone();
+            match field {
+                "ordinal" => changed.payload_ordinal = 1,
+                "receipt" => changed.receipt.receipt_id = "event-other".into(),
+                "digest" => changed.provenance_digest = "0".repeat(64),
+                _ => changed.delivery_ids = vec!["forged-delivery".into()],
+            }
+            assert!(
+                changed
+                    .validate_native_response(
+                        "parent",
+                        &event,
+                        Some(&inherited),
+                        &request,
+                        &response
+                    )
+                    .is_err(),
+                "{field}"
+            );
+        }
+        let mut changed = event.clone();
+        if let adam_workflow::EventData::HookReceived { payload, .. } = &mut changed.data {
+            payload["auth"]["principalId"] = json!("bob");
+        }
+        assert!(
+            source
+                .validate_native_response("parent", &changed, Some(&inherited), &request, &response)
+                .is_err()
+        );
+        let mut changed = response.clone();
+        changed.option_id = Some("other".into());
+        assert!(
+            source
+                .validate_native_response("parent", &event, Some(&inherited), &request, &changed)
+                .is_err()
+        );
+    }
 
     #[test]
     fn native_sources_remain_distinct_despite_identical_trace_labels_and_claims() {

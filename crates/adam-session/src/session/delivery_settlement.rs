@@ -50,7 +50,10 @@ pub(crate) async fn settle_completed(
                     DurableStepAction::Done { .. }
                         | DurableStepAction::Continue
                         | DurableStepAction::Steered
-                ) {
+                ) || matches!(&result.action, DurableStepAction::Park { pending, settled: None }
+                    if pending.pending_coordination_call_ids.as_ref().is_some_and(|ids| !ids.is_empty()))
+                {
+                    // The owning ActiveTurn still dispatches and waits for these blocking calls.
                     return Ok(JsonValue::Null);
                 }
                 let sources = completed_turn_sources(&state, &source).map_err(step_error)?;
@@ -362,8 +365,9 @@ fn live_transition(
                 } => event_id == &origin.event_id && *payload_ordinal == origin.payload_index,
             })
         });
-        let no_native_response =
-            delivery.kind == adam_workflow::SessionProjectionKind::Respond && selected.is_empty();
+        let no_native_response = delivery.kind == adam_workflow::SessionProjectionKind::Respond
+            && selected.is_empty()
+            && !has_relay_response(state, delivery)?;
         let mut outcome = if dropped || no_native_response {
             DeliveryOutcome::Ignored
         } else if control.is_some() {
@@ -676,7 +680,7 @@ pub(crate) async fn stage_terminal_ready(
                     }
                     let matching=|selector:&adam_protocol::SessionDeliveryCarrier|delivery.sources.iter().any(|source|match source{adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal}|adam_workflow::store::SessionNativeSource::Inbox{event_id,payload_ordinal,..}=>event_id==&selector.source_event_id && *payload_ordinal==selector.payload_index});
                     let dropped=final_skipped.iter().any(|origin|delivery.sources.iter().any(|source|match source{adam_workflow::store::SessionNativeSource::Initial{event_id,payload_ordinal}|adam_workflow::store::SessionNativeSource::Inbox{event_id,payload_ordinal,..}=>event_id==&origin.event_id && *payload_ordinal==origin.payload_index}));
-                    let mut outcome=if dropped || delivery.consumed_turn.is_none(){if delivery.kind==adam_workflow::SessionProjectionKind::End{DeliveryOutcome::Applied}else{DeliveryOutcome::Ignored}}else if delivery.kind==adam_workflow::SessionProjectionKind::Respond && !final_decisions.iter().any(|decision|decision.selector.as_ref().is_some_and(matching)){DeliveryOutcome::Ignored}else{DeliveryOutcome::Handled};
+                    let mut outcome=if dropped || delivery.consumed_turn.is_none(){if delivery.kind==adam_workflow::SessionProjectionKind::End{DeliveryOutcome::Applied}else{DeliveryOutcome::Ignored}}else if delivery.kind==adam_workflow::SessionProjectionKind::Respond && !final_decisions.iter().any(|decision|decision.selector.as_ref().is_some_and(matching)) && !has_relay_response(&state,delivery)?{DeliveryOutcome::Ignored}else{DeliveryOutcome::Handled};
                     let mut reason=None;
                     for decision in final_decisions.iter().filter(|decision|decision.selector.as_ref().is_some_and(matching)){use adam_harness::usage_handoff::SessionDeliveryDecisionOutcome as Outcome;match &decision.outcome{Outcome::Ignored{reason:why}|Outcome::Refused{reason:why}=>{outcome=if matches!(&decision.outcome,Outcome::Ignored{..}){DeliveryOutcome::Ignored}else{DeliveryOutcome::Refused};reason=Some(why.clone());},Outcome::InputResolved{outcome:adam_protocol::InputResolutionOutcome::Ignored}=>outcome=DeliveryOutcome::Ignored,Outcome::InputResolved{outcome:adam_protocol::InputResolutionOutcome::Invalid}=>outcome=DeliveryOutcome::Refused,_=>{outcome=DeliveryOutcome::Handled;reason=None;}}}
                     Ok(SessionDeliverySettlement{delivery_id:delivery.delivery_id.clone(),outcome,turn_id:delivery.consumed_turn.clone(),reason,error:None})
@@ -899,4 +903,575 @@ fn interaction_facts(
         facts.push(fact("interaction.settled", data, Some(owner))?);
     }
     Ok(())
+}
+
+fn is_conversational_relay_intake(
+    state: &DeliveryState,
+    delivery: &adam_workflow::store::SessionTerminalDelivery,
+) -> SessionResult<bool> {
+    use adam_workflow::store::SessionNativeSource;
+    use adam_workflow::{EventData, SessionProjectionKind};
+    if delivery.kind != SessionProjectionKind::Send || delivery.sources.is_empty() {
+        return Ok(false);
+    }
+    for source in &delivery.sources {
+        let (id, ordinal) = match source {
+            SessionNativeSource::Initial {
+                event_id,
+                payload_ordinal,
+            }
+            | SessionNativeSource::Inbox {
+                event_id,
+                payload_ordinal,
+                ..
+            } => (event_id, *payload_ordinal),
+        };
+        let event = state
+            .events
+            .iter()
+            .find(|event| event.run_id == state.terminal.session_run_id && &event.event_id == id)
+            .ok_or_else(invalid)?;
+        let body = match (&event.data, source) {
+            (EventData::RunCreated { input, .. }, SessionNativeSource::Initial { .. })
+                if ordinal == 0 =>
+            {
+                serde_json::from_value::<adam_protocol::DeliverPayload>(
+                    input.get("input").cloned().ok_or_else(invalid)?,
+                )?
+            }
+            (
+                EventData::HookReceived { payload, .. },
+                SessionNativeSource::Inbox { hook_id, .. },
+            ) if event.correlation_id.as_ref() == Some(hook_id) => {
+                let adam_protocol::DecodedSessionInbox::Deliver(delivery) =
+                    adam_protocol::decode_session_inbox_payload(payload).map_err(|_| invalid())?
+                else {
+                    return Err(invalid());
+                };
+                delivery
+                    .payloads
+                    .get(ordinal)
+                    .cloned()
+                    .ok_or_else(invalid)?
+            }
+            _ => return Err(invalid()),
+        };
+        if body.message.is_none()
+            || body.task.is_some()
+            || body
+                .input_responses
+                .as_ref()
+                .is_some_and(|responses| !responses.is_empty())
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn pause_relay_intakes(
+    state: &DeliveryState,
+    owner: &str,
+    delta: &mut SessionTerminalDelta,
+    facts: &mut Vec<JsonValue>,
+) -> SessionResult<()> {
+    if !state
+        .terminal
+        .turns
+        .iter()
+        .any(|turn| turn.turn_id == owner && !turn.settled)
+    {
+        return Err(invalid());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let awaiting = state
+        .terminal
+        .interactions
+        .iter()
+        .chain(delta.interactions.iter())
+        .filter(|interaction| {
+            interaction.turn_id == owner
+                && !interaction.settled
+                && !delta.interactions.iter().any(|later| {
+                    later.interaction_id == interaction.interaction_id && later.settled
+                })
+        })
+        .filter(|interaction| seen.insert(interaction.interaction_id.clone()))
+        .map(|interaction| serde_json::json!({"interactionId":interaction.interaction_id}))
+        .collect::<Vec<_>>();
+    if awaiting.is_empty() {
+        return Err(invalid());
+    }
+    facts.push(fact(
+        "turn.paused",
+        serde_json::json!({"turnId":owner,"awaiting":awaiting}),
+        Some(owner),
+    )?);
+    for delivery in &state.terminal.deliveries {
+        if delivery.admitted
+            && delivery.settlement.is_none()
+            && delivery.consumed_turn.as_deref() == Some(owner)
+            && is_conversational_relay_intake(state, delivery)?
+        {
+            let decision = SessionDeliverySettlement {
+                delivery_id: delivery.delivery_id.clone(),
+                outcome: DeliveryOutcome::AwaitingInput,
+                turn_id: Some(owner.into()),
+                reason: None,
+                error: None,
+            };
+            facts.push(settlement_fact(&decision)?);
+            delta.settled.push(decision);
+        }
+    }
+    Ok(())
+}
+
+/// Modern relay admission follows the actual source's StepCompleted. It does not replay the
+/// channel callback or recover a prompt from history, an awaiting view, or a source label.
+pub(crate) async fn publish_relay_admission(
+    workflow: &WorkflowCtx,
+    original_input: &JsonValue,
+    recorded: &JsonValue,
+) -> SessionResult<()> {
+    let source = SessionCompletedSource {
+        step_id: recorded
+            .get("nativeStepId")
+            .and_then(JsonValue::as_str)
+            .ok_or_else(invalid)?
+            .into(),
+        input: original_input.clone(),
+        output: recorded.clone(),
+    };
+    let recorded = workflow.step("publishRelayedInput", serde_json::to_value(source)?, |step,input| async move {
+        let result = async {
+            let source:SessionCompletedSource = serde_json::from_value(input.clone())?;
+            super::delivery_state::verify_relay_source(&step,&source,&["runProxySubagentEvent","emitRecordedTaskInputRequest","emitTaskInputRequestReplaced","acceptTaskAuthorizationEvent"]).await?;
+            let admission:crate::child_session_runtime::NativeRelayAdmission = serde_json::from_value(source.output.get("relayAdmission").cloned().ok_or_else(invalid)?)?;
+            if admission.session_id != step.run_id {return Err(invalid());}
+            let Some(state)=DeliveryState::load(step.engine.store(),&step.run_id).await? else{return Err(invalid());};
+            let owner=super::delivery_state::relay_owner_turn(&state,&admission.parent_turn_id)?;
+            if !admission.parent_turn_id.is_empty() && owner.is_none(){return Err(invalid());}
+            let mut delta=SessionTerminalDelta::default();
+            let mut facts=Vec::new();
+            let mut has_live_question=false;
+            for request in &admission.requests {
+                super::delivery_state::validate_relay_request(request)?;
+                if request.request.kind!=adam_protocol::InputRequestKind::Question{continue;}
+                let Some(owner)=owner.as_ref() else{continue;}; // Explicit native no-live owner; never invent a turn.
+                if !state.terminal.turns.iter().any(|turn|turn.turn_id==*owner&&!turn.settled){return Err(invalid());}
+                has_live_question=true;
+                if let Some(existing)=state.terminal.interactions.iter().find(|interaction|interaction.interaction_id==request.request.request_id){
+                    if existing.turn_id!=*owner||existing.settled{return Err(invalid());}
+                    continue;
+                }
+                delta.interactions.push(adam_workflow::store::SessionTerminalInteraction{interaction_id:request.request.request_id.clone(),turn_id:owner.clone(),settled:false});
+                facts.push(fact("interaction.opened",serde_json::json!({"interactionId":request.request.request_id,"subject":{"turnId":owner,"callId":request.request.action.call_id},"request":request.request}),Some(owner))?);
+            }
+            for resolution in &admission.resolutions {
+                if resolution.request.request.kind!=adam_protocol::InputRequestKind::Question{continue;}
+                // A relayed legacy "answered" card can itself describe forwarding. Only a
+                // parent-owned ask decision or exact withdrawal may settle modern ownership.
+                if resolution.outcome!=adam_protocol::InputResolutionOutcome::Ignored
+                    && resolution.request.route.answer_hook.is_none(){continue;}
+                let Some(owner)=super::delivery_state::relay_interaction_owner(&state,&resolution.request)? else{continue;};
+                delta.interactions.push(adam_workflow::store::SessionTerminalInteraction{interaction_id:resolution.request.request.request_id.clone(),turn_id:owner.clone(),settled:true});
+                facts.push(fact("interaction.settled",serde_json::json!({"interactionId":resolution.request.request.request_id,"outcome":relay_resolution_outcome(resolution.outcome),"response":resolution.response}),Some(&owner))?);
+            }
+            if has_live_question {
+                pause_relay_intakes(&state,owner.as_deref().ok_or_else(invalid)?,&mut delta,&mut facts)?;
+            }
+            if !facts.is_empty(){ publish_relay_facts(&step,&input,delta,facts,source).await?; }
+            Ok::<_,crate::error::SessionError>(JsonValue::Null)
+        }.await;
+        // A completed error is an honest failed publication; replay never repeats callbacks.
+        Ok(match result {Ok(value)=>serde_json::json!({"ok":value}),Err(error)=>serde_json::json!({"error":crate::child_session_steps::encode_error(&error)})})
+    }).await?;
+    crate::child_session_steps::decode_envelope::<JsonValue>(recorded)?;
+    Ok(())
+}
+
+/// Retry only the same immutable physical append after the writer proves rollback. Hook
+/// callbacks and forwarding have already finished and are never entered by this recovery.
+async fn publish_relay_facts(
+    step: &adam_workflow::StepCtx,
+    input: &JsonValue,
+    delta: SessionTerminalDelta,
+    facts: Vec<JsonValue>,
+    source: SessionCompletedSource,
+) -> SessionResult<()> {
+    let first = publish(
+        step,
+        input,
+        0,
+        delta.clone(),
+        facts.clone(),
+        vec![source.clone()],
+    )
+    .await;
+    match first {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(invalid()),
+        // This direct store path may precede the normalized writer's frozen wrapper.
+        // Both forms require the explicit confirmed-rollback marker, never Storage.
+        Err(error)
+            if super::delivery_publication::is_confirmed_publication_rollback(&error)
+                || matches!(&error, crate::error::SessionError::Other(inner)
+                    if matches!(inner.downcast_ref::<adam_workflow::WorldError>(),
+                        Some(adam_workflow::WorldError::PublicationWriteNotCommitted(_)))) =>
+        {
+            step.writable(Some(adam_workflow::SESSION_LINES_STREAM))?
+                .write_many(Vec::new())
+                .await?;
+            publish(step, input, 0, delta, facts, vec![source])
+                .await?
+                .ok_or_else(invalid)?;
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn relay_resolution_outcome(outcome: adam_protocol::InputResolutionOutcome) -> &'static str {
+    match outcome {
+        adam_protocol::InputResolutionOutcome::Answered => "answered",
+        adam_protocol::InputResolutionOutcome::Approved => "approved",
+        adam_protocol::InputResolutionOutcome::Denied => "denied",
+        adam_protocol::InputResolutionOutcome::Ignored => "ignored",
+        adam_protocol::InputResolutionOutcome::Invalid => "invalid",
+    }
+}
+
+pub(crate) async fn verified_relay_routing(
+    step: &adam_workflow::StepCtx,
+    source: &SessionCompletedSource,
+) -> SessionResult<Option<crate::child_session_runtime::NativeRelayRouting>> {
+    let events =
+        super::delivery_state::verify_relay_source(step, source, &["routeProxiedDeliver"]).await?;
+    let mut routing: crate::child_session_runtime::NativeRelayRouting = serde_json::from_value(
+        source
+            .output
+            .get("relayRouting")
+            .cloned()
+            .ok_or_else(invalid)?,
+    )?;
+    if routing.session_id != step.run_id || routing.inherited_auth.len() > 1 {
+        return Err(invalid());
+    }
+    let native_steps = step.engine.store().list_steps(&step.run_id).await?;
+    // This is the original completed publication's parent, not an equal child turn counter
+    // or whichever turn happens to be live when a standing prompt is answered.
+    for answer in &routing.answers {
+        let Some(original) = super::delivery_state::native_relay_parent(
+            &step.run_id,
+            &answer.request,
+            &native_steps,
+            &events,
+        )?
+        else {
+            // A historical completed publication did not record this new typed binding.
+            // It grants no new boundary/projection; legacy transport behavior is preserved.
+            return Ok(None);
+        };
+        if !routing.parent_turn_id.is_empty() && original != routing.parent_turn_id {
+            return Err(invalid());
+        }
+    }
+    let mut remaining = Vec::new();
+    for request in &routing.remaining {
+        let original = super::delivery_state::native_relay_parent(
+            &step.run_id,
+            request,
+            &native_steps,
+            &events,
+        )?;
+        if request.request.kind == adam_protocol::InputRequestKind::Question
+            && !routing.parent_turn_id.is_empty()
+            && original.as_ref() == Some(&routing.parent_turn_id)
+        {
+            remaining.push(request.clone());
+        }
+    }
+    // An older standing source remains untouched, but cannot manufacture this turn's rest.
+    routing.remaining = remaining;
+    let mut answered = std::collections::BTreeSet::new();
+    for answer in &routing.answers {
+        super::delivery_state::validate_relay_request(&answer.request)?;
+        if answer.disposition
+            == crate::child_session_runtime::NativeRelayAnswerDisposition::Answered
+            && (answer.request.route.answer_hook.is_none()
+                || answer.request.route.task_id.is_some())
+        {
+            return Err(invalid());
+        }
+        if answer.request.request.kind != adam_protocol::InputRequestKind::Question
+            || answer.response.request_id != answer.request.request.request_id
+            || answer.sources.is_empty()
+            || !answered.insert(answer.response.request_id.clone())
+        {
+            return Err(invalid());
+        }
+        for source in &answer.sources {
+            let event = events
+                .iter()
+                .find(|event| event.event_id == source.receipt().receipt_id)
+                .ok_or_else(invalid)?;
+            source.validate_native_response(
+                &step.run_id,
+                event,
+                routing.inherited_auth.first(),
+                &answer.request.request,
+                &answer.response,
+            )?;
+        }
+    }
+    for request in &routing.remaining {
+        super::delivery_state::validate_relay_request(request)?;
+        if answered.contains(&request.request.request_id) {
+            return Err(invalid());
+        }
+    }
+    Ok(Some(routing))
+}
+
+/// Native route sources may settle a receipt while another interaction holds the turn; the
+/// final answer is instead retained for the ordinary actual turn/session terminal operation.
+pub(crate) async fn publish_relay_answer_facts(
+    step: &adam_workflow::StepCtx,
+    input: &JsonValue,
+    source: &SessionCompletedSource,
+    routing: &crate::child_session_runtime::NativeRelayRouting,
+) -> SessionResult<()> {
+    let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
+        return Err(invalid());
+    };
+    let owner = super::delivery_state::relay_owner_turn(&state, &routing.parent_turn_id)?;
+    if !routing.parent_turn_id.is_empty() && owner.is_none() {
+        return Err(invalid());
+    }
+    let live = owner.as_ref().is_some_and(|owner| {
+        state
+            .terminal
+            .turns
+            .iter()
+            .any(|turn| turn.turn_id == *owner && !turn.settled)
+    });
+    if owner.is_some() && !live {
+        return Err(invalid());
+    }
+    let mut delta = SessionTerminalDelta::default();
+    let mut facts = Vec::new();
+    let mut deliveries = std::collections::BTreeSet::new();
+    let mut responses = std::collections::BTreeSet::new();
+    for answer in &routing.answers {
+        if let Some(owner) = owner.as_ref() {
+            let admitted = super::delivery_state::relay_interaction_owner(&state, &answer.request)?
+                .ok_or_else(invalid)?;
+            if &admitted != owner {
+                return Err(invalid());
+            }
+            if answer.disposition
+                == crate::child_session_runtime::NativeRelayAnswerDisposition::Answered
+                && !delta.interactions.iter().any(|interaction| {
+                    interaction.interaction_id == answer.request.request.request_id
+                })
+            {
+                delta
+                    .interactions
+                    .push(adam_workflow::store::SessionTerminalInteraction {
+                        interaction_id: answer.request.request.request_id.clone(),
+                        turn_id: owner.clone(),
+                        settled: true,
+                    });
+                facts.push(fact("interaction.settled",serde_json::json!({"interactionId":answer.request.request.request_id,"outcome":"answered","response":answer.response}),Some(owner))?);
+            }
+        }
+        for native in &answer.sources {
+            let origins = [super::delivery_state::DeliveryOrigin {
+                event_id: native.receipt().receipt_id.clone(),
+                payload_index: usize::try_from(native.payload_ordinal()).map_err(|_| invalid())?,
+                selected_index: 0,
+                response_indices: Vec::new(),
+            }];
+            for delivery_id in state.origin_ids(&origins)? {
+                let delivery = state
+                    .terminal
+                    .deliveries
+                    .iter()
+                    .find(|delivery| delivery.delivery_id == delivery_id)
+                    .ok_or_else(invalid)?;
+                if delivery.settlement.is_some() {
+                    return Err(invalid());
+                }
+                if !delivery.admitted && !delta.admitted.contains(&delivery_id) {
+                    delta.admitted.push(delivery_id.clone());
+                    facts.push(super::delivery_publication::admission_fact(
+                        &state, delivery,
+                    )?);
+                }
+                if let Some(owner) = owner.as_ref() {
+                    if delivery
+                        .consumed_turn
+                        .as_ref()
+                        .is_some_and(|prior| prior != owner)
+                    {
+                        return Err(invalid());
+                    }
+                    if !routing.has_parent_work
+                        && delivery.consumed_turn.is_none()
+                        && !delta
+                            .consumed
+                            .iter()
+                            .any(|consumption| consumption.delivery_id == delivery_id)
+                    {
+                        delta
+                            .consumed
+                            .push(adam_workflow::store::SessionDeliveryConsumption {
+                                delivery_id: delivery_id.clone(),
+                                turn_id: owner.clone(),
+                            });
+                        facts.push(fact(
+                            "delivery.consumed",
+                            serde_json::json!({"deliveryId":delivery_id,"turnId":owner,"parts":[]}),
+                            Some(owner),
+                        )?);
+                    }
+                } else if delivery.consumed_turn.is_some() {
+                    return Err(invalid());
+                }
+                let response_id = format!(
+                    "relay:{}:{}:{}",
+                    native.receipt().receipt_id,
+                    native.payload_ordinal(),
+                    answer.request.request.request_id
+                );
+                if responses.insert(response_id.clone()) {
+                    let mut value = serde_json::json!({});
+                    if let Some(text) = &answer.response.text {
+                        value["text"] = serde_json::json!(text);
+                    }
+                    if let Some(option) = &answer.response.option_id {
+                        value["optionId"] = serde_json::json!(option);
+                    }
+                    facts.push(fact("response.submitted",serde_json::json!({"responseId":response_id,"interactionId":answer.request.request.request_id,"deliveryId":delivery_id,"value":value}),owner.as_deref())?);
+                    facts.push(fact(
+                        "response.admitted",
+                        serde_json::json!({"responseId":response_id}),
+                        owner.as_deref(),
+                    )?);
+                    if answer.disposition
+                        == crate::child_session_runtime::NativeRelayAnswerDisposition::Answered
+                    {
+                        facts.push(fact(
+                            "response.settled",
+                            serde_json::json!({"responseId":response_id,"outcome":"accepted"}),
+                            owner.as_deref(),
+                        )?);
+                    }
+                }
+                deliveries.insert(delivery_id);
+            }
+        }
+    }
+    let waiting =
+        live && !routing.remaining.is_empty() && !routing.has_parent_work && !routing.cancelled;
+    if waiting {
+        let owner = owner.as_ref().ok_or_else(invalid)?;
+        let mut awaiting = Vec::new();
+        for request in &routing.remaining {
+            let actual = super::delivery_state::relay_interaction_owner(&state, request)?
+                .ok_or_else(invalid)?;
+            if &actual != owner {
+                return Err(invalid());
+            }
+            awaiting.push(serde_json::json!({"interactionId":request.request.request_id}));
+        }
+        facts.push(fact(
+            "turn.paused",
+            serde_json::json!({"turnId":owner,"awaiting":awaiting}),
+            Some(owner),
+        )?);
+    }
+    if !routing.has_parent_work
+        && !routing.cancelled
+        && (waiting || routing.parent_turn_id.is_empty())
+    {
+        for delivery_id in deliveries {
+            let decision = SessionDeliverySettlement {
+                delivery_id,
+                outcome: if waiting {
+                    DeliveryOutcome::AwaitingInput
+                } else {
+                    DeliveryOutcome::Applied
+                },
+                turn_id: owner.clone(),
+                reason: None,
+                error: None,
+            };
+            facts.push(settlement_fact(&decision)?);
+            delta.settled.push(decision);
+        }
+    }
+    if !facts.is_empty() {
+        publish_relay_facts(step, input, delta, facts, source.clone()).await?;
+    }
+    Ok(())
+}
+
+/// Already published native routing proof participates in final ordinary-turn settlement. It
+/// cannot be recovered from a response fact, the public transcript, or a missing proxy row.
+fn has_relay_response(
+    state: &DeliveryState,
+    delivery: &adam_workflow::store::SessionTerminalDelivery,
+) -> SessionResult<bool> {
+    for record in &state.records {
+        let SessionJournalRecord::Publication(record) = record else {
+            continue;
+        };
+        let binding: SourceBinding =
+            serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+        for completed in binding.completed {
+            if !state.steps.iter().any(|step| {
+                step.step_id == completed.step_id && step.step_name == "routeProxiedDeliver"
+            }) || completed
+                .output
+                .get("nativeStepId")
+                .and_then(JsonValue::as_str)
+                != Some(completed.step_id.as_str())
+            {
+                continue;
+            }
+            let Some(value) = completed
+                .output
+                .get("relayRouting")
+                .filter(|value| !value.is_null())
+            else {
+                continue;
+            };
+            let routing: crate::child_session_runtime::NativeRelayRouting =
+                serde_json::from_value(value.clone())?;
+            if routing.session_id != state.terminal.session_run_id {
+                return Err(invalid());
+            }
+            for answer in routing.answers {
+                super::delivery_state::validate_relay_request(&answer.request)?;
+                for source in answer.sources {
+                    let event = state
+                        .events
+                        .iter()
+                        .find(|event| event.event_id == source.receipt().receipt_id)
+                        .ok_or_else(invalid)?;
+                    source.validate_native_response(
+                        &state.terminal.session_run_id,
+                        event,
+                        routing.inherited_auth.first(),
+                        &answer.request.request,
+                        &answer.response,
+                    )?;
+                    if delivery.sources.iter().any(|native|matches!(native,adam_workflow::store::SessionNativeSource::Inbox{event_id,payload_ordinal,..} if event_id==&source.receipt().receipt_id&&*payload_ordinal==source.payload_ordinal() as usize)){return Ok(true);}
+                }
+            }
+        }
+    }
+    Ok(false)
 }

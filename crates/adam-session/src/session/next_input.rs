@@ -81,6 +81,9 @@ pub async fn next_turn_delivery(
                 )
                 .await?;
             cursor.apply(routed.transition()).await?;
+            if let Some(source) = publication.completed_relay_source() {
+                cursor.publish_completed_relay_answers(source).await?;
+            }
             match routed {
                 RoutedDelivery::CancelTurn { .. } => {
                     queue.replace_delivery(admission.sequence, None);

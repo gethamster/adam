@@ -81,7 +81,7 @@ async fn parent_publication_step_records_proxy_cut_before_dispatch_and_preserves
         assert!(!inbox.has_pending().unwrap(),"no pump consumed the committed earlier delivery");
         let writer = ctx.writable(None);
         let transition = publication.publication_step("runProxySubagentEvent",json!({"fixture":"exact-native-parent"}),
-            state.session_id.clone(),move|_inner| {
+            Arc::new(state.clone()),false,move|_inner| {
                 let (state,event,writer)=(state.clone(),event.clone(),writer.clone());
                 async move {
                     let context = adam_context::share(adam_context::ContextContainer::new());

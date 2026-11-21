@@ -5058,9 +5058,10 @@
       "source_merge_commit": "983c37504a243693b33389dff3d1fc66b12cdc71",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native forwards partial relayed answers and retires request state, then consumes the delivery without emitting a parent rest/settlement boundary. Current Eve replaced repeated turn.waiting with interaction/response and delivery settlement facts; client response completion is keyed to delivery.settled. The surviving requirement is that a partial answer finishes its accepted response while the other interaction continues to hold the turn. Confirmed remaining behavior: Publish a parent response settlement/rest boundary after forwarding a partial answer without settling the remaining questions or parent turn.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-partial-relayed-answer-settlement-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-partial-relayed-answer-settlement-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:284",
           "crates/adam-subagents/src/proxied_deliver.rs:310",
@@ -5069,7 +5070,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L562",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/session-utils.ts#L56"
         ],
-        "adam_commit": null,
+        "adam_commit": "7626bbc2b7f1a20321d5023bbd7b180c6a156dd7",
         "release": null
       }
     },

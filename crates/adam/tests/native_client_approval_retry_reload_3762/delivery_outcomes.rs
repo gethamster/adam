@@ -953,3 +953,589 @@ mod delivery_prewarm;
 
 #[path = "unsupported_controls.rs"]
 mod unsupported_controls;
+
+/// Modern ownership is the verified native turnStep source, not an equal harness counter.
+async fn native_modern_relay_owner(fixture: &Fixture, id: &str, harness_owner: &str) -> String {
+    bounded(async {
+        loop {
+            for (index, bytes) in chunks(fixture, id, PUBLICATION_RECEIPTS_STREAM)
+                .await
+                .iter()
+                .enumerate()
+            {
+                let SessionJournalRecord::Publication(record) =
+                    SessionJournalRecord::decode(bytes, index as u64).unwrap()
+                else {
+                    continue;
+                };
+                let binding: Value = serde_json::from_slice(&record.binding).unwrap();
+                let event = &binding["detail"]["event"];
+                if binding["detail"]["kind"] != "normalized"
+                    || event["type"] != "turn.started"
+                    || event["data"]["turnId"] != harness_owner
+                {
+                    continue;
+                }
+                let owner = binding["detail"]["owner_turn"]
+                    .as_str()
+                    .expect("actual modern owner")
+                    .to_owned();
+                let native = fixture
+                    .database
+                    .get_step(id, &record.key.step_id)
+                    .await
+                    .unwrap();
+                assert_eq!(native.step_name, "turnStep");
+                assert_eq!(native.step_id, owner);
+                assert_eq!(binding["run_id"], id);
+                assert_eq!(binding["publisher_step_id"], native.step_id);
+                assert_eq!(binding["original_input"], native.input);
+                let actual: adam_protocol::StreamEvent =
+                    serde_json::from_value(event.clone()).unwrap();
+                assert!(record.appends.iter().any(|append| append.name == "default"
+                    && append.chunks.iter().any(|bytes| bytes.as_slice()
+                        == adam_protocol::encode_message_stream_event(&actual).as_ref())));
+                return owner;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelayFault {
+    None,
+    ConfirmedRollback,
+    ReconciledAppendAck,
+    UnknownCompletion,
+}
+
+fn relay_fault_app(app: TestApp, id: String, fault: RelayFault, output: FaultHandle) -> TestApp {
+    if fault == RelayFault::None {
+        return app;
+    }
+    let mut app = app;
+    let original = app.store_wrapper.take().expect("actual SQLite wrapper");
+    app.with_store(move |inner| {
+        let mode = if fault == RelayFault::ReconciledAppendAck {
+            ChaosMode::AfterCommit
+        } else {
+            ChaosMode::BeforeCommit
+        };
+        let store = ChaosStore::new(original(inner), usize::MAX, mode);
+        let store = if fault == RelayFault::UnknownCompletion {
+            store
+        } else {
+            store
+                .with_stream_event_failures(SESSION_LINES_STREAM, "response.admitted", 1)
+                .with_stream_fault_run(id.clone())
+        };
+        let store = Arc::new(store);
+        if fault == RelayFault::UnknownCompletion {
+            store.arm_step_completion_failure(&id, "publishRelayedAnswers", 1);
+        }
+        *output.lock().unwrap() = Some(store.clone());
+        store
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn partial_relay_response_result_settles_before_the_other_owned_question_after_cold_reopen() {
+    use super::proxy_response_delivery::{
+        Ownership, PARENT_DONE, child_question_sources, independent_source_app,
+        retained_source_checkpoint,
+    };
+    for fault in [
+        RelayFault::None,
+        RelayFault::ConfirmedRollback,
+        RelayFault::ReconciledAppendAck,
+        RelayFault::UnknownCompletion,
+    ] {
+        let ownership = Ownership::GeneratedProgram;
+        let fault_handle: FaultHandle = Arc::new(Mutex::new(None));
+        eprintln!("partial_relay_fault={fault:?}");
+        let mut active = Some(
+            Fixture::start_with_routes(
+                move |app, observed| independent_source_app(app, observed, ownership),
+                true,
+                Some(tempfile::tempdir().unwrap()),
+            )
+            .await,
+        );
+        let checked = AssertUnwindSafe(async {
+            let fixture = active.as_mut().expect("active modern relay fixture");
+            let alice = client(fixture, Some("alice"));
+            let (initial, session) = bounded(alice.delivery_sessions().create(
+                UserContent::text("Delegate two independently owned questions."),
+                DeliverySendOptions::default(),
+            ))
+            .await
+            .unwrap();
+            let id = session.id().to_owned();
+            let initial_receipt = initial.receipt().clone();
+            let (_child, first, second) = child_question_sources(fixture, &id).await;
+            let checkpoint = retained_source_checkpoint(fixture, &id, &first, &second).await;
+            let harness_owner = checkpoint.emission_state.turn_id.clone();
+            assert!(
+                !harness_owner.is_empty(),
+                "AwaitingInput requires the actual live parent turn"
+            );
+            let owner = native_modern_relay_owner(fixture, &id, &harness_owner).await;
+            let routes = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                checkpoint.session_state(),
+            );
+            let opened = bounded(async {
+                loop {
+                    let snapshot = session
+                        .snapshot(DeliveryReadOptions::default())
+                        .await
+                        .unwrap();
+                    let actual = snapshot
+                        .facts
+                        .iter()
+                        .filter(|fact| {
+                            fact.record.record_type == "interaction.opened"
+                                && [&first, &second]
+                                    .iter()
+                                    .any(|id| fact.record.data["interactionId"] == id.as_str())
+                        })
+                        .collect::<Vec<_>>();
+                    if actual.len() == 2 {
+                        for fact in actual {
+                            let scoped = fact
+                                .record
+                                .scope
+                                .as_ref()
+                                .and_then(|scope| scope.turn_id.as_deref());
+                            let subject = fact.record.data["subject"]["turnId"].as_str();
+                            assert_eq!(
+                                scoped.or(subject),
+                                Some(owner.as_str()),
+                                "published admission retains the actual parent owner"
+                            );
+                            assert!(subject.is_none_or(|turn| turn == owner));
+                        }
+                        return snapshot.facts;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(
+                opened
+                    .iter()
+                    .all(|fact| !(fact.record.record_type == "turn.settled"
+                        && fact.record.data["turnId"] == owner))
+            );
+            let prefix = chunks(fixture, &id, SESSION_LINES_STREAM).await;
+            let saved = session.state();
+            let directory = fixture
+                ._directory
+                .take()
+                .expect("retained SQLite relay source");
+            active
+                .take()
+                .expect("active modern relay fixture")
+                .close()
+                .await;
+            active = Some(
+                Fixture::start_with_routes(
+                    {
+                        let id = id.clone();
+                        let fault_handle = fault_handle.clone();
+                        move |app, observed| {
+                            relay_fault_app(
+                                independent_source_app(app, observed, ownership),
+                                id,
+                                fault,
+                                fault_handle,
+                            )
+                        }
+                    },
+                    true,
+                    Some(directory),
+                )
+                .await,
+            );
+            let fixture = active.as_ref().expect("cold modern relay fixture");
+            let alice = client(fixture, Some("alice"));
+            let session = alice.delivery_sessions().attach(saved).unwrap();
+            let restored = retained_source_checkpoint(fixture, &id, &first, &second).await;
+            assert_eq!(restored.emission_state.turn_id, harness_owner);
+            assert_eq!(
+                adam_harness::proxy_input_requests::get_proxy_input_requests(
+                    restored.session_state()
+                ),
+                routes
+            );
+            assert!(
+                chunks(fixture, &id, SESSION_LINES_STREAM)
+                    .await
+                    .starts_with(&prefix)
+            );
+            let intake = result(&session.delivery(initial_receipt).unwrap()).await;
+            assert_eq!(intake.status, RequestStatus::AwaitingInput);
+            assert_eq!(intake.outcome, DeliveryOutcome::AwaitingInput);
+            assert!(intake.interactions.iter().any(|interaction| {
+                [&first, &second].contains(&&interaction.interaction_id)
+                    && interaction.turn_id.as_deref() == Some(owner.as_str())
+                    && interaction.status == "open"
+            }));
+            let before = fixture
+                .database
+                .list_steps(&id)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|step| step.status == adam_workflow::StepStatus::Completed)
+                .map(|step| step.step_id)
+                .collect::<std::collections::BTreeSet<_>>();
+            let accepted = bounded(session.respond(
+                answer(&first, "continue"),
+                DeliveryRespondOptions {
+                    command: command("partial-owned-answer"),
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap();
+            let settled = result(&accepted).await;
+            assert_eq!(settled.outcome, DeliveryOutcome::AwaitingInput);
+            assert_eq!(settled.status, RequestStatus::AwaitingInput);
+            assert!(!settled.session_ended);
+            assert_eq!(settled.delivery_id, accepted.delivery_id());
+            assert!(
+                settled
+                    .interactions
+                    .iter()
+                    .any(|interaction| interaction.interaction_id == second
+                        && interaction.turn_id.as_deref() == Some(owner.as_str())
+                        && interaction.status == "open")
+            );
+            assert!(
+                settled
+                    .interactions
+                    .iter()
+                    .any(|interaction| interaction.interaction_id == first
+                        && interaction.status == "open"
+                        && interaction.answer.as_ref()
+                            == Some(&json!({"interactionId":first,"optionId":"continue"})))
+            );
+            let answer_facts = facts(&accepted).await;
+            assert!(
+                !answer_facts
+                    .iter()
+                    .any(|fact| fact.record.record_type == "response.settled"
+                        || (fact.record.record_type == "interaction.settled"
+                            && fact.record.data["interactionId"] == first)),
+                "a child forwarding ACK is not its decision"
+            );
+            assert_eq!(
+                count(&answer_facts, "delivery.settled", accepted.receipt()),
+                1
+            );
+            assert!(
+                answer_facts
+                    .iter()
+                    .any(|fact| fact.record.record_type == "response.submitted"
+                        && fact.record.data["deliveryId"] == accepted.delivery_id()
+                        && fact.record.data["interactionId"] == first)
+            );
+            assert!(
+                !answer_facts
+                    .iter()
+                    .any(|fact| fact.record.record_type == "turn.settled"
+                        && fact.record.data["turnId"] == owner)
+            );
+            bounded(async {
+                loop {
+                    if fixture.observed.effects.load(Ordering::SeqCst) == 1 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            bounded(async {
+                loop {
+                    for step in fixture.database.list_steps(&id).await.unwrap() {
+                        if step.status != adam_workflow::StepStatus::Completed
+                            || before.contains(&step.step_id)
+                        {
+                            continue;
+                        }
+                        let Some(output) = step.output else {
+                            continue;
+                        };
+                        for candidate in
+                            super::proxy_response_delivery::route_checkpoint_states(&output)
+                                .into_iter()
+                                .flatten()
+                        {
+                            let Ok(state) = serde_json::from_value::<
+                                adam_session::durable_session_store::DurableSessionState,
+                            >(candidate.clone()) else {
+                                continue;
+                            };
+                            let remaining =
+                                adam_harness::proxy_input_requests::get_proxy_input_requests(
+                                    state.session_state(),
+                                );
+                            if state.session_id == id
+                                && !remaining.contains_key(&first)
+                                && remaining.get(&second) == routes.get(&second)
+                            {
+                                assert_eq!(state.emission_state.turn_id, harness_owner);
+                                return;
+                            }
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(
+                !fixture
+                    .history(&id)
+                    .await
+                    .iter()
+                    .any(|event| event["type"] == "turn.completed"
+                        && event["data"]["turnId"] == owner),
+                "a partial answer cannot complete the actual native parent turn"
+            );
+            if fault != RelayFault::None {
+                assert_eq!(fault_handle.lock().unwrap().as_ref().unwrap().failures(), 1);
+            }
+            if fault == RelayFault::UnknownCompletion {
+                let failed = bounded(async {
+                    loop {
+                        if let Some(step) = fixture
+                            .database
+                            .list_steps(&id)
+                            .await
+                            .unwrap()
+                            .into_iter()
+                            .find(|step| {
+                                step.step_name == "publishRelayedAnswers"
+                                    && step.attempt == 2
+                                    && step.status == adam_workflow::StepStatus::Completed
+                            })
+                        {
+                            return step;
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await;
+                assert!(
+                    failed.output.as_ref().unwrap().get("error").is_some(),
+                    "an unacknowledged callback completion refuses replay"
+                );
+                let actual = native(fixture, &id).await;
+                let attempts = actual
+                    .iter()
+                    .filter(|event| {
+                        event.correlation_id.as_deref() == Some(failed.step_id.as_str())
+                    })
+                    .filter_map(|event| match event.data {
+                        EventData::StepStarted { attempt, .. } => Some(attempt),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(attempts, vec![Some(1), Some(2)]);
+                assert_eq!(
+                    actual
+                        .iter()
+                        .filter(|event| event.correlation_id.as_deref()
+                            == Some(failed.step_id.as_str())
+                            && event.event_type() == EventType::StepCompleted)
+                        .count(),
+                    1,
+                    "only the refusal has a native completion ACK"
+                );
+                let routes = fixture
+                    .database
+                    .list_steps(&id)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|step| step.step_name == "routeProxiedDeliver")
+                    .filter(|step| {
+                        step.output.as_ref().is_some_and(|output| {
+                            output["relayRouting"]["answers"]
+                                .as_array()
+                                .is_some_and(|answers| {
+                                    answers.iter().any(|answer| {
+                                        answer["request"]["request"]["requestId"] == first
+                                    })
+                                })
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(routes.len(), 1, "no forwarding callback replay");
+                assert_eq!(routes[0].attempt, 1);
+                assert_eq!(failed.input["source"]["step_id"], routes[0].step_id);
+                assert_eq!(
+                    failed.input["source"]["output"],
+                    *routes[0].output.as_ref().unwrap()
+                );
+                assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 1);
+                let history = fixture.history(&id).await;
+                let resolutions = history
+                    .iter()
+                    .filter(|event| event["type"] == "input.resolved")
+                    .flat_map(|event| {
+                        event["data"]["resolutions"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    resolutions
+                        .iter()
+                        .filter(|resolution| resolution["requestId"] == first)
+                        .count(),
+                    1,
+                    "the first callback is physically emitted once, not replayed"
+                );
+                assert!(
+                    !resolutions
+                        .iter()
+                        .any(|resolution| resolution["requestId"] == second
+                            && resolution["outcome"] == "answered")
+                );
+                return;
+            }
+            let models = fixture.observed.models.load(Ordering::SeqCst);
+            let reread = session.delivery(accepted.receipt().clone()).unwrap();
+            assert_eq!(result(&reread).await, settled);
+            let repeated = bounded(session.respond(
+                answer(&first, "continue"),
+                DeliveryRespondOptions {
+                    command: command("partial-owned-answer"),
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap();
+            assert_eq!(repeated.receipt(), accepted.receipt());
+            assert_eq!(result(&repeated).await, settled);
+            assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 1);
+            assert_eq!(fixture.observed.models.load(Ordering::SeqCst), models);
+            let final_answer = bounded(session.respond(
+                answer(&second, "continue"),
+                DeliveryRespondOptions {
+                    command: command("remaining-owned-answer"),
+                    ..Default::default()
+                },
+            ))
+            .await
+            .unwrap();
+            let finished = result(&final_answer).await;
+            assert_eq!(finished.status, RequestStatus::Completed);
+            assert_eq!(finished.outcome, DeliveryOutcome::Handled);
+            assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 2);
+            bounded(async {
+                loop {
+                    if matching(&fixture.history(&id).await, "message.completed")
+                        .iter()
+                        .any(|event| event["data"]["message"] == PARENT_DONE)
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert!(
+                chunks(fixture, &id, SESSION_LINES_STREAM)
+                    .await
+                    .starts_with(&prefix)
+            );
+        })
+        .catch_unwind()
+        .await;
+        if let Some(fixture) = active.take() {
+            fixture.close().await;
+        }
+        if let Err(panic) = checked {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proven_ended_background_parent_applies_answer_without_inventing_a_turn_or_rest() {
+    use super::proxy_response_delivery::{
+        Ownership, child_question_sources, independent_source_app_with_gate,
+        retained_source_checkpoint,
+    };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let fixture = Fixture::start_with_routes(
+        {
+            let gate = gate.clone();
+            move |app, observed| {
+                independent_source_app_with_gate(
+                    app,
+                    observed,
+                    Ownership::Background,
+                    Some(gate.clone()),
+                )
+            }
+        },
+        true,
+        Some(tempfile::tempdir().unwrap()),
+    )
+    .await;
+    let checked=AssertUnwindSafe(async{
+        let alice=client(&fixture,Some("alice"));
+        let (initial,session)=bounded(alice.delivery_sessions().create(UserContent::text("Delegate two independent questions after this turn."),DeliverySendOptions::default())).await.unwrap();
+        let initial=result(&initial).await;
+        assert_eq!(initial.status,RequestStatus::Completed,"the existing Background mode must actually end its parent before this no-live control is applicable");
+        assert_eq!(initial.outcome,DeliveryOutcome::Handled);
+        gate.notify_one();
+        let id=session.id().to_owned();
+        let (_child,a,b)=child_question_sources(&fixture,&id).await;
+        let checkpoint=retained_source_checkpoint(&fixture,&id,&a,&b).await;
+        assert!(checkpoint.emission_state.turn_id.is_empty(),"no-live is a native checkpoint fact, never a missing modern mapping");
+        let routes=adam_harness::proxy_input_requests::get_proxy_input_requests(checkpoint.session_state());
+        let before=fixture.history(&id).await;
+        let answered=bounded(session.respond(answer(&a,"continue"),DeliveryRespondOptions{command:command("ended-parent-a"),..Default::default()})).await.unwrap();
+        let applied=result(&answered).await;
+        assert_eq!(applied.outcome,DeliveryOutcome::Applied);
+        assert_eq!(applied.status,RequestStatus::Completed);
+        let projected=facts(&answered).await;
+        assert!(projected.iter().any(|fact|fact.record.record_type=="delivery.settled"&&fact.record.data["deliveryId"]==answered.delivery_id()&&fact.record.data.get("turnId").is_none()),"Applied is not bound to a fabricated turn");
+        assert_eq!(count(&projected,"delivery.settled",answered.receipt()),1);
+        assert!(!projected.iter().any(|fact|matches!(fact.record.record_type.as_str(),"turn.started"|"turn.paused"|"response.settled")),"forwarding and no-live admission cannot invent a conversational owner or child decision");
+        bounded(async{loop{
+            if fixture.observed.effects.load(Ordering::SeqCst)==1{break;}
+            tokio::task::yield_now().await;
+        }}).await;
+        let after=fixture.history(&id).await;
+        assert!(!after[before.len()..].iter().any(|event|event["type"]=="session.waiting"),"there is no still-open parent to repark");
+        bounded(async{loop{
+            for step in fixture.database.list_steps(&id).await.unwrap(){
+                let Some(output)=step.output else{continue;};
+                for candidate in super::proxy_response_delivery::route_checkpoint_states(&output).into_iter().flatten(){
+                    let Ok(state)=serde_json::from_value::<adam_session::durable_session_store::DurableSessionState>(candidate.clone())else{continue;};
+                    let remaining=adam_harness::proxy_input_requests::get_proxy_input_requests(state.session_state());
+                    if state.session_id==id&&!remaining.contains_key(&a)&&remaining.get(&b)==routes.get(&b){assert!(state.emission_state.turn_id.is_empty());return;}
+                }
+            }
+            tokio::task::yield_now().await;
+        }}).await;
+        let repeated=bounded(session.respond(answer(&a,"continue"),DeliveryRespondOptions{command:command("ended-parent-a"),..Default::default()})).await.unwrap();
+        assert_eq!(repeated.receipt(),answered.receipt());assert_eq!(result(&repeated).await,applied);
+        assert_eq!(fixture.observed.effects.load(Ordering::SeqCst),1);
+        let second=bounded(session.respond(answer(&b,"continue"),DeliveryRespondOptions{command:command("ended-parent-b"),..Default::default()})).await.unwrap();
+        assert_eq!(result(&second).await.outcome,DeliveryOutcome::Applied);
+        bounded(async{loop{if fixture.observed.effects.load(Ordering::SeqCst)==2{break;}tokio::task::yield_now().await;}}).await;
+    }).catch_unwind().await;
+    fixture.close().await;
+    if let Err(panic) = checked {
+        std::panic::resume_unwind(panic);
+    }
+}

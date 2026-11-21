@@ -41,6 +41,9 @@ pub async fn route_selected_delivery(
         )
         .await?;
     cursor.apply(routed.transition()).await?;
+    if let Some(source) = publication.completed_relay_source() {
+        cursor.publish_completed_relay_answers(source).await?;
+    }
     Ok(match routed {
         RoutedDelivery::CancelTurn { .. } => RoutedTurnSelection::CancelTurn,
         RoutedDelivery::Remainder { remainder, .. } => match remainder {

@@ -1520,6 +1520,76 @@ mod completed_source_tests {
         };
         assert!(verify_completed("null-run", &source, &[step], &[wrong]).is_err());
     }
+
+    #[test]
+    fn relay_parent_requires_exact_completed_native_admission_and_refuses_ambiguous_owners() {
+        let request:crate::child_session_runtime::NativeRelayRequest=serde_json::from_value(json!({
+            "request":{"requestId":"a","kind":"question","prompt":"Continue?","action":{"kind":"tool-call","callId":"ask","toolName":"ask","input":{}}},
+            "route":{"childContinuationToken":"child-inbox","kind":"question","requestOwner":{"callId":"delegate","childSessionId":"child","turnId":"child-turn"},"inputSource":"alice"},
+            "event":{"sequence":2,"stepIndex":3,"turnId":"child-turn"}
+        })).unwrap();
+        let output = json!({"nativeStepId":"publisher","relayAdmission":{"sessionId":"relay-run","parentTurnId":"actual-parent","requests":[request.clone()],"resolutions":[]},"ok":{}});
+        let step:Step=serde_json::from_value(json!({"runId":"relay-run","stepId":"publisher","stepName":"runProxySubagentEvent","status":"completed","attempt":1,"input":{"actual":"native-input"},"output":output,"createdAt":"2026-11-21T00:00:00Z","updatedAt":"2026-11-21T00:00:00Z"})).unwrap();
+        let event:Event=serde_json::from_value(json!({"runId":"relay-run","eventId":"event-completed","slot":1,"correlationId":"publisher","createdAt":"2026-11-21T00:00:00Z","eventType":"step_completed","stepName":"runProxySubagentEvent","result":output,"specVersion":7})).unwrap();
+        assert_eq!(
+            native_relay_parent(
+                "relay-run",
+                &request,
+                std::slice::from_ref(&step),
+                std::slice::from_ref(&event)
+            )
+            .unwrap(),
+            Some("actual-parent".into())
+        );
+        assert!(
+            native_relay_parent("relay-run", &request, std::slice::from_ref(&step), &[]).is_err()
+        );
+        let running = Step {
+            status: StepStatus::Running,
+            ..step.clone()
+        };
+        assert_eq!(
+            native_relay_parent(
+                "relay-run",
+                &request,
+                &[running],
+                std::slice::from_ref(&event)
+            )
+            .unwrap(),
+            None
+        );
+        let mut foreign = request.clone();
+        foreign.route.input_source = Some("bob".into());
+        assert_eq!(
+            native_relay_parent(
+                "relay-run",
+                &foreign,
+                std::slice::from_ref(&step),
+                std::slice::from_ref(&event)
+            )
+            .unwrap(),
+            None
+        );
+        let mut other = step.clone();
+        other.step_id = "second-publisher".into();
+        let value = other.output.as_mut().unwrap();
+        value["nativeStepId"] = json!("second-publisher");
+        value["relayAdmission"]["parentTurnId"] = json!("other-parent");
+        let other_event = Event {
+            event_id: "other-completed".into(),
+            slot: 2,
+            correlation_id: Some(other.step_id.clone()),
+            data: EventData::StepCompleted {
+                step_name: Some(other.step_name.clone()),
+                result: other.output.clone().unwrap(),
+            },
+            ..event.clone()
+        };
+        assert!(
+            native_relay_parent("relay-run", &request, &[step, other], &[event, other_event])
+                .is_err()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1973,4 +2043,211 @@ mod native_call_projection_tests {
         state.events.extend([started, failed]);
         assert_eq!(projection.abandoned(&state, &current).unwrap().len(), 1);
     }
+}
+
+/// A sibling publisher accepts only the actual owning step's immutable input, output and
+/// StepCompleted event. A typed envelope alone is not native completion evidence.
+pub(crate) async fn verify_relay_source(
+    step: &adam_workflow::StepCtx,
+    source: &adam_workflow::store::SessionCompletedSource,
+    expected_names: &[&str],
+) -> SessionResult<Vec<adam_workflow::Event>> {
+    let native = step
+        .engine
+        .store()
+        .get_step(&step.run_id, &source.step_id)
+        .await?;
+    let events =
+        adam_workflow::store::load_all_events(step.engine.store().as_ref(), &step.run_id).await?;
+    if !expected_names.contains(&native.step_name.as_str())
+        || source
+            .output
+            .get("nativeStepId")
+            .and_then(JsonValue::as_str)
+            != Some(source.step_id.as_str())
+    {
+        return Err(invalid());
+    }
+    verify_completed(&step.run_id, source, &[native], &events)?;
+    Ok(events)
+}
+
+/// Resolve the harness owner through a verified original native publication, never the latest
+/// turn or a client's awaiting view. Modern turn IDs name actual turn-step sources.
+pub(crate) fn relay_owner_turn(
+    state: &DeliveryState,
+    harness_turn: &str,
+) -> SessionResult<Option<String>> {
+    if harness_turn.is_empty() {
+        return Ok(None);
+    }
+    let mut matched = BTreeSet::new();
+    for record in &state.records {
+        let SessionJournalRecord::Publication(record) = record else {
+            continue;
+        };
+        let binding: SourceBinding =
+            serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+        let SourceDetail::Normalized {
+            event,
+            owner_turn: Some(owner),
+            ..
+        } = binding.detail
+        else {
+            continue;
+        };
+        let event_turn = match &event.body {
+            StreamEventBody::TurnStarted(data) => &data.turn_id,
+            StreamEventBody::StepStarted(data) => &data.turn_id,
+            _ => continue,
+        };
+        if event_turn == harness_turn {
+            matched.insert(owner);
+        }
+    }
+    if matched.len() > 1 {
+        return Err(invalid());
+    }
+    Ok(matched.into_iter().next())
+}
+
+pub(crate) fn validate_relay_request(
+    request: &crate::child_session_runtime::NativeRelayRequest,
+) -> SessionResult<()> {
+    let owner = request.route.request_owner.as_ref().ok_or_else(invalid)?;
+    if request.request.request_id.is_empty()
+        || request.route.kind != request.request.kind
+        || owner.call_id.is_empty()
+        || owner.child_session_id.is_empty()
+        || owner.turn_id != request.event.turn_id
+        || request.route.child_continuation_token.is_empty()
+        || request.route.remote_interaction.is_some()
+        || request
+            .route
+            .input_source
+            .as_deref()
+            .is_some_and(str::is_empty)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Match an admitted interaction to its original typed native relay descriptor, not its ID
+/// alone. This also preserves the original owner when a later turn publishes a withdrawal.
+pub(crate) fn relay_interaction_owner(
+    state: &DeliveryState,
+    request: &crate::child_session_runtime::NativeRelayRequest,
+) -> SessionResult<Option<String>> {
+    validate_relay_request(request)?;
+    let mut owners = BTreeSet::new();
+    for record in &state.records {
+        let SessionJournalRecord::Publication(record) = record else {
+            continue;
+        };
+        let binding: SourceBinding =
+            serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+        for source in binding.completed {
+            if !state.steps.iter().any(|step| {
+                step.step_id == source.step_id
+                    && matches!(
+                        step.step_name.as_str(),
+                        "runProxySubagentEvent" | "emitRecordedTaskInputRequest"
+                    )
+            }) {
+                continue;
+            }
+            if source
+                .output
+                .get("nativeStepId")
+                .and_then(JsonValue::as_str)
+                != Some(source.step_id.as_str())
+            {
+                return Err(invalid());
+            }
+            let Some(value) = source
+                .output
+                .get("relayAdmission")
+                .filter(|value| !value.is_null())
+            else {
+                continue;
+            };
+            let admission: crate::child_session_runtime::NativeRelayAdmission =
+                serde_json::from_value(value.clone())?;
+            if admission.session_id != state.terminal.session_run_id {
+                return Err(invalid());
+            }
+            if admission.requests.contains(request)
+                && let Some(owner) = relay_owner_turn(state, &admission.parent_turn_id)?
+            {
+                owners.insert(owner);
+            }
+        }
+    }
+    if owners.len() > 1 {
+        return Err(invalid());
+    }
+    let Some(owner) = owners.into_iter().next() else {
+        return Ok(None);
+    };
+    Ok(state
+        .terminal
+        .interactions
+        .iter()
+        .any(|interaction| {
+            interaction.interaction_id == request.request.request_id
+                && interaction.turn_id == owner
+                && !interaction.settled
+        })
+        .then_some(owner))
+}
+
+/// The original parent binding comes from the actual completed native publication operation,
+/// including legacy-profile operations. A standing proxy or equal child counter is insufficient.
+pub(crate) fn native_relay_parent(
+    run_id: &str,
+    request: &crate::child_session_runtime::NativeRelayRequest,
+    steps: &[Step],
+    events: &[Event],
+) -> SessionResult<Option<String>> {
+    let mut owners = BTreeSet::new();
+    for native in steps.iter().filter(|step| {
+        step.run_id == run_id
+            && step.status == StepStatus::Completed
+            && matches!(
+                step.step_name.as_str(),
+                "runProxySubagentEvent" | "emitRecordedTaskInputRequest"
+            )
+    }) {
+        let Some(output) = native.output.as_ref() else {
+            continue;
+        };
+        let Some(value) = output
+            .get("relayAdmission")
+            .filter(|value| !value.is_null())
+        else {
+            continue;
+        };
+        if output.get("nativeStepId").and_then(JsonValue::as_str) != Some(native.step_id.as_str()) {
+            return Err(invalid());
+        }
+        let source = adam_workflow::store::SessionCompletedSource {
+            step_id: native.step_id.clone(),
+            input: native.input.clone(),
+            output: output.clone(),
+        };
+        verify_completed(run_id, &source, steps, events)?;
+        let admission: crate::child_session_runtime::NativeRelayAdmission =
+            serde_json::from_value(value.clone())?;
+        if admission.session_id != run_id {
+            return Err(invalid());
+        }
+        if admission.requests.contains(request) {
+            owners.insert(admission.parent_turn_id);
+        }
+    }
+    if owners.len() > 1 {
+        return Err(invalid());
+    }
+    Ok(owners.into_iter().next())
 }

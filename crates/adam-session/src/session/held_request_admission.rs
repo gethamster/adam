@@ -58,6 +58,7 @@ struct Attempt {
 struct Recorder {
     sealed: bool,
     committed: Vec<Attempt>,
+    published: Vec<StreamEventBody>,
 }
 
 /// Exact native step's recorder. It cannot be constructed from authored JSON or restored data.
@@ -88,7 +89,9 @@ impl HeldRequestAdmission {
         if self.recorder.lock().sealed
             || !matches!(
                 event,
-                StreamEventBody::InputRequested(_) | StreamEventBody::AuthorizationRequired(_)
+                StreamEventBody::InputRequested(_)
+                    | StreamEventBody::AuthorizationRequired(_)
+                    | StreamEventBody::InputResolved(_)
             )
         {
             return Ok(None);
@@ -135,6 +138,7 @@ impl HeldRequestAdmission {
         }
         let mut recorder = self.recorder.lock();
         if !recorder.sealed {
+            recorder.published.push(attempt.event.clone());
             recorder.committed.push(attempt);
         }
     }
@@ -179,6 +183,127 @@ impl HeldRequestAdmission {
     pub(crate) fn guard(&self) -> RecorderGuard {
         RecorderGuard(self.clone())
     }
+    /// Captures only descriptors ACKed by this native publisher and retained by its own
+    /// resulting checkpoint. It cannot be recreated from a public stream or old state alone.
+    pub(crate) fn relay_admission(
+        &self,
+        original: &crate::durable_session_store::DurableSessionState,
+        transition: &crate::child_session_runtime::SessionStateTransition,
+    ) -> SessionResult<Option<crate::child_session_runtime::NativeRelayAdmission>> {
+        let events = {
+            let mut recorder = self.recorder.lock();
+            recorder.sealed = true;
+            recorder.published.clone()
+        };
+        let state = transition.session_state.as_ref().unwrap_or(original);
+        if original.session_id != self.session_id || state.session_id != self.session_id {
+            return Err(unavailable());
+        }
+        let parent_turn_id = if !original.emission_state.turn_id.is_empty()
+            && original.emission_state.turn_id == state.emission_state.turn_id
+        {
+            original.emission_state.turn_id.clone()
+        } else {
+            String::new()
+        };
+        let native = HarnessSession {
+            session_id: state.session_id.clone(),
+            state: state.session_state().cloned(),
+            ..Default::default()
+        };
+        let original_native = HarnessSession {
+            session_id: original.session_id.clone(),
+            state: original.session_state().cloned(),
+            ..Default::default()
+        };
+        let mut requests = Vec::new();
+        let mut resolutions = Vec::new();
+        for event in events {
+            match event {
+                StreamEventBody::InputRequested(data) => {
+                    for request in data.requests {
+                        let routes = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                            state.session_state(),
+                        );
+                        if !routes.get(&request.request_id).is_some_and(|route| {
+                            route.request_owner.is_some() && route.remote_interaction.is_none()
+                        }) {
+                            continue;
+                        }
+                        if adam_harness::clear_context::verified_proxy_event_if_recorded(
+                            state.session_state(),
+                            &request.request_id,
+                        )?
+                        .is_none()
+                        {
+                            continue;
+                        }
+                        let descriptor =
+                            crate::child_session_runtime::NativeRelayRequest::retained(
+                                &native,
+                                &request.request_id,
+                            )?;
+                        if descriptor.request != request {
+                            return Err(unavailable());
+                        }
+                        if !requests.contains(&descriptor) {
+                            requests.push(descriptor);
+                        }
+                    }
+                }
+                StreamEventBody::InputResolved(data) => {
+                    for resolution in data.resolutions {
+                        let routes = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                            original.session_state(),
+                        );
+                        if !routes.get(&resolution.request_id).is_some_and(|route| {
+                            route.request_owner.is_some() && route.remote_interaction.is_none()
+                        }) {
+                            continue;
+                        }
+                        if adam_harness::clear_context::verified_proxy_event_if_recorded(
+                            original.session_state(),
+                            &resolution.request_id,
+                        )?
+                        .is_none()
+                        {
+                            continue;
+                        }
+                        let descriptor =
+                            crate::child_session_runtime::NativeRelayRequest::retained(
+                                &original_native,
+                                &resolution.request_id,
+                            )?;
+                        if descriptor.request.kind != resolution.kind
+                            || descriptor.event.sequence != data.sequence
+                            || descriptor.event.step_index != data.step_index
+                            || descriptor.event.turn_id != data.turn_id
+                            || (resolution.kind == adam_protocol::InputRequestKind::ToolApproval
+                                && resolution.outcome
+                                    != adam_protocol::InputResolutionOutcome::Ignored)
+                        {
+                            return Err(unavailable());
+                        }
+                        resolutions.push(crate::child_session_runtime::NativeRelayResolution {
+                            request: descriptor,
+                            outcome: resolution.outcome,
+                            response: resolution.response,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok((!requests.is_empty() || !resolutions.is_empty()).then(|| {
+            crate::child_session_runtime::NativeRelayAdmission {
+                session_id: self.session_id.clone(),
+                parent_turn_id,
+                requests,
+                resolutions,
+            }
+        }))
+    }
+
     pub(crate) async fn scope<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         PUBLICATION_RECORDER.scope(self.clone(), future).await
     }

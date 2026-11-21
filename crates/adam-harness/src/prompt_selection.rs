@@ -459,6 +459,29 @@ pub(crate) fn next_request(session: &HarnessSession) -> HarnessResult<Option<Inp
         .map(|h| h.row.request))
 }
 
+/// Describes one exact retained proxy publication, including a prepared/waiting row. This
+/// does not select an answer or bypass any scope, freshness, caller or responder policy.
+#[doc(hidden)]
+pub fn retained_proxy_request(
+    session: &HarnessSession,
+    request_id: &str,
+    event: &crate::pending_input_batches::PendingInputBatchEvent,
+) -> HarnessResult<InputRequest> {
+    let mut matched = crate::prompt_origins::rows(session, &batches(session)?)?
+        .into_iter()
+        .filter(|row| {
+            row.source == crate::prompt_origins::Source::Proxy
+                && !row.closed
+                && row.request.request_id == request_id
+                && row.event.as_ref() == Some(event)
+        });
+    let request = matched.next().ok_or_else(invalid)?.request;
+    if matched.next().is_some() {
+        return Err(invalid());
+    }
+    Ok(request)
+}
+
 pub fn record_local_requests(session: &HarnessSession) -> HarnessResult<HarnessSession> {
     crate::prompt_origins::record_local(session, &batches(session)?)
 }
@@ -1025,5 +1048,97 @@ mod question_hold_tests {
                 .unwrap()
                 .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod retained_proxy_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn exact_native_descriptor_is_readable_while_waiting_without_selecting_or_rebinding_it() {
+        let payload:adam_protocol::SubagentInputRequestHookPayload=serde_json::from_value(json!({
+            "kind":"subagent-input-request","callId":"delegate","childSessionId":"child","childContinuationToken":"child-inbox","subagentName":"worker","inputSource":"source-a",
+            "event":{"sequence":2,"stepIndex":3,"turnId":"child-turn","requests":[{"requestId":"approval","kind":"tool-approval","prompt":"Continue?","action":{"kind":"tool-call","callId":"tool-call","toolName":"write","input":{}}}]}
+        })).unwrap();
+        let entries = crate::proxy_input_requests::to_proxy_input_request_entries(&payload, None);
+        let initial = HarnessSession {
+            session_id: "parent".into(),
+            ..Default::default()
+        };
+        let mut native = crate::proxy_input_requests::upsert_scoped_proxy_input_requests(
+            &initial,
+            &entries,
+            crate::proxy_input_requests::ProxyInputRequestScope {
+                child_continuation_token: &payload.child_continuation_token,
+                request_owner: entries[0].1.request_owner.as_ref(),
+                task_id: None,
+                input_source: payload.input_source.as_deref(),
+            },
+        )
+        .unwrap()
+        .0;
+        let event = crate::pending_input_batches::PendingInputBatchEvent {
+            sequence: 2,
+            step_index: 3,
+            turn_id: "child-turn".into(),
+        };
+        native.state = crate::clear_context::remember_proxy_coordinates(
+            native.state.as_ref(),
+            &["approval".into()],
+            event.clone(),
+        )
+        .unwrap();
+        native = record_proxy_requests(&native, &payload.event.requests, event.clone()).unwrap();
+        let pending:adam_protocol::StreamEventBody=serde_json::from_value(json!({"type":"approval.candidate","data":{"requestId":"approval","candidateId":"candidate","outcome":"pending","responderPrincipalId":"alice","sequence":2,"stepIndex":3,"turnId":"child-turn"}})).unwrap();
+        let waiting = observe_proxy_prompt_event(&native, &pending).unwrap();
+        assert!(
+            next_prompt_head(&waiting, &BTreeSet::new())
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            retained_proxy_request(&waiting, "approval", &event).unwrap(),
+            payload.event.requests[0]
+        );
+        let mut wrong = event.clone();
+        wrong.step_index += 1;
+        assert!(retained_proxy_request(&waiting, "approval", &wrong).is_err());
+        assert!(retained_proxy_request(&waiting, "foreign", &event).is_err());
+        let closed = observe_proxy_prompt_event(
+            &waiting,
+            &adam_protocol::StreamEventBody::InputResolved(adam_protocol::InputResolvedData {
+                sequence: 2,
+                step_index: 3,
+                turn_id: "child-turn".into(),
+                resolutions: vec![adam_protocol::InputResolution {
+                    request_id: "approval".into(),
+                    kind: adam_protocol::InputRequestKind::ToolApproval,
+                    outcome: adam_protocol::InputResolutionOutcome::Ignored,
+                    response: None,
+                }],
+            }),
+        )
+        .unwrap();
+        assert!(retained_proxy_request(&closed, "approval", &event).is_err());
+        let mut changed = waiting.clone();
+        changed
+            .state
+            .as_mut()
+            .unwrap()
+            .get_mut(crate::proxy_input_requests::PROXY_INPUT_REQUESTS_KEY)
+            .unwrap()["approval"]["requestOwner"]["childSessionId"] = json!("foreign");
+        assert!(retained_proxy_request(&changed, "approval", &event).is_err());
+        let local = crate::pending_input_batches::append_pending_input_batch(
+            &initial,
+            Some(event.clone()),
+            None,
+            payload.event.requests.clone(),
+            None,
+            Vec::new(),
+        );
+        let local = record_local_requests(&local).unwrap();
+        assert!(retained_proxy_request(&local, "approval", &event).is_err());
     }
 }

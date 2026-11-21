@@ -42,6 +42,109 @@ pub struct RoutedPayloadIndices {
     pub response_indices: Vec<Option<usize>>,
 }
 
+/// Original native relay descriptor. Source text correlates this owner; it is not a capability.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRelayRequest {
+    pub request: adam_protocol::InputRequest,
+    pub route: adam_harness::proxy_input_requests::ProxyInputRequest,
+    pub event: adam_harness::pending_input_batches::PendingInputBatchEvent,
+}
+
+impl NativeRelayRequest {
+    pub fn retained(
+        session: &adam_harness::types::HarnessSession,
+        id: &str,
+    ) -> SessionResult<Self> {
+        let route =
+            adam_harness::proxy_input_requests::get_proxy_input_requests(session.state.as_ref())
+                .get(id)
+                .cloned()
+                .ok_or_else(|| {
+                    crate::error::SessionError::message("The native relay owner is unavailable.")
+                })?;
+        let event = adam_harness::clear_context::verified_proxy_event_if_recorded(
+            session.state.as_ref(),
+            id,
+        )?
+        .ok_or_else(|| {
+            crate::error::SessionError::message("The native relay publication is unavailable.")
+        })?;
+        let request = adam_harness::prompt_selection::retained_proxy_request(session, id, &event)?;
+        if route.kind != request.kind
+            || route.request_owner.is_none()
+            || route.remote_interaction.is_some()
+        {
+            return Err(crate::error::SessionError::message(
+                "The native relay descriptor does not match its request.",
+            ));
+        }
+        Ok(Self {
+            request,
+            route,
+            event,
+        })
+    }
+}
+
+/// Parent-owned asks decide here; a descendant transport only acknowledges forwarding.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NativeRelayAnswerDisposition {
+    Forwarded,
+    Answered,
+}
+
+/// One successfully forwarded response with its original native inbox provenance.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NativeRelayedAnswer {
+    pub disposition: NativeRelayAnswerDisposition,
+    pub request: NativeRelayRequest,
+    pub response: adam_protocol::InputResponse,
+    pub sources: Vec<crate::session::delivery_receipts::NativeAnswerSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NativeRelayRouting {
+    pub session_id: String,
+    pub parent_turn_id: String,
+    /// Zero/one preserves absent versus explicitly-null native context during replay.
+    pub inherited_auth: Vec<adam_protocol::JsonValue>,
+    pub answers: Vec<NativeRelayedAnswer>,
+    pub remaining: Vec<NativeRelayRequest>,
+    pub has_parent_work: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NativeRelayResolution {
+    pub request: NativeRelayRequest,
+    pub outcome: adam_protocol::InputResolutionOutcome,
+    pub response: Option<adam_protocol::InputResponse>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NativeRelayAdmission {
+    pub session_id: String,
+    pub parent_turn_id: String,
+    pub requests: Vec<NativeRelayRequest>,
+    pub resolutions: Vec<NativeRelayResolution>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CompletedRelaySource {
+    pub step_id: Option<String>,
+    pub input: adam_protocol::JsonValue,
+    pub output: adam_protocol::JsonValue,
+}
+
 /// A Session-owned publication, executed only inside its existing routing step.
 /// The writable is retained from the owning cursor, never reconstructed from event data.
 #[derive(Clone)]
@@ -56,6 +159,10 @@ pub struct SessionEventPublication {
     >,
     step: Option<adam_workflow::StepCtx>,
     route_indices: Arc<parking_lot::Mutex<Option<Vec<RoutedPayloadIndices>>>>,
+    native_state: Option<Arc<DurableSessionState>>,
+    inherited_auth: Option<adam_protocol::JsonValue>,
+    relay_routing: Arc<parking_lot::Mutex<Option<NativeRelayRouting>>>,
+    completed_relay: Arc<parking_lot::Mutex<Option<CompletedRelaySource>>>,
 }
 
 /// Explicit native publication supplied by an embedder or standalone transport fixture.
@@ -85,8 +192,17 @@ pub struct SessionEventPublicationResult {
 }
 
 impl SessionEventPublication {
-    pub(crate) fn new(writable: RunWritable, owner_turn_id: String) -> Self {
+    pub(crate) fn new(
+        writable: RunWritable,
+        state: &DurableSessionState,
+        context: &JsonObject,
+    ) -> Self {
+        let owner_turn_id = state.emission_state.turn_id.clone();
         Self {
+            native_state: Some(Arc::new(state.clone())),
+            inherited_auth: context.get(adam_context::keys::AUTH_KEY.name()).cloned(),
+            relay_routing: Arc::default(),
+            completed_relay: Arc::default(),
             publish: Arc::new(move |step, input| {
                 let writable = writable.clone();
                 let owner_turn_id = owner_turn_id.clone();
@@ -128,6 +244,10 @@ impl SessionEventPublication {
             publish: Arc::new(move |_, input| publish(input)),
             step: None,
             route_indices: Arc::default(),
+            native_state: None,
+            inherited_auth: None,
+            relay_routing: Arc::default(),
+            completed_relay: Arc::default(),
         }
     }
 
@@ -136,7 +256,71 @@ impl SessionEventPublication {
             publish: self.publish.clone(),
             step: Some(step),
             route_indices: self.route_indices.clone(),
+            native_state: self.native_state.clone(),
+            inherited_auth: self.inherited_auth.clone(),
+            relay_routing: self.relay_routing.clone(),
+            completed_relay: self.completed_relay.clone(),
         }
+    }
+
+    /// The native capability checks every descriptor against its actual cursor checkpoint.
+    /// Standalone callbacks cannot mint a completed Session source.
+    pub fn record_relay_answers(
+        &self,
+        answers: Vec<NativeRelayedAnswer>,
+        remaining: Vec<NativeRelayRequest>,
+        has_parent_work: bool,
+        cancelled: bool,
+    ) -> SessionResult<()> {
+        let Some(state) = &self.native_state else {
+            return Ok(());
+        };
+        let session = adam_harness::types::HarnessSession {
+            session_id: state.session_id.clone(),
+            state: state.session_state().cloned(),
+            ..Default::default()
+        };
+        for request in answers
+            .iter()
+            .map(|answer| &answer.request)
+            .chain(remaining.iter())
+        {
+            if NativeRelayRequest::retained(&session, &request.request.request_id)? != *request {
+                return Err(crate::error::SessionError::message(
+                    "The relay result changed its native owner.",
+                ));
+            }
+        }
+        let mut saved = self.relay_routing.lock();
+        if saved.is_some() {
+            return Err(crate::error::SessionError::message(
+                "The native relay result was recorded twice.",
+            ));
+        }
+        *saved = Some(NativeRelayRouting {
+            session_id: state.session_id.clone(),
+            parent_turn_id: state.emission_state.turn_id.clone(),
+            inherited_auth: self.inherited_auth.clone().into_iter().collect(),
+            answers,
+            remaining,
+            has_parent_work,
+            cancelled,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn record_completed_relay_source(&self, source: CompletedRelaySource) {
+        *self.completed_relay.lock() = Some(source);
+    }
+    pub(crate) fn completed_relay_source(&self) -> Option<CompletedRelaySource> {
+        self.completed_relay.lock().clone()
+    }
+
+    pub(crate) fn relay_routing(&self) -> Option<NativeRelayRouting> {
+        self.relay_routing.lock().clone()
+    }
+    pub(crate) fn restore_relay_routing(&self, routing: NativeRelayRouting) {
+        *self.relay_routing.lock() = Some(routing);
     }
 
     pub fn record_remainder_indices(&self, indices: Vec<RoutedPayloadIndices>) {
@@ -698,7 +882,8 @@ mod tests {
                 state.session_id.clone(),
                 None,
             ),
-            state.emission_state.turn_id.clone(),
+            &state,
+            &JsonObject::new(),
         );
         let error = publication
             .publish(SessionEventPublicationInput {
@@ -734,7 +919,8 @@ mod tests {
                         state.session_id.clone(),
                         None,
                     ),
-                    state.emission_state.turn_id.clone(),
+                    &state,
+                    &JsonObject::new(),
                 ),
             )
             .await

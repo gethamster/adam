@@ -44,6 +44,89 @@ impl SessionStateCursor {
         &self.session_state
     }
 
+    /// Finishes only this routing source's accepted answer. The completed source is verified
+    /// inside its own sibling step; publication never invokes the answer transport again.
+    pub(crate) async fn publish_completed_relay_answers(
+        &mut self,
+        source: crate::child_session_runtime::CompletedRelaySource,
+    ) -> SessionResult<()> {
+        let Some(step_id) = source.step_id else {
+            return Ok(());
+        };
+        let Some(value) = source
+            .output
+            .get("relayRouting")
+            .filter(|value| !value.is_null())
+        else {
+            return Ok(());
+        };
+        let routing: crate::child_session_runtime::NativeRelayRouting =
+            serde_json::from_value(value.clone())?;
+        if routing.answers.is_empty() {
+            return Ok(());
+        }
+        let source = adam_workflow::store::SessionCompletedSource {
+            step_id,
+            input: source.input,
+            output: source.output,
+        };
+        let input = serde_json::json!({"source":source,"serializedContext":self.serialized_context,"sessionState":self.session_state});
+        let writable = self.session_writable.clone();
+        let recorded=self.workflow_ctx().step("publishRelayedAnswers",input,move|step,input|{
+            let writable=writable.clone();
+            async move {
+                let result=async {
+                    // An interrupted attempt may have invoked an authored callback. Its unknown
+                    // ACK cannot authorize callback/effect replay, even after a physical rollback.
+                    if step.attempt!=1{return Err(super::delivery_state::invalid());}
+                    let source:adam_workflow::store::SessionCompletedSource=serde_json::from_value(input["source"].clone())?;
+                    let routing=super::delivery_settlement::verified_relay_routing(&step,&source).await?;
+                    let state:DurableSessionState=serde_json::from_value(input["sessionState"].clone())?;
+                    let mut context:JsonObject=serde_json::from_value(input["serializedContext"].clone())?;
+                    let Some(routing)=routing else{
+                        if super::delivery_publication::enabled(&context){return Err(super::delivery_state::invalid());}
+                        return Ok(SessionStateTransition::default());
+                    };
+                    if state.session_id!=step.run_id || state.emission_state.turn_id!=routing.parent_turn_id{return Err(super::delivery_state::invalid());}
+                    let bound=step.bind_writable(&writable)?;
+                    bound.write_many(Vec::new()).await?;
+                    let mut ids=context.get(adam_context::keys::TURN_DELIVERY_IDS_KEY.name()).cloned().map(serde_json::from_value::<Vec<String>>).transpose()?.unwrap_or_default();
+                    for source in routing.answers.iter().flat_map(|answer|&answer.sources){for id in source.delivery_ids(){if !ids.contains(id){ids.push(id.clone());}}}
+                    context.insert(adam_context::keys::TURN_DELIVERY_IDS_KEY.name().into(),serde_json::to_value(ids)?);
+                    let mut groups=std::collections::BTreeMap::new();
+                    for answer in &routing.answers{
+                        let request=&answer.request;
+                        let source=serde_json::to_string(&("relay",&request.route.child_continuation_token,&request.route.input_source))?;
+                        groups.entry((source,request.event.sequence,request.event.step_index,request.event.turn_id.clone())).or_insert_with(Vec::new).push(adam_protocol::InputResolution{
+                            request_id:request.request.request_id.clone(),kind:request.request.kind,outcome:adam_protocol::InputResolutionOutcome::Answered,response:Some(answer.response.clone()),
+                        });
+                    }
+                    for ((source,sequence,step_index,turn_id),resolutions) in groups{
+                        let published=publish_session_events_with_source(&step,&bound,crate::child_session_runtime::SessionEventPublicationInput{
+                            serialized_context:context.clone(),session_state:state.clone(),events:vec![adam_protocol::StreamEventBody::InputResolved(adam_protocol::InputResolvedData{sequence,step_index,turn_id,resolutions})],turn_id:routing.parent_turn_id.clone(),
+                        },false,Some(source)).await?;
+                        if let Some(next)=published.transition.serialized_context{context=next;}
+                    }
+                    if !routing.parent_turn_id.is_empty()&&!routing.remaining.is_empty()&&!routing.has_parent_work&&!routing.cancelled{
+                        let published=publish_session_events_with_source(&step,&bound,crate::child_session_runtime::SessionEventPublicationInput{
+                            serialized_context:context.clone(),session_state:state.clone(),events:vec![adam_protocol::create_session_waiting_event(&state.continuation_token)],turn_id:routing.parent_turn_id.clone(),
+                        },false,None).await?;
+                        if let Some(next)=published.transition.serialized_context{context=next;}
+                    }
+                    if super::delivery_publication::enabled(&context){super::delivery_settlement::publish_relay_answer_facts(&step,&input,&source,&routing).await?;}
+                    bound.write_many(Vec::new()).await?;
+                    Ok::<_,crate::error::SessionError>(SessionStateTransition{serialized_context:Some(context),session_state:None})
+                }.await;
+                // Retain failure as a completed outcome: a cold replay does not re-run hooks,
+                // forwarding or a tool after the operation's ACK became unknown.
+                Ok(match result {Ok(value)=>serde_json::json!({"ok":value}),Err(error)=>serde_json::json!({"error":crate::child_session_steps::encode_error(&error)})})
+            }
+        }).await?;
+        let transition: SessionStateTransition =
+            crate::child_session_steps::decode_envelope(recorded)?;
+        self.apply(&transition).await
+    }
+
     /// Reads the current unreported contribution without advancing its notification watermark.
     pub(crate) fn unreported_session_usage(&self) -> adam_protocol::TokenUsage {
         let session = adam_harness::types::HarnessSession {
@@ -84,7 +167,8 @@ impl SessionStateCursor {
     pub fn event_publication(&self) -> crate::child_session_runtime::SessionEventPublication {
         crate::child_session_runtime::SessionEventPublication::new(
             self.session_writable.clone(),
-            self.session_state.emission_state.turn_id.clone(),
+            &self.session_state,
+            &self.serialized_context,
         )
     }
 
@@ -285,17 +369,28 @@ impl SessionStateCursor {
                 event.clone(),
             ),
         };
+        let source_aware = input_source.is_some();
+        let original = std::sync::Arc::new(self.session_state.clone());
+        let modern = super::delivery_publication::enabled(&self.serialized_context);
         let input = match input_source {
             Some(input_source) => serde_json::json!({"event":event,"inputSource":input_source}),
             None => serde_json::to_value(event)?,
         };
+        let original_input = input.clone();
         let recorded = self
             .workflow_ctx()
-            .step(step_name, input, move |_step, _input| {
+            .step(step_name, input, move |step, _input| {
                 let operation = operation.clone();
+                let original=original.clone();
                 async move {
-                    Ok(match operation().await {
-                        Ok(value) => serde_json::json!({"ok": value}),
+                    let recorder=source_aware.then(||super::held_request_admission::HeldRequestAdmission::new(original.session_id.clone(),&step));
+                    let _guard=recorder.as_ref().map(|recorder|recorder.guard());
+                    let result=match &recorder{Some(recorder)=>recorder.scope(operation()).await,None=>operation().await};
+                    Ok(match result {
+                        Ok(value) => if let Some(recorder)=&recorder{
+                            let admission=recorder.relay_admission(&original,&value).map_err(|error|adam_workflow::StepError::fatal(error.to_string()))?;
+                            serde_json::json!({"ok":value,"relayAdmission":admission,"nativeStepId":step.step_id})
+                        }else{serde_json::json!({"ok":value})},
                         Err(error) => serde_json::json!({
                             "error": crate::child_session_steps::encode_error(&error)
                         }),
@@ -303,6 +398,18 @@ impl SessionStateCursor {
                 }
             })
             .await?;
+        if modern
+            && recorded
+                .get("relayAdmission")
+                .is_some_and(|value| !value.is_null())
+        {
+            super::delivery_settlement::publish_relay_admission(
+                self.workflow_ctx(),
+                &original_input,
+                &recorded,
+            )
+            .await?;
+        }
         // Old completed histories already published. Never reemit or backfill their hooks.
         if recorded.is_null() {
             Ok(SessionStateTransition::default())
@@ -354,9 +461,19 @@ pub(crate) async fn publish_session_events(
     input: crate::child_session_runtime::SessionEventPublicationInput,
     can_cancel_turn: bool,
 ) -> SessionResult<crate::child_session_runtime::SessionEventPublicationResult> {
+    publish_session_events_with_source(step, writable, input, can_cancel_turn, None).await
+}
+
+async fn publish_session_events_with_source(
+    step: &adam_workflow::StepCtx,
+    writable: &RunWritable,
+    input: crate::child_session_runtime::SessionEventPublicationInput,
+    can_cancel_turn: bool,
+    input_source: Option<String>,
+) -> SessionResult<crate::child_session_runtime::SessionEventPublicationResult> {
     use super::event_sink::{
         HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkInput,
-        create_session_event_sink_with_cancellation,
+        create_session_event_sink_with_source,
     };
     use crate::child_session_runtime::{SessionEventPublicationResult, SessionStateTransition};
     use adam_context::{ContextReaderExt, serialize_context, share};
@@ -420,7 +537,7 @@ pub(crate) async fn publish_session_events(
     } else {
         HookTurnCancellation::Ineligible
     };
-    let sink = create_session_event_sink_with_cancellation(
+    let sink = create_session_event_sink_with_source(
         SessionEventSinkInput {
             adapter,
             ctx: ctx.clone(),
@@ -437,6 +554,7 @@ pub(crate) async fn publish_session_events(
             is_first_turn: false,
         },
         scope,
+        input_source,
     );
     for event in input.events {
         (sink.handle_event)(event, None).await?;

@@ -17,6 +17,14 @@ async fn collect_approval_response(
     accepted: serde_json::Value,
     wire: &[serde_json::Value],
 ) -> (ClientSession, MessageResponse, Vec<StreamEvent>) {
+    collect_response(accepted, wire, "approval-1").await
+}
+
+async fn collect_response(
+    accepted: serde_json::Value,
+    wire: &[serde_json::Value],
+    request_id: &str,
+) -> (ClientSession, MessageResponse, Vec<StreamEvent>) {
     let lines: Vec<_> = wire.iter().map(serde_json::Value::to_string).collect();
     let has_delivery = accepted
         .get("deliveryId")
@@ -52,7 +60,7 @@ async fn collect_approval_response(
     let response = session
         .respond(
             vec![InputResponse {
-                request_id: "approval-1".into(),
+                request_id: request_id.into(),
                 option_id: Some("approve".into()),
                 text: None,
             }],
@@ -228,4 +236,90 @@ async fn send_requires_a_delivery_id_even_when_legacy_approval_responses_do_not(
         1,
         "only the message POST is allowed; no event stream is opened"
     );
+}
+
+#[tokio::test]
+async fn partial_question_response_stops_at_its_delivery_rest_without_consuming_the_sibling() {
+    use serde_json::json;
+    let event = |kind: &str, data: serde_json::Value, delivery: &str| {
+        json!({
+            "type":kind,"data":data,"meta":{"at":"2026-11-21T00:00:00Z","deliveryIds":[delivery]}
+        })
+    };
+    let waiting = |delivery| {
+        event(
+            "session.waiting",
+            json!({"continuationToken":"sess_1","wait":"next-user-message"}),
+            delivery,
+        )
+    };
+    let resolved = |request: &str, delivery| {
+        event(
+            "input.resolved",
+            json!({
+                "sequence":1,"stepIndex":0,"turnId":"original-held-turn","resolutions":[{
+                    "kind":"question","requestId":request,"outcome":"answered","response":{"requestId":request,"text":"yes"}
+                }]
+            }),
+            delivery,
+        )
+    };
+    let a = resolved("ask-a", "accepted-a");
+    let rest = waiting("accepted-a");
+    let wire = vec![
+        waiting("older-message"),
+        a.clone(),
+        waiting("foreign-answer"),
+        rest.clone(),
+        resolved("ask-b", "accepted-b"),
+        event(
+            "turn.completed",
+            json!({"sequence":2,"turnId":"original-held-turn"}),
+            "accepted-b",
+        ),
+        waiting("accepted-b"),
+    ];
+    let (session, response, actual) = collect_response(
+        json!({"sessionId":"sess_1","deliveryId":"accepted-a"}),
+        &wire,
+        "ask-a",
+    )
+    .await;
+    let expected = vec![a, rest]
+        .into_iter()
+        .map(|event| serde_json::from_value::<StreamEvent>(event).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    assert_eq!(response.delivery_id.as_deref(), Some("accepted-a"));
+    assert_eq!(
+        session.state().stream_index,
+        4,
+        "B's answer and the later turn end remain unread"
+    );
+    assert!(
+        !actual
+            .iter()
+            .any(|event| matches!(event.body, StreamEventBody::TurnCompleted(_)))
+    );
+}
+
+#[tokio::test]
+async fn legacy_partial_question_response_without_receipt_stops_at_the_first_new_rest() {
+    use serde_json::json;
+    let resolution = json!({"type":"input.resolved","data":{"sequence":1,"stepIndex":0,"turnId":"held","resolutions":[{"kind":"question","requestId":"ask-a","outcome":"answered"}]}});
+    let rest = json!({"type":"session.waiting","data":{"continuationToken":"sess_1","wait":"next-user-message"}});
+    let later = json!({"type":"input.resolved","data":{"sequence":1,"stepIndex":0,"turnId":"held","resolutions":[{"kind":"question","requestId":"ask-b","outcome":"answered"}]}});
+    let (session, response, actual) = collect_response(
+        json!({"sessionId":"sess_1"}),
+        &[resolution, rest, later],
+        "ask-a",
+    )
+    .await;
+    assert_eq!(response.delivery_id, None);
+    assert_eq!(actual.len(), 2);
+    assert!(matches!(
+        actual.last().map(|event| &event.body),
+        Some(StreamEventBody::SessionWaiting(_))
+    ));
+    assert_eq!(session.state().stream_index, 2);
 }

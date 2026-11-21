@@ -28,6 +28,8 @@ struct EventFailure {
     run_id: String,
     event_type: EventType,
     remaining: usize,
+    step_name: Option<String>,
+    step_correlation: Option<String>,
 }
 
 /// Wraps a store and fails the N-th `create_event` call.
@@ -39,6 +41,7 @@ pub struct ChaosStore {
     mode: ChaosMode,
     failures: AtomicUsize,
     stream_namespace: Option<String>,
+    stream_run: Option<String>,
     stream_calls: AtomicUsize,
     stream_fail_at: AtomicUsize,
     stream_event_fault: Option<(String, AtomicUsize)>,
@@ -55,6 +58,7 @@ impl ChaosStore {
             mode,
             failures: AtomicUsize::new(0),
             stream_namespace: None,
+            stream_run: None,
             stream_calls: AtomicUsize::new(0),
             stream_fail_at: AtomicUsize::new(usize::MAX),
             stream_event_fault: None,
@@ -83,6 +87,20 @@ impl ChaosStore {
             run_id: run_id.to_string(),
             event_type,
             remaining: failures,
+            step_name: None,
+            step_correlation: None,
+        });
+    }
+
+    /// Arms completion failure for the first matching native step started after this call.
+    /// Its actual correlation ID also selects completions which omit the optional step name.
+    pub fn arm_step_completion_failure(&self, run_id: &str, step_name: &str, failures: usize) {
+        *self.event_fault.lock() = Some(EventFailure {
+            run_id: run_id.to_string(),
+            event_type: EventType::StepCompleted,
+            remaining: failures,
+            step_name: Some(step_name.to_string()),
+            step_correlation: None,
         });
     }
 
@@ -97,9 +115,26 @@ impl ChaosStore {
             return false;
         };
         if run_id.or(params.run_id.as_deref()) != Some(target.run_id.as_str())
-            || request.data.event_type() != target.event_type
             || target.remaining == 0
         {
+            return false;
+        }
+        if let Some(name) = &target.step_name {
+            match &request.data {
+                EventData::StepStarted { step_name, .. } => {
+                    if step_name.as_ref() == Some(name) && target.step_correlation.is_none() {
+                        target.step_correlation = request.correlation_id.clone();
+                    }
+                    return false;
+                }
+                EventData::StepCompleted { step_name, .. }
+                    if target.step_correlation.is_some()
+                        && request.correlation_id == target.step_correlation
+                        && step_name.as_ref().is_none_or(|actual| actual == name) => {}
+                _ => return false,
+            }
+        }
+        if request.data.event_type() != target.event_type {
             return false;
         }
         target.remaining -= 1;
@@ -123,6 +158,19 @@ impl ChaosStore {
         self.stream_namespace = Some(namespace.into());
         self.stream_event_fault = Some((event_type.into(), AtomicUsize::new(failures)));
         self
+    }
+
+    /// Restricts stream faults to one exact native run; event selectors remain independent.
+    pub fn with_stream_fault_run(mut self, run_id: impl Into<String>) -> Self {
+        self.stream_run = Some(run_id.into());
+        self
+    }
+
+    fn stream_should_fail_for_run(&self, run_id: &str, name: &str, chunks: &[Bytes]) -> bool {
+        self.stream_run
+            .as_deref()
+            .is_none_or(|expected| expected == run_id)
+            && self.stream_should_fail(name, chunks)
     }
 
     fn stream_should_fail(&self, name: &str, chunks: &[Bytes]) -> bool {
@@ -195,10 +243,9 @@ impl WorldStore for ChaosStore {
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<PublicationReceipt>> {
         Box::pin(async move {
-            let fail = request
-                .appends
-                .iter()
-                .any(|append| self.stream_should_fail(&append.name, &append.chunks));
+            let fail = request.appends.iter().any(|append| {
+                self.stream_should_fail_for_run(run_id, &append.name, &append.chunks)
+            });
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::PublicationWriteNotCommitted(
@@ -368,7 +415,7 @@ impl WorldStore for ChaosStore {
         chunks: Vec<Bytes>,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
-            let fail = self.stream_should_fail(name, &chunks);
+            let fail = self.stream_should_fail_for_run(run_id, name, &chunks);
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(
@@ -393,7 +440,7 @@ impl WorldStore for ChaosStore {
         owner: &'a ExecutionOwner,
     ) -> BoxFuture<'a, StoreResult<u64>> {
         Box::pin(async move {
-            let fail = self.stream_should_fail(name, &chunks);
+            let fail = self.stream_should_fail_for_run(run_id, name, &chunks);
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
                 return Err(WorldError::Storage(
@@ -866,6 +913,106 @@ mod targeted_event_tests {
     use serde_json::json;
 
     #[test]
+    fn named_step_completion_fault_uses_exact_started_run_and_correlation() {
+        let store = ChaosStore::new(
+            Arc::new(crate::MemoryStore::new()),
+            usize::MAX,
+            ChaosMode::BeforeCommit,
+        );
+        let started = |id, name: &str| {
+            CreateEvent::new(
+                id,
+                EventData::StepStarted {
+                    step_name: Some(name.into()),
+                    attempt: Some(1),
+                    owner_message_id: None,
+                },
+            )
+        };
+        let completed = |id, name: Option<&str>| {
+            CreateEvent::new(
+                id,
+                EventData::StepCompleted {
+                    step_name: name.map(str::to_string),
+                    result: json!(null),
+                },
+            )
+        };
+        let params = CreateEventParams::default();
+        store.arm_step_completion_failure("target", "publishRelayedAnswers", 1);
+        assert!(!store.event_should_fail(
+            Some("other"),
+            &started(Some("source"), "publishRelayedAnswers"),
+            &params
+        ));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &completed(Some("source"), None),
+            &params
+        ));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &started(Some("other-step"), "unrelated"),
+            &params
+        ));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &started(None, "publishRelayedAnswers"),
+            &params
+        ));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &started(Some("source"), "publishRelayedAnswers"),
+            &params
+        ));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &completed(Some("other-step"), None),
+            &params
+        ));
+        assert!(!store.event_should_fail(Some("other"), &completed(Some("source"), None), &params));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &completed(Some("source"), Some("unrelated")),
+            &params
+        ));
+        assert!(store.event_should_fail(Some("target"), &completed(Some("source"), None), &params));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &completed(Some("source"), None),
+            &params
+        ));
+        store.arm_step_completion_failure("target", "publishRelayedAnswers", 1);
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &completed(Some("source"), None),
+            &params
+        ));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &started(Some("new-source"), "publishRelayedAnswers"),
+            &params
+        ));
+        store.disarm();
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &completed(Some("new-source"), None),
+            &params
+        ));
+        store.arm_event_failure("target", EventType::StepCompleted, 1);
+        assert!(store.event_should_fail(
+            Some("target"),
+            &completed(Some("any-source"), None),
+            &params
+        ));
+        assert!(!store.event_should_fail(
+            Some("target"),
+            &completed(Some("any-source"), None),
+            &params
+        ));
+    }
+
+    #[test]
     fn stream_fact_faults_ignore_probes_and_preserve_legacy_event_matching() {
         let fault = ChaosStore::new(
             Arc::new(crate::MemoryStore::new()),
@@ -898,7 +1045,39 @@ mod targeted_event_tests {
             .unwrap(),
         );
         assert!(!fault.stream_should_fail(SESSION_LINES_STREAM, &[unrelated]));
-        assert!(fault.stream_should_fail(SESSION_LINES_STREAM, std::slice::from_ref(&matching)));
+        assert!(fault.stream_should_fail_for_run(
+            "unscoped-run",
+            SESSION_LINES_STREAM,
+            std::slice::from_ref(&matching)
+        ));
+        let scoped = ChaosStore::new(
+            Arc::new(crate::MemoryStore::new()),
+            usize::MAX,
+            ChaosMode::BeforeCommit,
+        )
+        .with_stream_event_failures(SESSION_LINES_STREAM, "session.started", 1)
+        .with_stream_fault_run("parent");
+        assert!(!scoped.stream_should_fail_for_run(
+            "child",
+            SESSION_LINES_STREAM,
+            std::slice::from_ref(&matching)
+        ));
+        assert_eq!(scoped.stream_write_calls(), 0);
+        assert!(scoped.stream_should_fail_for_run(
+            "parent",
+            SESSION_LINES_STREAM,
+            std::slice::from_ref(&matching)
+        ));
+        assert!(!scoped.stream_should_fail_for_run(
+            "child",
+            SESSION_LINES_STREAM,
+            std::slice::from_ref(&matching)
+        ));
+        assert!(!scoped.stream_should_fail_for_run(
+            "parent",
+            SESSION_LINES_STREAM,
+            std::slice::from_ref(&matching)
+        ));
         assert!(!fault.stream_should_fail(SESSION_LINES_STREAM, &[matching]));
         let legacy = ChaosStore::new(
             Arc::new(crate::MemoryStore::new()),

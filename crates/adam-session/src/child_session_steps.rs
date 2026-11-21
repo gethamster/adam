@@ -102,7 +102,8 @@ impl StepChildSessionRuntime {
         &self,
         name: &str,
         input: JsonValue,
-        session_id: String,
+        original: Arc<DurableSessionState>,
+        modern: bool,
         op: F,
     ) -> SessionResult<SessionStateTransition>
     where
@@ -111,18 +112,34 @@ impl StepChildSessionRuntime {
     {
         let inner = Arc::clone(&self.inner);
         let op = Arc::new(op);
+        let original_input = input.clone();
         let recorded = self.ctx.step(name, input, move |step, _input| {
-            let (inner, op, session_id) = (inner.clone(), op.clone(), session_id.clone());
+            let (inner, op, original) = (inner.clone(), op.clone(), original.clone());
             async move {
-                let recorder = crate::session::held_request_admission::HeldRequestAdmission::new(session_id, &step);
+                let recorder = crate::session::held_request_admission::HeldRequestAdmission::new(original.session_id.clone(), &step);
                 let _guard = recorder.guard();
                 let result = recorder.scope(op(inner)).await.and_then(|transition| recorder.fold_transition(transition));
                 Ok(match result {
-                    Ok(value) => serde_json::json!({"ok":serde_json::to_value(value).map_err(|e| StepError::fatal(e.to_string()))?}),
+                    Ok(value) => {
+                        let admission = recorder.relay_admission(&original, &value).map_err(|error| StepError::fatal(error.to_string()))?;
+                        serde_json::json!({"ok":serde_json::to_value(value).map_err(|e| StepError::fatal(e.to_string()))?,"relayAdmission":admission,"nativeStepId":step.step_id})
+                    },
                     Err(error) => serde_json::json!({"error":encode_error(&error)}),
                 })
             }
         }).await?;
+        if modern
+            && recorded
+                .get("relayAdmission")
+                .is_some_and(|value| !value.is_null())
+        {
+            crate::session::delivery_settlement::publish_relay_admission(
+                &self.ctx,
+                &original_input,
+                &recorded,
+            )
+            .await?;
+        }
         decode_envelope(recorded)
     }
 }
@@ -250,6 +267,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         // Keep the established step name/input projection and invocation order unchanged.
         let receipt_evidence = receipt_evidence.to_vec();
         let input = serde_json::json!({ "delivery": to_json(&delivery) });
+        let source_input = input.clone();
         let inner = self.inner.clone();
         let ctx = self.ctx.clone();
         Box::pin(async move {
@@ -262,8 +280,9 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                         state.clone(),
                         delivery.clone(),
                         receipt_evidence.clone(),
-                        publication.bind(step),
+                        publication.bind(step.clone()),
                     );
+                    let step_id = step.step_id.clone();
                     async move {
                         let index_publication=publication.clone();
                         Ok(
@@ -278,7 +297,7 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                                 .await
                             {
                                 Ok(value) => serde_json::json!({"ok": serde_json::to_value(value)
-                            .map_err(|error| StepError::fatal(error.to_string()))?,"sourceIndices":index_publication.remainder_indices()}),
+                            .map_err(|error| StepError::fatal(error.to_string()))?,"sourceIndices":index_publication.remainder_indices(),"relayRouting":index_publication.relay_routing(),"nativeStepId":step_id}),
                                 Err(error) => serde_json::json!({"error": encode_error(&error)}),
                             },
                         )
@@ -292,6 +311,20 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
                 return_publication
                     .record_remainder_indices(serde_json::from_value(indices.clone())?);
             }
+            if let Some(routing) = output.get("relayRouting").filter(|value| !value.is_null()) {
+                return_publication.restore_relay_routing(serde_json::from_value(routing.clone())?);
+            }
+            // The next Session-owned operation verifies this exact native source before publication.
+            return_publication.record_completed_relay_source(
+                crate::child_session_runtime::CompletedRelaySource {
+                    step_id: output
+                        .get("nativeStepId")
+                        .and_then(JsonValue::as_str)
+                        .map(str::to_owned),
+                    input: source_input,
+                    output: output.clone(),
+                },
+            );
             decode_envelope(output)
         })
     }
@@ -522,7 +555,8 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         Box::pin(self.publication_step(
             "runProxySubagentEvent",
             input,
-            state.session_id.clone(),
+            Arc::new(state.clone()),
+            crate::session::delivery_publication::enabled(serialized_context),
             move |inner| {
                 let (context, state) = (context.clone(), state.clone());
                 let (payload, answer_hook) = (payload.clone(), answer_hook.clone());
@@ -555,7 +589,8 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         Box::pin(self.publication_step(
             "runProxySubagentEvent",
             input,
-            state.session_id.clone(),
+            Arc::new(state.clone()),
+            crate::session::delivery_publication::enabled(serialized_context),
             move |inner| {
                 let (context, state, payload) = (context.clone(), state.clone(), payload.clone());
                 async move {
@@ -586,7 +621,8 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         Box::pin(self.publication_step(
             "runProxyRemoteInteraction",
             input,
-            state.session_id.clone(),
+            Arc::new(state.clone()),
+            crate::session::delivery_publication::enabled(serialized_context),
             move |inner| {
                 let (context, state, payload, answer_hook) = (
                     context.clone(),
@@ -696,7 +732,8 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         Box::pin(self.publication_step(
             "emitRecordedTaskInputRequest",
             input,
-            state.session_id.clone(),
+            Arc::new(state.clone()),
+            crate::session::delivery_publication::enabled(serialized_context),
             move |inner| {
                 let (context, state, request) = (context.clone(), state.clone(), request.clone());
                 async move {
@@ -723,7 +760,8 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         Box::pin(self.publication_step(
             "acceptTaskAuthorizationEvent",
             input,
-            state.session_id.clone(),
+            Arc::new(state.clone()),
+            crate::session::delivery_publication::enabled(serialized_context),
             move |inner| {
                 let (context, state, delivery) = (context.clone(), state.clone(), delivery.clone());
                 async move {
@@ -1001,7 +1039,8 @@ mod tests {
                         &[],
                         crate::child_session_runtime::SessionEventPublication::new(
                             ctx.writable(None),
-                            state.emission_state.turn_id.clone(),
+                            &state,
+                            &JsonObject::new(),
                         ),
                     )
                     .await

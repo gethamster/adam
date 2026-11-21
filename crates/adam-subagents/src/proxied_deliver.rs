@@ -415,6 +415,72 @@ fn answer_scopes(
         .collect()
 }
 
+/// Prepare descriptors before transport, then retain them only for its successful result.
+fn native_relay_answers(
+    child: &ChildBucket,
+    session: &HarnessSession,
+    delivery: &DeliverHookPayload,
+    evidence: &[adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
+) -> SessionResult<Vec<adam_session::child_session_runtime::NativeRelayedAnswer>> {
+    let mut answers = Vec::new();
+    for id in &child.retire_request_ids {
+        if !get_proxy_input_requests(session.state.as_ref())
+            .get(id)
+            .is_some_and(|route| {
+                route.request_owner.is_some() && route.remote_interaction.is_none()
+            })
+        {
+            continue;
+        }
+        if adam_harness::clear_context::verified_proxy_event_if_recorded(
+            session.state.as_ref(),
+            id,
+        )?
+        .is_none()
+        {
+            continue;
+        }
+        let mut selected = delivery.clone();
+        for payload in &mut selected.payloads {
+            if let Some(responses) = &mut payload.input_responses {
+                responses.retain(|response| response.request_id == *id);
+            }
+        }
+        let Some(response) = child
+            .source_payload_indexes
+            .iter()
+            .filter_map(|index| selected.payloads.get(*index))
+            .flat_map(|payload| payload.input_responses.iter().flatten())
+            .next()
+            .cloned()
+        else {
+            continue;
+        };
+        let request =
+            adam_session::child_session_runtime::NativeRelayRequest::retained(session, id)?;
+        if request.request.kind != adam_protocol::InputRequestKind::Question {
+            continue;
+        }
+        let sources = adam_session::session::delivery_receipts::native_sources_for_payloads(
+            evidence,
+            &session.session_id,
+            &selected,
+            &child.source_payload_indexes,
+        );
+        answers.push(adam_session::child_session_runtime::NativeRelayedAnswer {
+            disposition: if child.answer_hook.is_some() && child.task_id.is_none() {
+                adam_session::child_session_runtime::NativeRelayAnswerDisposition::Answered
+            } else {
+                adam_session::child_session_runtime::NativeRelayAnswerDisposition::Forwarded
+            },
+            request,
+            response,
+            sources,
+        });
+    }
+    Ok(answers)
+}
+
 /// Splits `delivery` and forwards every descendant's share (`routeProxiedDeliverStep`).
 pub async fn route_proxied_deliver(
     transport: &dyn ProxiedDeliverTransport,
@@ -765,9 +831,17 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
         }
     }
 
+    let native_relay_origin = session.clone();
+    let mut completed_relay_answers = Vec::new();
     let mut retired = false;
     let mut forwarded_payload_indexes = BTreeSet::new();
     for child in children.into_values() {
+        let relay_answers = native_relay_answers(
+            &child,
+            &native_relay_origin,
+            &answer_delivery,
+            &answer_evidence,
+        )?;
         let answer_scopes = answer_scopes(
             &session.session_id,
             &proxy_routes,
@@ -873,6 +947,7 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
                     );
                 }
                 TaskAnswerDelivery::Delivered => {
+                    completed_relay_answers.extend(relay_answers);
                     for (scope, sources) in &answer_scopes {
                         session.state = crate::answer_receipts::remember_task_answer(
                             session.state.as_ref(),
@@ -936,6 +1011,7 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
                 sources,
             );
         }
+        completed_relay_answers.extend(relay_answers);
         // Forwarded questions and limits retire here. Approval answers keep their route until
         // the child emits approval.settled, since it may refuse the responder.
         forwarded_payload_indexes.extend(child.source_payload_indexes.iter().copied());
@@ -1013,6 +1089,34 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
             publication_transition.session_state
         },
     };
+    if let Some(coordinates) = &source_coordinates {
+        let remaining = get_proxy_input_requests(session.state.as_ref())
+            .iter()
+            .filter(|(_, route)| {
+                route.request_owner.is_some() && route.remote_interaction.is_none()
+            })
+            .filter_map(|(id, _)| {
+                match adam_harness::clear_context::verified_proxy_event_if_recorded(
+                    session.state.as_ref(),
+                    id,
+                ) {
+                    Ok(None) => None,
+                    Ok(Some(_)) => Some(
+                        adam_session::child_session_runtime::NativeRelayRequest::retained(
+                            &session, id,
+                        ),
+                    ),
+                    Err(error) => Some(Err(error.into())),
+                }
+            })
+            .collect::<SessionResult<Vec<_>>>()?;
+        coordinates.record_relay_answers(
+            completed_relay_answers,
+            remaining,
+            !parent_payloads.is_empty(),
+            cancel_turn,
+        )?;
+    }
     if cancel_turn {
         return Ok(RoutedDelivery::CancelTurn { transition });
     }

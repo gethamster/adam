@@ -421,4 +421,102 @@ mod tests {
             Err(DeliveryReadError::Incomplete)
         );
     }
+    #[test]
+    fn partial_answer_settlement_preserves_sibling_and_its_immutable_waiting_result_after_replay() {
+        let opened = |id: &str| {
+            json!({"type":"interaction.opened","scope":{"turnId":"held-parent"},"data":{
+                "interactionId":id,"subject":{"callId":format!("call-{id}")},"request":{"kind":"question","prompt":format!("Continue {id}?")}
+            }})
+        };
+        let prefix = commit(vec![
+            admitted("initial"),
+            consumed("initial", "held-parent"),
+            json!({"type":"turn.started","data":{"turnId":"held-parent","cause":{"deliveryId":"initial"},"follows":null}}),
+            opened("a"),
+            opened("b"),
+        ]);
+        let first = commit(vec![
+            admitted("answer-a"),
+            consumed("answer-a", "held-parent"),
+            json!({"type":"response.submitted","data":{"responseId":"response-a","interactionId":"a","deliveryId":"answer-a","value":{"text":"yes"}}}),
+            json!({"type":"response.admitted","data":{"responseId":"response-a"}}),
+            json!({"type":"turn.paused","data":{"turnId":"held-parent","awaiting":[{"interactionId":"b"}]}}),
+            json!({"type":"delivery.settled","data":{"deliveryId":"answer-a","outcome":"awaiting-input","turnId":"held-parent"}}),
+        ]);
+        let mut projection = DeliveryProjection::new("session");
+        projection.apply_line(0, &prefix).unwrap();
+        projection.apply_line(1, &first).unwrap();
+        let waiting = projection
+            .result::<JsonValue>(&receipt("answer-a"))
+            .unwrap();
+        assert_eq!(waiting.outcome, DeliveryOutcome::AwaitingInput);
+        assert_eq!(waiting.status, RequestStatus::AwaitingInput);
+        assert!(!waiting.session_ended);
+        assert_eq!(waiting.interactions.len(), 2);
+        let submitted = waiting
+            .interactions
+            .iter()
+            .find(|interaction| interaction.interaction_id == "a")
+            .unwrap();
+        assert_eq!(submitted.status, "open");
+        assert_eq!(
+            submitted.answer,
+            Some(json!({"interactionId":"a","text":"yes"}))
+        );
+        let sibling = waiting
+            .interactions
+            .iter()
+            .find(|interaction| interaction.interaction_id == "b")
+            .unwrap();
+        assert_eq!(sibling.turn_id.as_deref(), Some("held-parent"));
+        assert_eq!(sibling.status, "open");
+        assert_eq!(sibling.answer, None);
+        assert!(
+            !projection.apply_line(1, &first).unwrap(),
+            "exact publication replay is read-only"
+        );
+        let foreign = commit(vec![
+            json!({"type":"interaction.settled","scope":{"turnId":"foreign"},"data":{"interactionId":"b","outcome":"answered"}}),
+        ]);
+        assert!(projection.apply_line(2, &foreign).is_err());
+        assert_eq!(projection.next_line(), 2);
+        assert_eq!(
+            projection
+                .result::<JsonValue>(&receipt("answer-a"))
+                .unwrap(),
+            waiting
+        );
+        // A later actual decision may settle the interactions; forwarding did not invent it.
+        let last = commit(vec![
+            json!({"type":"interaction.settled","scope":{"turnId":"held-parent"},"data":{"interactionId":"a","outcome":"answered","response":{"text":"yes"}}}),
+            admitted("answer-b"),
+            consumed("answer-b", "held-parent"),
+            json!({"type":"interaction.settled","scope":{"turnId":"held-parent"},"data":{"interactionId":"b","outcome":"answered"}}),
+            json!({"type":"turn.settled","data":{"turnId":"held-parent","outcome":"completed","reply":[]}}),
+            json!({"type":"delivery.settled","data":{"deliveryId":"answer-b","outcome":"handled","turnId":"held-parent"}}),
+        ]);
+        projection.apply_line(2, &last).unwrap();
+        assert_eq!(
+            projection
+                .result::<JsonValue>(&receipt("answer-b"))
+                .unwrap()
+                .status,
+            RequestStatus::Completed
+        );
+        assert_eq!(
+            projection
+                .result::<JsonValue>(&receipt("answer-a"))
+                .unwrap(),
+            waiting,
+            "B's later completion cannot rewrite A's accepted rest result"
+        );
+        let mut cold = DeliveryProjection::new("session");
+        for (index, line) in [prefix, first, last].iter().enumerate() {
+            cold.apply_line(index as u64, line).unwrap();
+        }
+        assert_eq!(
+            cold.result::<JsonValue>(&receipt("answer-a")).unwrap(),
+            waiting
+        );
+    }
 }
