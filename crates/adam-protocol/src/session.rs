@@ -758,6 +758,9 @@ pub struct SubagentInputRequestEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentInputRequestHookPayload {
+    /// Publication source correlation; native invocation ownership is checked separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<String>,
     pub call_id: String,
     pub child_continuation_token: String,
     pub child_session_id: String,
@@ -803,11 +806,14 @@ pub enum SubagentAuthorizationEvent {
     AuthorizationRequired(AuthorizationRequiredData),
     #[serde(rename = "authorization.completed")]
     AuthorizationCompleted(AuthorizationCompletedData),
+    #[serde(rename = "input.resolved")]
+    InputResolved(crate::message::InputResolvedData),
 }
 
 impl From<SubagentAuthorizationEvent> for StreamEventBody {
     fn from(event: SubagentAuthorizationEvent) -> Self {
         match event {
+            SubagentAuthorizationEvent::InputResolved(data) => StreamEventBody::InputResolved(data),
             SubagentAuthorizationEvent::ApprovalCandidate(d) => {
                 StreamEventBody::ApprovalCandidate(d)
             }
@@ -826,6 +832,7 @@ impl TryFrom<StreamEventBody> for SubagentAuthorizationEvent {
     type Error = StreamEventBody;
     fn try_from(event: StreamEventBody) -> Result<Self, Self::Error> {
         Ok(match event {
+            StreamEventBody::InputResolved(data) => SubagentAuthorizationEvent::InputResolved(data),
             StreamEventBody::ApprovalCandidate(d) => {
                 SubagentAuthorizationEvent::ApprovalCandidate(d)
             }
@@ -845,6 +852,9 @@ impl TryFrom<StreamEventBody> for SubagentAuthorizationEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentAuthorizationEventHookPayload {
+    /// Optional correlation from the native publisher; invocation ownership remains required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<String>,
     pub call_id: String,
     pub child_session_id: String,
     pub event: SubagentAuthorizationEvent,

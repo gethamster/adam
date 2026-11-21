@@ -9109,9 +9109,10 @@
       "source_merge_commit": "1a8db93b3b5df5477b949d2531752e954b7e6318",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Complete request-state consolidation reviewed. Native typed stores adapt the internal ownership layout and fixed-owner sessions make Eve checkpoint handoff migration inapplicable. A portable missing behavior remains: independently owned child request routes must survive updates from sibling sources. Confirmed remaining behavior: Native relay upsert removes all prior routes with the same child continuation token. Its stored route has no input-source or current interaction identity/lifecycle ownership, so a second independent request source can erase the first request before its own settlement.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-child-interaction-sources-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-child-interaction-sources-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/proxy_input_requests.rs:48",
           "crates/adam-harness/src/proxy_input_requests.rs:98",
@@ -9124,7 +9125,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/subagents/event-proxy-step.ts#L67",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/relays.ts#L33"
         ],
-        "adam_commit": null,
+        "adam_commit": "f12382b0ca079cddee3532ae91c620a49bd2779f",
         "release": null
       }
     },

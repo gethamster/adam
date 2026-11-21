@@ -118,6 +118,7 @@ pub(super) fn project(
                 };
                 let request = native_request(opened, &parent_id, binding);
                 let route = ProxyInputRequest {
+                    input_source: None,
                     remote_interaction: Some(owner),
                     request_owner: None,
                     // The owning invocation, never a callback-provided address, routes the answer.

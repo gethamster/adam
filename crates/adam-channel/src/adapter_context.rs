@@ -19,6 +19,8 @@ pub type SharedAdapterState = Arc<Mutex<JsonObject>>;
 /// Context available to every adapter handler (`deliver` and event handlers).
 #[derive(Clone)]
 pub struct AdapterContext {
+    /// Native publication source, forwarded as correlation rather than answer authority.
+    pub input_source: Option<String>,
     /// Mutable adapter state, auto-serialized at step boundaries.
     pub state: SharedAdapterState,
     /// Read/write access to durable context keys.
@@ -41,6 +43,7 @@ impl AdapterContext {
     pub fn new(state: JsonObject, ctx: SharedContext) -> Self {
         let session = build_session_handle(ctx.clone());
         Self {
+            input_source: None,
             state: Arc::new(Mutex::new(state)),
             ctx,
             session,

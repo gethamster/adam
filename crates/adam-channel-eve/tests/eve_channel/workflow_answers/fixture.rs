@@ -199,6 +199,7 @@ impl Ask {
 
     pub async fn proxy(&self, delivery: DeliverHookPayload) {
         let route = ProxyInputRequest {
+            input_source: None,
             remote_interaction: None,
             request_owner: None,
             answer_hook: Some(AnswerHookRoute {

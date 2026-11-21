@@ -120,6 +120,7 @@ async fn run_invocation(
         }),
         None,
         None,
+        None,
     )
     .await?;
 
@@ -155,6 +156,7 @@ async fn run_invocation(
                         WorkflowToolRequest::Agent(WorkflowToolAgentRequest::AgentSettled {
                             result: child.clone(),
                         }),
+                        None,
                         None,
                         None,
                     )
@@ -212,6 +214,7 @@ async fn run_invocation(
                         child_session_id: payload.child_session_id.clone(),
                         turn_id: payload.event.turn_id.clone(),
                     }),
+                    payload.input_source.clone(),
                 )
                 .await?;
             }
@@ -226,6 +229,7 @@ async fn run_invocation(
                     WorkflowToolRequest::Interaction { payload },
                     None,
                     None,
+                    None,
                 )
                 .await?;
             }
@@ -238,6 +242,7 @@ async fn run_invocation(
                     call.from,
                     replies.token(),
                     WorkflowToolRequest::Authorization { event },
+                    None,
                     None,
                     None,
                 )
@@ -272,6 +277,10 @@ async fn next_agent_reply(
 /// The error an aborted `agent()` wait rejects with (`signal.reason`).
 const AGENT_INVOCATION_ABORTED: &str = "The workflow tool run was cancelled.";
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "native forwarding retains the existing explicit invocation owner and source arguments"
+)]
 async fn send_request(
     ctx: &WorkflowCtx,
     owner_inbox: &str,
@@ -280,6 +289,7 @@ async fn send_request(
     request: WorkflowToolRequest,
     coordinates: Option<adam_protocol::RequestCoordinates>,
     request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
+    input_source: Option<String>,
 ) -> Result<(), String> {
     let mut message = JsonObject::new();
     message.insert("kind".into(), JsonValue::String("request".into()));
@@ -303,6 +313,12 @@ async fn send_request(
             "requestOwner".into(),
             serde_json::to_value(request_owner).map_err(|error| error.to_string())?,
         );
+    }
+    if let Some(source) = input_source {
+        if source.is_empty() {
+            return Err("The child input source is unavailable.".into());
+        }
+        message.insert("inputSource".into(), JsonValue::String(source));
     }
     send_owner_message(ctx, owner_inbox, JsonValue::Object(message))
         .await

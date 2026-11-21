@@ -8,8 +8,8 @@ use adam_context::{ContextContainer, ContextReaderExt, SharedContext, serialize_
 use adam_harness::emission::emit_turn_epilogue;
 use adam_harness::emission_state::set_harness_emission_state;
 use adam_harness::proxy_input_requests::{
-    AnswerHookRoute, create_task_input_request_id, get_proxy_input_requests,
-    retire_proxy_input_requests, upsert_proxy_input_request_state,
+    AnswerHookRoute, ProxyInputRequestScope, create_task_input_request_id,
+    get_proxy_input_requests, retire_proxy_input_requests, upsert_scoped_proxy_input_requests,
 };
 use adam_harness::types::HarnessSession;
 use adam_protocol::{
@@ -22,7 +22,7 @@ use adam_session::child_session_runtime::SessionStateTransition;
 use adam_session::durable_session_store::{DurableSessionState, read_durable_session};
 use adam_session::session::event_sink::{
     HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkInput,
-    create_session_event_sink_with_cancellation,
+    create_session_event_sink_with_source,
 };
 use adam_workflow::RunWritable;
 use parking_lot::Mutex;
@@ -114,6 +114,17 @@ async fn proxy_event(
     {
         durable.state = native.state;
     }
+    // Resolve native closure ownership before constructing its next-hop publication source.
+    let owned_payload;
+    let payload = if let HookPayload::SubagentAuthorizationEvent(incoming) = payload {
+        let Some(owned) = owned_input_resolution(&durable, incoming, task_id)? else {
+            return Ok(SessionStateTransition::default());
+        };
+        owned_payload = HookPayload::SubagentAuthorizationEvent(owned);
+        &owned_payload
+    } else {
+        payload
+    };
     // Unknown old prompt ordering affects only the read/typed shortcut, never verification of
     // an explicitly addressed child event or settlement.
     let mode = container
@@ -143,7 +154,21 @@ async fn proxy_event(
         },
     )
     .map_err(|e| e.to_string())?;
-    let sink = create_session_event_sink_with_cancellation(
+    let input_source = match payload {
+        HookPayload::SubagentInputRequest(request) => Some(
+            serde_json::to_string(&(
+                "relay",
+                &request.child_continuation_token,
+                &request.input_source,
+            ))
+            .map_err(|error| error.to_string())?,
+        ),
+        HookPayload::SubagentAuthorizationEvent(event) => {
+            input_resolution_publication_source(&durable, event, task_id)?
+        }
+        _ => None,
+    };
+    let sink = create_session_event_sink_with_source(
         SessionEventSinkInput {
             adapter,
             ctx: ctx.clone(),
@@ -156,6 +181,7 @@ async fn proxy_event(
             extensions: Arc::new(NoSessionEventSinkExtensions),
         },
         HookTurnCancellation::Ineligible,
+        input_source,
     );
 
     // A re-emitted child event is a distinct event on the parent stream, so it gets its own id
@@ -398,11 +424,38 @@ async fn proxy_event(
         }
         HookPayload::SubagentInputRequest(request) => {
             if record_proxy_input_requests {
-                next_state = upsert_proxy_input_request_state(
+                let previous = HarnessSession {
+                    session_id: durable.session_id.clone(),
+                    state: next_state.clone(),
+                    ..Default::default()
+                };
+                let owner = adam_protocol::SubagentInputRequestOwner {
+                    call_id: request.call_id.clone(),
+                    child_session_id: request.child_session_id.clone(),
+                    turn_id: request.event.turn_id.clone(),
+                };
+                let (updated, replaced) = upsert_scoped_proxy_input_requests(
+                    &previous,
                     &proxied_input_request_entries(request, task_id, answer_hook),
-                    &request.child_continuation_token,
-                    next_state.as_ref(),
-                );
+                    ProxyInputRequestScope {
+                        child_continuation_token: &request.child_continuation_token,
+                        request_owner: Some(&owner),
+                        task_id,
+                        input_source: request.input_source.as_deref(),
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+                for replacement in
+                    adam_harness::proxy_input_requests::proxy_input_request_replacement_events(
+                        &previous, &replaced,
+                    )
+                    .map_err(|error| error.to_string())?
+                {
+                    (sink.handle_event)(replacement.event, None)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+                next_state = updated.state;
                 let event = adam_harness::pending_input_batches::PendingInputBatchEvent {
                     sequence: request.event.sequence,
                     step_index: request.event.step_index,
@@ -429,7 +482,7 @@ async fn proxy_event(
                     &request.event.requests,
                     event,
                 )
-                .unwrap_or(native);
+                .map_err(|error| error.to_string())?;
                 next_state = native.state.clone();
                 adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &native)
                     .map_err(|e| e.to_string())?;
@@ -445,6 +498,7 @@ async fn proxy_event(
                 .map(|request| request.request_id.clone())
                 .collect();
             if mode == RunMode::Conversation
+                && !request.event.requests.is_empty()
                 && !holds_published_question(
                     &HarnessSession {
                         session_id: durable.session_id.clone(),
@@ -502,6 +556,15 @@ fn proxied_authorization_event(
     let mut event = event.clone();
     if let Some(task_id) = task_id {
         match &mut event {
+            SubagentAuthorizationEvent::InputResolved(data) => {
+                for resolution in &mut data.resolutions {
+                    resolution.request_id =
+                        create_task_input_request_id(task_id, &resolution.request_id);
+                    if let Some(response) = &mut resolution.response {
+                        response.request_id = resolution.request_id.clone();
+                    }
+                }
+            }
             SubagentAuthorizationEvent::ApprovalCandidate(data) => {
                 data.request_id = create_task_input_request_id(task_id, &data.request_id);
             }
@@ -512,6 +575,95 @@ fn proxied_authorization_event(
         }
     }
     event
+}
+
+/// Rebinds a child resolution to the exact retained native publication. Public coordinates and
+/// optional source text cannot mint an owner, replace an interaction, or decide an approval.
+fn owned_input_resolution(
+    durable: &adam_session::durable_session_store::DurableSession,
+    event: &SubagentAuthorizationEventHookPayload,
+    task_id: Option<&str>,
+) -> Result<Option<SubagentAuthorizationEventHookPayload>, String> {
+    let SubagentAuthorizationEvent::InputResolved(data) = &event.event else {
+        return Ok(Some(event.clone()));
+    };
+    let routes = get_proxy_input_requests(durable.state.as_ref());
+    let mut resolved = data.clone();
+    resolved.resolutions.retain(|resolution| {
+        let id = task_id.map_or_else(
+            || resolution.request_id.clone(),
+            |task| create_task_input_request_id(task, &resolution.request_id),
+        );
+        let Some(route) = routes.get(&id) else {
+            return false;
+        };
+        let owner_matches = route.request_owner.as_ref().is_some_and(|owner| {
+            owner.call_id == event.call_id
+                && owner.child_session_id == event.child_session_id
+                && owner.turn_id == data.turn_id
+        });
+        // A source withdrawal can close an obsolete approval card but cannot approve/deny it.
+        let terminal_kind = route.kind != InputRequestKind::ToolApproval
+            || resolution.outcome == adam_protocol::InputResolutionOutcome::Ignored;
+        let coordinates_match = adam_harness::clear_context::verified_proxy_event_if_recorded(
+            durable.state.as_ref(),
+            &id,
+        )
+        .is_ok_and(|original| {
+            original.is_some_and(|original| {
+                original.sequence == data.sequence
+                    && original.step_index == data.step_index
+                    && original.turn_id == data.turn_id
+            })
+        });
+        owner_matches
+            && coordinates_match
+            && terminal_kind
+            && route.kind == resolution.kind
+            && route.task_id.as_deref() == task_id
+            && route.remote_interaction.is_none()
+            && event.input_source == route.input_source
+    });
+    if resolved.resolutions.is_empty() {
+        return Ok(None);
+    }
+    let mut owned = event.clone();
+    owned.event = SubagentAuthorizationEvent::InputResolved(resolved);
+    Ok(Some(owned))
+}
+
+/// The closure has already passed retained-route validation. Preserve its nested source at
+/// the next adapter hop, rather than granting source authority to the incoming marker.
+fn input_resolution_publication_source(
+    durable: &adam_session::durable_session_store::DurableSession,
+    event: &SubagentAuthorizationEventHookPayload,
+    task_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    let SubagentAuthorizationEvent::InputResolved(data) = &event.event else {
+        return Ok(None);
+    };
+    let routes = get_proxy_input_requests(durable.state.as_ref());
+    let mut source = None;
+    for resolution in &data.resolutions {
+        let id = task_id.map_or_else(
+            || resolution.request_id.clone(),
+            |task| create_task_input_request_id(task, &resolution.request_id),
+        );
+        let route = routes
+            .get(&id)
+            .ok_or("The native resolution source is unavailable.")?;
+        let next = serde_json::to_string(&(
+            "relay",
+            &route.child_continuation_token,
+            &route.input_source,
+        ))
+        .map_err(|error| error.to_string())?;
+        if source.as_ref().is_some_and(|source| source != &next) {
+            return Err("The native resolution spans different publication sources.".into());
+        }
+        source = Some(next);
+    }
+    Ok(source)
 }
 
 /// Admission proves the sender owns a child; this additional check proves its event owns this
@@ -606,6 +758,26 @@ fn retire_settled_approval(
     event: &SubagentAuthorizationEventHookPayload,
     task_id: Option<&str>,
 ) -> Option<JsonObject> {
+    if let SubagentAuthorizationEvent::InputResolved(data) = &event.event {
+        let ids = data
+            .resolutions
+            .iter()
+            .map(|resolution| {
+                task_id.map_or_else(
+                    || resolution.request_id.clone(),
+                    |task| create_task_input_request_id(task, &resolution.request_id),
+                )
+            })
+            .collect::<Vec<_>>();
+        return retire_proxy_input_requests(
+            &HarnessSession {
+                state: durable.state.clone(),
+                ..Default::default()
+            },
+            &ids,
+        )
+        .state;
+    }
     let SubagentAuthorizationEvent::ApprovalSettled(data) = &event.event else {
         return durable.state.clone();
     };
@@ -649,6 +821,7 @@ pub fn task_input_request_payload(
         .filter_map(|value| serde_json::from_value(value.clone()).ok())
         .collect();
     (!requests.is_empty()).then(|| SubagentInputRequestHookPayload {
+        input_source: request.input_source.clone(),
         call_id: request.task_id.clone(),
         child_continuation_token: request.reply_to.clone(),
         child_session_id: request.task_id.clone(),

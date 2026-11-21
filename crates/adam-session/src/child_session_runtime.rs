@@ -560,6 +560,25 @@ pub trait ChildSessionRuntime: Send + Sync {
         )
     }
 
+    /// Source-bearing closures require an explicit native publication implementation.
+    /// An embedder cannot silently turn a scoped request into a source-less closure.
+    fn prepare_task_input_request_replaced(
+        &self,
+        _serialized_context: &JsonObject,
+        _session_state: &DurableSessionState,
+        _session_writable: &RunWritable,
+        _event: adam_protocol::StreamEventBody,
+        _input_source: String,
+    ) -> BackgroundSubagentCompletion {
+        Arc::new(|| {
+            Box::pin(async {
+                Err(crate::error::SessionError::message(
+                    "Source-aware task input publication is unavailable.",
+                ))
+            })
+        })
+    }
+
     /// Dispatches the agent-delegation half of a coordination batch
     /// (`coordination-dispatch-step.ts`). Returns the results that settled synchronously.
     fn dispatch_agent_coordination<'a>(

@@ -15,14 +15,46 @@ pub use adam_tasks::outcome::{
 
 use crate::error::{SessionError, SessionResult};
 
+/// Stable correlation for a request from an admitted workflow invocation and nested source.
+/// Callers validate the recorded invocation/child owner before applying its relay transition.
+pub fn workflow_tool_run_input_source(message: &WorkflowToolRunRequestMessage) -> String {
+    serde_json::to_string(&("workflow-tool", &message.from.run_id, &message.input_source))
+        .expect("string source coordinates serialize")
+}
+
+/// Applies the same recorded-run namespace to a child's scoped resolution as to its input.
+/// Callers retain the original event owner/coordinates and perform their ordinary admission.
+pub fn workflow_tool_run_authorization_payload(
+    message: &WorkflowToolRunRequestMessage,
+    event: &adam_protocol::SubagentAuthorizationEventHookPayload,
+) -> adam_protocol::SubagentAuthorizationEventHookPayload {
+    let mut forwarded = event.clone();
+    if matches!(
+        event.event,
+        adam_protocol::SubagentAuthorizationEvent::InputResolved(_)
+    ) {
+        forwarded.input_source = Some(
+            serde_json::to_string(&("workflow-tool", &message.from.run_id, &event.input_source))
+                .expect("string source coordinates serialize"),
+        );
+    }
+    forwarded
+}
+
 /// Projects one run request into the proxied input-request payload the owner routes to its
 /// stream. A workflow tool's `ask()` reaches the human exactly the way a delegated child's does.
 pub fn workflow_tool_run_request_to_input_request_payload(
     message: &WorkflowToolRunRequestMessage,
 ) -> SessionResult<SubagentInputRequestHookPayload> {
     let from = &message.from;
+    if from.run_id.is_empty() || message.input_source.as_deref().is_some_and(str::is_empty) {
+        return Err(SessionError::message(
+            "The workflow input source is unavailable.",
+        ));
+    }
     let coordinates = message.request_coordinates.as_ref();
     Ok(SubagentInputRequestHookPayload {
+        input_source: Some(workflow_tool_run_input_source(message)),
         call_id: from.call_id.clone(),
         child_continuation_token: message.reply_to.clone(),
         child_session_id: from.run_id.clone(),
@@ -194,6 +226,7 @@ mod tests {
 
     fn request(request: WorkflowToolRequest) -> WorkflowToolRunRequestMessage {
         WorkflowToolRunRequestMessage {
+            input_source: None,
             request_owner: None,
             from: from(),
             reply_to: "hk_reply".into(),

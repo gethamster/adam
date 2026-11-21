@@ -243,8 +243,23 @@ impl SessionStateCursor {
         children: &dyn ChildSessionRuntime,
         event: adam_protocol::StreamEventBody,
     ) -> SessionResult<SessionStateTransition> {
-        self.emit_background_result_step(children, event, "emitSubagentCompleted")
+        self.emit_background_result_step(children, event, "emitSubagentCompleted", None)
             .await
+    }
+
+    /// Closes a superseded task prompt without borrowing a current turn's cancellation.
+    pub(crate) async fn emit_task_input_request_replaced_step(
+        &self,
+        children: &dyn ChildSessionRuntime,
+        replacement: adam_harness::proxy_input_requests::ProxyInputRequestReplacement,
+    ) -> SessionResult<SessionStateTransition> {
+        self.emit_background_result_step(
+            children,
+            replacement.event,
+            "emitTaskInputRequestReplaced",
+            Some(replacement.input_source),
+        )
+        .await
     }
 
     /// Reuses the existing runtime's generic typed-event preparation for raw hosts and hooks.
@@ -253,30 +268,40 @@ impl SessionStateCursor {
         children: &dyn ChildSessionRuntime,
         event: adam_protocol::StreamEventBody,
         step_name: &str,
+        input_source: Option<String>,
     ) -> SessionResult<SessionStateTransition> {
-        let operation = children.prepare_background_subagent_completed(
-            self.serialized_context(),
-            self.session_state(),
-            self.session_writable(),
-            event.clone(),
-        );
+        let operation = match &input_source {
+            Some(source) => children.prepare_task_input_request_replaced(
+                self.serialized_context(),
+                self.session_state(),
+                self.session_writable(),
+                event.clone(),
+                source.clone(),
+            ),
+            None => children.prepare_background_subagent_completed(
+                self.serialized_context(),
+                self.session_state(),
+                self.session_writable(),
+                event.clone(),
+            ),
+        };
+        let input = match input_source {
+            Some(input_source) => serde_json::json!({"event":event,"inputSource":input_source}),
+            None => serde_json::to_value(event)?,
+        };
         let recorded = self
             .workflow_ctx()
-            .step(
-                step_name,
-                serde_json::to_value(event)?,
-                move |_step, _input| {
-                    let operation = operation.clone();
-                    async move {
-                        Ok(match operation().await {
-                            Ok(value) => serde_json::json!({"ok": value}),
-                            Err(error) => serde_json::json!({
-                                "error": crate::child_session_steps::encode_error(&error)
-                            }),
-                        })
-                    }
-                },
-            )
+            .step(step_name, input, move |_step, _input| {
+                let operation = operation.clone();
+                async move {
+                    Ok(match operation().await {
+                        Ok(value) => serde_json::json!({"ok": value}),
+                        Err(error) => serde_json::json!({
+                            "error": crate::child_session_steps::encode_error(&error)
+                        }),
+                    })
+                }
+            })
             .await?;
         // Old completed histories already published. Never reemit or backfill their hooks.
         if recorded.is_null() {

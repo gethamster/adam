@@ -400,3 +400,391 @@ async fn proxied_child_approval_retains_accepted_delivery_in_both_parent_ownersh
         }
     }
 }
+
+fn independent_source_app(
+    mut app: TestApp,
+    observed: Arc<Observations>,
+    ownership: Ownership,
+) -> TestApp {
+    use adam_definitions::agent::{
+        AgentDefinition, Experimental, WorkflowConfig, WorkflowRetention,
+    };
+    if matches!(ownership, Ownership::GeneratedProgram) {
+        app = app.with_tool(
+            "workflow",
+            adam::tools::workflow(adam::tools::WorkflowToolOptions::default()).unwrap(),
+        );
+    }
+    for name in ["ask_alice", "ask_bob"] {
+        let effects = observed.clone();
+        let execute: adam_definitions::tool::WorkflowToolExecuteFn = Arc::new(move |_, ctx| {
+            let effects = effects.clone();
+            Box::pin(async move {
+                ctx.ask(adam_definitions::tool::ToolInputRequest {
+                    allow_freeform: Some(false),
+                    display: None,
+                    options: Some(vec![adam_protocol::input::InputOption {
+                        id: "continue".into(),
+                        label: "Continue".into(),
+                        description: None,
+                        style: None,
+                    }]),
+                    prompt: format!("Continue {name}?"),
+                })
+                .await?;
+                effects.effects.fetch_add(1, Ordering::SeqCst);
+                Ok(ToolOutcome::Value(json!({"source":name,"done":true})))
+            })
+        });
+        app = app.with_tool(
+            name,
+            adam_test_runtime::workflow_tool(
+                &format!("independent-relay/{name}"),
+                name,
+                json!({"type":"object","properties":{},"additionalProperties":false}),
+                false,
+                execute,
+            ),
+        );
+    }
+    let model = MockModel::respond(move |request| {
+        observed.models.fetch_add(1, Ordering::SeqCst);
+        let child = request.user_messages.iter().any(|message| {
+            message.starts_with("You are the subagent \"agent\".")
+                && message.ends_with(CHILD_REQUEST)
+        });
+        if child {
+            if ["ask_alice", "ask_bob"].iter().all(|name| {
+                request
+                    .tool_results
+                    .iter()
+                    .any(|result| &result.name == name)
+            }) {
+                return MockModelResponse::from(CHILD_DONE);
+            }
+            if request.prior_model_calls > 0 {
+                return MockModelResponse::from("The other source is still waiting.");
+            }
+            return MockModelResponse {
+                tool_calls: ["ask_alice", "ask_bob"]
+                    .into_iter()
+                    .map(|name| MockModelToolCall {
+                        id: Some(format!("call-{name}")),
+                        name: name.into(),
+                        input: Some(json!({})),
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+        }
+        if request
+            .messages
+            .iter()
+            .any(|message| message.text.contains(CHILD_DONE))
+        {
+            return MockModelResponse::from(PARENT_DONE);
+        }
+        if request.prior_model_calls > 0 {
+            return MockModelResponse::from("Waiting for both child sources.");
+        }
+        let (name, input) = match ownership {
+            Ownership::Background => (CHILD, json!({"message":CHILD_REQUEST})),
+            Ownership::GeneratedProgram => (
+                "workflow",
+                json!({"js":"return await ctx.agent(\"agent\", { message: \"PROXY-CHILD-APPROVED-CHANGE\" });"}),
+            ),
+        };
+        MockModelResponse {
+            tool_calls: vec![MockModelToolCall {
+                id: Some("delegate-sources".into()),
+                name: name.into(),
+                input: Some(input),
+            }],
+            ..Default::default()
+        }
+    });
+    let app = app.with_model(Arc::new(model) as SharedModel);
+    let mut agent = AgentDefinition::new(app.model.clone());
+    agent.experimental = Some(Experimental {
+        workflow: Some(WorkflowConfig {
+            retention: Some(WorkflowRetention::Default),
+            ..Default::default()
+        }),
+    });
+    app.with_agent(agent)
+}
+
+fn route_checkpoint_states(output: &Value) -> [Option<&Value>; 3] {
+    [
+        output.get("sessionState"),
+        output.get("ok").and_then(|value| value.get("sessionState")),
+        output
+            .get("ok")
+            .and_then(|value| value.get("transition"))
+            .and_then(|value| value.get("sessionState")),
+    ]
+}
+
+async fn retained_source_routes(
+    fixture: &Fixture,
+    parent: &str,
+    a: &str,
+    b: &str,
+) -> indexmap::IndexMap<String, adam_harness::proxy_input_requests::ProxyInputRequest> {
+    bounded(async {
+        loop {
+            for step in fixture
+                .database
+                .list_steps(parent)
+                .await
+                .unwrap()
+                .into_iter()
+                .rev()
+            {
+                if step.status != adam_workflow::StepStatus::Completed {
+                    continue;
+                }
+                let Some(output) = step.output else {
+                    continue;
+                };
+                for candidate in route_checkpoint_states(&output).into_iter().flatten() {
+                    let Ok(state) = serde_json::from_value::<
+                        adam_session::durable_session_store::DurableSessionState,
+                    >(candidate.clone()) else {
+                        continue;
+                    };
+                    let routes = adam_harness::proxy_input_requests::get_proxy_input_requests(
+                        state.session_state(),
+                    );
+                    if state.session_id == parent
+                        && routes.contains_key(a)
+                        && routes.contains_key(b)
+                    {
+                        return routes;
+                    }
+                }
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn independent_child_question_sources_survive_cold_reentry_in_both_owner_paths() {
+    for ownership in [Ownership::Background, Ownership::GeneratedProgram] {
+        let directory = std::env::var_os("ADAM_3762_DIAGNOSTIC_OUTPUT")
+            .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+            .unwrap();
+        let mut active = Some(
+            Fixture::start_with_routes(
+                move |app, observed| independent_source_app(app, observed, ownership),
+                false,
+                Some(directory),
+            )
+            .await,
+        );
+        let checked = AssertUnwindSafe(async {
+            let fixture = active.as_mut().expect("active native fixture");
+            let client = super::end_control::client(fixture, Some("alice"));
+            let created = bounded(client.sessions.create(
+                UserContent::text("Delegate two independently owned questions."),
+                SendTurnOptions::default(),
+            ))
+            .await
+            .unwrap();
+            let parent = created.session.session_id().to_owned();
+            let (child, alice, bob) = bounded(async {
+                loop {
+                    let events = fixture.history(&parent).await;
+                    let requested = matching(&events, "input.requested");
+                    let requests = requested
+                        .iter()
+                        .flat_map(|event| event["data"]["requests"].as_array().unwrap())
+                        .collect::<Vec<_>>();
+                    let find = |name: &str| {
+                        requests
+                            .iter()
+                            .find(|request| request["action"]["toolName"] == name)
+                            .and_then(|request| request["requestId"].as_str())
+                            .map(str::to_owned)
+                    };
+                    let called = matching(&events, "subagent.called");
+                    if let (Some(a), Some(b), Some(called)) =
+                        (find("ask_alice"), find("ask_bob"), called.first())
+                    {
+                        break (
+                            called["data"]["childSessionId"]
+                                .as_str()
+                                .unwrap()
+                                .to_owned(),
+                            a,
+                            b,
+                        );
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            let before = retained_source_routes(fixture, &parent, &alice, &bob).await;
+            assert_ne!(before[&alice].input_source, before[&bob].input_source);
+            for id in [&alice, &bob] {
+                assert!(
+                    before[id]
+                        .input_source
+                        .as_ref()
+                        .is_some_and(|source| !source.is_empty())
+                );
+                assert_eq!(
+                    before[id].request_owner.as_ref().unwrap().child_session_id,
+                    child
+                );
+            }
+            assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 0);
+            let directory = fixture._directory.take().expect("retained SQLite fixture");
+            active.take().expect("active native fixture").close().await;
+            active = Some(
+                Fixture::start_with_routes(
+                    move |app, observed| independent_source_app(app, observed, ownership),
+                    false,
+                    Some(directory),
+                )
+                .await,
+            );
+            let fixture = active.as_ref().expect("cold native fixture");
+            let cold = retained_source_routes(fixture, &parent, &alice, &bob).await;
+            assert_eq!(cold[&alice], before[&alice]);
+            assert_eq!(cold[&bob], before[&bob]);
+            let http = reqwest::Client::builder().no_proxy().build().unwrap();
+            let answer =
+                |id: String| {
+                    let http = http.clone();
+                    let url = format!("{}/eve/v1/session/{parent}", fixture.host);
+                    async move {
+                        let accepted = bounded(
+                    http.post(url)
+                        .header(HEADER, "alice")
+                        .json(&json!({"inputResponses":[{"requestId":id,"optionId":"continue"}]}))
+                        .send(),
+                )
+                .await
+                .unwrap();
+                        assert_eq!(accepted.status(), reqwest::StatusCode::ACCEPTED);
+                    }
+                };
+            let prior_steps = fixture
+                .database
+                .list_steps(&parent)
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|step| step.status == adam_workflow::StepStatus::Completed)
+                .map(|step| step.step_id)
+                .collect::<std::collections::BTreeSet<_>>();
+            answer(alice.clone()).await;
+            bounded(async {
+                loop {
+                    if fixture.observed.effects.load(Ordering::SeqCst) == 1 {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 1);
+            bounded(async {
+                loop {
+                    for step in fixture.database.list_steps(&parent).await.unwrap() {
+                        if step.status != adam_workflow::StepStatus::Completed
+                            || prior_steps.contains(&step.step_id)
+                        {
+                            continue;
+                        }
+                        let Some(output) = step.output else {
+                            continue;
+                        };
+                        for candidate in route_checkpoint_states(&output).into_iter().flatten() {
+                            let Ok(state) = serde_json::from_value::<
+                                adam_session::durable_session_store::DurableSessionState,
+                            >(candidate.clone()) else {
+                                continue;
+                            };
+                            let routes =
+                                adam_harness::proxy_input_requests::get_proxy_input_requests(
+                                    state.session_state(),
+                                );
+                            if state.session_id == parent
+                                && !routes.contains_key(&alice)
+                                && routes.get(&bob) == before.get(&bob)
+                            {
+                                return;
+                            }
+                        }
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+
+            assert!(
+                !matching(&fixture.history(&child).await, "message.completed")
+                    .iter()
+                    .any(|event| event["data"]["message"] == CHILD_DONE)
+            );
+            answer(alice.clone()).await; // A stale answer cannot execute either source again.
+            answer(bob.clone()).await;
+            bounded(async {
+                loop {
+                    let events = fixture.history(&parent).await;
+                    if matching(&events, "message.completed")
+                        .iter()
+                        .any(|event| event["data"]["message"] == PARENT_DONE)
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            assert_eq!(fixture.observed.effects.load(Ordering::SeqCst), 2);
+            let child_events = fixture.history(&child).await;
+            for name in ["ask_alice", "ask_bob"] {
+                let id = format!("call-{name}");
+                assert_eq!(
+                    matching(&child_events, "actions.requested")
+                        .iter()
+                        .flat_map(|event| event["data"]["actions"].as_array().unwrap())
+                        .filter(|action| action["callId"] == id)
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    matching(&child_events, "action.result")
+                        .iter()
+                        .filter(|event| event["data"]["result"]["callId"] == id)
+                        .count(),
+                    1
+                );
+            }
+            let events = fixture.history(&parent).await;
+            for id in [&alice, &bob] {
+                assert_eq!(
+                    matching(&events, "input.requested")
+                        .iter()
+                        .flat_map(|event| event["data"]["requests"].as_array().unwrap())
+                        .filter(|request| request["requestId"] == *id)
+                        .count(),
+                    1
+                );
+            }
+        })
+        .catch_unwind()
+        .await;
+        if let Some(fixture) = active.take() {
+            fixture.close().await;
+        }
+        if let Err(panic) = checked {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}

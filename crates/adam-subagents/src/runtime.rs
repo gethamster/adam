@@ -374,6 +374,52 @@ impl crate::proxied_deliver::ProxiedDeliverTransport for SubagentChildRuntime {
     }
 }
 
+fn prepare_task_event_publication(
+    serialized_context: &JsonObject,
+    session_state: &DurableSessionState,
+    session_writable: &adam_workflow::RunWritable,
+    event: adam_protocol::StreamEventBody,
+    cancellation: adam_session::session::event_sink::HookTurnCancellation,
+    input_source: Option<String>,
+) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
+    let (context, state, writable) = (
+        serialized_context.clone(),
+        session_state.clone(),
+        session_writable.clone(),
+    );
+    Arc::new(move || {
+        let cancellation = cancellation.clone();
+        let input_source = input_source.clone();
+        let (context, state, writable, event) = (
+            context.clone(),
+            state.clone(),
+            writable.clone(),
+            event.clone(),
+        );
+        Box::pin(async move {
+            let durable = read_durable_session(&state)?;
+            let container = deserialize_context(context.clone())
+                .await
+                .map_err(SessionError::from)?;
+            let container = hydrate_event_context(container, durable.state.as_ref())?;
+            let merged = crate::tools::emit_event_step::emit_subagent_event_with_source(
+                container,
+                &context_session_id(&context),
+                writable,
+                event,
+                cancellation,
+                input_source,
+            )
+            .await
+            .map_err(SessionError::message)?;
+            Ok(SessionStateTransition {
+                serialized_context: Some(merged),
+                session_state: None,
+            })
+        })
+    })
+}
+
 impl ChildSessionRuntime for SubagentChildRuntime {
     fn prepare_background_agent_start<'a>(
         &'a self,
@@ -1096,40 +1142,32 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         event: adam_protocol::StreamEventBody,
         cancellation: adam_session::session::event_sink::HookTurnCancellation,
     ) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
-        let (context, state, writable) = (
-            serialized_context.clone(),
-            session_state.clone(),
-            session_writable.clone(),
-        );
-        Arc::new(move || {
-            let cancellation = cancellation.clone();
-            let (context, state, writable, event) = (
-                context.clone(),
-                state.clone(),
-                writable.clone(),
-                event.clone(),
-            );
-            Box::pin(async move {
-                let durable = read_durable_session(&state)?;
-                let container = deserialize_context(context.clone())
-                    .await
-                    .map_err(SessionError::from)?;
-                let container = hydrate_event_context(container, durable.state.as_ref())?;
-                let merged = crate::tools::emit_event_step::emit_subagent_event_with_cancellation(
-                    container,
-                    &context_session_id(&context),
-                    writable,
-                    event,
-                    cancellation,
-                )
-                .await
-                .map_err(SessionError::message)?;
-                Ok(SessionStateTransition {
-                    serialized_context: Some(merged),
-                    session_state: None,
-                })
-            })
-        })
+        prepare_task_event_publication(
+            serialized_context,
+            session_state,
+            session_writable,
+            event,
+            cancellation,
+            None,
+        )
+    }
+
+    fn prepare_task_input_request_replaced(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &adam_workflow::RunWritable,
+        event: adam_protocol::StreamEventBody,
+        input_source: String,
+    ) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
+        prepare_task_event_publication(
+            serialized_context,
+            session_state,
+            session_writable,
+            event,
+            adam_session::session::event_sink::HookTurnCancellation::Ineligible,
+            Some(input_source),
+        )
     }
 
     fn accepts_subagent_result(

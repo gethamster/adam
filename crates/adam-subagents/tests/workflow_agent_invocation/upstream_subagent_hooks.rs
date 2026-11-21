@@ -320,12 +320,18 @@ async fn sqlite_reopen_replays_new_hooks_and_legacy_null_without_duplicates() {
             .start(
                 SETTLE,
                 json!({"state":state,"context":owner_context(),"view":view,"park":true}),
-                Default::default(),
+                adam_workflow::StartOptions {
+                    run_id: Some(OWNER_SESSION_ID.into()),
+                    ..Default::default()
+                },
             )
             .await
             .unwrap();
         let run_id = run.run_id().to_owned();
-        first.drive(&run_id).await.unwrap();
+        assert!(matches!(
+            first.drive(&run_id).await.unwrap(),
+            adam_workflow::ExecutionOutcome::Parked { .. }
+        ));
         let steps = store.list_steps(&run_id).await.unwrap();
         let emitted = steps
             .iter()

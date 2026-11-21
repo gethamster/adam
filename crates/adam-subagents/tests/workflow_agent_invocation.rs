@@ -422,6 +422,7 @@ fn agent_invoke_message(
     invocation_id: &str,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        input_source: None,
         request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),
@@ -459,6 +460,7 @@ fn agent_invoke_message_with(
     message: &str,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        input_source: None,
         request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),
@@ -492,6 +494,7 @@ fn agent_settled_message(
     result: SubagentChildResult,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        input_source: None,
         request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),
@@ -941,6 +944,7 @@ fn agent_invoke_message_with_turn(
     sequence: u64,
 ) -> WorkflowToolRunRequestMessage {
     WorkflowToolRunRequestMessage {
+        input_source: None,
         request_owner: None,
         from: WorkflowToolRunRef {
             call_id: call_id.to_string(),

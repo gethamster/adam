@@ -61,6 +61,7 @@ impl AdapterBehavior for SubagentAdapterBehavior {
             "authorization.required",
             "authorization.completed",
             "input.requested",
+            "input.resolved",
         ]
     }
 
@@ -89,6 +90,7 @@ impl AdapterBehavior for SubagentAdapterBehavior {
             let payload = match event.clone() {
                 StreamEventBody::InputRequested(data) => {
                     HookPayload::SubagentInputRequest(SubagentInputRequestHookPayload {
+                        input_source: ctx.input_source.clone(),
                         call_id: state.call_id.clone(),
                         child_continuation_token: child_continuation_token.clone(),
                         child_session_id: child_session_id.clone(),
@@ -107,6 +109,7 @@ impl AdapterBehavior for SubagentAdapterBehavior {
                     Err(_) => return Ok(()),
                     Ok(event) => HookPayload::SubagentAuthorizationEvent(
                         SubagentAuthorizationEventHookPayload {
+                            input_source: ctx.input_source.clone(),
                             call_id: state.call_id.clone(),
                             child_session_id: child_session_id.clone(),
                             event,
@@ -187,7 +190,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_subagent_adapter_declares_the_five_proxied_events() {
+    fn the_subagent_adapter_declares_the_six_proxied_events() {
         let adapter = subagent_adapter();
         assert_eq!(adapter.kind, SUBAGENT_ADAPTER_KIND);
         assert_eq!(
@@ -198,6 +201,7 @@ mod tests {
                 "authorization.required",
                 "authorization.completed",
                 "input.requested",
+                "input.resolved",
             ]
         );
         assert!(!adapter.behavior.has_deliver());
@@ -624,7 +628,8 @@ mod tests {
         let resumer = StdArc::new(FakeResumer::new());
         set_parent_hook_resumer(resumer.clone());
 
-        let ctx = adapter_context(adapter_state_json(), child_context());
+        let mut ctx = adapter_context(adapter_state_json(), child_context());
+        ctx.input_source = Some("native-workflow-source".into());
         let event = input_requested_event(1, "turn-0");
         SubagentAdapterBehavior
             .on_event(&event, &ctx)
@@ -638,6 +643,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(payload).unwrap(),
             json!({
+                "inputSource": "native-workflow-source",
                 "callId": "call-123",
                 "childContinuationToken": "child-token",
                 "childSessionId": "child-session",

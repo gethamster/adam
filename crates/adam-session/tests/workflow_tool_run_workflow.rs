@@ -631,13 +631,14 @@ mod start {
             owner: WorkflowToolRunOwner {
                 inbox: "owner-inbox".into(),
             },
-            task: serde_json::from_value(json!({
+            task: serde_json::from_value::<adam_protocol::WorkflowTaskRequest>(json!({
                 "callId": call_id,
                 "input": { "service": "api" },
                 "toolName": "deploy",
                 "workflowId": "workflow//test//deploy",
             }))
-            .expect("task"),
+            .expect("task")
+            .admitted(),
             event: PendingCoordinationEventMetadata {
                 sequence: 0,
                 step_index: 0,

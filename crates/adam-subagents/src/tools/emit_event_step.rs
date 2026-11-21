@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use adam_context::ContextReaderExt;
 use adam_session::session::event_sink::{
     HookTurnCancellation, NoSessionEventSinkExtensions, SessionEventSinkInput,
-    create_session_event_sink_with_cancellation,
+    create_session_event_sink_with_source,
 };
 
 /// Emits `event` on `session_id`'s stream through the parent's own channel adapter, returning the
@@ -41,6 +41,29 @@ pub async fn emit_subagent_event_with_cancellation(
     event: StreamEventBody,
     cancellation: HookTurnCancellation,
 ) -> Result<JsonObject, String> {
+    emit_subagent_event_with_source(
+        container,
+        session_id,
+        session_writable,
+        event,
+        cancellation,
+        None,
+    )
+    .await
+}
+
+/// Preserves a native publication source without granting it turn-cancellation authority.
+pub async fn emit_subagent_event_with_source(
+    container: ContextContainer,
+    session_id: &str,
+    session_writable: RunWritable,
+    event: StreamEventBody,
+    cancellation: HookTurnCancellation,
+    input_source: Option<String>,
+) -> Result<JsonObject, String> {
+    if input_source.as_deref().is_some_and(str::is_empty) {
+        return Err("The native input publication source is unavailable.".into());
+    }
     let bundle = container
         .get(&BUNDLE_KEY)
         .cloned()
@@ -50,7 +73,7 @@ pub async fn emit_subagent_event_with_cancellation(
         .cloned()
         .ok_or_else(|| "The channel adapter is missing from the run context.".to_string())?;
     let ctx: SharedContext = Arc::new(Mutex::new(container));
-    let sink = create_session_event_sink_with_cancellation(
+    let sink = create_session_event_sink_with_source(
         SessionEventSinkInput {
             adapter,
             ctx: ctx.clone(),
@@ -63,6 +86,7 @@ pub async fn emit_subagent_event_with_cancellation(
             extensions: Arc::new(NoSessionEventSinkExtensions),
         },
         cancellation,
+        input_source,
     );
     (sink.handle_event)(event, None)
         .await
@@ -75,7 +99,7 @@ pub async fn emit_subagent_event_with_cancellation(
 mod tests {
     //! Port of `execution/tools/subagent/emit-event-step.integration.test.ts`.
     //!
-    //! adam's [`create_session_event_sink_with_cancellation`] always dispatches authored hooks right after writing
+    //! adam's [`adam_session::session::event_sink::create_session_event_sink_with_cancellation`] always dispatches authored hooks right after writing
     //! the durable chunk — there is no separate low-level "publish only" entry point the way eve's
     //! `createSessionEventSink(...).emit()` bypasses `emitSubagentEventStep`'s own hook wiring, so
     //! "the event sink publishes $type without preparing hook or model context" has no adam
@@ -467,6 +491,81 @@ mod tests {
                 .unwrap();
             assert_eq!(abort.is_cancelled(), eligible);
             assert_eq!(calls.lock().unwrap().len(), 1);
+        }
+    }
+
+    struct SourceClosureAdapter {
+        fail: bool,
+        seen: Arc<Mutex<Vec<Option<String>>>>,
+    }
+    impl AdapterBehavior for SourceClosureAdapter {
+        fn event_types(&self) -> Vec<&'static str> {
+            vec!["input.resolved"]
+        }
+        fn on_event<'a>(
+            &'a self,
+            _: &'a StreamEventBody,
+            ctx: &'a AdapterContext,
+        ) -> BoxFuture<'a, Result<(), BoxError>> {
+            self.seen.lock().unwrap().push(ctx.input_source.clone());
+            let fail = self.fail;
+            Box::pin(async move {
+                if fail {
+                    Err(
+                        adam_channel::adapter::ChannelBoundaryError::new("source closure refused")
+                            .into(),
+                    )
+                } else {
+                    Ok(())
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn source_aware_task_event_preserves_nested_source_through_hydration_and_failure() {
+        for fail in [false, true] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let mut context = ContextContainer::new();
+            context.set(&adam_context::keys::AUTH_KEY, None);
+            context.set(&adam_context::keys::SESSION_ID_KEY, "parent".to_string());
+            let context = adam_context::deserialize_context(serialize_context(&context).unwrap())
+                .await
+                .unwrap();
+            let state = serde_json::json!({"eve.harness.emission":{"sessionStarted":true,"sequence":7,"stepIndex":2,"turnId":"parent-turn"}}).as_object().unwrap().clone();
+            let mut context = crate::runtime::hydrate_event_context(context, Some(&state)).unwrap();
+            context.set(
+                &BUNDLE_KEY,
+                bundle_with_hook_registry(RuntimeHookRegistry::default()).await,
+            );
+            context.set(
+                &CHANNEL_KEY,
+                ChannelAdapter::new(
+                    "source-closure",
+                    Some(JsonObject::new()),
+                    Arc::new(SourceClosureAdapter {
+                        fail,
+                        seen: seen.clone(),
+                    }),
+                ),
+            );
+            let event: StreamEventBody = serde_json::from_value(serde_json::json!({"type":"input.resolved","data":{
+                "sequence":3,"stepIndex":1,"turnId":"original-child-turn","resolutions":[{"requestId":"old","kind":"question","outcome":"ignored"}]
+            }})).unwrap();
+            let source =
+                serde_json::json!(["relay", "actual-child", Some("native-workflow-source")])
+                    .to_string();
+            let result = emit_subagent_event_with_source(
+                context,
+                "parent",
+                writable(),
+                event,
+                HookTurnCancellation::Ineligible,
+                Some(source.clone()),
+            )
+            .await;
+            assert_eq!(result.is_err(), fail);
+            assert_eq!(*seen.lock().unwrap(), vec![Some(source)]);
         }
     }
 }

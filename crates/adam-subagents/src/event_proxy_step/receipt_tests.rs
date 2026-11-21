@@ -50,6 +50,7 @@ fn owner(
 
 fn settled(receipt: Option<&str>) -> SubagentAuthorizationEventHookPayload {
     SubagentAuthorizationEventHookPayload {
+        input_source: None,
         call_id: "call-child".into(),
         child_session_id: "child-session".into(),
         subagent_name: "worker".into(),

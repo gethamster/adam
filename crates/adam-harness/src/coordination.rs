@@ -1238,6 +1238,7 @@ mod tests {
             &[(
                 "request-1".to_string(),
                 ProxyInputRequest {
+                    input_source: None,
                     remote_interaction: None,
                     request_owner: None,
                     answer_hook: None,
@@ -1330,6 +1331,7 @@ mod tests {
             &[(
                 answer_token.to_string(),
                 ProxyInputRequest {
+                    input_source: None,
                     remote_interaction: None,
                     request_owner: None,
                     answer_hook: Some(crate::proxy_input_requests::AnswerHookRoute {
@@ -1353,6 +1355,7 @@ mod tests {
             &[(
                 "other-request".to_string(),
                 ProxyInputRequest {
+                    input_source: None,
                     remote_interaction: None,
                     request_owner: None,
                     answer_hook: None,

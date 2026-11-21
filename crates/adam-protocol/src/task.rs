@@ -228,6 +228,9 @@ pub enum TaskRunInboundPayload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskInputRequestDelivery {
+    /// Publication source correlation; native invocation ownership is checked separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<String>,
     /// Preserved runtime provenance for a child prompt; absent for the workflow's own ask hook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_owner: Option<crate::session::SubagentInputRequestOwner>,
@@ -311,6 +314,17 @@ const TASK_AUTHORIZATION_REQUEST_ID_PREFIX: &str = "task:authorization";
 pub fn task_authorization_request_id(event: &crate::session::SubagentAuthorizationEvent) -> String {
     use crate::session::SubagentAuthorizationEvent as E;
     match event {
+        E::InputResolved(data) => {
+            let requests: Vec<_> = data
+                .resolutions
+                .iter()
+                .map(|resolution| &resolution.request_id)
+                .collect();
+            format!(
+                "{TASK_AUTHORIZATION_REQUEST_ID_PREFIX}:resolved:{}",
+                serde_json::to_string(&requests).expect("request ids serialize")
+            )
+        }
         E::ApprovalCandidate(data) => {
             format!("{TASK_AUTHORIZATION_REQUEST_ID_PREFIX}:{}", data.request_id)
         }
@@ -377,6 +391,39 @@ mod tests {
     }
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn input_resolution_delivery_identity_preserves_exact_request_boundaries() {
+        let event = |ids: &[&str]| {
+            crate::SubagentAuthorizationEvent::InputResolved(crate::InputResolvedData {
+                resolutions: ids
+                    .iter()
+                    .map(|id| crate::InputResolution {
+                        request_id: (*id).into(),
+                        kind: crate::InputRequestKind::Question,
+                        outcome: crate::InputResolutionOutcome::Ignored,
+                        response: None,
+                    })
+                    .collect(),
+                turn_id: "turn".into(),
+                step_index: 2,
+                sequence: 3,
+            })
+        };
+        let original = event(&["a:b", "c"]);
+        assert_eq!(
+            task_authorization_request_id(&original),
+            task_authorization_request_id(&original.clone())
+        );
+        assert_ne!(
+            task_authorization_request_id(&original),
+            task_authorization_request_id(&event(&["a", "b:c"]))
+        );
+        assert_eq!(
+            task_authorization_request_id(&original),
+            "task:authorization:resolved:[\"a:b\",\"c\"]"
+        );
+    }
 
     #[test]
     fn task_view_flattens_status_state() {

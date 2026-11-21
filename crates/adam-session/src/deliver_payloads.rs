@@ -324,6 +324,7 @@ mod tests {
             TaskAuthorizationEventDelivery {
                 answer_receipts: Vec::new(),
                 hook_payload: SubagentAuthorizationEventHookPayload {
+                    input_source: None,
                     call_id: format!("call-{index}"),
                     child_session_id: format!("child-{index}"),
                     event: SubagentAuthorizationEvent::AuthorizationRequired(

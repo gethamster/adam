@@ -43,6 +43,9 @@ pub struct ProxyInputRequestBatch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyInputRequest {
+    /// Stable source within the owning child invocation; never an authorization capability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<String>,
     /// Original current-remote interaction, separate from the native parent mirror position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_interaction: Option<adam_protocol::RemoteInteractionOwner>,
@@ -150,6 +153,145 @@ pub fn upsert_proxy_input_request_state(
         state.insert(PROXY_INPUT_REQUESTS_KEY.into(), JsonValue::Object(next));
     }
     crate::clear_context::prune_proxy_coordinates(normalize_state(Some(state)))
+}
+
+/// Exact native owner and publication source for one replaceable relay batch.
+/// The caller validates invocation/task ownership before constructing this correlation scope.
+pub struct ProxyInputRequestScope<'a> {
+    pub child_continuation_token: &'a str,
+    pub request_owner: Option<&'a adam_protocol::SubagentInputRequestOwner>,
+    pub task_id: Option<&'a str>,
+    pub input_source: Option<&'a str>,
+}
+
+impl ProxyInputRequestScope<'_> {
+    fn matches(&self, route: &ProxyInputRequest) -> bool {
+        route.remote_interaction.is_none()
+            && route.child_continuation_token == self.child_continuation_token
+            && route.request_owner.as_ref() == self.request_owner
+            && route.task_id.as_deref() == self.task_id
+            && route.input_source.as_deref() == self.input_source
+    }
+}
+
+/// Replaces only this native source's batch and returns the exact superseded request IDs.
+/// Unknown persisted owners and another source's occupied IDs cannot be silently adopted.
+pub fn upsert_scoped_proxy_input_requests(
+    session: &HarnessSession,
+    entries: &[(String, ProxyInputRequest)],
+    scope: ProxyInputRequestScope<'_>,
+) -> crate::HarnessResult<(HarnessSession, Vec<String>)> {
+    let refused =
+        || crate::HarnessError::type_error("The relay batch does not match its native source.");
+    if scope.child_continuation_token.is_empty()
+        || scope.input_source.is_some_and(str::is_empty)
+        || scope.task_id.is_some_and(str::is_empty)
+        || (scope.request_owner.is_none() && scope.task_id.is_none())
+        || scope.request_owner.is_some_and(|owner| {
+            owner.call_id.is_empty()
+                || owner.child_session_id.is_empty()
+                || owner.turn_id.is_empty()
+        })
+    {
+        return Err(refused());
+    }
+    let mut next = match state_entry(session.state.as_ref(), PROXY_INPUT_REQUESTS_KEY) {
+        None => adam_protocol::JsonObject::new(),
+        Some(JsonValue::Object(raw)) => raw.clone(),
+        Some(_) => return Err(refused()),
+    };
+    let mut incoming = std::collections::BTreeSet::new();
+    for (id, route) in entries {
+        if id.is_empty() || !incoming.insert(id) || !scope.matches(route) {
+            return Err(refused());
+        }
+        if !next.contains_key(id) && is_proxy_input_request_retired(session, id)? {
+            return Err(refused());
+        }
+        if let Some(old) = next.get(id) {
+            let old = parse_proxy_input_request(old, id).ok_or_else(refused)?;
+            if !scope.matches(&old) || old != *route {
+                return Err(refused());
+            }
+        }
+    }
+    let replaced = next
+        .iter()
+        .filter_map(|(id, raw)| {
+            parse_proxy_input_request(raw, id)
+                .filter(|route| scope.matches(route) && !incoming.contains(id))
+                .map(|_| id.clone())
+        })
+        .collect::<Vec<_>>();
+    for id in &replaced {
+        next.remove(id);
+    }
+    for (id, route) in entries {
+        next.insert(
+            id.clone(),
+            serde_json::to_value(route).map_err(crate::HarnessError::from)?,
+        );
+    }
+    Ok((write_raw_map(session, next), replaced))
+}
+
+/// A source-bound closure computed from the retained native route before replacement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProxyInputRequestReplacement {
+    pub event: adam_protocol::StreamEventBody,
+    pub input_source: String,
+}
+
+/// Projects only superseded native routes using their retained parent display coordinates.
+pub fn proxy_input_request_replacement_events(
+    session: &HarnessSession,
+    replaced: &[String],
+) -> crate::HarnessResult<Vec<ProxyInputRequestReplacement>> {
+    let routes = get_proxy_input_requests(session.state.as_ref());
+    let mut closed = std::collections::BTreeMap::new();
+    for id in replaced {
+        let event = crate::clear_context::verified_proxy_event(session.state.as_ref(), id)?;
+        let route = routes.get(id).ok_or_else(|| {
+            crate::HarnessError::type_error("The replaced relay owner is unavailable.")
+        })?;
+        let input_source = serde_json::to_string(&(
+            "relay",
+            &route.child_continuation_token,
+            &route.input_source,
+        ))?;
+        closed
+            .entry((
+                event.sequence,
+                event.step_index,
+                event.turn_id,
+                input_source,
+            ))
+            .or_insert_with(Vec::new)
+            .push(adam_protocol::InputResolution {
+                request_id: id.clone(),
+                kind: route.kind,
+                outcome: adam_protocol::InputResolutionOutcome::Ignored,
+                response: None,
+            });
+    }
+    Ok(closed
+        .into_iter()
+        .map(
+            |((sequence, step_index, turn_id, input_source), resolutions)| {
+                ProxyInputRequestReplacement {
+                    input_source,
+                    event: adam_protocol::StreamEventBody::InputResolved(
+                        adam_protocol::InputResolvedData {
+                            resolutions,
+                            sequence,
+                            step_index,
+                            turn_id,
+                        },
+                    ),
+                }
+            },
+        )
+        .collect())
 }
 
 /// Removes every entry for `child_continuation_token`.
@@ -274,6 +416,7 @@ pub fn to_proxy_input_request_entries(
             (
                 request.request_id.clone(),
                 ProxyInputRequest {
+                    input_source: payload.input_source.clone(),
                     remote_interaction: None,
                     request_owner: Some(adam_protocol::SubagentInputRequestOwner {
                         call_id: payload.call_id.clone(),
@@ -345,6 +488,11 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
     let object = value.as_object()?;
     let child_continuation_token = object.get("childContinuationToken")?.as_str()?.to_string();
     let kind: InputRequestKind = serde_json::from_value(object.get("kind")?.clone()).ok()?;
+    let input_source = match object.get("inputSource") {
+        None | Some(JsonValue::Null) => None,
+        Some(JsonValue::String(source)) if !source.is_empty() => Some(source.clone()),
+        _ => return None,
+    };
     let request_owner = match object.get("requestOwner") {
         None | Some(JsonValue::Null) => None,
         Some(value) => {
@@ -440,6 +588,7 @@ fn parse_proxy_input_request(value: &JsonValue, request_id: &str) -> Option<Prox
         return None;
     }
     Some(ProxyInputRequest {
+        input_source,
         remote_interaction,
         request_owner,
         answer_hook,
@@ -658,6 +807,7 @@ mod tests {
 
     fn route(child_continuation_token: &str, kind: InputRequestKind) -> ProxyInputRequest {
         ProxyInputRequest {
+            input_source: None,
             remote_interaction: None,
             request_owner: None,
             answer_hook: None,
@@ -682,6 +832,7 @@ mod tests {
         turn_id: &str,
     ) -> SubagentInputRequestHookPayload {
         SubagentInputRequestHookPayload {
+            input_source: None,
             call_id: "call-1".into(),
             child_continuation_token: child_continuation_token.into(),
             child_session_id: child_session_id.into(),
@@ -1057,5 +1208,74 @@ mod tests {
                 "expected {url} to be rejected"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod independent_sources {
+    use super::*;
+    use serde_json::json;
+
+    fn payload(source: &str, id: &str) -> SubagentInputRequestHookPayload {
+        serde_json::from_value(json!({
+            "callId":"delegate", "childSessionId":"child", "childContinuationToken":"shared",
+            "inputSource":source,"subagentName":"worker","kind":"subagent-input-request",
+            "event":{"sequence":3,"stepIndex":2,"turnId":"child-turn","requests":[{
+                "requestId":id,"kind":"question","prompt":"Continue?",
+                "action":{"callId":"tool","toolName":"ask","kind":"tool-call","input":{}}
+            }]}
+        }))
+        .unwrap()
+    }
+
+    fn apply(
+        session: &HarnessSession,
+        payload: &SubagentInputRequestHookPayload,
+    ) -> crate::HarnessResult<(HarnessSession, Vec<String>)> {
+        let entries = to_proxy_input_request_entries(payload, None);
+        let owner = entries[0].1.request_owner.as_ref();
+        upsert_scoped_proxy_input_requests(
+            session,
+            &entries,
+            ProxyInputRequestScope {
+                child_continuation_token: &payload.child_continuation_token,
+                request_owner: owner,
+                task_id: None,
+                input_source: payload.input_source.as_deref(),
+            },
+        )
+    }
+
+    #[test]
+    fn replaces_only_the_exact_source_after_restore_and_refuses_cross_owner_collisions() {
+        let session = HarnessSession {
+            session_id: "parent".into(),
+            ..Default::default()
+        };
+        let (alice, _) = apply(&session, &payload("alice", "a")).unwrap();
+        let (both, _) = apply(&alice, &payload("bob", "b")).unwrap();
+        let restored = HarnessSession {
+            state: serde_json::from_value(serde_json::to_value(&both.state).unwrap()).unwrap(),
+            ..both.clone()
+        };
+        assert_eq!(get_proxy_input_requests(restored.state.as_ref()).len(), 2);
+        let (next, replaced) = apply(&restored, &payload("alice", "a2")).unwrap();
+        assert_eq!(replaced, vec!["a"]);
+        let routes = get_proxy_input_requests(next.state.as_ref());
+        assert_eq!(routes.len(), 2);
+        assert!(routes.contains_key("b"));
+        assert!(routes.contains_key("a2"));
+        assert_eq!(
+            routes["b"],
+            get_proxy_input_requests(both.state.as_ref())["b"]
+        );
+        assert!(apply(&next, &payload("alice", "b")).is_err());
+        let mut foreign = payload("bob", "b");
+        foreign.child_session_id = "other-child".into();
+        assert!(apply(&next, &foreign).is_err());
+        assert_eq!(get_proxy_input_requests(next.state.as_ref()), routes);
+        let (replayed, replaced) = apply(&next, &payload("alice", "a2")).unwrap();
+        assert!(replaced.is_empty());
+        assert_eq!(replayed.state, next.state);
     }
 }

@@ -167,6 +167,7 @@ fn project_task_event(
         };
         return Ok(HookPayload::SubagentInputRequest(
             SubagentInputRequestHookPayload {
+                input_source: None,
                 call_id,
                 child_continuation_token,
                 child_session_id,
@@ -182,6 +183,7 @@ fn project_task_event(
         serde_json::from_value(event.clone()).map_err(|_| invalid.clone())?;
     Ok(HookPayload::SubagentAuthorizationEvent(
         SubagentAuthorizationEventHookPayload {
+            input_source: None,
             call_id,
             child_session_id,
             event,

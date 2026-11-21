@@ -177,10 +177,53 @@ mod notify_task_parent_tests {
     }
 
     #[tokio::test]
+    async fn independent_input_sources_at_equal_coordinates_have_distinct_delivery_shares() {
+        async fn delivered(source: Option<&str>) -> JsonValue {
+            let token = "parent-token";
+            let (engine, run_id) = park_hook(token).await;
+            let request: WorkflowToolRunRequestMessage = serde_json::from_value(json!({
+                "inputSource":source,
+                "from":{"callId":"call-1","execution":"background","input":{},"runId":"run-1","sequence":0,"stepIndex":0,"toolName":"research","turnId":"turn-1"},
+                "replyTo":"shared-child",
+                "requestOwner":{"callId":"child-call","childSessionId":"child","turnId":"child-turn"},
+                "requestCoordinates":{"turnId":"child-turn","stepIndex":2,"sequence":3},
+                "request":{"kind":"input-batch","requests":[{"requestId":source.unwrap_or("legacy"),"kind":"question","prompt":"Continue?","action":{"kind":"tool-call","callId":"ask","toolName":"ask","input":{}}}]}
+            })).unwrap();
+            notify_task_parent(
+                &engine,
+                token,
+                TaskParentNotification::Request {
+                    task_id: "task-1".into(),
+                    request,
+                },
+            )
+            .await
+            .unwrap();
+            drive_and_read(&engine, &run_id).await
+        }
+        let alice = delivered(Some("alice")).await;
+        let bob = delivered(Some("bob")).await;
+        assert_ne!(alice["taskDeliveryId"], bob["taskDeliveryId"]);
+        for (message, source) in [(&alice, "alice"), (&bob, "bob")] {
+            let input = &message["payload"]["task"]["inputRequests"][0];
+            assert_eq!(
+                input["inputSource"],
+                serde_json::to_string(&json!(["workflow-tool", "run-1", source])).unwrap()
+            );
+            assert_eq!(input["requestOwner"]["childSessionId"], "child");
+        }
+        assert_eq!(
+            delivered(None).await["taskDeliveryId"],
+            "task-1:input:child-turn:2:3"
+        );
+    }
+
+    #[tokio::test]
     async fn forwards_an_agent_invocation_through_the_typed_task_envelope() {
         let token = "parent-token";
         let (engine, run_id) = park_hook(token).await;
         let request = WorkflowToolRunRequestMessage {
+            input_source: None,
             request_owner: None,
             from: WorkflowToolRunRef {
                 call_id: "call-1".into(),

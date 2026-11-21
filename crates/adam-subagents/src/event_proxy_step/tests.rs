@@ -372,6 +372,7 @@ impl AdapterBehavior for AuthorizingAliasing {
 
 fn authorization_hook_payload(event: adam_protocol::SubagentAuthorizationEvent) -> HookPayload {
     HookPayload::SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload {
+        input_source: None,
         call_id: "call-child".into(),
         child_session_id: "child-session".into(),
         event,
@@ -1062,6 +1063,7 @@ async fn another_remote_child_cannot_settle_a_colliding_request_even_in_the_same
         ] {
             let event =
                 HookPayload::SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload {
+                    input_source: None,
                     call_id: call.into(),
                     child_session_id: child.into(),
                     subagent_name: "researcher".into(),
@@ -1096,6 +1098,7 @@ async fn another_remote_child_cannot_settle_a_colliding_request_even_in_the_same
         }
         let owned =
             HookPayload::SubagentAuthorizationEvent(SubagentAuthorizationEventHookPayload {
+                input_source: None,
                 call_id: "call-a".into(),
                 child_session_id: "remote-a".into(),
                 subagent_name: "researcher".into(),
@@ -1208,4 +1211,327 @@ async fn actual_proxy_callback_observes_global_head_before_publication_and_after
         adam_harness::proxy_input_requests::get_proxy_input_requests(native.session_state()).len(),
         2
     );
+}
+
+struct SourceObserver {
+    fail_close: bool,
+}
+impl AdapterBehavior for SourceObserver {
+    fn event_types(&self) -> Vec<&'static str> {
+        vec!["input.requested", "input.resolved"]
+    }
+    fn on_event<'a>(
+        &'a self,
+        event: &'a StreamEventBody,
+        ctx: &'a AdapterContext,
+    ) -> BoxFuture<'a, Result<(), BoxError>> {
+        Box::pin(async move {
+            if self.fail_close && matches!(event, StreamEventBody::InputResolved(_)) {
+                return Err(adam_channel::adapter::ChannelBoundaryError::new(
+                    "replacement publication refused",
+                )
+                .into());
+            }
+            ctx.state
+                .lock()
+                .entry("sources")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":event.event_type(),"source":ctx.input_source,"event":event}));
+            Ok(())
+        })
+    }
+}
+
+fn source_payload(source: &str, id: &str) -> HookPayload {
+    let mut payload = hook_payload();
+    if let HookPayload::SubagentInputRequest(request) = &mut payload {
+        request.input_source = Some(source.into());
+        request.event.requests[0].request_id = id.into();
+    }
+    payload
+}
+
+#[tokio::test]
+async fn independent_sources_survive_restore_and_failed_replacement_publication() {
+    let store = Arc::new(MemoryStore::new());
+    let writer = RunWritable::new(store.clone(), "parent-session".into(), None);
+    let first = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &parent_state(),
+        writer.clone(),
+        &source_payload("alice", "a"),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let a = first.session_state.unwrap();
+    let second = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &a,
+        writer.clone(),
+        &source_payload("bob", "b"),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let cold: DurableSessionState =
+        serde_json::from_value(serde_json::to_value(second.session_state.unwrap()).unwrap())
+            .unwrap();
+    let before = adam_harness::proxy_input_requests::get_proxy_input_requests(cold.session_state());
+    assert_eq!(before.len(), 2);
+    let replacement = source_payload("alice", "a2");
+    let failed = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: true }), false).await,
+        &cold,
+        writer.clone(),
+        &replacement,
+        None,
+        None,
+        true,
+    )
+    .await;
+    assert!(failed.is_err());
+    assert_eq!(
+        adam_harness::proxy_input_requests::get_proxy_input_requests(cold.session_state()),
+        before
+    );
+    let next = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &cold,
+        writer,
+        &replacement,
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let callbacks = &next.serialized_context.as_ref().unwrap()["eve.channel"]["state"]["sources"];
+    assert_eq!(callbacks[0]["type"], "input.resolved");
+    assert_eq!(callbacks[1]["type"], "input.requested");
+    assert_eq!(callbacks[0]["source"], callbacks[1]["source"]);
+    let nested: serde_json::Value =
+        serde_json::from_str(callbacks[1]["source"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        nested,
+        json!(["relay", "subagent:parent-session:call-1", "alice"])
+    );
+    let after = adam_harness::proxy_input_requests::get_proxy_input_requests(
+        next.session_state.as_ref().unwrap().session_state(),
+    );
+    assert!(!after.contains_key("a"));
+    assert!(after.contains_key("a2"));
+    assert_eq!(after["b"], before["b"]);
+}
+
+#[tokio::test]
+async fn native_source_resolution_closes_only_its_retained_prompt() {
+    let store = Arc::new(MemoryStore::new());
+    let writer = RunWritable::new(store.clone(), "parent-session".into(), None);
+    let first = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &parent_state(),
+        writer.clone(),
+        &source_payload("alice", "a"),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    // Feed the actual first-hop publication into an ancestor's retained native route.
+    let first_publication =
+        &first.serialized_context.as_ref().unwrap()["eve.channel"]["state"]["sources"][0];
+    let nested_source = first_publication["source"].as_str().unwrap().to_owned();
+    let mut ancestor_request = source_payload(&nested_source, "a");
+    if let HookPayload::SubagentInputRequest(request) = &mut ancestor_request {
+        request.call_id = "outer-call".into();
+        request.child_session_id = "parent-session".into();
+        request.child_continuation_token = "outer-child-token".into();
+        let StreamEventBody::InputRequested(data) =
+            serde_json::from_value(first_publication["event"].clone()).unwrap()
+        else {
+            panic!("native input publication")
+        };
+        request.event = adam_protocol::SubagentInputRequestEvent {
+            requests: data.requests,
+            sequence: data.sequence,
+            step_index: data.step_index,
+            turn_id: data.turn_id,
+        };
+    }
+    let ancestor_writer =
+        RunWritable::new(Arc::new(MemoryStore::new()), "parent-session".into(), None);
+    let ancestor = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &parent_state(),
+        ancestor_writer.clone(),
+        &ancestor_request,
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap()
+    .session_state
+    .unwrap();
+    let second = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &first.session_state.unwrap(),
+        writer.clone(),
+        &source_payload("bob", "b"),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let retained = second.session_state.unwrap();
+    let close = adam_protocol::SubagentAuthorizationEventHookPayload {
+        input_source: Some("alice".into()),
+        call_id: "call-1".into(),
+        child_session_id: "child-session".into(),
+        event: SubagentAuthorizationEvent::InputResolved(adam_protocol::InputResolvedData {
+            sequence: 0,
+            step_index: 0,
+            turn_id: "child-turn".into(),
+            resolutions: vec![adam_protocol::InputResolution {
+                kind: InputRequestKind::ToolApproval,
+                request_id: "a".into(),
+                outcome: adam_protocol::InputResolutionOutcome::Ignored,
+                response: None,
+            }],
+        }),
+        kind: Default::default(),
+        subagent_name: "linear".into(),
+    };
+    for change in ["source", "child", "kind", "approval", "coordinates"] {
+        let mut foreign = close.clone();
+        match change {
+            "source" => foreign.input_source = Some("bob".into()),
+            "child" => foreign.child_session_id = "other-child".into(),
+            _ => {
+                if let SubagentAuthorizationEvent::InputResolved(data) = &mut foreign.event {
+                    match change {
+                        "kind" => data.resolutions[0].kind = InputRequestKind::Question,
+                        "approval" => {
+                            data.resolutions[0].outcome =
+                                adam_protocol::InputResolutionOutcome::Approved
+                        }
+                        _ => data.step_index += 1,
+                    }
+                }
+            }
+        }
+        let ignored = proxy_subagent_event(
+            context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+            &retained,
+            writer.clone(),
+            &HookPayload::SubagentAuthorizationEvent(foreign),
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(ignored.session_state.is_none(), "{change}");
+    }
+    let closed = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &retained,
+        writer.clone(),
+        &HookPayload::SubagentAuthorizationEvent(close.clone()),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let published = &closed.serialized_context.as_ref().unwrap()["eve.channel"]["state"]["sources"];
+    assert_eq!(
+        published.as_array().unwrap().last().unwrap()["source"],
+        serde_json::to_value(
+            serde_json::to_string(&json!(["relay", "subagent:parent-session:call-1", "alice"]))
+                .unwrap()
+        )
+        .unwrap()
+    );
+    let mut ancestor_close = close.clone();
+    ancestor_close.call_id = "outer-call".into();
+    ancestor_close.child_session_id = "parent-session".into();
+    ancestor_close.input_source = Some(nested_source.clone());
+    ancestor_close.event = SubagentAuthorizationEvent::try_from(
+        serde_json::from_value::<StreamEventBody>(
+            published.as_array().unwrap().last().unwrap()["event"].clone(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let ancestor_close = HookPayload::SubagentAuthorizationEvent(ancestor_close);
+    assert!(
+        proxy_subagent_event(
+            context_for(Arc::new(SourceObserver { fail_close: true }), false).await,
+            &ancestor,
+            ancestor_writer.clone(),
+            &ancestor_close,
+            None,
+            None,
+            true,
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        adam_harness::proxy_input_requests::get_proxy_input_requests(ancestor.session_state())
+            .contains_key("a")
+    );
+    let ancestor_closed = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &ancestor,
+        ancestor_writer,
+        &ancestor_close,
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(
+        adam_harness::proxy_input_requests::get_proxy_input_requests(
+            ancestor_closed
+                .session_state
+                .as_ref()
+                .unwrap()
+                .session_state()
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        ancestor_closed.serialized_context.as_ref().unwrap()["eve.channel"]["state"]["sources"][0]
+            ["source"],
+        serde_json::to_string(&json!(["relay", "outer-child-token", nested_source])).unwrap()
+    );
+    let state = closed.session_state.unwrap();
+    let routes =
+        adam_harness::proxy_input_requests::get_proxy_input_requests(state.session_state());
+    assert!(!routes.contains_key("a"));
+    assert!(routes.contains_key("b"));
+    let duplicate = proxy_subagent_event(
+        context_for(Arc::new(SourceObserver { fail_close: false }), false).await,
+        &state,
+        writer,
+        &HookPayload::SubagentAuthorizationEvent(close),
+        None,
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    assert!(duplicate.session_state.is_none());
 }

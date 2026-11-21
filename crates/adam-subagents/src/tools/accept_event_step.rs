@@ -10,6 +10,7 @@ use adam_tasks::workflow_tool_runs::{find_background_workflow_tool_run, read_wor
 /// The `turnId` an authorization event was raised under.
 fn event_turn_id(event: &SubagentAuthorizationEvent) -> &str {
     match event {
+        SubagentAuthorizationEvent::InputResolved(data) => &data.turn_id,
         SubagentAuthorizationEvent::ApprovalCandidate(data) => &data.turn_id,
         SubagentAuthorizationEvent::ApprovalSettled(data) => &data.turn_id,
         SubagentAuthorizationEvent::AuthorizationRequired(data) => &data.turn_id,
@@ -103,6 +104,7 @@ mod tests {
         TaskAuthorizationEventDelivery {
             answer_receipts: Vec::new(),
             hook_payload: SubagentAuthorizationEventHookPayload {
+                input_source: None,
                 call_id: "call-1".into(),
                 child_session_id: child_session_id.into(),
                 event: SubagentAuthorizationEvent::AuthorizationRequired(
@@ -210,6 +212,7 @@ mod tests {
         TaskAuthorizationEventDelivery {
             answer_receipts: Vec::new(),
             hook_payload: SubagentAuthorizationEventHookPayload {
+                input_source: None,
                 call_id: "call-1".into(),
                 child_session_id: child_session_id.into(),
                 event: authorization_event(turn_id),

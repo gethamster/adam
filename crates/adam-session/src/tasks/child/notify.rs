@@ -180,7 +180,12 @@ fn task_notification_command(input: &TaskParentNotification) -> SendCommand {
 
 fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) -> SendCommand {
     match &message.request {
-        WorkflowToolRequest::Authorization { event } => task_authorization_command(event, task_id),
+        WorkflowToolRequest::Authorization { event } => task_authorization_command(
+            &crate::tools::workflow::owner_inbox::workflow_tool_run_authorization_payload(
+                message, event,
+            ),
+            task_id,
+        ),
         WorkflowToolRequest::Agent(agent_request) => {
             let task_delivery_id = match agent_request {
                 WorkflowToolAgentRequest::AgentInvoke { invocation_id, .. } => {
@@ -224,6 +229,9 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                 .map(|request| serde_json::to_value(request).unwrap_or(JsonValue::Null))
                 .collect();
             let delivery = TaskInputRequestDelivery {
+                input_source: Some(
+                    crate::tools::workflow::owner_inbox::workflow_tool_run_input_source(message),
+                ),
                 request_owner: message.request_owner.clone(),
                 reply_to: message.reply_to.clone(),
                 sequence: coordinates.sequence,
@@ -233,6 +241,15 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                 request: None,
                 requests: Some(requests),
             };
+            let legacy_delivery_id = format!(
+                "{task_id}:input:{}:{}:{}",
+                coordinates.turn_id, coordinates.step_index, coordinates.sequence
+            );
+            let delivery_id = match &message.input_source {
+                Some(_) => serde_json::to_string(&(&legacy_delivery_id, &delivery.input_source))
+                    .expect("string source coordinates serialize"),
+                None => legacy_delivery_id,
+            };
             SendCommand {
                 payload: DeliverPayload {
                     task: Some(DeliverTaskEnvelope {
@@ -241,10 +258,7 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
                     }),
                     ..Default::default()
                 },
-                task_delivery_id: Some(format!(
-                    "{task_id}:input:{}:{}:{}",
-                    coordinates.turn_id, coordinates.step_index, coordinates.sequence
-                )),
+                task_delivery_id: Some(delivery_id),
                 ..Default::default()
             }
         }
@@ -253,6 +267,9 @@ fn task_request_command(task_id: &str, message: &WorkflowToolRunRequestMessage) 
 
 fn authorization_event_coordinates(event: &SubagentAuthorizationEvent) -> (String, u64, u64) {
     match event {
+        SubagentAuthorizationEvent::InputResolved(data) => {
+            (data.turn_id.clone(), data.step_index, data.sequence)
+        }
         SubagentAuthorizationEvent::ApprovalCandidate(ApprovalCandidateData {
             turn_id,
             step_index,
@@ -282,6 +299,7 @@ fn authorization_event_coordinates(event: &SubagentAuthorizationEvent) -> (Strin
 
 fn authorization_event_type(event: &SubagentAuthorizationEvent) -> &'static str {
     match event {
+        SubagentAuthorizationEvent::InputResolved(_) => "input.resolved",
         SubagentAuthorizationEvent::ApprovalCandidate(_) => "approval.candidate",
         SubagentAuthorizationEvent::ApprovalSettled(_) => "approval.settled",
         SubagentAuthorizationEvent::AuthorizationRequired(_) => "authorization.required",

@@ -621,22 +621,30 @@ pub(crate) async fn route_proxied_deliver_with_coordinates(
                     .lock()
                     .extend(for_child.answered_request_ids.iter().cloned());
             }
-            let key = [
-                for_child.child_continuation_token.as_str(),
-                for_child
-                    .child_session_inbox
-                    .as_ref()
-                    .map(|inbox| inbox.session_id.as_str())
-                    .unwrap_or(""),
-                for_child.child_response_url.as_deref().unwrap_or(""),
-                for_child.task_id.as_deref().unwrap_or(""),
-            ]
-            .join("\0");
-            let child_identity = child_delivery_identity(
+            let key = serde_json::to_string(&(
+                &for_child.child_continuation_token,
+                &for_child.child_session_inbox,
+                &for_child.child_response_url,
+                &for_child.task_id,
+                &for_child.request_owner,
+                &for_child.input_source,
+            ))?;
+            let destination = child_delivery_identity(
                 &for_child.child_continuation_token,
                 for_child.child_session_inbox.as_ref(),
                 &proxy_routes,
             );
+            // Distinct sources at one destination are distinct accepted shares. Existing
+            // no-source histories retain their original destination-based dedup identity.
+            let child_identity = match &for_child.input_source {
+                Some(source) => serde_json::to_string(&(
+                    "relay-source",
+                    destination,
+                    &for_child.request_owner,
+                    source,
+                ))?,
+                None => destination,
+            };
             let child = children.entry(key).or_insert_with(|| ChildBucket {
                 source_response_indices: Vec::new(),
                 answer_hook: for_child.answer_hook.clone(),
@@ -2858,5 +2866,54 @@ mod tests {
             deliver(json!({"payloads":[{"inputResponses":[{"requestId":"question","text":"explicit"}]}]})),&[], ineligible_fixture_publication()).await.unwrap();
         assert!(remainder(&routed).is_none());
         assert_eq!(recorder.calls().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn independent_source_answers_at_one_destination_keep_separate_dedup_shares() {
+        let state = create_durable_session_state(&with_routes(
+            session(None),
+            "shared-child",
+            vec![
+                (
+                    "a",
+                    json!({"inputSource":"alice","childContinuationToken":"shared-child","kind":"question"}),
+                ),
+                (
+                    "b",
+                    json!({"inputSource":"bob","childContinuationToken":"shared-child","kind":"question"}),
+                ),
+            ],
+        ));
+        let recorder = Recorder::default();
+        let routed = route_proxied_deliver(&recorder,&JsonObject::new(),&state,deliver(json!({
+            "deliveryMetadata":[source_metadata(0,"one-original-delivery")],
+            "payloads":[{"inputResponses":[{"requestId":"a","text":"yes"},{"requestId":"b","text":"yes"}]}]
+        })),&[],ineligible_fixture_publication()).await.unwrap();
+        let calls = recorder.calls();
+        assert_eq!(calls.len(), 2);
+        let deliveries = calls
+            .iter()
+            .map(|call| {
+                let Call::ChildInbox { delivery, .. } = call else {
+                    panic!("child inbox")
+                };
+                delivery
+            })
+            .collect::<Vec<_>>();
+        assert_ne!(
+            deliveries[0]["deliveryMetadata"][0]["deliveryId"],
+            deliveries[1]["deliveryMetadata"][0]["deliveryId"]
+        );
+        for delivery in deliveries {
+            assert_eq!(
+                delivery["payloads"][0]["inputResponses"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+        let next = routed.transition().session_state.as_ref().unwrap();
+        assert!(get_proxy_input_requests(next.session_state()).is_empty());
     }
 }

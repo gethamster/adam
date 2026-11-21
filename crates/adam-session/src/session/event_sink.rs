@@ -420,7 +420,17 @@ pub fn create_session_event_sink_with_cancellation(
     input: SessionEventSinkInput,
     cancellation: HookTurnCancellation,
 ) -> SessionEventSink {
-    let adapter_ctx = build_adapter_context(&input.adapter, input.ctx.clone());
+    create_session_event_sink_with_source(input, cancellation, None)
+}
+
+/// Retains a publication's native request source across adapter forwarding.
+pub fn create_session_event_sink_with_source(
+    input: SessionEventSinkInput,
+    cancellation: HookTurnCancellation,
+    input_source: Option<String>,
+) -> SessionEventSink {
+    let mut adapter_ctx = build_adapter_context(&input.adapter, input.ctx.clone());
+    adapter_ctx.input_source = input_source;
     let writer = Arc::new(SessionWriter::new(
         input.session_writable.clone(),
         &input.session_id,

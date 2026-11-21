@@ -117,6 +117,7 @@ fn request_delivery(request_id: &str) -> TaskInputRequestDelivery {
         request_id: request_id.to_string(),
     };
     TaskInputRequestDelivery {
+        input_source: None,
         request_owner: None,
         reply_to: "reply-to".to_string(),
         sequence: 0,
@@ -138,6 +139,7 @@ fn records_a_generic_workflow_answer_route_for_a_parent_owned_task() {
     let RecordedTaskInputRequest::Accepted {
         request,
         session_state,
+        ..
     } = recorded
     else {
         panic!("expected the request to be accepted");
@@ -424,6 +426,7 @@ mod terminal_task_views {
             &[(
                 "task-1:question".to_string(),
                 ProxyInputRequest {
+                    input_source: None,
                     remote_interaction: None,
                     request_owner: None,
                     answer_hook: None,
@@ -893,4 +896,150 @@ async fn clear_withdraws_task_question_at_its_original_coordinates_after_state_r
         record_task_input_request(&delivery, &cleared).unwrap(),
         RecordedTaskInputRequest::Rejected
     );
+}
+
+fn sourced_delivery(source: &str, id: &str) -> TaskInputRequestDelivery {
+    let mut request = request_delivery(id);
+    request.input_source = Some(source.into());
+    request
+}
+
+fn record_source(
+    state: &adam_session::durable_session_store::DurableSessionState,
+    source: &str,
+    id: &str,
+) -> (
+    adam_session::durable_session_store::DurableSessionState,
+    Vec<adam_harness::proxy_input_requests::ProxyInputRequestReplacement>,
+) {
+    let RecordedTaskInputRequest::Accepted {
+        session_state,
+        replaced_events,
+        ..
+    } = record_task_input_request(&sourced_delivery(source, id), state).unwrap()
+    else {
+        panic!("owned source")
+    };
+    (session_state, replaced_events)
+}
+
+#[test]
+fn independent_task_sources_retain_siblings_and_original_closure_coordinates_after_restore() {
+    let initial = create_durable_session_state(&session_with_task(None));
+    let (alice, _) = record_source(&initial, "alice", "a");
+    let (both, _) = record_source(&alice, "bob", "b");
+    let cold = serde_json::from_value(serde_json::to_value(&both).unwrap()).unwrap();
+    let (next, replaced) = record_source(&cold, "alice", "a2");
+    let routes = get_proxy_input_requests(next.session_state());
+    assert!(routes.contains_key("task-1:a2"));
+    assert!(!routes.contains_key("task-1:a"));
+    assert_eq!(
+        routes["task-1:b"],
+        get_proxy_input_requests(both.session_state())["task-1:b"]
+    );
+    assert_eq!(replaced.len(), 1);
+    let event = serde_json::to_value(&replaced[0].event).unwrap();
+    assert_eq!(event["type"], "input.resolved");
+    assert_eq!(event["data"]["turnId"], "turn-1");
+    assert_eq!(event["data"]["stepIndex"], 2);
+    assert_eq!(event["data"]["resolutions"][0]["requestId"], "task-1:a");
+    assert_eq!(event["data"]["resolutions"][0]["outcome"], "ignored");
+    let (_, replayed) = record_source(&next, "alice", "a2");
+    assert!(replayed.is_empty());
+    assert!(record_task_input_request(&sourced_delivery("alice", "b"), &next).is_err());
+}
+
+struct RefusesReplacement;
+impl ChildSessionRuntime for RefusesReplacement {
+    fn prepare_task_input_request_replaced(
+        &self,
+        context: &JsonObject,
+        state: &adam_session::durable_session_store::DurableSessionState,
+        writable: &adam_workflow::RunWritable,
+        event: adam_protocol::StreamEventBody,
+        source: String,
+    ) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
+        assert_eq!(
+            source,
+            serde_json::json!(["relay", "reply-to", "alice"]).to_string()
+        );
+        self.prepare_background_subagent_completed(context, state, writable, event)
+    }
+    fn prepare_background_subagent_completed(
+        &self,
+        _context: &JsonObject,
+        _state: &adam_session::durable_session_store::DurableSessionState,
+        _writable: &adam_workflow::RunWritable,
+        event: adam_protocol::StreamEventBody,
+    ) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
+        assert!(matches!(
+            event,
+            adam_protocol::StreamEventBody::InputResolved(_)
+        ));
+        std::sync::Arc::new(|| {
+            Box::pin(async {
+                Err(adam_session::error::SessionError::message(
+                    "replacement callback refused",
+                ))
+            })
+        })
+    }
+}
+
+#[tokio::test]
+async fn failed_task_replacement_publication_preserves_both_committed_source_routes() {
+    let initial = create_durable_session_state(&session_with_task(None));
+    let (alice, _) = record_source(&initial, "alice", "a");
+    let (both, _) = record_source(&alice, "bob", "b");
+    let (engine, result) = support::run_ctx("parent-session", move |ctx| {
+        let before = both.clone();
+        async move {
+            let inbox = SessionInbox::new(ctx.clone(), "parent-session");
+            let mut cursor = SessionStateCursor::new(inbox, ctx.writable(None), JsonObject::new(), before.clone());
+            let delivery = serde_json::from_value(serde_json::json!({
+                "kind":"deliver", "payloads":[{"task":{"inputRequests":[sourced_delivery("alice", "a2")]}}]
+            })).unwrap();
+            let error = adam_session::session_workflow_tool_run::route_task_envelope(&mut cursor, &RefusesReplacement, delivery)
+                .await.expect_err("closure must publish before route adoption");
+            assert!(error.to_string().contains("replacement callback refused"));
+            assert_eq!(cursor.session_state(), &before);
+            Ok(serde_json::json!(true))
+        }
+    }).await;
+    assert_eq!(result.unwrap(), serde_json::json!(true));
+    assert!(
+        engine
+            .store()
+            .list_steps("parent-session")
+            .await
+            .unwrap()
+            .iter()
+            .any(|step| step.step_name == "emitTaskInputRequestReplaced")
+    );
+}
+
+#[tokio::test]
+async fn source_bearing_default_publication_refuses_before_any_stream_effect() {
+    let store = std::sync::Arc::new(adam_workflow::MemoryStore::new());
+    let writable = adam_workflow::RunWritable::new(store.clone(), "parent-session".into(), None);
+    let initial = create_durable_session_state(&session_with_task(None));
+    let (alice, _) = record_source(&initial, "alice", "a");
+    let (_, replacements) = record_source(&alice, "alice", "a2");
+    let replacement = replacements.into_iter().next().unwrap();
+    let runtime = adam_session::child_session_runtime::RootOnlyChildSessionRuntime;
+    let operation = runtime.prepare_task_input_request_replaced(
+        &JsonObject::new(),
+        &alice,
+        &writable,
+        replacement.event,
+        replacement.input_source,
+    );
+    assert!(
+        operation()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Source-aware")
+    );
+    assert_eq!(writable.tail_index().await.unwrap(), -1);
 }

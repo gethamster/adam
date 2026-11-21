@@ -267,8 +267,7 @@ async fn run_background_owner(
     let mut owner = BackgroundOwner {
         ctx: ctx.clone(),
         parent_session_id: input.session.id.clone(),
-        answer_hooks: std::collections::HashMap::new(),
-        input_request_owner: None,
+        pending_inputs: Vec::new(),
         answer_receipts: Vec::new(),
         update_index: 0,
         consumed_reports: 0,
@@ -400,11 +399,9 @@ struct BackgroundOwner {
     /// notify, exactly as eve's `parentContinuationToken` is derived in `tool-execution.ts`
     /// (`sessionCommandHookToken(this.initialSession.sessionId)`).
     parent_session_id: String,
-    /// Reply hooks of the body's own `ask()` requests, by reply token (`answerHooks`): an
-    /// answer to one resumes that hook directly instead of a child session.
-    answer_hooks: std::collections::HashMap<String, String>,
-    /// Runtime-owned source of the current child input batch, rebuilt by durable replay.
-    input_request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
+    /// Source-owned requests from the actual run-private channel, rebuilt by durable replay.
+    /// The public TaskView is their aggregate; it never supplies missing native ownership.
+    pending_inputs: Vec<OwnedTaskInputBatch>,
     /// Rebuilt from completed delivery steps, never a controller-inbox acknowledgement.
     /// A full collection is not evicted into apparent uniqueness.
     answer_receipts: Vec<adam_protocol::TaskAnswerReceipt>,
@@ -414,10 +411,101 @@ struct BackgroundOwner {
     view: TaskView,
 }
 
+#[derive(Clone)]
+struct OwnedTaskInputBatch {
+    message: WorkflowToolRunRequestMessage,
+    outstanding: std::collections::BTreeSet<String>,
+}
+
+impl OwnedTaskInputBatch {
+    fn same_source(&self, message: &WorkflowToolRunRequestMessage) -> bool {
+        self.message.from.run_id == message.from.run_id
+            && self.message.from.call_id == message.from.call_id
+            && self.message.from.turn_id == message.from.turn_id
+            && self.message.reply_to == message.reply_to
+            && self.message.request_owner == message.request_owner
+            && self.message.input_source == message.input_source
+    }
+}
+
+fn task_input_batches(
+    pending: &[OwnedTaskInputBatch],
+    message: &WorkflowToolRunRequestMessage,
+) -> Result<Vec<OwnedTaskInputBatch>, WorkflowError> {
+    if message.from.run_id.is_empty() || message.input_source.as_deref().is_some_and(str::is_empty)
+    {
+        return Err(WorkflowError::failed(
+            "The task input source is unavailable.",
+        ));
+    }
+    let requests = workflow_tool_run_input_requests(message)
+        .map_err(|error| WorkflowError::failed(error.to_string()))?;
+    let outstanding = requests
+        .iter()
+        .map(|r| r.request_id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    if outstanding.len() != requests.len() || outstanding.contains("") {
+        return Err(WorkflowError::failed(
+            "The task input batch has conflicting request identities.",
+        ));
+    }
+    let mut next = pending
+        .iter()
+        .filter(|batch| !batch.same_source(message))
+        .cloned()
+        .collect::<Vec<_>>();
+    if next
+        .iter()
+        .any(|batch| !batch.outstanding.is_disjoint(&outstanding))
+    {
+        return Err(WorkflowError::failed(
+            "Another task input source already owns this request.",
+        ));
+    }
+    if !outstanding.is_empty() {
+        next.push(OwnedTaskInputBatch {
+            message: message.clone(),
+            outstanding,
+        });
+    }
+    Ok(next)
+}
+
+fn task_input_projection(
+    pending: &[OwnedTaskInputBatch],
+) -> Result<Vec<adam_protocol::TaskInputRequest>, WorkflowError> {
+    let mut requests = Vec::new();
+    for batch in pending {
+        requests.extend(
+            workflow_tool_run_input_requests(&batch.message)
+                .map_err(|error| WorkflowError::failed(error.to_string()))?
+                .iter()
+                .filter(|request| batch.outstanding.contains(&request.request_id))
+                .map(to_task_input_request),
+        );
+    }
+    Ok(requests)
+}
+
 impl BackgroundOwner {
     fn apply_transition(&mut self, command: TaskTransitionCommand) -> bool {
         match apply_task_transition(self.view.clone(), command) {
             TaskTransitionResult::Accepted { view } => {
+                let live = match &view.state {
+                    adam_protocol::TaskViewState::InputRequired { input_requests } => {
+                        input_requests
+                            .iter()
+                            .filter_map(adam_protocol::read_task_input_request_id)
+                            .map(str::to_owned)
+                            .collect::<std::collections::BTreeSet<_>>()
+                    }
+                    _ => std::collections::BTreeSet::new(),
+                };
+                for batch in &mut self.pending_inputs {
+                    batch.outstanding.retain(|id| live.contains(id));
+                }
+                self.pending_inputs
+                    .retain(|batch| !batch.outstanding.is_empty());
                 self.view = view;
                 true
             }
@@ -507,19 +595,43 @@ impl BackgroundOwner {
             .iter()
             .filter_map(adam_protocol::read_task_input_request_id)
             .collect();
-        let request_ids: Vec<String> = answer
+        let Some(batch) = self
+            .pending_inputs
+            .iter()
+            .find(|batch| {
+                batch.message.reply_to == answer.child_continuation_token
+                    && answer
+                        .input_responses
+                        .iter()
+                        .any(|r| batch.outstanding.contains(&r.request_id))
+            })
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if answer.input_responses.iter().any(|response| {
+            outstanding.contains(response.request_id.as_str())
+                && !batch.outstanding.contains(&response.request_id)
+        }) {
+            return Ok(None);
+        }
+        let request_ids = answer
             .input_responses
             .iter()
+            .filter(|response| {
+                batch.outstanding.contains(&response.request_id)
+                    && outstanding.contains(response.request_id.as_str())
+            })
             .map(|response| response.request_id.clone())
-            .filter(|id| outstanding.contains(id.as_str()))
-            .collect();
+            .collect::<Vec<_>>();
         if request_ids.is_empty() {
             return Ok(None);
         }
-        let answer_hook_run_id = self
-            .answer_hooks
-            .get(&answer.child_continuation_token)
-            .cloned();
+        let answer_hook_run_id = batch
+            .message
+            .request_coordinates
+            .is_none()
+            .then(|| batch.message.from.run_id.clone());
         let input = serde_json::json!({
             "answer": answer,
             "parentSessionId": self.parent_session_id,
@@ -670,10 +782,13 @@ impl BackgroundOwner {
             WorkflowToolRequest::Authorization { event } => {
                 if let adam_protocol::SubagentAuthorizationEvent::ApprovalSettled(settled) =
                     &event.event
-                    && self.input_request_owner.as_ref().is_some_and(|owner| {
-                        owner.call_id == event.call_id
-                            && owner.child_session_id == event.child_session_id
-                            && owner.turn_id == settled.turn_id
+                    && self.pending_inputs.iter().any(|batch| {
+                        batch.outstanding.contains(&settled.request_id)
+                            && batch.message.request_owner.as_ref().is_some_and(|owner| {
+                                owner.call_id == event.call_id
+                                    && owner.child_session_id == event.child_session_id
+                                    && owner.turn_id == settled.turn_id
+                            })
                     })
                     && matches!(&self.view.state,
                     adam_protocol::TaskViewState::InputRequired { input_requests }
@@ -685,6 +800,29 @@ impl BackgroundOwner {
                 {
                     self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Answered {
                         request_ids: vec![settled.request_id.clone()],
+                    }));
+                }
+                if let adam_protocol::SubagentAuthorizationEvent::InputResolved(resolved) =
+                    &event.event
+                {
+                    let request_ids = resolved.resolutions.iter().filter(|resolution| {
+                        self.pending_inputs.iter().any(|batch| {
+                            batch.outstanding.contains(&resolution.request_id)
+                                && batch.message.request_owner.as_ref().is_some_and(|owner| {
+                                    owner.call_id == event.call_id && owner.child_session_id == event.child_session_id && owner.turn_id == resolved.turn_id
+                                })
+                                && batch.message.request_coordinates.as_ref().is_some_and(|coordinates| {
+                                    coordinates.sequence == resolved.sequence && coordinates.step_index == resolved.step_index && coordinates.turn_id == resolved.turn_id
+                                })
+                                && event.input_source == batch.message.input_source
+                                && workflow_tool_run_input_requests(&batch.message).is_ok_and(|requests| requests.iter().any(|request| {
+                                    request.request_id == resolution.request_id && request.kind == resolution.kind
+                                        && (request.kind != adam_protocol::InputRequestKind::ToolApproval || resolution.outcome == adam_protocol::InputResolutionOutcome::Ignored)
+                                }))
+                        })
+                    }).map(|resolution| resolution.request_id.clone()).collect();
+                    self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Answered {
+                        request_ids,
                     }));
                 }
                 let event_value = serde_json::to_value(&event.event).unwrap_or(JsonValue::Null);
@@ -708,7 +846,9 @@ impl BackgroundOwner {
                         .collect();
                     self.notify_parent(TaskParentNotification::Authorization {
                         task_id,
-                        hook_payload: event.clone(),
+                        hook_payload: super::owner_inbox::workflow_tool_run_authorization_payload(
+                            &message, event,
+                        ),
                         answer_receipts,
                     })
                     .await?;
@@ -721,21 +861,25 @@ impl BackgroundOwner {
             WorkflowToolRequest::Ask { .. }
             | WorkflowToolRequest::Input(_)
             | WorkflowToolRequest::InputBatch { .. } => {
-                if message.request_coordinates.is_none() {
-                    self.answer_hooks
-                        .insert(message.reply_to.clone(), message.from.run_id.clone());
-                }
-                let requests = workflow_tool_run_input_requests(&message)
-                    .map_err(|error| WorkflowError::failed(error.to_string()))?;
-                let accepted = self.apply_transition(TaskTransitionCommand::Command(
-                    TaskCommand::RequireInput {
-                        input_requests: requests.iter().map(to_task_input_request).collect(),
-                    },
-                ));
-                if !accepted {
+                if self.view.status().is_terminal() {
                     return Ok(());
                 }
-                self.input_request_owner = message.request_owner.clone();
+                let pending = task_input_batches(&self.pending_inputs, &message)?;
+                let input_requests = task_input_projection(&pending)?;
+                let command = if input_requests.is_empty() {
+                    let request_ids = self
+                        .pending_inputs
+                        .iter()
+                        .flat_map(|batch| batch.outstanding.iter().cloned())
+                        .collect();
+                    TaskCommand::Answered { request_ids }
+                } else {
+                    TaskCommand::RequireInput { input_requests }
+                };
+                if !self.apply_transition(TaskTransitionCommand::Command(command)) {
+                    return Ok(());
+                }
+                self.pending_inputs = pending;
                 self.notify_parent(TaskParentNotification::Request {
                     task_id,
                     request: message,
@@ -800,4 +944,77 @@ impl BackgroundOwner {
 
 fn to_task_input_request(request: &adam_protocol::InputRequest) -> adam_protocol::TaskInputRequest {
     serde_json::to_value(request).unwrap_or(JsonValue::Null)
+}
+
+#[cfg(test)]
+mod independent_input_sources {
+    use super::*;
+    use serde_json::json;
+
+    fn input(source: Option<&str>, id: &str) -> WorkflowToolRunRequestMessage {
+        serde_json::from_value(json!({
+            "inputSource":source,
+            "from":{"callId":"task-call","execution":"background","input":{},"runId":"native-task-run","sequence":0,"stepIndex":0,"toolName":"workflow","turnId":"parent-turn","taskId":"task"},
+            "replyTo":"shared-child",
+            "requestOwner":{"callId":"child-call","childSessionId":"child","turnId":"child-turn"},
+            "requestCoordinates":{"sequence":3,"stepIndex":2,"turnId":"child-turn"},
+            "request":{"kind":"input-batch","requests":[{"requestId":id,"kind":"question","prompt":"Continue?","action":{"kind":"tool-call","callId":"ask","toolName":"ask","input":{}}}]}
+        })).unwrap()
+    }
+
+    #[test]
+    fn replays_actual_single_source_owner_and_composes_independent_pending_batches() {
+        // A historical message has no source marker but retains its real native child owner.
+        let old = input(None, "old");
+        let replayed = task_input_batches(
+            &[],
+            &serde_json::from_value(serde_json::to_value(&old).unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(replayed[0].message.request_owner, old.request_owner);
+        assert_eq!(replayed[0].message.input_source, None);
+        let message = input(Some("alice"), "a");
+        let resolution: adam_protocol::SubagentAuthorizationEventHookPayload = serde_json::from_value(json!({
+            "kind":"subagent-authorization-event","subagentName":"worker","callId":"child-call","childSessionId":"child","inputSource":"alice",
+            "event":{"type":"input.resolved","data":{"sequence":3,"stepIndex":2,"turnId":"child-turn","resolutions":[{"requestId":"a","kind":"question","outcome":"ignored"}]}}
+        })).unwrap();
+        let forwarded = super::super::owner_inbox::workflow_tool_run_authorization_payload(
+            &message,
+            &resolution,
+        );
+        assert_eq!(
+            forwarded.input_source,
+            Some(super::super::owner_inbox::workflow_tool_run_input_source(
+                &message
+            ))
+        );
+        assert_eq!(forwarded.event, resolution.event);
+        assert_eq!(forwarded.child_session_id, resolution.child_session_id);
+        assert_eq!(forwarded.call_id, resolution.call_id);
+        let alice = task_input_batches(&[], &input(Some("alice"), "a")).unwrap();
+        let both = task_input_batches(&alice, &input(Some("bob"), "b")).unwrap();
+        assert_eq!(task_input_projection(&both).unwrap().len(), 2);
+        let mut replacement = input(Some("alice"), "a2");
+        let next = task_input_batches(&both, &replacement).unwrap();
+        let ids = task_input_projection(&next)
+            .unwrap()
+            .iter()
+            .filter_map(adam_protocol::read_task_input_request_id)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec!["b", "a2"]);
+        assert!(task_input_batches(&next, &input(Some("alice"), "b")).is_err());
+        replacement.request_owner.as_mut().unwrap().child_session_id = "foreign".into();
+        assert!(task_input_batches(&next, &replacement).is_err());
+        let mut partly_answered = both;
+        partly_answered[0].outstanding.remove("a");
+        assert_eq!(
+            task_input_projection(&partly_answered).unwrap()[0]["requestId"],
+            "b"
+        );
+        assert_eq!(
+            partly_answered[1].message.request_owner,
+            input(Some("bob"), "b").request_owner
+        );
+    }
 }

@@ -4,8 +4,9 @@
 use adam_context::{ContextReaderExt, deserialize_context, serialize_context, share};
 use adam_harness::handles::store::{AgentAddress, AgentHandle, get_agent_handle_store};
 use adam_harness::proxy_input_requests::{
-    ProxyInputRequest, clear_proxy_input_requests_for_task, create_task_input_request_id,
-    upsert_proxy_input_request_state,
+    ProxyInputRequest, ProxyInputRequestScope, clear_proxy_input_requests_for_task,
+    create_task_input_request_id, proxy_input_request_replacement_events,
+    upsert_scoped_proxy_input_requests,
 };
 use adam_protocol::{
     ActivityObserverConfig, InputRequest, JsonObject, TaskInputRequestDelivery, TaskView,
@@ -31,6 +32,8 @@ pub enum RecordedTaskInputRequest {
     /// The request was recorded; `request` carries the parent-namespaced request ids to emit.
     Accepted {
         request: TaskInputRequestDelivery,
+        /// Native superseded display facts; publish before adopting this transition.
+        replaced_events: Vec<adam_harness::proxy_input_requests::ProxyInputRequestReplacement>,
         session_state: DurableSessionState,
     },
 }
@@ -60,7 +63,9 @@ pub fn record_task_input_request(
     {
         return Ok(RecordedTaskInputRequest::Rejected);
     }
-    if parsed.is_empty() || parsed.len() != raw.len() {
+    if parsed.len() != raw.len()
+        || (parsed.is_empty() && (request.input_source.is_none() || request.requests.is_none()))
+    {
         return Ok(RecordedTaskInputRequest::Rejected);
     }
     if read_workflow_task_view(&entry.task)
@@ -143,6 +148,7 @@ pub fn record_task_input_request(
         entries.push((
             parent_request_id.clone(),
             ProxyInputRequest {
+                input_source: request.input_source.clone(),
                 remote_interaction: None,
                 request_owner: request.request_owner.clone(),
                 answer_hook: None,
@@ -167,11 +173,27 @@ pub fn record_task_input_request(
         parent_requests.push(renamed);
     }
 
-    let state =
-        upsert_proxy_input_request_state(&entries, &request.reply_to, durable.state.as_ref());
+    let previous = adam_harness::types::HarnessSession {
+        session_id: durable.session_id.clone(),
+        state: durable.state.clone(),
+        ..Default::default()
+    };
+    let (updated, replaced) = upsert_scoped_proxy_input_requests(
+        &previous,
+        &entries,
+        ProxyInputRequestScope {
+            child_continuation_token: &request.reply_to,
+            request_owner: request.request_owner.as_ref(),
+            task_id: Some(&request.task_id),
+            input_source: request.input_source.as_deref(),
+        },
+    )
+    .map_err(|error| SessionError::message(error.to_string()))?;
+    let replaced_events = proxy_input_request_replacement_events(&previous, &replaced)
+        .map_err(|error| SessionError::message(error.to_string()))?;
     let mut next_durable = durable;
     next_durable.state = adam_harness::clear_context::remember_proxy_coordinates(
-        state.as_ref(),
+        updated.state.as_ref(),
         &entries.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
         adam_harness::pending_input_batches::PendingInputBatchEvent {
             sequence: request.sequence,
@@ -199,7 +221,7 @@ pub fn record_task_input_request(
             turn_id: request.turn_id.clone(),
         },
     )
-    .unwrap_or(native)
+    .map_err(|error| SessionError::message(error.to_string()))?
     .state;
     let next_state = replace_durable_session_snapshot(session_state, &next_durable);
 
@@ -217,6 +239,7 @@ pub fn record_task_input_request(
         }
     };
     Ok(RecordedTaskInputRequest::Accepted {
+        replaced_events,
         request: recorded,
         session_state: next_state,
     })

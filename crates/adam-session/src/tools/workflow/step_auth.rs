@@ -444,6 +444,7 @@ impl WorkflowBodyAuthorization {
         };
         let request = WorkflowToolRequest::Authorization {
             event: SubagentAuthorizationEventHookPayload {
+                input_source: None,
                 call_id: self.from.call_id.clone(),
                 child_session_id: self.from.run_id.clone(),
                 event,

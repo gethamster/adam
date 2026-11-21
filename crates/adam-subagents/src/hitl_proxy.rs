@@ -66,6 +66,8 @@ pub fn proxied_input_request_entries(
 /// One proxied-child bucket of a routed deliver payload.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoutedChildDelivery {
+    pub input_source: Option<String>,
+    pub request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
     pub source_response_indices: Vec<Option<usize>>,
     pub answer_hook: Option<AnswerHookRoute>,
     /// Parent-visible requests forwarded in this share, including unsettled approvals.
@@ -103,6 +105,8 @@ pub struct RoutedDeliverPayload {
 /// In-progress accumulation for one `for_children` bucket.
 #[derive(Clone, Debug)]
 struct ChildResponseBucket {
+    input_source: Option<String>,
+    request_owner: Option<adam_protocol::SubagentInputRequestOwner>,
     source_response_indices: Vec<Option<usize>>,
     answer_hook: Option<AnswerHookRoute>,
     child_continuation_token: String,
@@ -179,6 +183,8 @@ pub fn route_deliver_payload(
                 responses_by_child.insert(
                     bucket_key,
                     ChildResponseBucket {
+                        input_source: route.input_source.clone(),
+                        request_owner: route.request_owner.clone(),
                         source_response_indices: vec![source_index],
                         answer_hook: route.answer_hook.clone(),
                         child_continuation_token: route.child_continuation_token.clone(),
@@ -202,6 +208,8 @@ pub fn route_deliver_payload(
         let bucket = responses_by_child
             .entry(bucket_key_for(route))
             .or_insert_with(|| ChildResponseBucket {
+                input_source: route.input_source.clone(),
+                request_owner: route.request_owner.clone(),
                 source_response_indices: Vec::new(),
                 answer_hook: route.answer_hook.clone(),
                 child_continuation_token: route.child_continuation_token.clone(),
@@ -244,17 +252,13 @@ pub fn route_deliver_payload(
                 if route.kind != InputRequestKind::ToolApproval
                     && route.remote_interaction.is_none()
                     && let Some(batch) = &route.batch
-                    && batch_resolves(
-                        batch,
-                        &bucket.child_continuation_token,
-                        &entries,
-                        &response_ids,
-                    )
+                    && batch_resolves(batch, route, &entries, &response_ids)
                 {
                     for request_id in &batch.request_ids {
-                        if entries.get(request_id).is_some_and(|route| {
-                            route.kind != InputRequestKind::ToolApproval
-                                && route.remote_interaction.is_none()
+                        if entries.get(request_id).is_some_and(|candidate| {
+                            candidate.kind != InputRequestKind::ToolApproval
+                                && candidate.remote_interaction.is_none()
+                                && same_batch(candidate, batch, route)
                         }) && !retire_request_ids.contains(request_id)
                         {
                             retire_request_ids.push(request_id.clone());
@@ -264,6 +268,8 @@ pub fn route_deliver_payload(
             }
 
             RoutedChildDelivery {
+                input_source: bucket.input_source,
+                request_owner: bucket.request_owner,
                 source_response_indices: bucket.source_response_indices,
                 answer_hook: bucket.answer_hook,
                 answered_request_ids: bucket.parent_request_ids,
@@ -303,17 +309,15 @@ pub fn route_deliver_payload(
 }
 
 fn bucket_key_for(route: &ProxyInputRequest) -> String {
-    [
-        route.child_continuation_token.as_str(),
-        route
-            .child_session_inbox
-            .as_ref()
-            .map(|inbox| inbox.session_id.as_str())
-            .unwrap_or(""),
-        route.child_response_url.as_deref().unwrap_or("local"),
-        route.task_id.as_deref().unwrap_or(""),
-    ]
-    .join("\0")
+    serde_json::to_string(&(
+        &route.child_continuation_token,
+        &route.child_session_inbox,
+        &route.child_response_url,
+        &route.task_id,
+        &route.request_owner,
+        &route.input_source,
+    ))
+    .expect("route coordinates serialize")
 }
 
 /// A typed match against the sealed native global head, without changing any other request.
@@ -379,7 +383,7 @@ fn is_empty_deliver_payload(payload: &DeliverPayload) -> bool {
 
 fn batch_resolves(
     batch: &ProxyInputRequestBatch,
-    child_continuation_token: &str,
+    source: &ProxyInputRequest,
     entries: &IndexMap<String, ProxyInputRequest>,
     response_ids: &[String],
 ) -> bool {
@@ -390,7 +394,7 @@ fn batch_resolves(
         let Some(route) = entries.get(request_id) else {
             return true;
         };
-        if !same_batch(route, batch, child_continuation_token) {
+        if !same_batch(route, batch, source) {
             return true;
         }
         response_ids.iter().any(|id| id == request_id)
@@ -400,9 +404,12 @@ fn batch_resolves(
 fn same_batch(
     route: &ProxyInputRequest,
     batch: &ProxyInputRequestBatch,
-    child_continuation_token: &str,
+    source: &ProxyInputRequest,
 ) -> bool {
-    route.child_continuation_token == child_continuation_token
+    route.child_continuation_token == source.child_continuation_token
+        && route.request_owner == source.request_owner
+        && route.input_source == source.input_source
+        && route.task_id == source.task_id
         && route
             .batch
             .as_ref()
@@ -808,6 +815,8 @@ mod tests {
         assert_eq!(
             routed.for_children,
             vec![RoutedChildDelivery {
+                input_source: None,
+                request_owner: None,
                 source_response_indices: vec![Some(0), Some(1)],
                 answer_hook: None,
                 answered_request_ids: vec!["task-1:req-a".into(), "task-1:req-b".into()],
@@ -851,6 +860,8 @@ mod tests {
         assert_eq!(
             routed.for_children,
             vec![RoutedChildDelivery {
+                input_source: None,
+                request_owner: None,
                 source_response_indices: vec![Some(0)],
                 answer_hook: None,
                 answered_request_ids: vec!["task-1:req-shared".into()],
@@ -880,6 +891,8 @@ mod tests {
         assert_eq!(
             routed.for_children,
             vec![RoutedChildDelivery {
+                input_source: None,
+                request_owner: None,
                 source_response_indices: vec![Some(0)],
                 answer_hook: None,
                 answered_request_ids: vec!["req-limit".into()],

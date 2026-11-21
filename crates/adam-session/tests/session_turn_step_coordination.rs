@@ -96,6 +96,7 @@ fn records_an_exact_route_only_for_a_current_task_owned_by_this_parent() {
     let RecordedTaskInputRequest::Accepted {
         request,
         session_state,
+        ..
     } = recorded
     else {
         panic!("expected the request to be accepted");

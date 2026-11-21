@@ -568,11 +568,18 @@ pub async fn route_task_envelope(
             )?;
             let crate::tasks::parent::hitl_proxy_steps::RecordedTaskInputRequest::Accepted {
                 request,
+                replaced_events,
                 session_state,
             } = recorded
             else {
                 continue;
             };
+            for event in replaced_events {
+                let transition = cursor
+                    .emit_task_input_request_replaced_step(children, event)
+                    .await?;
+                cursor.apply(&transition).await?;
+            }
             cursor
                 .apply(&crate::child_session_runtime::SessionStateTransition {
                     serialized_context: None,
@@ -769,6 +776,18 @@ async fn handle_workflow_tool_run_request(
             Ok(())
         }
         WorkflowToolRequest::Authorization { event } => {
+            // A scoped child resolution uses the same admitted run namespace as its request.
+            if matches!(
+                event.event,
+                adam_protocol::SubagentAuthorizationEvent::InputResolved(_)
+            ) && recorded_request_run(cursor.session_state(), message)?.is_none()
+            {
+                return Ok(());
+            }
+            let event =
+                crate::tools::workflow::owner_inbox::workflow_tool_run_authorization_payload(
+                    message, event,
+                );
             // `deliverWorkflowAuthorization`: the run's own sign-in events are re-emitted on the
             // session stream exactly as a delegated child's would be, then acknowledged so the
             // body can go on waiting for the callback. Agent events reuse their invocation reply
@@ -777,7 +796,7 @@ async fn handle_workflow_tool_run_request(
                 .proxy_subagent_authorization_event(
                     cursor.serialized_context(),
                     cursor.session_state(),
-                    event,
+                    &event,
                 )
                 .await?;
             cursor.apply(&transition).await?;
