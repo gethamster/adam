@@ -23,8 +23,42 @@
     "No runtime SDK consumer, System, tenant or Hamster deployment. Component publication remains pending canonical acceptance."
   ],
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
-    "hamster_deployment": "excluded_by_user"
+    "status": "qualified",
+    "accepted_source_commit": "94def9851420ad04e6018e28d8d0669e489af756",
+    "product_commit": "428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011",
+    "native_proof_source": "428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011",
+    "source_tree": "e0a32bc9865fc57c2e457285e245501a2684c1c2",
+    "original_build_id": "fb512ef99b39b781519bb7b55106c6930d4b0f621f74023ae0f391e8e3f68d3d",
+    "signed_generation": 7047,
+    "artifact": {
+      "bytes": 23212309,
+      "sha256": "78ae0acd5c23d0f301ed63150830dfd344371799b03f606f3b32856193e64c11",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/94def9851420ad04e6018e28d8d0669e489af756/78ae0acd5c23d0f301ed63150830dfd344371799b03f606f3b32856193e64c11/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_previous": true,
+    "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-21T23:03:01+00:00",
+      "queued": "2026-11-21T23:03:07+00:00",
+      "started": "2026-11-21T23:03:23+00:00",
+      "finished": "2026-11-21T23:12:19+00:00",
+      "independent_publication_observed": "2026-11-21T23:12:48.799583+00:00",
+      "fresh_cli_smoke": "2026-11-21T23:12:54.514558+00:00"
+    },
+    "queue_wait_seconds": 16,
+    "build_execution_seconds": 536,
+    "commit_to_cli_packaging_smoke_seconds": 593.514558,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-workflow-request-owner/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "b770d4d9ecfdd535e6092adcbfef441f2fff3d740a0170b9f1cb506952b34c27",
+    "packet_manifest_sha256": "d1498b246e062eddcb327e66f40db1babb1ba8d7fce73eb04751baab1e8b9a90",
+    "root_verification_sha256": "c95d342748352d7b000bc3d44cb88bde946b263b54779151f656ae432ea9d177",
+    "packet_files": 17,
+    "observer": "57690 completed exit0; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic component publication and fresh CLI packaging only. New78ae0acd archive has exact signed source/tree/recipe binding; native runtime semantics remain separately proven by915 tests at428c2fa7. No SDK consumer, System or tenant deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -32,5 +66,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "915 distinct passes across nine complete targets: eight Native cases in40.34s, Session452 (+2 preexisting ignored), Subagents401, Tasks6, plus Session next-input9/workflow7/cancellation6/proxy12 and workflow-run registry14. Both strict groups and ten-file formatting pass. Real parked blocking producer cancellation reaches its exact original owner; stale callback refuses and next user input completes. Real live task relays two questions after original and later calls settle and further committed turn cleanup; both task outcome aliases retain original ownership, and an unconsumed callback refuses after producer end. Existing exact run/call/tool/turn and terminal-task admission controls remain unchanged. No new journal input/wire/schema/dependency/lock/model change. Baseline cohort and stale-budget fixture failures reproduce on canonical main and are corrected; consumed budget answer adds no call or usage. Native/library production evidence is reused with unchanged five production files; only fixture repairs and equivalent let-chain lint cleanup followed. Exact source, three images and two new native cases SQLite preserved, manifest sealed and verified by Root. No SDK consumer or Hamster deployment; CLI publication pending."
+  "verification": "915 distinct passes across nine complete targets: eight Native cases in40.34s, Session452 (+2 preexisting ignored), Subagents401, Tasks6, plus Session next-input9/workflow7/cancellation6/proxy12 and workflow-run registry14. Both strict groups and ten-file formatting pass. Real parked blocking producer cancellation reaches its exact original owner; stale callback refuses and next user input completes. Real live task relays two questions after original and later calls settle and further committed turn cleanup; both task outcome aliases retain original ownership, and an unconsumed callback refuses after producer end. Existing exact run/call/tool/turn and terminal-task admission controls remain unchanged. No new journal input/wire/schema/dependency/lock/model change. Baseline cohort and stale-budget fixture failures reproduce on canonical main and are corrected; consumed budget answer adds no call or usage. Native/library production evidence is reused with unchanged five production files; only fixture repairs and equivalent let-chain lint cleanup followed. Exact source, three images and two new native cases SQLite preserved, manifest sealed and verified by Root. No SDK consumer or Hamster deployment; Signed CLI component publication7047 is qualified from original automatic build fb512ef9 with new archive78ae0acd, both saved signatures, exact source/tree/recipe binding and fresh Linux CLI at23:12:54.514558UTC in593.514558s (16s queued,536s building). No SDK consumer or Hamster deployment."
 }
