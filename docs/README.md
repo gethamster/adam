@@ -25,6 +25,7 @@ Important naming note:
 | Require approval, or ask the user something mid-turn      | [Human in the Loop](./tools/human-in-the-loop.md)                                                                            |
 | Call an external HTTP API or MCP server                   | [Connections](./connections/overview.md)                                                                                     |
 | Add a messaging surface (Slack, Discord, iMessage, …)     | [Channels](./channels/overview.md)                                                                                           |
+| Connect shared conversations and leased work to Adam | [Engage](./channels/engage.md) |
 | Expose your own HTTP route as a conversation surface       | [Custom Channels](./channels/custom.md)                                                                                      |
 | Package a procedure the agent loads only when it applies  | [Skills](./skills.md)                                                                                                        |
 | Carry state across turns, or shape what the model sees     | [State](./concepts/state.md), [Context Control](./concepts/context-control.md)                                              |

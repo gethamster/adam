@@ -1,0 +1,24 @@
+[package]
+name = "adam-engage"
+description = "Mountable Engage conversations and shared-task extension for Adam."
+links = "adam_engage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[package.metadata.adam.extension]
+source = "extension"
+dist = "extension"
+
+[dependencies]
+adam = { path = "../adam", default-features = false }
+adam-channel-engage.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+schemars.workspace = true
+
+[build-dependencies]
+adam-build.workspace = true

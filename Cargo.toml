@@ -39,6 +39,7 @@ e2e-config = { path = "e2e/e2e-config" }
 adam-source-change = { path = "crates/adam-source-change" }
 adam-cli = { path = "crates/adam-cli" }
 adam-channel = { path = "crates/adam-channel" }
+adam-channel-engage = { path = "crates/adam-channel-engage" }
 adam-channel-auth = { path = "crates/adam-channel-auth" }
 adam-channel-eve = { path = "crates/adam-channel-eve" }
 adam-channel-twilio = { path = "crates/adam-channel-twilio" }

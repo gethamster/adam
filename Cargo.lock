@@ -271,6 +271,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-channel-engage"
+version = "0.1.30"
+dependencies = [
+ "adam-channel",
+ "adam-compiler",
+ "adam-definitions",
+ "adam-model",
+ "adam-protocol",
+ "adam-test-runtime",
+ "adam-workflow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "futures",
+ "hex",
+ "http",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "adam-channel-eve"
 version = "0.1.30"
 dependencies = [
@@ -981,6 +1011,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "adam-engage"
+version = "0.1.30"
+dependencies = [
+ "adam",
+ "adam-build",
+ "adam-channel-engage",
+ "anyhow",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

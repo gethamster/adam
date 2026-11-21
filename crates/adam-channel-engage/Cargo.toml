@@ -1,0 +1,36 @@
+[package]
+name = "adam-channel-engage"
+description = "Engage channels, durable Board delivery, and task tools for Adam agents."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+adam-channel.workspace = true
+adam-definitions.workspace = true
+adam-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+reqwest.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+sha2.workspace = true
+hex.workspace = true
+http.workspace = true
+url.workspace = true
+uuid = { version = "1", features = ["v4"] }
+base64.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+tempfile.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+adam-test-runtime.workspace = true
+adam-compiler.workspace = true
+adam-model.workspace = true
+adam-workflow.workspace = true
+axum = "0.8"

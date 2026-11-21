@@ -176,3 +176,8 @@ automatically; configure it in your instructions and/or channel responses. See
 - [Chat SDK adapters](./chat-sdk): reach services adam has no first-class channel for
 - [Custom channels](./custom): build a channel for any surface with `define_channel`
 - [Durable cross-channel notifications](../patterns/durable-cross-channel-notifications): post to another platform without starting an agent turn
+
+## Shared work with Engage
+
+[Engage](./engage.md) connects shared threads and leased tasks to durable Adam sessions.
+The mountable extension supplies scoped conversation/task tools and a pull-based watcher channel.
