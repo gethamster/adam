@@ -5447,7 +5447,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/schedules/subscription.ts#L482",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/schedule.ts#L105",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/schedules/dispatch-occurrence.ts#L17"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "1c0181d9896e2dea8cfc59a6b16b67c4f826f085",
+        "verification": "880 distinct named passes across eight complete targets: Channel 307, Compiler 47, Definitions 80, Host 45, Runtime 373, compiler collection integration 4, Session runtime context integration 23, and the complete actual native schedule journey 1 in 136.66 seconds on frozen 1c0181d9/default stack and threads. Three strict groups, formatting 32 Rust files, diff checks and seven unchanged Rust documentation fence bodies pass. Superseded, failed, partial, compile-only and resource-stop attempts add no count; earlier complete targets retain their actual compiled sources with explicit applicability bridges. The actual fixture traverses real native HTTP owner enforcement, configured Schedules/Queue HTTP adapters, file-backed SQLite, SessionRuntime/Engine, fresh creator identity, all eight scoped management operations, prepared default approval, foreign/anonymous responder refusal, lookalike and ambiguous declaration refusal, mutated reference isolation, creator revocation/mismatch, exact delivered-namespace handles, cold reopen, service/auth/notification faults, lost ACK before/after physical commit, pinned deployment/client binding and actual production 60-second lease renewal/drain. Prepared values belong to actual approval callbacks/private snapshots; public pending arguments remain original. Unattended approval may appear in history before the existing guard produces actual RunFailed; exact capability/creator, no active human wait, no grant and zero provider mutation are verified. A genuine scoped-export Arc binding defect was fixed with private declaration identity and revalidated in affected libraries plus the full native journey. Fixture corrections use typed JSON error causes, actual auth/initiator context keys, exact terminal state and opt-in diagnostic retention. Root verified all 35 source/archive/index/full-index patch identities, raw complete named results/source/guards, 108 worker artifacts and 24 retained external files. Five required executable images and SQLite copies have verified gzip readbacks; only five proven copied temporary roots were retired, with old uncertain Task originals retained. Evidence occupies 228,161,566 bytes under 256 MiB; a measured same-cache revision to 38 GiB changes only resource guard constants and preserves protected state/prior evidence. Component publication pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "dynamic-schedule-idempotent-sends",
@@ -22934,10 +22943,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "0c458ac2841e8eeb80f8c063c963e3e7d641304c",
-    "implemented_gap_entries": 147,
-    "open_gap_entries": 501,
-    "evidence": "docs/upstream/integration/eve-task-identity-lifecycle-20261121.json",
+    "source_commit": "1c0181d9896e2dea8cfc59a6b16b67c4f826f085",
+    "implemented_gap_entries": 148,
+    "open_gap_entries": 500,
+    "evidence": "docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23950,6 +23959,14 @@
           "eve-3965-39"
         ],
         "evidence": "docs/upstream/integration/eve-task-identity-lifecycle-20261121.json"
+      },
+      {
+        "source_commit": "1c0181d9896e2dea8cfc59a6b16b67c4f826f085",
+        "gap_entries": 1,
+        "gap_keys": [
+          "dynamic-schedule-creator-occurrences"
+        ],
+        "evidence": "docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json"
       }
     ],
     "partial_batches": [

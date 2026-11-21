@@ -8,6 +8,7 @@ use adam_definitions::channel::{ChannelRouteMethod, NormalizedChannelCorsOptions
 use adam_definitions::connection::ConnectionProtocol;
 use adam_definitions::instructions::InstructionsRole;
 use adam_definitions::memory::MemoryVisibility;
+use adam_definitions::schedule_collection::{ScheduleOperation, ScheduleToolExposure};
 use adam_definitions::skill::SkillFileContent;
 use adam_definitions::source_ref::{ModuleSourceKind, ModuleSourceRef};
 use adam_definitions::tool::{CompiledToolBehavior, WorkflowProgramOptions};
@@ -415,6 +416,36 @@ impl CompiledSkillDefinition {
     }
 }
 
+/// A source-bound dynamic collection, distinct from an authored cron registration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledScheduleCollectionDefinition {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub input_schema: JsonObject,
+    pub provider_kind: String,
+    pub source_id: String,
+    pub logical_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_name: Option<String>,
+    pub tool: ScheduleToolExposure,
+}
+
+impl CompiledScheduleCollectionDefinition {
+    /// The ordinary model-visible management tools declared by this collection.
+    pub fn generated_tool_names(&self) -> Vec<String> {
+        if self.tool != ScheduleToolExposure::Direct {
+            return Vec::new();
+        }
+        let name = self.name.replace('/', "-");
+        ScheduleOperation::ALL
+            .into_iter()
+            .map(|operation| format!("schedule__{name}__{}", operation.as_str()))
+            .collect()
+    }
+}
+
 /// Normalized schedule preserved in the compiled manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -796,6 +827,8 @@ pub struct CompiledAgentResources {
     pub sandbox: CompiledSandboxDefinition,
     pub sandbox_workspaces: Vec<CompiledSandboxWorkspace>,
     pub schedules: Vec<CompiledScheduleDefinition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedule_collections: Vec<CompiledScheduleCollectionDefinition>,
     pub skills: Vec<CompiledSkillDefinition>,
     pub tools: Vec<CompiledToolDefinition>,
     pub workspace_resource_root: CompiledWorkspaceResourceRoot,
@@ -1016,6 +1049,7 @@ pub struct CreateCompiledAgentResourcesInput {
     pub sandbox: Option<CompiledSandboxDefinition>,
     pub sandbox_workspaces: Vec<CompiledSandboxWorkspace>,
     pub schedules: Vec<CompiledScheduleDefinition>,
+    pub schedule_collections: Vec<CompiledScheduleCollectionDefinition>,
     pub skills: Vec<CompiledSkillDefinition>,
     pub instructions: Vec<CompiledInstructionsDefinition>,
     pub tools: Vec<CompiledToolDefinition>,
@@ -1056,6 +1090,7 @@ pub fn create_compiled_agent_resources(
             .expect("compiled resources require a sandbox definition"),
         sandbox_workspaces: input.sandbox_workspaces,
         schedules: input.schedules,
+        schedule_collections: input.schedule_collections,
         skills: input.skills,
         tools: input.tools,
         workspace_resource_root,

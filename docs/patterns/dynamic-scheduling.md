@@ -1,11 +1,95 @@
 ---
 title: "Dynamic Scheduling"
-description: "Compose one minute-level adam schedule, proactive channel handoff, and CRUD tools into application-managed schedules."
+description: "Create caller-scoped schedules and revalidate their creators before unattended work."
 ---
 
-Authored adam schedules are static files discovered at build time. You can
-build dynamic scheduling today by putting schedule rows in your application
-store and using one authored schedule as a dispatcher:
+Adam supports creator-owned collections through `DynamicSchedulesDefinition`,
+exported from a registered `schedules/` module as `Export::DynamicSchedules`.
+Fixed cron and markdown schedules retain their existing behavior.
+
+## Creator-owned collections
+
+A collection declares an input schema, a configured `ScheduleProvider`, a current
+creator-auth callback and an occurrence handler. The native
+`VercelScheduleProvider` implements create, get, list, update, enable, disable,
+invoke and delete through the configured Schedules service. Every management
+operation resolves the current caller's scope before accessing provider records.
+The default scope isolates authenticated principals; anonymous and runtime callers
+cannot create stored creator work.
+
+The model receives ordinary `schedule__<collection>__<operation>` tools. Reads
+default to no human approval; mutations default to approval. Creation and update
+show the prepared payload to the policy, then repeat preparation and compare the
+owned snapshot before writing. A payload replacement captures the updating
+creator; a timing-only update preserves the stored creator. The code client
+`adam::runtime::schedules::collection_client::schedules(&declaration)` requires
+the actual export from the active compiled bundle and applies the same scope
+checks, without manufacturing a human approval.
+
+`ScheduleToolExposure::Disabled` keeps the collection code-only. Deferred
+management exposure is not supported: declaring `Deferred` fails explicitly
+before provider operations. It is never silently exposed directly.
+
+Stored envelopes contain the prepared payload, scope and credential-free creator
+reference, with a 64 KiB prepared-write limit. They do not retain the creator's
+attributes, roles or access tokens. Each occurrence calls the authored `auth`
+callback again. Fresh attributes apply only to the captured identity; a returned
+replacement identity, null-equivalent denial or invalid identity permanently
+refuses that occurrence before the handler or a Session starts. Infrastructure
+errors remain retryable.
+
+The occurrence handler receives fresh creator auth, an exact schedule handle,
+`to` and `wait_until`. Channel sends start fresh Sessions with the creator as both
+current and initiating principal and with input requests disabled. Send options
+cannot replace that principal or route the work into an existing conversation.
+Ordinary tool and connection approval still applies. An unattended Session does
+not automatically approve management or effect tools.
+
+The supplied handle can disable or delete only the verified delivered record,
+using its actual namespace. It does not rerun caller management scope. This lets
+the auth callback deliberately stop its own future work and then deny execution.
+
+## Configure authenticated occurrence intake
+
+Dynamic collections use an explicit outbound pull profile. Build
+`adam::host::schedule_collections::SchedulePullConfig` from a clone of the same
+configured `VercelScheduleProvider` used by the declarations, actual producer-region
+coverage, a stable Queue consumer group and a nonzero idle interval. Install it
+with `HostConfig::with_schedule_pull`. Omission leaves dynamic intake disabled.
+The host starts and drains consumers with its existing worker lifecycle; embedding
+hosts can start `ScheduleConsumers` explicitly from their built `AppState`.
+
+The provider resolves fresh backend OIDC credentials on every request. Its default
+resolver reads `VERCEL_OIDC_TOKEN`; an explicitly configured resolver can support
+credential rotation. These deployment credentials are separate from creator auth
+and model credentials. All declarations consumed by this profile must share its
+actual provider binding.
+
+The scheduler publishes to the application-derived Queue topic. Native consumers
+lease the actual message through the authenticated Queue API, verify the current
+resource's ID, name, namespace, dynamic source and queue target through the same
+configured provider, and only then revalidate the creator. There is no public
+occurrence callback that trusts supplied payload or verification headers.
+
+Configure the Queue regions explicitly to cover the scheduler's actual producer
+regions. Schedules exposes a topic target rather than a per-schedule region
+selector; the native host does not assume `iad1`. Keep the consumer group stable
+across restart. Changing it creates a separate consumer position and can replay
+retained messages. Deployment selection is explicit: `None` is unpinned;
+`Some(id)` retains that exact deployment ID on receive and lease operations.
+
+The host renews an active lease while the handler and registered `wait_until`
+work run. Successful handling is acknowledged; permanent creator or message
+refusal is acknowledged after its failure callback succeeds. Infrastructure,
+lease and unknown acknowledgment failures propagate without invented success.
+Delivery remains at least once, so application effects must tolerate replay.
+Acknowledgment means the occurrence handler finished, not that every Session it
+started has completed. No automatic occurrence-send deduplication is promised.
+
+## Application-managed rows
+
+For an application that owns its own schedule store, the existing static-dispatch
+pattern remains available:
 
 1. CRUD tools let the agent create and manage rows for the current tenant;
 2. `adam::schedule! { cron: "* * * * *", run: ... }` wakes once a minute;

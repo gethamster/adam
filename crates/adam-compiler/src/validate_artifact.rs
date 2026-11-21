@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use adam_definitions::schedule_collection::ScheduleToolExposure;
 use indexmap::IndexMap;
 
 use crate::channel_route_plan::{methods_overlap, normalize_route_pattern, route_patterns_overlap};
@@ -77,6 +78,12 @@ pub fn validate_compiled_agent_manifest(manifest: &CompiledAgentManifest) -> Com
             .iter()
             .map(|tool| (tool.name.clone(), "tool"))
             .collect();
+        identities.extend(node.schedule_collections.iter().flat_map(|collection| {
+            collection
+                .generated_tool_names()
+                .into_iter()
+                .map(|name| (name, "schedule management tool"))
+        }));
         identities.extend(
             node.remote_agents
                 .iter()
@@ -171,6 +178,31 @@ pub fn validate_compiled_module_map(
             return fail(format!(
                 "compiled module map sources for node \"{node_id}\" do not match its bindings"
             ));
+        }
+    }
+    for (node_id, resources) in
+        std::iter::once((ROOT_COMPILED_AGENT_NODE_ID, &manifest.node.resources)).chain(
+            manifest
+                .subagents
+                .iter()
+                .map(|node| (node.node_id.as_str(), node.resources())),
+        )
+    {
+        let scope = &module_map.nodes[node_id];
+        for collection in &resources.schedule_collections {
+            let Some(namespace) = scope.modules.get(&collection.source_id) else {
+                return fail(format!(
+                    "schedule collection source {:?} is absent from node {:?}",
+                    collection.source_id, node_id
+                ));
+            };
+            let selected = collection.export_name.as_deref().unwrap_or("default");
+            if namespace.get(selected).is_none() {
+                return fail(format!(
+                    "schedule collection source {:?} has no export {:?}",
+                    collection.source_id, selected
+                ));
+            }
         }
     }
     Ok(())
@@ -279,6 +311,8 @@ pub fn validate_compiled_agent_resources(
         "schedule name",
     )?;
 
+    validate_schedule_collections(node)?;
+
     let mut referenced = collect_referenced_module_sources(node, config)?;
     for (logical_path, source_id) in &options.additional_module_sources {
         referenced.insert(source_id.clone(), logical_path.clone());
@@ -383,6 +417,90 @@ fn validate_subagent_record(subagent: &CompiledSubagentNode) -> CompileResult<()
         validate_binding(&resolver.source_id, &resolver.logical_path, binding)?;
     }
     Ok(())
+}
+
+fn validate_schedule_collections(node: &CompiledAgentResources) -> CompileResult<()> {
+    validate_unique_identities(
+        &node
+            .schedule_collections
+            .iter()
+            .map(|collection| (collection.name.clone(), "schedule collection"))
+            .collect::<Vec<_>>(),
+        "schedule collection ID",
+    )?;
+    let mut public_names: Vec<_> = node
+        .tools
+        .iter()
+        .map(|tool| (tool.name.clone(), "tool"))
+        .collect();
+    public_names.extend(
+        node.remote_agents
+            .iter()
+            .map(|agent| (agent.name.clone(), "remote agent")),
+    );
+    let mut sources = HashSet::new();
+    for collection in &node.schedule_collections {
+        if collection.name.is_empty()
+            || collection.name.len() > 64
+            || collection.name.split('/').any(|part| {
+                part.is_empty()
+                    || !part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            })
+        {
+            return fail(format!(
+                "schedule collection ID {:?} is invalid",
+                collection.name
+            ));
+        }
+        if collection.tool == ScheduleToolExposure::Deferred {
+            return fail("deferred schedule management tools are not supported");
+        }
+        if collection.provider_kind.trim().is_empty() {
+            return fail("schedule collection provider kind is empty");
+        }
+        if !sources.insert(collection.source_id.as_str()) {
+            return fail(format!(
+                "schedule collection source {:?} is duplicated",
+                collection.source_id
+            ));
+        }
+        if node
+            .schedules
+            .iter()
+            .any(|schedule| schedule.source_id == collection.source_id)
+        {
+            return fail("a schedule source cannot be both static and a dynamic collection");
+        }
+        let Some(binding) = node.bindings.get(&collection.source_id) else {
+            return fail(format!(
+                "schedule collection source {:?} has no compiled binding",
+                collection.source_id
+            ));
+        };
+        validate_binding(&collection.source_id, &collection.logical_path, binding)?;
+        if !binding.usage.runtime_entry {
+            return fail(format!(
+                "schedule collection source {:?} is not a runtime entry",
+                collection.source_id
+            ));
+        }
+        if collection
+            .export_name
+            .as_ref()
+            .is_some_and(|name| name.is_empty())
+        {
+            return fail("schedule collection export name is empty");
+        }
+        public_names.extend(
+            collection
+                .generated_tool_names()
+                .into_iter()
+                .map(|name| (name, "schedule management tool")),
+        );
+    }
+    validate_unique_identities(&public_names, "tool and schedule management public name")
 }
 
 fn validate_binding(
@@ -535,6 +653,9 @@ fn collect_referenced_module_sources(
         add(&value.source_id, &value.logical_path)?;
     }
     for value in node.schedules.iter().filter(|v| v.is_module()) {
+        add(&value.source_id, &value.logical_path)?;
+    }
+    for value in &node.schedule_collections {
         add(&value.source_id, &value.logical_path)?;
     }
     add(&node.sandbox.source_id, &node.sandbox.logical_path)?;

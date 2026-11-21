@@ -422,6 +422,34 @@ fn agent(
 pub fn scope_export(export: Export, scope: &ExtensionConfigScope) -> Export {
     match export {
         Export::Agent(value) => Export::Agent(Arc::new(agent(&value, scope))),
+        Export::DynamicSchedules(value) => {
+            use crate::schedule_collection::*;
+            let mut result = value.as_ref().clone();
+            result.scope = value
+                .scope
+                .as_ref()
+                .map(|callback| async_callback!(scope, callback, ScheduleScopeFn, context));
+            result.prepare_payload = value.prepare_payload.as_ref().map(|callback| {
+                async_callback!(scope, callback, SchedulePreparePayloadFn, payload, context)
+            });
+            result.auth = async_callback!(scope, &value.auth, ScheduleAuthFn, context);
+            result.run = async_callback!(scope, &value.run, DynamicSchedulesRunFn, args);
+            result.on_dispatched = value
+                .on_dispatched
+                .as_ref()
+                .map(|callback| async_callback!(scope, callback, ScheduleOccurrenceEventFn, event));
+            result.on_failed = value
+                .on_failed
+                .as_ref()
+                .map(|callback| async_callback!(scope, callback, ScheduleOccurrenceEventFn, event));
+            result.approval = value
+                .approval
+                .iter()
+                .map(|(operation, policy)| (*operation, approval(policy, scope)))
+                .collect();
+            // Provider identity is a configured binding, not a callback wrapper or serialized ID.
+            Export::DynamicSchedules(Arc::new(result))
+        }
         Export::Schedule(value) => {
             let mut result = value.as_ref().clone();
             if let crate::schedule::ScheduleBody::Run(callback) = &value.body {
@@ -584,5 +612,126 @@ mod native_reconstruction_tests {
             );
             assert_eq!(current(), "receiver");
         });
+    }
+
+    #[test]
+    fn schedule_creator_callbacks_keep_mount_scope_without_replacing_the_provider() {
+        use crate::schedule_collection::*;
+        use crate::schedule_provider::*;
+        struct Provider;
+        macro_rules! unavailable {
+            ($name:ident, $result:ty, $($ty:ty),*) => {
+                fn $name(&self, $(_: $ty),*) -> BoxFuture<'_, Result<$result,BoxError>> {
+                    panic!("the mount wrapper must not invoke a schedule provider")
+                }
+            };
+        }
+        impl ScheduleProvider for Provider {
+            fn kind(&self) -> &str {
+                "mounted-test"
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            unavailable!(
+                create,
+                ScheduleRecord,
+                ScheduleProviderContext,
+                ScheduleCreate
+            );
+            unavailable!(list, SchedulePage, ScheduleProviderContext, ScheduleList);
+            unavailable!(get, Option<ScheduleRecord>, ScheduleProviderContext, String);
+            unavailable!(
+                update,
+                ScheduleRecord,
+                ScheduleProviderContext,
+                String,
+                SchedulePatch
+            );
+            unavailable!(enable, ScheduleRecord, ScheduleProviderContext, String);
+            unavailable!(disable, ScheduleRecord, ScheduleProviderContext, String);
+            unavailable!(invoke, (), ScheduleProviderContext, String);
+            unavailable!(delete, bool, ScheduleProviderContext, String);
+        }
+        struct Handle;
+        impl ScheduleHandle for Handle {
+            fn disable(&self) -> BoxFuture<'_, Result<(), BoxError>> {
+                Box::pin(async { panic!("no provider effect") })
+            }
+            fn delete(&self) -> BoxFuture<'_, Result<bool, BoxError>> {
+                Box::pin(async { panic!("no provider effect") })
+            }
+        }
+        let provider: Arc<dyn ScheduleProvider> = Arc::new(Provider);
+        let mut definition = DynamicSchedulesDefinition::new(
+            JsonObject::new(),
+            provider.clone(),
+            Arc::new(|_| {
+                assert_eq!(current(), "source");
+                Box::pin(async {
+                    assert_eq!(current(), "source");
+                    Ok(ScheduleAuthResult::Denied)
+                })
+            }),
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+        );
+        definition.scope = Some(Arc::new(|_| {
+            Box::pin(async { Ok(Some(ScheduleScope::Key(current()))) })
+        }));
+        let original = Arc::new(definition);
+        let Export::DynamicSchedules(wrapped) =
+            scope_export(Export::DynamicSchedules(original.clone()), &scope("source"))
+        else {
+            panic!("collection expected")
+        };
+        assert!(Arc::ptr_eq(&provider, &wrapped.provider));
+        assert!(!Arc::ptr_eq(&original, &wrapped));
+        assert!(original.same_declaration(&wrapped));
+        scope("receiver").run(|| {
+            futures::executor::block_on(async {
+                let caller = ScheduleScopeContext {
+                    application: "app".into(),
+                    collection: "jobs".into(),
+                    operation: ScheduleOperation::Create,
+                    name: None,
+                    session_id: "session".into(),
+                    auth: Default::default(),
+                    channel_kind: None,
+                    continuation_token: None,
+                    channel_metadata: JsonObject::new(),
+                    occurrence: None,
+                };
+                assert_eq!(
+                    wrapped.scope.as_ref().unwrap()(caller).await.unwrap(),
+                    Some(ScheduleScope::Key("source".into()))
+                );
+                let occurrence = ScheduleOccurrenceIdentity {
+                    collection: "jobs".into(),
+                    execution_id: "execution".into(),
+                    name: "job".into(),
+                    schedule_id: "schedule".into(),
+                    scheduled_at: "2026-11-21T00:00:00Z".into(),
+                };
+                assert!(matches!(
+                    (wrapped.auth)(ScheduleAuthContext {
+                        principal: SchedulePrincipalReference {
+                            principal_type: "user".into(),
+                            authenticator: "http".into(),
+                            issuer: None,
+                            principal_id: "alice".into(),
+                            subject: None
+                        },
+                        payload: JsonValue::Null,
+                        occurrence,
+                        schedule: Arc::new(Handle)
+                    })
+                    .await
+                    .unwrap(),
+                    ScheduleAuthResult::Denied
+                ));
+                assert_eq!(current(), "receiver");
+            })
+        });
+        assert!(ExtensionConfigScope::current().is_none());
     }
 }

@@ -41,6 +41,8 @@ pub async fn build(config: HostConfig) -> Result<(Arc<AppState>, Router), BoxErr
 pub async fn serve(config: HostConfig) -> Result<(), BoxError> {
     let bind_addr = config.bind_addr;
     let (state, router) = build(config).await?;
+    crate::schedule_collections::ScheduleConsumers::validate(&state)?;
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
 
     let worker = state
         .config
@@ -60,8 +62,8 @@ pub async fn serve(config: HostConfig) -> Result<(), BoxError> {
             None
         }
     };
+    let schedule_consumers = crate::schedule_collections::ScheduleConsumers::start(state.clone())?;
 
-    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr().unwrap_or(bind_addr);
     tracing::info!(%bind_addr, "adam-host listening");
     set_local_base_url_env(local_addr);
@@ -74,7 +76,15 @@ pub async fn serve(config: HostConfig) -> Result<(), BoxError> {
             tracing::error!(%error, "server error");
         }
     };
-    drain_after(state, cron, worker, sweeper, serve_future).await;
+    drain_after(
+        state,
+        cron,
+        Some(schedule_consumers),
+        worker,
+        sweeper,
+        serve_future,
+    )
+    .await;
     Ok(())
 }
 

@@ -19,10 +19,11 @@ use crate::manifest::{
     CompiledDynamicInstructionsDefinition, CompiledDynamicSkillDefinition,
     CompiledDynamicSubagentDefinition, CompiledDynamicToolDefinition, CompiledHookDefinition,
     CompiledInstructionsDefinition, CompiledMemoryDefinition, CompiledRemoteAgentNode,
-    CompiledSandboxDefinition, CompiledSandboxWorkspace, CompiledScheduleDefinition,
-    CompiledSkillDefinition, CompiledSubagentAgent, CompiledSubagentNode, CompiledToolDefinition,
-    CreateCompiledAgentResourcesInput, ROOT_COMPILED_AGENT_NODE_ID, ResourceBacking,
-    ResourceBackingKind, create_compiled_agent_manifest, create_compiled_agent_node_manifest,
+    CompiledSandboxDefinition, CompiledSandboxWorkspace, CompiledScheduleCollectionDefinition,
+    CompiledScheduleDefinition, CompiledSkillDefinition, CompiledSubagentAgent,
+    CompiledSubagentNode, CompiledToolDefinition, CreateCompiledAgentResourcesInput,
+    ROOT_COMPILED_AGENT_NODE_ID, ResourceBacking, ResourceBackingKind,
+    create_compiled_agent_manifest, create_compiled_agent_node_manifest,
     create_compiled_agent_resources, create_compiled_subagent_node_id,
 };
 use crate::module_lifecycle::{NodeModuleEvaluationContext, mark_config_runtime_entries};
@@ -50,7 +51,9 @@ use crate::normalize_manifest_helpers::{
 };
 use crate::normalize_memory::{compile_memory_definition, derive_memory_slot};
 use crate::normalize_sandbox::compile_sandbox_definition;
-use crate::normalize_schedule::{compile_markdown_schedule, compile_module_schedule};
+use crate::normalize_schedule::{
+    CompiledScheduleEntry, compile_markdown_schedule, compile_schedule_entry,
+};
 use crate::normalize_skill::{
     CompiledSkillEntry, compile_markdown_skill, compile_module_skill, compile_skill_package,
 };
@@ -128,6 +131,7 @@ pub fn split_node_manifest(
             sandbox: Some(resources.sandbox),
             sandbox_workspaces: resources.sandbox_workspaces,
             schedules: resources.schedules,
+            schedule_collections: resources.schedule_collections,
             skills: resources.skills,
             instructions: resources.instructions,
             tools: resources.tools,
@@ -596,6 +600,7 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
         let mut memories: Vec<CompiledMemoryDefinition> = Vec::new();
         let mut hooks: Vec<CompiledHookDefinition> = Vec::new();
         let mut schedules: Vec<CompiledScheduleDefinition> = Vec::new();
+        let mut schedule_collections: Vec<CompiledScheduleCollectionDefinition> = Vec::new();
         let mut channels: Vec<CompiledChannelDefinition> = Vec::new();
         let mut sandbox: Option<CompiledSandboxDefinition> = None;
         let mut selected_source_ids = state.composed.selected_source_ids();
@@ -707,11 +712,18 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
                         sandbox = Some(compiled);
                     }
                     ProjectedModuleKind::Schedule => {
-                        let schedule = compile_module_schedule(&module.source, &source_options)?;
-                        if schedule.has_run {
-                            state.evaluation.require_runtime_entry(&candidate.source_id);
+                        match compile_schedule_entry(&module.source, &source_options)? {
+                            CompiledScheduleEntry::Static(schedule) => {
+                                if schedule.has_run {
+                                    state.evaluation.require_runtime_entry(&candidate.source_id);
+                                }
+                                schedules.push(schedule);
+                            }
+                            CompiledScheduleEntry::Collection(collection) => {
+                                state.evaluation.require_runtime_entry(&candidate.source_id);
+                                schedule_collections.push(collection);
+                            }
                         }
-                        schedules.push(schedule);
                     }
                     ProjectedModuleKind::Skill => {
                         match compile_module_skill(&module.source, &source_options)? {
@@ -858,6 +870,7 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
                 })
                 .collect(),
             schedules,
+            schedule_collections,
             skills,
             instructions,
             tools,

@@ -91,6 +91,15 @@ pub fn build_run_context(
     if let Some(schedule_id) = schedule_id {
         ctx.set(&SCHEDULE_ID_KEY, schedule_id);
     }
+    if let Some(occurrence) = adam_context::container::current_context().and_then(|scope| {
+        adam_context::ContextReaderExt::get(
+            &*scope.lock(),
+            &adam_context::keys::SCHEDULE_OCCURRENCE_KEY,
+        )
+        .cloned()
+    }) {
+        ctx.set(&adam_context::keys::SCHEDULE_OCCURRENCE_KEY, occurrence);
+    }
     ctx.set(&TASK_DELIVERY_POLICY_KEY, task_delivery_policy);
     if let Some(delivery) = &run.delivery {
         ctx.set(&CHANNEL_DELIVERY_KEY, delivery.clone());

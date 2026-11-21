@@ -34,6 +34,8 @@ hex.workspace = true
 uuid = { version = "1", features = ["v4"] }
 reqwest.workspace = true
 base64 = "0.22"
+chrono.workspace = true
+croner = "2"
 jsonschema = { version = "0.57.0", default-features = false }
 
 [dev-dependencies]

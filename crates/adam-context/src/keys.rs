@@ -77,6 +77,10 @@ context_key!(
     pub static SCHEDULE_ID_KEY: String = "eve.scheduleId"
 );
 context_key!(
+    /// Provider occurrence attribution; this value never recreates a delivery capability.
+    pub static SCHEDULE_OCCURRENCE_KEY: adam_definitions::schedule_provider::ScheduleOccurrenceIdentity = "eve.scheduleOccurrence"
+);
+context_key!(
     /// Display title derived from the session's initial input.
     pub static SESSION_TITLE_KEY: String = "eve.sessionTitle"
 );

@@ -72,6 +72,8 @@ pub struct HostConfig {
     pub mode: HostMode,
     /// Authored schedule dispatch and ticking. Development dispatch stays enabled.
     pub schedules_enabled: bool,
+    /// Explicit outbound Queue consumer; None leaves dynamic occurrence intake disabled.
+    pub schedule_pull: Option<crate::schedule_collections::SchedulePullConfig>,
     /// Maximum request body size in bytes (`RequestBodyLimitLayer`). eve's Nitro default is 2MiB
     /// for JSON bodies; upload-heavy routes (`upload_policy`) enforce their own ceiling on top.
     pub max_body_bytes: usize,
@@ -117,6 +119,7 @@ impl HostConfig {
             schedules_enabled: !schedules_disabled_value(
                 std::env::var(SCHEDULES_DISABLED_ENV).ok().as_deref(),
             ),
+            schedule_pull: None,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             framework_route_handlers: FrameworkRouteHandlers::default(),
             remote_agent_stream_headers_resolver: None,
@@ -128,6 +131,15 @@ impl HostConfig {
 
     pub fn with_engine(mut self, engine: Arc<Engine>) -> Self {
         self.engine = Some(engine);
+        self
+    }
+
+    /// Enables authenticated polling against the exact configured collection provider.
+    pub fn with_schedule_pull(
+        mut self,
+        config: crate::schedule_collections::SchedulePullConfig,
+    ) -> Self {
+        self.schedule_pull = Some(config);
         self
     }
 

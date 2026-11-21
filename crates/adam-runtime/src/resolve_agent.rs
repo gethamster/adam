@@ -62,7 +62,7 @@ pub fn resolve_agent(input: ResolveAgentInput<'_>) -> Result<ResolvedAgent, Reso
         .iter()
         .map(|entry| resolve_channel(entry, input.module_map, input.node_id))
         .collect::<Result<Vec<_>, _>>()?;
-    let tools = manifest
+    let mut tools = manifest
         .tools
         .iter()
         .map(|tool| {
@@ -70,6 +70,35 @@ pub fn resolve_agent(input: ResolveAgentInput<'_>) -> Result<ResolvedAgent, Reso
             resolve_tool_definition(tool, input.module_map, input.node_id, owner)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    for collection in &manifest.schedule_collections {
+        let definition = crate::schedules::collection_client::load_collection(
+            collection,
+            input.module_map,
+            input.node_id,
+        )
+        .map_err(|error| {
+            ResolveAgentError::at(
+                error.to_string(),
+                &collection.logical_path,
+                &collection.source_id,
+            )
+        })?;
+        let owner = require_binding_owner(manifest, &collection.source_id)?;
+        tools.extend(
+            crate::schedules::management_tools::create_management_tools(
+                collection,
+                &definition,
+                owner,
+            )
+            .map_err(|error| {
+                ResolveAgentError::at(
+                    error.to_string(),
+                    &collection.logical_path,
+                    &collection.source_id,
+                )
+            })?,
+        );
+    }
     let dynamic_connection_resolvers = manifest
         .dynamic_connections
         .iter()

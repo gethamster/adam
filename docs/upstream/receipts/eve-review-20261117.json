@@ -10216,15 +10216,16 @@
       "source_merge_commit": "aa3d3fc0b37bdb23b57554045f97188a19c52a3e",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Full original read: removes scheduled-execution ban from dynamic tool generation/client while retaining scope/approval checks; tests require scheduled self-disable, enable, per-caller isolation and prepared approvals. Native schedules are static cron registrations without dynamic management clients/tools, so a running occurrence cannot perform these management operations. Confirmed remaining behavior: Creator-scoped dynamic schedule management during scheduled work, preserving approval and scope checks.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/schedule.rs:87",
           "https://github.com/vercel/eve/commit/aa3d3fc0b37bdb23b57554045f97188a19c52a3e.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/schedules/collection-client.ts#L92"
         ],
-        "adam_commit": null,
+        "adam_commit": "1c0181d9896e2dea8cfc59a6b16b67c4f826f085",
         "release": null
       }
     },
@@ -11174,16 +11175,17 @@
       "source_merge_commit": "a52599cbc4011fdf9f6b4326b6fa12e3ec1c5b34",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The full documentation delta describes implemented creator-owned dynamic schedules with create/read/update/control tools, payload preparation, per-operation scopes and current creator authorization. Native ScheduleDefinition remains static cron+body; its dynamic scheduling guide requires application-owned storage and dispatcher code. The generic portable runtime-scheduling API is missing, independently of the Vercel hosted provider. Confirmed remaining behavior: Built-in creator-owned dynamic schedule management and execution API is absent.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/schedule.rs:85",
           "docs/patterns/dynamic-scheduling.md:6",
           "https://github.com/vercel/eve/commit/a52599cbc4011fdf9f6b4326b6fa12e3ec1c5b34.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/schedules/subscription.ts#L482"
         ],
-        "adam_commit": null,
+        "adam_commit": "1c0181d9896e2dea8cfc59a6b16b67c4f826f085",
         "release": null
       }
     },
@@ -21626,9 +21628,10 @@
       "source_merge_commit": "f9cd4c309874d3abfd0dad704cae05fb2d4981ef",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Current dynamic occurrence callbacks get disable/delete handles addressed to delivered namespace; auth can return creator attributes or same-principal full context. Denial/wrong shape is permanent and acknowledged once; thrown errors retry. Native fixed-cron handlers have no stored creator, occurrence handle, permanent delivery failure or collection consumer. Confirmed remaining behavior: Native has no occurrence auth callback tied to stored identity, disable/delete handle or permanent-denial delivery semantics.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-schedule-creator-occurrences-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/schedule.rs:20",
           "crates/adam-definitions/src/schedule.rs:87",
@@ -21637,7 +21640,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/schedule.ts#L105",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/schedules/dispatch-occurrence.ts#L17"
         ],
-        "adam_commit": null,
+        "adam_commit": "1c0181d9896e2dea8cfc59a6b16b67c4f826f085",
         "release": null
       }
     },

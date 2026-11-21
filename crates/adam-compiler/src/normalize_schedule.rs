@@ -6,7 +6,9 @@ use adam_definitions::source_ref::{MarkdownSourceRef, ModuleSourceRef};
 use adam_discover::filesystem::strip_logical_path_extension;
 
 use crate::error::CompileResult;
-use crate::manifest::{CompiledScheduleDefinition, CompiledScheduleSourceKind};
+use crate::manifest::{
+    CompiledScheduleCollectionDefinition, CompiledScheduleDefinition, CompiledScheduleSourceKind,
+};
 use crate::normalize_helpers::{
     LoadModuleBackedDefinitionInput, SourceDefinitionCompileOptions, load_module_backed_definition,
     require_module_backed_definition_load_options, shape_message,
@@ -28,10 +30,30 @@ pub fn compile_markdown_schedule(
     }
 }
 
+/// Either one static cron entry or one source-bound dynamic collection.
+pub enum CompiledScheduleEntry {
+    Static(CompiledScheduleDefinition),
+    Collection(CompiledScheduleCollectionDefinition),
+}
+
+/// Preserves the static-only compilation API for existing callers.
 pub fn compile_module_schedule(
     source: &ModuleSourceRef,
     options: &SourceDefinitionCompileOptions<'_>,
 ) -> CompileResult<CompiledScheduleDefinition> {
+    match compile_schedule_entry(source, options)? {
+        CompiledScheduleEntry::Static(schedule) => Ok(schedule),
+        CompiledScheduleEntry::Collection(_) => {
+            Err(compile_err!("{}", shape_message("static schedule", source)))
+        }
+    }
+}
+
+/// Compiles either supported export from the discovered schedules slot.
+pub fn compile_schedule_entry(
+    source: &ModuleSourceRef,
+    options: &SourceDefinitionCompileOptions<'_>,
+) -> CompileResult<CompiledScheduleEntry> {
     let load_options =
         require_module_backed_definition_load_options(options, &source.logical_path)?;
     let loaded = load_module_backed_definition(LoadModuleBackedDefinitionInput {
@@ -41,14 +63,39 @@ pub fn compile_module_schedule(
         load_namespace: load_options.load_namespace,
         source,
     })?;
-    let Some(Export::Schedule(definition)) = loaded else {
-        return Err(compile_err!("{}", shape_message("schedule", source)));
+    let definition = match loaded {
+        Some(Export::DynamicSchedules(definition)) => {
+            definition
+                .validate()
+                .map_err(|error| compile_err!("{}: {error}", source.logical_path))?;
+            let collection = CompiledScheduleCollectionDefinition {
+                name: definition
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| derive_schedule_name(&source.logical_path)),
+                description: definition.description.clone(),
+                input_schema: definition.input_schema.clone(),
+                provider_kind: definition.provider.kind().to_string(),
+                source_id: source.source_id.clone(),
+                logical_path: source.logical_path.clone(),
+                export_name: source.export_name.clone(),
+                tool: definition.tool,
+            };
+            return Ok(CompiledScheduleEntry::Collection(collection));
+        }
+        Some(Export::Schedule(definition)) => definition,
+        _ => {
+            return Err(compile_err!(
+                "{}",
+                shape_message("schedule or dynamic schedules", source)
+            ));
+        }
     };
     let markdown = match &definition.body {
         ScheduleBody::Markdown(markdown) => Some(markdown.trim().to_string()),
         ScheduleBody::Run(_) => None,
     };
-    Ok(CompiledScheduleDefinition {
+    Ok(CompiledScheduleEntry::Static(CompiledScheduleDefinition {
         cron: definition.cron.clone(),
         has_run: definition.has_run(),
         logical_path: source.logical_path.clone(),
@@ -57,7 +104,7 @@ pub fn compile_module_schedule(
         source_kind: CompiledScheduleSourceKind::Module,
         markdown,
         owner: None,
-    })
+    }))
 }
 
 fn derive_schedule_name(logical_path: &str) -> String {

@@ -47,6 +47,7 @@ pub async fn shutdown_signal() {
 pub async fn drain_after<F>(
     state: Arc<AppState>,
     cron: Option<crate::cron::CronScheduler>,
+    schedule_consumers: Option<crate::schedule_collections::ScheduleConsumers>,
     worker: Option<WorkerHandle>,
     sweeper: Option<SweeperHandle>,
     serve: F,
@@ -54,6 +55,10 @@ pub async fn drain_after<F>(
     F: Future<Output = ()>,
 {
     serve.await;
+    if let Some(consumers) = schedule_consumers {
+        tracing::info!("draining: stopping schedule occurrence intake");
+        consumers.shutdown().await;
+    }
     tracing::info!("draining: stopping cron scheduler");
     if let Some(cron) = cron {
         cron.shutdown().await;

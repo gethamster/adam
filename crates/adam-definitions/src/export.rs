@@ -13,6 +13,7 @@ use crate::instrumentation::InstrumentationExport;
 use crate::memory::MemoryDefinition;
 use crate::sandbox::SandboxDefinition;
 use crate::schedule::ScheduleDefinition;
+use crate::schedule_collection::DynamicSchedulesDefinition;
 use crate::skill::{DynamicSkillResult, SkillDefinition};
 use crate::subagent::{RemoteAgentDefinition, SubagentExport};
 use crate::tool::{DynamicToolResult, ToolDefinition, WebSearchProvider};
@@ -31,6 +32,7 @@ pub enum Export {
     Channel(Arc<dyn ChannelExport>),
     DisabledRoute,
     Schedule(Arc<ScheduleDefinition>),
+    DynamicSchedules(Arc<DynamicSchedulesDefinition>),
     Skill(Arc<SkillDefinition>),
     DynamicSkills(Arc<DynamicDefinition<DynamicSkillResult>>),
     Instructions(Arc<InstructionsDefinition>),
@@ -66,6 +68,7 @@ export_from! {
     AgentDefinition => Agent,
     ToolDefinition => Tool,
     ScheduleDefinition => Schedule,
+    DynamicSchedulesDefinition => DynamicSchedules,
     SkillDefinition => Skill,
     InstructionsDefinition => Instructions,
     HookDefinition => Hook,
@@ -108,6 +111,7 @@ impl Export {
             Export::Channel(_) => "channel",
             Export::DisabledRoute => "disabled-route",
             Export::Schedule(_) => "schedule",
+            Export::DynamicSchedules(_) => "dynamic-schedules",
             Export::Skill(_) => "skill",
             Export::DynamicSkills(_) => "dynamic-skills",
             Export::Instructions(_) => "instructions",

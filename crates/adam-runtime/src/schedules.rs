@@ -1,5 +1,12 @@
 //! Schedule registrations and resolution (`runtime/schedules/*`).
 
+pub mod collection_client;
+pub mod management_tools;
+pub mod occurrence;
+pub mod payload;
+pub mod vercel;
+pub mod vercel_queue;
+
 use adam_compiler::manifest::{CompiledAgentManifest, CompiledScheduleSourceKind};
 use base64::Engine;
 

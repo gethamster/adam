@@ -2,6 +2,10 @@
 
 use std::sync::Arc;
 
+#[path = "schedule_collection.rs"]
+mod collection;
+pub use collection::ScheduleCollectionDispatchInput;
+
 use adam_context::keys::SCHEDULE_ID_KEY;
 use adam_context::{ContextContainer, scoped, share};
 use adam_definitions::channel::ChannelExport;
@@ -101,6 +105,8 @@ struct DispatcherArgs {
 struct CollectingTarget {
     handle: CrossChannelTargetHandle,
     sessions: Arc<Mutex<Vec<Session>>>,
+    /// Collection sends accept only sessions actually created by their fresh runtime wrapper.
+    created_sessions: Option<Arc<Mutex<std::collections::BTreeSet<String>>>>,
 }
 
 impl ProactiveTarget for CollectingTarget {
@@ -121,6 +127,16 @@ impl ProactiveTarget for CollectingTarget {
                     },
                 )
                 .await?;
+            if self
+                .created_sessions
+                .as_ref()
+                .is_some_and(|created| !created.lock().contains(&session.id))
+            {
+                return Err(
+                    "Scheduled channel receive returned a session it did not freshly create."
+                        .into(),
+                );
+            }
             let handle = ProactiveSessionHandle {
                 session_id: session.id.clone(),
             };
@@ -155,6 +171,7 @@ impl ScheduleHandlerArgs for DispatcherArgs {
             Ok(handle) => Box::new(CollectingTarget {
                 handle,
                 sessions: self.sessions.clone(),
+                created_sessions: None,
             }),
             Err(error) => Box::new(FailedTarget(error.to_string())),
         }
