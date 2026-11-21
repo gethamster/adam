@@ -18,6 +18,7 @@ use adam_definitions::BoxFuture;
 use adam_definitions::context::CancelToken;
 use adam_harness::session_stream_write_error::SessionStreamWriteError;
 use adam_harness::types::HarnessEmitFn;
+use adam_harness::usage_handoff::{ProviderCallCommit, ProviderCallDescriptor, ProviderCallEmitFn};
 use adam_harness::{HarnessError, HarnessResult};
 use adam_protocol::{
     JsonObject, ModelMessage, StreamEvent, StreamEventBody, encode_message_stream_event,
@@ -25,6 +26,7 @@ use adam_protocol::{
 };
 use adam_runtime::hook_registry::RuntimeHookRegistry;
 use adam_workflow::RunWritable;
+use tracing::Instrument;
 
 use crate::channel_context::set_channel_context;
 use crate::error::SessionResult;
@@ -69,12 +71,44 @@ struct SessionWriter {
 }
 
 impl SessionWriter {
-    fn new(writable: RunWritable) -> Self {
-        Self {
+    fn new(writable: RunWritable, session_id: &str) -> Self {
+        let writer = Self {
             writable,
             publication: adam_harness::usage_handoff::current_session_delivery_sink(),
             failure: Arc::default(),
             append: Arc::default(),
+        };
+        if let Some(owner) = writer
+            .publication
+            .as_ref()
+            .and_then(|sink| sink.provider_call_owner())
+            && (owner.run_id != writer.writable.run_id() || owner.run_id != session_id)
+        {
+            writer.latch_failure(HarnessError::message(
+                "The native provider-call publisher does not own this Session writer.",
+            ));
+        }
+        writer
+    }
+
+    fn latch_failure(&self, cause: HarnessError) -> HarnessError {
+        let actual =
+            adam_harness::session_stream_write_error::find_session_stream_write_error(&cause)
+                .unwrap_or_else(|| SessionStreamWriteError::from_writer(Box::new(cause)));
+        let mut failure = self.failure.lock();
+        let first = failure.get_or_insert(actual).clone();
+        HarnessError::SessionStreamWrite(first)
+    }
+
+    fn bind_provider_call_emitter(&self, dispatch: &ProviderCallEmitFn) {
+        let Some(publication) = &self.publication else {
+            return;
+        };
+        if publication.provider_call_owner().is_none() || self.ensure_live().is_err() {
+            return;
+        }
+        if let Err(cause) = publication.bind_provider_call_emitter(Arc::downgrade(dispatch)) {
+            self.latch_failure(cause);
         }
     }
 
@@ -88,49 +122,154 @@ impl SessionWriter {
         }
     }
 
-    fn guard(self: &Arc<Self>, dispatch: HarnessEmitFn) -> HarnessEmitFn {
-        let writer = self.clone();
-        Arc::new(move |event, messages| {
-            let (writer, dispatch) = (writer.clone(), dispatch.clone());
-            Box::pin(async move {
-                writer.ensure_live()?;
-                let outcome = dispatch(event, messages).await;
-                // A reentrant callback may catch/flatten its nested write error. The actual
-                // sink still owns the first failure and cannot report callback success.
-                writer.ensure_live()?;
-                outcome
-            })
-        })
-    }
-
     /// Existing owned empty-batch semantics validate the captured attempt without appending.
     async fn validate_owner(&self) -> HarnessResult<()> {
         self.ensure_live()?;
-        if let Err(cause) = self.writable.write_many(Vec::new()).await {
-            let failure = SessionStreamWriteError::from_writer(Box::new(cause));
-            *self.failure.lock() = Some(failure.clone());
-            return Err(HarnessError::SessionStreamWrite(failure));
+        assert_stream_write_outside_body();
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+            self.latch_failure(HarnessError::message(
+                "The Session owner probe requires an active Tokio runtime.",
+            ))
+        })?;
+        let writable = self.writable.clone();
+        let mut task = OwnerProbeTask {
+            handle: runtime.spawn(
+                async move { writable.write_many(Vec::new()).await }
+                    .instrument(tracing::Span::current()),
+            ),
+            armed: true,
+        };
+        let result = (&mut task.handle).await;
+        task.armed = false;
+        let result = result.unwrap_or_else(|_| {
+            Err(adam_workflow::error::WorldError::Storage(
+                "The Session owner probe task did not complete.".into(),
+            ))
+        });
+        if let Err(cause) = result {
+            return Err(self.latch_failure(HarnessError::SessionStreamWrite(
+                SessionStreamWriteError::from_writer(Box::new(cause)),
+            )));
         }
-        Ok(())
+        self.ensure_live()
     }
 
-    async fn write_normalized(&self, event: &StreamEvent) -> HarnessResult<u64> {
+    async fn write_normalized(
+        &self,
+        original: &StreamEventBody,
+        descriptors: &[ProviderCallDescriptor],
+        event: &StreamEvent,
+    ) -> HarnessResult<(u64, Option<ProviderCallCommit>)> {
         let bytes = encode_message_stream_event(event);
         let _append = self.append.lock().await;
         self.ensure_live()?;
-        if let Some(publication) = &self.publication
-            && let Some(position) = publication.publish_normalized(event, bytes.clone()).await?
-        {
-            return Ok(position);
-        }
-        match self.writable.write(bytes).await {
-            Ok(position) => Ok(position),
-            Err(cause) => {
-                let failure = SessionStreamWriteError::from_writer(Box::new(cause));
-                *self.failure.lock() = Some(failure.clone());
-                Err(HarnessError::SessionStreamWrite(failure))
+        if let Some(publication) = &self.publication {
+            if is_call_event(original) {
+                let commit = publication
+                    .publish_call_event(descriptors, original, Some(event), Some(bytes.clone()))
+                    .await?;
+                if let Some(commit) = commit {
+                    let position = commit.position.ok_or_else(|| {
+                        self.latch_failure(HarnessError::message(
+                            "The native call publication has no physical position.",
+                        ))
+                    })?;
+                    return Ok((position, Some(commit)));
+                }
+                if !descriptors.is_empty() {
+                    return Err(self.latch_failure(HarnessError::message(
+                        "The native provider-call publication could not be committed.",
+                    )));
+                }
             }
+            if let Some(position) = publication.publish_normalized(event, bytes.clone()).await? {
+                return Ok((position, None));
+            }
+        } else if !descriptors.is_empty() {
+            return Err(self.latch_failure(HarnessError::message(
+                "The native provider-call publisher is unavailable.",
+            )));
         }
+        self.ensure_live()?;
+        assert_stream_write_outside_body();
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+            self.latch_failure(HarnessError::message(
+                "The Session stream write requires an active Tokio runtime.",
+            ))
+        })?;
+        let writable = self.writable.clone();
+        let mut task = StreamAppendTask {
+            handle: runtime.spawn(
+                async move { writable.write(bytes).await }.instrument(tracing::Span::current()),
+            ),
+            writer: self,
+            armed: true,
+        };
+        let result = (&mut task.handle).await;
+        task.armed = false;
+        let result = result.unwrap_or_else(|_| {
+            Err(adam_workflow::error::WorldError::Storage(
+                "The Session stream write task did not complete.".into(),
+            ))
+        });
+        self.ensure_live()?;
+        match result {
+            Ok(position) => Ok((position, None)),
+            Err(cause) => Err(self.latch_failure(HarnessError::SessionStreamWrite(
+                SessionStreamWriteError::from_writer(Box::new(cause)),
+            ))),
+        }
+    }
+
+    async fn publish_suppressed_call(
+        &self,
+        original: &StreamEventBody,
+        descriptors: &[ProviderCallDescriptor],
+    ) -> HarnessResult<Option<ProviderCallCommit>> {
+        if !is_call_event(original) {
+            return Ok(None);
+        }
+        let _append = self.append.lock().await;
+        self.ensure_live()?;
+        let Some(publication) = &self.publication else {
+            return if descriptors.is_empty() {
+                Ok(None)
+            } else {
+                Err(self.latch_failure(HarnessError::message(
+                    "The native provider-call publisher is unavailable.",
+                )))
+            };
+        };
+        let commit = publication
+            .publish_call_event(descriptors, original, None, None)
+            .await?;
+        if commit
+            .as_ref()
+            .is_some_and(|commit| commit.position.is_some())
+        {
+            return Err(self.latch_failure(HarnessError::message(
+                "A suppressed native call publication cannot claim a physical position.",
+            )));
+        }
+        if commit.is_none() && !descriptors.is_empty() {
+            return Err(self.latch_failure(HarnessError::message(
+                "The suppressed native provider-call publication could not be committed.",
+            )));
+        }
+        Ok(commit)
+    }
+
+    async fn acknowledge_call(&self, commit: Option<ProviderCallCommit>) -> HarnessResult<()> {
+        self.ensure_live()?;
+        let Some(commit) = commit else {
+            return Ok(());
+        };
+        let publication = self.publication.as_ref().ok_or_else(|| {
+            self.latch_failure(HarnessError::message(
+                "The native provider-call publisher is unavailable.",
+            ))
+        })?;
+        publication.acknowledge_call_event(commit).await
     }
 
     async fn close(&self) -> SessionResult<()> {
@@ -139,6 +278,56 @@ impl SessionWriter {
         self.writable.close().await?;
         Ok(())
     }
+}
+
+#[track_caller]
+fn assert_stream_write_outside_body() {
+    assert!(
+        !cfg!(debug_assertions) || !adam_workflow::body_guard::in_workflow_body_poll(),
+        "workflow body called WorldStore::stream_write_owned outside ctx.step: a body may only reach \
+         the store through durable operations (run the I/O inside a step)"
+    );
+}
+
+struct StreamAppendTask<'a> {
+    handle: tokio::task::JoinHandle<Result<u64, adam_workflow::error::WorldError>>,
+    writer: &'a SessionWriter,
+    armed: bool,
+}
+
+impl Drop for StreamAppendTask<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            // The append may commit before cancellation is observed. Freeze this writer
+            // before requesting abort; neither cancellation nor an absent ACK proves rollback.
+            self.writer.latch_failure(HarnessError::message(
+                "The Session stream write outcome was not observed.",
+            ));
+            self.handle.abort();
+        }
+    }
+}
+
+struct OwnerProbeTask {
+    handle: tokio::task::JoinHandle<Result<u64, adam_workflow::error::WorldError>>,
+    armed: bool,
+}
+
+impl Drop for OwnerProbeTask {
+    fn drop(&mut self) {
+        if self.armed {
+            // This empty probe grants no content or ACK. Abort only its observation; it
+            // cannot leave an unobserved business write that freezes a healthy writer.
+            self.handle.abort();
+        }
+    }
+}
+
+fn is_call_event(event: &StreamEventBody) -> bool {
+    matches!(
+        event,
+        StreamEventBody::ActionsRequested(_) | StreamEventBody::ActionResult(_)
+    )
 }
 
 /// Inputs to [`create_session_event_sink`].
@@ -232,7 +421,10 @@ pub fn create_session_event_sink_with_cancellation(
     cancellation: HookTurnCancellation,
 ) -> SessionEventSink {
     let adapter_ctx = build_adapter_context(&input.adapter, input.ctx.clone());
-    let writer = Arc::new(SessionWriter::new(input.session_writable.clone()));
+    let writer = Arc::new(SessionWriter::new(
+        input.session_writable.clone(),
+        &input.session_id,
+    ));
     let adapter = input.adapter.clone();
     let ctx = input.ctx.clone();
     let emit_adapter_ctx = adapter_ctx.clone();
@@ -246,7 +438,7 @@ pub fn create_session_event_sink_with_cancellation(
     let held_admission =
         super::held_request_admission::current(&ctx, &session_id, input.session_writable.run_id());
 
-    let dispatch: HarnessEmitFn = Arc::new(move |event: StreamEventBody, messages| {
+    let dispatch: ProviderCallEmitFn = Arc::new(move |descriptors, event, messages| {
         let adapter = adapter.clone();
         let adapter_ctx = emit_adapter_ctx.clone();
         let ctx = ctx.clone();
@@ -257,7 +449,16 @@ pub fn create_session_event_sink_with_cancellation(
         let held_admission = held_admission.clone();
         let cancellation = cancellation.clone();
         let owner_ended = owner_ended.clone();
-        Box::pin(async move {
+        let acknowledgement_stream = stream.clone();
+        let outcome = Box::pin(async move {
+            stream.ensure_live()?;
+            if !descriptors.is_empty() && !is_call_event(&event) {
+                return Err(stream.latch_failure(HarnessError::message(
+                    "A native provider-call descriptor requires a call publication.",
+                )));
+            }
+            // Retain the original source before forwarding, normalization or adapter callbacks.
+            let original = Box::new(event.clone());
             if cancellation.ends_owner(&event) {
                 owner_ended.store(true, Ordering::Release);
             }
@@ -306,7 +507,7 @@ pub fn create_session_event_sink_with_cancellation(
             // stamped for the lifecycle observers but never written to this session's stream.
             let suppressed = !forwarded && deliverable.is_none();
             let mut boundary_error = None;
-            let stamped = if let Some(deliverable) = deliverable {
+            let (stamped, call_commit) = if let Some(deliverable) = deliverable {
                 let to_emit = match crate::inline_completion::channel::call_event_handler(
                     &adapter,
                     &deliverable,
@@ -332,20 +533,28 @@ pub fn create_session_event_sink_with_cancellation(
                     .cloned()
                 };
                 let stamped = stamp_message_stream_event(to_emit, delivery_ids.as_deref());
-                let position = stream.write_normalized(&stamped).await?;
+                let (position, call_commit) = stream
+                    .write_normalized(&original, &descriptors, &stamped)
+                    .await?;
                 adam_context::dynamic_resolve_context::record_dynamic_commit(
                     &mut ctx.lock(),
                     &stamped,
                     position,
                 );
-                stamped
+                (stamped, call_commit)
             } else {
+                let call_commit = stream
+                    .publish_suppressed_call(&original, &descriptors)
+                    .await?;
                 let delivery_ids = adam_context::ContextReaderExt::get(
                     &*ctx.lock(),
                     &adam_context::keys::TURN_DELIVERY_IDS_KEY,
                 )
                 .cloned();
-                stamp_message_stream_event(event, delivery_ids.as_deref())
+                (
+                    stamp_message_stream_event(event, delivery_ids.as_deref()),
+                    call_commit,
+                )
             };
             if !suppressed && let Some(recorder) = &held_admission {
                 recorder.commit(held_reservation, &stamped.body);
@@ -396,7 +605,7 @@ pub fn create_session_event_sink_with_cancellation(
                 });
             }
             if suppressed {
-                return Ok(());
+                return Ok(call_commit);
             }
             // Authored hook failures propagate (eve's `hook-lifecycle.ts`): the harness turns a
             // `turn.started` / `step.started` failure into the recoverable boundary-hook cascade
@@ -423,11 +632,23 @@ pub fn create_session_event_sink_with_cancellation(
             if cancelled {
                 cancellation.cancel();
             }
-            Ok(())
+            Ok(call_commit)
+        });
+        Box::pin(async move {
+            let outcome: HarnessResult<Option<ProviderCallCommit>> = outcome.await;
+            // Preserve the existing post-dispatch dead-writer guard before recording full ACK.
+            // Nothing in the common dispatch can fail after this acknowledgement succeeds.
+            acknowledgement_stream.ensure_live()?;
+            acknowledgement_stream.acknowledge_call(outcome?).await
         })
     });
 
-    let handle_event = writer.guard(dispatch);
+    writer.bind_provider_call_emitter(&dispatch);
+    // Only this ordinary public handle owns the typed dispatch strongly. The publication
+    // capture holds its weak reference, so the writer/capture/dispatch graph has no cycle.
+    let ordinary: HarnessEmitFn =
+        Arc::new(move |event, messages| dispatch(Vec::new(), event, messages));
+    let handle_event = ordinary;
     SessionEventSink {
         adapter_ctx,
         handle_event,

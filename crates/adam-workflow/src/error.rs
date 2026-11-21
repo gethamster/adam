@@ -76,6 +76,10 @@ pub enum WorldError {
     /// Unknown custom stores must refuse guarded execution instead of approximating it.
     #[error("The workflow store does not support atomic execution fencing")]
     ExecutionFencingUnsupported,
+    /// A physical publication write failed and its transaction was confirmed rolled back.
+    /// This says nothing about caller admission; an uncertain commit must remain Storage.
+    #[error("storage error: {0}")]
+    PublicationWriteNotCommitted(String),
     #[error("storage error: {0}")]
     Storage(String),
 }

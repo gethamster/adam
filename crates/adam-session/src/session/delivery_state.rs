@@ -1,11 +1,18 @@
 //! Source-checked private publication state. Serialized selectors are never capabilities.
 use crate::error::{SessionError, SessionResult};
-use adam_protocol::JsonValue;
+use adam_harness::usage_handoff::{
+    ProviderCallDescriptor, ProviderCallLookup, ProviderCallOwner, ProviderCallSource,
+};
+use adam_protocol::{
+    ActionResultError, ActionResultStatus, JsonValue, RuntimeActionRequest, RuntimeActionResult,
+    StreamEvent, StreamEventBody,
+};
 use adam_workflow::store::{
     PUBLICATION_RECEIPTS_STREAM, SessionJournalRecord, SessionTerminalState,
 };
 use adam_workflow::{Event, EventData, SharedStore, Step, StepStatus};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -328,6 +335,18 @@ pub(crate) enum SourceDetail {
     Normalized {
         event: Box<adam_protocol::StreamEvent>,
         owner_turn: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calls: Option<Box<NativeCallBinding>>,
+    },
+    CallSuppressed {
+        calls: Box<NativeCallBinding>,
+    },
+    CallAcknowledged {
+        owner: ProviderCallOwner,
+        ordinal: u64,
+    },
+    CallCoverage {
+        owner: ProviderCallOwner,
     },
     Maintenance {
         decision: adam_harness::usage_handoff::SessionMaintenanceDecision,
@@ -339,6 +358,576 @@ pub(crate) enum SourceDetail {
     Decisions {
         decisions: Vec<adam_harness::usage_handoff::SessionDeliveryDecision>,
     },
+}
+
+/// Persisted native data; only the private prefix and original step can validate ownership.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NativeProviderCall {
+    pub source: ProviderCallSource,
+    pub owner: ProviderCallOwner,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct NativeCallBinding {
+    pub provider: Vec<NativeProviderCall>,
+    pub original: NativeCallEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum NativeCallEvent {
+    Requested {
+        actions: Vec<RuntimeActionRequest>,
+        sequence: u64,
+        step_index: u64,
+        turn_id: String,
+    },
+    Result {
+        result: RuntimeActionResult,
+        status: ActionResultStatus,
+        error: Option<ActionResultError>,
+        sequence: u64,
+        step_index: u64,
+        turn_id: String,
+    },
+}
+
+impl NativeCallEvent {
+    pub(crate) fn from_event(event: &StreamEventBody) -> Option<Self> {
+        match event {
+            StreamEventBody::ActionsRequested(data) => Some(Self::Requested {
+                actions: data.actions.clone(),
+                sequence: data.sequence,
+                step_index: data.step_index,
+                turn_id: data.turn_id.clone(),
+            }),
+            StreamEventBody::ActionResult(data) => Some(Self::Result {
+                result: data.result.clone(),
+                status: data.status,
+                error: data.error.clone(),
+                sequence: data.sequence,
+                step_index: data.step_index,
+                turn_id: data.turn_id.clone(),
+            }),
+            _ => None,
+        }
+    }
+    fn coordinates(&self) -> (u64, u64, &str) {
+        match self {
+            Self::Requested {
+                sequence,
+                step_index,
+                turn_id,
+                ..
+            }
+            | Self::Result {
+                sequence,
+                step_index,
+                turn_id,
+                ..
+            } => (*sequence, *step_index, turn_id),
+        }
+    }
+    fn ids(&self) -> Vec<&str> {
+        match self {
+            Self::Requested { actions, .. } => {
+                actions.iter().map(RuntimeActionRequest::call_id).collect()
+            }
+            Self::Result { result, .. } => vec![result.call_id()],
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ProviderEntry {
+    call: NativeProviderCall,
+    terminal: bool,
+    suppressed: bool,
+}
+struct PartialCall {
+    owner: ProviderCallOwner,
+    tool: String,
+    sequence: u64,
+    step_index: u64,
+    turn_id: String,
+}
+
+pub(crate) struct NativeCallProjection {
+    coverage: bool,
+    provider: BTreeMap<String, ProviderEntry>,
+    unbound: BTreeSet<String>,
+    partial: BTreeMap<String, PartialCall>,
+}
+
+fn request_tool(request: &RuntimeActionRequest) -> Option<&str> {
+    match request {
+        RuntimeActionRequest::ToolCall { tool_name, .. } => Some(tool_name),
+        _ => None,
+    }
+}
+fn result_identity(a: &RuntimeActionResult, b: &RuntimeActionResult) -> bool {
+    a.call_id() == b.call_id()
+        && a.parent_call_id() == b.parent_call_id()
+        && a.kind() == b.kind()
+        && match (a, b) {
+            (RuntimeActionResult::ToolResult(a), RuntimeActionResult::ToolResult(b)) => {
+                a.tool_name == b.tool_name
+            }
+            _ => true,
+        }
+}
+fn descriptor(call: &NativeProviderCall) -> ProviderCallDescriptor {
+    ProviderCallDescriptor::from_native(call.source.clone(), call.owner.clone())
+}
+
+fn publication_owner(
+    state: &DeliveryState,
+    binding: &SourceBinding,
+    record: &adam_workflow::store::PublicationRecord,
+) -> SessionResult<ProviderCallOwner> {
+    let owner = ProviderCallOwner {
+        run_id: binding.run_id.clone(),
+        step_id: binding.publisher_step_id.clone(),
+        attempt: record.receipt.committed_attempt,
+    };
+    let step = state
+        .steps
+        .iter()
+        .find(|step| step.run_id == owner.run_id && step.step_id == owner.step_id)
+        .ok_or_else(invalid)?;
+    if binding.schema != 1
+        || owner.run_id != state.terminal.session_run_id
+        || record.key.step_id != owner.step_id
+        || record.key.attempt != Some(owner.attempt)
+        || record.receipt.key != record.key
+        || owner.attempt == 0
+        || owner.attempt > step.attempt
+        || step.step_name != "turnStep"
+        || step.input != binding.original_input
+    {
+        return Err(invalid());
+    }
+    Ok(owner)
+}
+
+impl NativeCallProjection {
+    pub(crate) fn covered(&self) -> bool {
+        self.coverage
+    }
+    pub(crate) fn fold(state: &DeliveryState) -> SessionResult<Self> {
+        let mut projection = Self {
+            coverage: false,
+            provider: BTreeMap::new(),
+            unbound: BTreeSet::new(),
+            partial: BTreeMap::new(),
+        };
+        let first = state
+            .events
+            .iter()
+            .filter(|event| event.run_id == state.terminal.session_run_id)
+            .filter_map(|event| match &event.data {
+                EventData::StepCreated { step_name, .. } if step_name == "turnStep" => {
+                    event.correlation_id.as_ref().map(|id| (event.slot, id))
+                }
+                _ => None,
+            })
+            .min_by_key(|(slot, _)| *slot)
+            .map(|(_, id)| id);
+        let mut publications = BTreeSet::new();
+        let mut acknowledgements = BTreeSet::new();
+        for row in &state.records {
+            let SessionJournalRecord::Publication(record) = row else {
+                continue;
+            };
+            let binding: SourceBinding =
+                serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+            match &binding.detail {
+                SourceDetail::CallCoverage { owner } => {
+                    if projection.coverage
+                        || publication_owner(state, &binding, record)? != *owner
+                        || owner.attempt != 1
+                        || first != Some(&owner.step_id)
+                    {
+                        return Err(invalid());
+                    }
+                    projection.coverage = true;
+                }
+                SourceDetail::CallAcknowledged { owner, ordinal } => {
+                    if publication_owner(state, &binding, record)? != *owner
+                        || !publications.contains(&(owner.step_id.clone(), owner.attempt, *ordinal))
+                        || !acknowledgements.insert((
+                            owner.step_id.clone(),
+                            owner.attempt,
+                            *ordinal,
+                        ))
+                    {
+                        return Err(invalid());
+                    }
+                }
+                SourceDetail::Normalized {
+                    event,
+                    calls: Some(calls),
+                    ..
+                } => {
+                    let owner = publication_owner(state, &binding, record)?;
+                    projection.validate(&owner, calls, Some(event))?;
+                    projection.apply(&owner, calls, Some(event))?;
+                    publications.insert((owner.step_id, owner.attempt, record.key.ordinal));
+                }
+                SourceDetail::CallSuppressed { calls } => {
+                    let owner = publication_owner(state, &binding, record)?;
+                    if !record
+                        .appends
+                        .iter()
+                        .all(|append| append.name != "default" || append.chunks.is_empty())
+                    {
+                        return Err(invalid());
+                    }
+                    projection.validate(&owner, calls, None)?;
+                    projection.apply(&owner, calls, None)?;
+                    publications.insert((owner.step_id, owner.attempt, record.key.ordinal));
+                }
+                SourceDetail::Normalized {
+                    event, calls: None, ..
+                } => {
+                    if let Some(call) = NativeCallEvent::from_event(&event.body) {
+                        projection
+                            .unbound
+                            .extend(call.ids().into_iter().map(str::to_owned));
+                    }
+                    if let StreamEventBody::ActionInputAppended(data) = &event.body {
+                        let owner = publication_owner(state, &binding, record)?;
+                        if let Some(prior) = projection.partial.get(&data.call_id) {
+                            if prior.owner != owner
+                                || prior.tool != data.tool_name
+                                || (prior.sequence, prior.step_index, prior.turn_id.as_str())
+                                    != (data.sequence, data.step_index, data.turn_id.as_str())
+                            {
+                                projection.unbound.insert(data.call_id.clone());
+                            }
+                        } else {
+                            projection.partial.insert(
+                                data.call_id.clone(),
+                                PartialCall {
+                                    owner,
+                                    tool: data.tool_name.clone(),
+                                    sequence: data.sequence,
+                                    step_index: data.step_index,
+                                    turn_id: data.turn_id.clone(),
+                                },
+                            );
+                        }
+                    }
+                    if let StreamEventBody::ActionPartial(data) = &event.body
+                        && !projection.provider.contains_key(&data.result.call_id)
+                    {
+                        projection.unbound.insert(data.result.call_id.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(projection)
+    }
+    pub(crate) fn lookup(
+        &self,
+        call_id: &str,
+        parent: Option<&str>,
+        tool: &str,
+    ) -> SessionResult<ProviderCallLookup> {
+        if self.unbound.contains(call_id) {
+            return Ok(ProviderCallLookup::Unavailable);
+        }
+        let Some(entry) = self.provider.get(call_id) else {
+            return Ok(if !self.coverage || self.partial.contains_key(call_id) {
+                ProviderCallLookup::Unavailable
+            } else {
+                ProviderCallLookup::Absent
+            });
+        };
+        if entry.call.source.request.parent_call_id() != parent
+            || request_tool(&entry.call.source.request) != Some(tool)
+        {
+            return Err(invalid());
+        }
+        Ok(if !self.coverage || (entry.suppressed && !entry.terminal) {
+            ProviderCallLookup::Unavailable
+        } else if entry.terminal {
+            ProviderCallLookup::Settled(descriptor(&entry.call))
+        } else {
+            ProviderCallLookup::Pending(descriptor(&entry.call))
+        })
+    }
+    pub(crate) fn validate(
+        &self,
+        owner: &ProviderCallOwner,
+        binding: &NativeCallBinding,
+        normalized: Option<&StreamEvent>,
+    ) -> SessionResult<()> {
+        if !self.coverage && !binding.provider.is_empty() {
+            return Err(invalid());
+        }
+        if let Some(normalized) = normalized {
+            let actual = NativeCallEvent::from_event(&normalized.body).ok_or_else(invalid)?;
+            if actual.coordinates() != binding.original.coordinates() {
+                return Err(invalid());
+            }
+            let same = match (&binding.original, &actual) {
+                (
+                    NativeCallEvent::Requested { actions: a, .. },
+                    NativeCallEvent::Requested { actions: b, .. },
+                ) => a == b,
+                (
+                    NativeCallEvent::Result { result: a, .. },
+                    NativeCallEvent::Result { result: b, .. },
+                ) => result_identity(a, b),
+                _ => false,
+            };
+            if !same {
+                return Err(invalid());
+            }
+        }
+        let mut ids = BTreeSet::new();
+        for id in binding.original.ids() {
+            if id.is_empty() || !ids.insert(id) {
+                return Err(invalid());
+            }
+        }
+        let mut provider = BTreeSet::new();
+        for call in &binding.provider {
+            let source = &call.source;
+            let id = source.request.call_id();
+            if request_tool(&source.request).is_none()
+                || !provider.insert(id)
+                || self.unbound.contains(id)
+                || (source.sequence, source.step_index, source.turn_id.as_str())
+                    != binding.original.coordinates()
+            {
+                return Err(invalid());
+            }
+            match &binding.original {
+                NativeCallEvent::Requested { actions, .. } => {
+                    if call.owner != *owner
+                        || self.provider.contains_key(id)
+                        || !actions.iter().any(|action| action == &source.request)
+                    {
+                        return Err(invalid());
+                    }
+                    if let Some(partial) = self.partial.get(id)
+                        && (partial.owner != *owner
+                            || request_tool(&source.request) != Some(partial.tool.as_str())
+                            || (
+                                partial.sequence,
+                                partial.step_index,
+                                partial.turn_id.as_str(),
+                            ) != binding.original.coordinates())
+                    {
+                        return Err(invalid());
+                    }
+                }
+                NativeCallEvent::Result { result, .. } => {
+                    let Some(entry) = self.provider.get(id) else {
+                        return Err(invalid());
+                    };
+                    let RuntimeActionResult::ToolResult(result) = result else {
+                        return Err(invalid());
+                    };
+                    if binding.provider.len() != 1
+                        || entry.terminal
+                        || entry.call != *call
+                        || result.call_id != id
+                        || result.parent_call_id.as_deref() != source.request.parent_call_id()
+                        || Some(result.tool_name.as_str()) != request_tool(&source.request)
+                        || (entry.suppressed && normalized.is_some())
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn apply(
+        &mut self,
+        _owner: &ProviderCallOwner,
+        binding: &NativeCallBinding,
+        normalized: Option<&StreamEvent>,
+    ) -> SessionResult<()> {
+        let provider: BTreeSet<_> = binding
+            .provider
+            .iter()
+            .map(|call| call.source.request.call_id())
+            .collect();
+        for id in binding.original.ids() {
+            if !provider.contains(id) {
+                self.unbound.insert(id.to_owned());
+            }
+        }
+        match binding.original {
+            NativeCallEvent::Requested { .. } => {
+                for call in &binding.provider {
+                    self.partial.remove(call.source.request.call_id());
+                    self.provider.insert(
+                        call.source.request.call_id().to_owned(),
+                        ProviderEntry {
+                            call: call.clone(),
+                            terminal: false,
+                            suppressed: normalized.is_none(),
+                        },
+                    );
+                }
+            }
+            NativeCallEvent::Result { .. } => {
+                for call in &binding.provider {
+                    self.provider
+                        .get_mut(call.source.request.call_id())
+                        .ok_or_else(invalid)?
+                        .terminal = true;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn abandoned(
+        &self,
+        state: &DeliveryState,
+        current: &ProviderCallOwner,
+    ) -> SessionResult<Vec<ProviderCallDescriptor>> {
+        if !self.coverage {
+            return Ok(Vec::new());
+        }
+        if current.run_id != state.terminal.session_run_id
+            || !state.steps.iter().any(|step| {
+                step.run_id == current.run_id
+                    && step.step_id == current.step_id
+                    && step.attempt == current.attempt
+                    && step.status == StepStatus::Running
+            })
+        {
+            return Err(invalid());
+        }
+        let mut abandoned = Vec::new();
+        for (id, entry) in &self.provider {
+            if entry.terminal || entry.suppressed || self.unbound.contains(id) {
+                continue;
+            }
+            let owner = &entry.call.owner;
+            let older = owner.step_id == current.step_id && owner.attempt < current.attempt;
+            let mut attempt = None;
+            let mut starts = 0;
+            let mut failed = false;
+            for event in state.events.iter().filter(|event| {
+                event.run_id == owner.run_id
+                    && event.correlation_id.as_deref() == Some(owner.step_id.as_str())
+            }) {
+                match &event.data {
+                    EventData::StepStarted {
+                        attempt: actual, ..
+                    } => {
+                        starts += 1;
+                        attempt = actual.or((starts == 1).then_some(1));
+                    }
+                    EventData::StepFailed { .. } if attempt == Some(owner.attempt) => failed = true,
+                    _ => {}
+                }
+            }
+            if older || failed {
+                abandoned.push(descriptor(&entry.call));
+            }
+        }
+        Ok(abandoned)
+    }
+}
+
+impl DeliveryState {
+    /// Public/default bytes can deny completeness, but never create a native call owner.
+    pub(crate) fn provider_call_prefix_complete<'a>(
+        &'a self,
+        store: &'a SharedStore,
+    ) -> futures::future::BoxFuture<'a, SessionResult<bool>> {
+        Box::pin(async move {
+            let info = store
+                .stream_info(&self.terminal.session_run_id, "default")
+                .await?;
+            let end = u64::try_from(info.tail_index + 1).map_err(|_| invalid())?;
+            let mut covered = BTreeSet::new();
+            for row in &self.records {
+                let SessionJournalRecord::Publication(record) = row else {
+                    continue;
+                };
+                let binding: SourceBinding =
+                    serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+                if let SourceDetail::Normalized { event, .. } = &binding.detail
+                    && (NativeCallEvent::from_event(&event.body).is_some()
+                        || matches!(
+                            event.body,
+                            StreamEventBody::ActionInputAppended(_)
+                                | StreamEventBody::ActionPartial(_)
+                        ))
+                {
+                    for (append, range) in record.appends.iter().zip(&record.receipt.ranges) {
+                        if append.name == "default"
+                            && range.name == "default"
+                            && append.chunks.len() == 1
+                            && range.chunk_count == 1
+                            && append.chunks[0].as_slice()
+                                == adam_protocol::encode_message_stream_event(event).as_ref()
+                        {
+                            covered.insert(range.first_index);
+                        }
+                    }
+                }
+            }
+            let mut next = 0;
+            while next < end {
+                let page = store
+                    .stream_chunks(
+                        &self.terminal.session_run_id,
+                        "default",
+                        next,
+                        (end - next).min(128) as usize,
+                    )
+                    .await?;
+                if page.start_index != next || page.chunks.is_empty() {
+                    return Ok(false);
+                }
+                for bytes in page.chunks {
+                    if next >= end {
+                        return Ok(false);
+                    }
+                    let value: JsonValue = match serde_json::from_slice(&bytes) {
+                        Ok(value) => value,
+                        Err(_) => return Ok(false),
+                    };
+                    if matches!(
+                        value.get("type").and_then(JsonValue::as_str),
+                        Some(
+                            "actions.requested"
+                                | "action.result"
+                                | "action.input.appended"
+                                | "action.partial"
+                        )
+                    ) && !covered.contains(&next)
+                    {
+                        return Ok(false);
+                    }
+                    next += 1;
+                }
+            }
+            Ok(store
+                .stream_info(&self.terminal.session_run_id, "default")
+                .await?
+                .tail_index
+                == info.tail_index)
+        })
+    }
 }
 
 pub(crate) fn route_origins(
@@ -450,6 +1039,62 @@ mod coordinate_tests {
 impl adam_harness::usage_handoff::SessionDeliveryDecisionSink
     for super::delivery_publication::DeliveryCapture
 {
+    fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
+        self.native_provider_available()
+            .then(|| self.native_provider_owner())
+    }
+    fn mint_provider_call(
+        &self,
+        source: ProviderCallSource,
+    ) -> adam_harness::HarnessResult<ProviderCallDescriptor> {
+        self.native_mint_provider(source)
+    }
+    fn lookup_provider_call<'a>(
+        &'a self,
+        call_id: &'a str,
+        parent: Option<&'a str>,
+        tool: &'a str,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<ProviderCallLookup>> {
+        self.native_lookup_provider(call_id, parent, tool)
+    }
+    fn bind_provider_call_emitter(
+        &self,
+        emitter: adam_harness::usage_handoff::WeakProviderCallEmitFn,
+    ) -> adam_harness::HarnessResult<()> {
+        self.native_bind_provider(emitter)
+    }
+    fn emit_provider_call(
+        &self,
+        descriptors: Vec<ProviderCallDescriptor>,
+        event: StreamEventBody,
+        messages: Option<Vec<adam_protocol::ModelMessage>>,
+    ) -> futures::future::BoxFuture<'static, adam_harness::HarnessResult<()>> {
+        self.native_emit_provider(descriptors, event, messages)
+    }
+    fn publish_call_event<'a>(
+        &'a self,
+        descriptors: &'a [ProviderCallDescriptor],
+        original: &'a StreamEventBody,
+        normalized: Option<&'a StreamEvent>,
+        bytes: Option<bytes::Bytes>,
+    ) -> futures::future::BoxFuture<
+        'a,
+        adam_harness::HarnessResult<Option<adam_harness::usage_handoff::ProviderCallCommit>>,
+    > {
+        self.native_publish_call(descriptors, original, normalized, bytes)
+    }
+    fn acknowledge_call_event<'a>(
+        &'a self,
+        commit: adam_harness::usage_handoff::ProviderCallCommit,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
+        self.native_ack_call(commit)
+    }
+    fn abandoned_provider_calls<'a>(
+        &'a self,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<Vec<ProviderCallDescriptor>>>
+    {
+        self.native_abandoned_calls()
+    }
     fn ensure_publication_live(&self) -> adam_harness::HarnessResult<()> {
         self.ensure_live()
             .map_err(|error| self.harness_failure(error))
@@ -771,6 +1416,7 @@ mod normalized_source_tests {
             detail: SourceDetail::Normalized {
                 event: Box::new(event),
                 owner_turn: Some("turn".into()),
+                calls: None,
             },
         };
         let bytes = serde_json::to_vec(&binding).unwrap();
@@ -873,5 +1519,457 @@ mod completed_source_tests {
             ..event
         };
         assert!(verify_completed("null-run", &source, &[step], &[wrong]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod native_call_projection_tests {
+    use super::*;
+    use adam_workflow::store::{
+        PublicationKey, PublicationRange, PublicationReceipt, PublicationRecord,
+        PublicationStoredAppend,
+    };
+    use serde_json::json;
+
+    fn owner() -> ProviderCallOwner {
+        ProviderCallOwner {
+            run_id: "run".into(),
+            step_id: "native-a".into(),
+            attempt: 1,
+        }
+    }
+    fn call() -> NativeProviderCall {
+        NativeProviderCall {
+            owner: owner(),
+            source: ProviderCallSource {
+                request: RuntimeActionRequest::ToolCall {
+                    call_id: "provider-call".into(),
+                    parent_call_id: Some("provider-parent".into()),
+                    tool_name: "provider-search".into(),
+                    input: json!({"query":"original"}).as_object().unwrap().clone(),
+                },
+                sequence: 7,
+                step_index: 3,
+                turn_id: "original-turn".into(),
+            },
+        }
+    }
+    fn requested() -> (NativeCallBinding, StreamEvent) {
+        let call = call();
+        let event = StreamEvent {
+            body: StreamEventBody::ActionsRequested(adam_protocol::ActionsRequestedData {
+                actions: vec![call.source.request.clone()],
+                presentation: None,
+                sequence: 7,
+                step_index: 3,
+                turn_id: "original-turn".into(),
+            }),
+            meta: None,
+        };
+        (
+            NativeCallBinding {
+                provider: vec![call],
+                original: NativeCallEvent::from_event(&event.body).unwrap(),
+            },
+            event,
+        )
+    }
+    fn result() -> (NativeCallBinding, StreamEvent) {
+        let event = StreamEvent {
+            body: StreamEventBody::ActionResult(adam_protocol::ActionResultData {
+                result: RuntimeActionResult::ToolResult(adam_protocol::ToolResultActionResult {
+                    call_id: "provider-call".into(),
+                    parent_call_id: Some("provider-parent".into()),
+                    tool_name: "provider-search".into(),
+                    output: json!({"answer":"native"}),
+                    is_error: None,
+                    kind: Default::default(),
+                }),
+                status: ActionResultStatus::Completed,
+                error: None,
+                presentation: None,
+                sequence: 7,
+                step_index: 3,
+                turn_id: "original-turn".into(),
+            }),
+            meta: None,
+        };
+        (
+            NativeCallBinding {
+                provider: vec![call()],
+                original: NativeCallEvent::from_event(&event.body).unwrap(),
+            },
+            event,
+        )
+    }
+    // Serialized persisted views test the projection's validation. Actual private-transaction
+    // authority and physical SQLite writes are covered by the owning integration fixture.
+    fn row(
+        ordinal: u64,
+        detail: SourceDetail,
+        event: Option<&StreamEvent>,
+    ) -> SessionJournalRecord {
+        let owner = owner();
+        let key = PublicationKey {
+            step_id: owner.step_id.clone(),
+            attempt: Some(1),
+            ordinal,
+        };
+        let binding = SourceBinding {
+            schema: 1,
+            run_id: owner.run_id,
+            publisher_step_id: owner.step_id,
+            original_input: json!({"native":"original-input"}),
+            completed: vec![],
+            detail,
+        };
+        let appends = event
+            .map(|event| {
+                vec![PublicationStoredAppend {
+                    name: "default".into(),
+                    chunks: vec![adam_protocol::encode_message_stream_event(event).to_vec()],
+                }]
+            })
+            .unwrap_or_default();
+        let ranges = event
+            .map(|_| {
+                vec![PublicationRange {
+                    name: "default".into(),
+                    first_index: ordinal,
+                    chunk_count: 1,
+                }]
+            })
+            .unwrap_or_default();
+        SessionJournalRecord::Publication(PublicationRecord {
+            version: 1,
+            key: key.clone(),
+            binding: serde_json::to_vec(&binding).unwrap(),
+            transition: vec![],
+            appends,
+            close: vec![],
+            receipt: PublicationReceipt {
+                key,
+                committed_attempt: 1,
+                receipt_index: ordinal,
+                ranges,
+            },
+        })
+    }
+    fn state(records: Vec<SessionJournalRecord>) -> DeliveryState {
+        let step:Step=serde_json::from_value(json!({"runId":"run","stepId":"native-a","stepName":"turnStep","status":"running","attempt":1,"input":{"native":"original-input"},"createdAt":"2026-11-20T00:00:00Z","updatedAt":"2026-11-20T00:00:00Z"})).unwrap();
+        let event = Event {
+            event_id: "created-step".into(),
+            slot: 2,
+            run_id: "run".into(),
+            correlation_id: Some("native-a".into()),
+            created_at: "2026-11-20T00:00:00Z".parse().unwrap(),
+            data: EventData::StepCreated {
+                step_name: "turnStep".into(),
+                input: step.input.clone(),
+            },
+            resume_id: None,
+            spec_version: 1,
+        };
+        DeliveryState {
+            terminal: SessionTerminalState {
+                schema: 1,
+                session_run_id: "run".into(),
+                run_created_event_id: "created-run".into(),
+                started: true,
+                closed: false,
+                deliveries: vec![],
+                turns: vec![],
+                interactions: vec![],
+                ready: None,
+                private_tail: records.len() as i64 - 1,
+            },
+            records,
+            events: vec![event],
+            steps: vec![step],
+        }
+    }
+    fn coverage() -> SessionJournalRecord {
+        row(0, SourceDetail::CallCoverage { owner: owner() }, None)
+    }
+    fn introduction() -> SessionJournalRecord {
+        let (calls, event) = requested();
+        row(
+            1,
+            SourceDetail::Normalized {
+                event: Box::new(event.clone()),
+                owner_turn: None,
+                calls: Some(Box::new(calls)),
+            },
+            Some(&event),
+        )
+    }
+
+    #[test]
+    fn covered_private_records_keep_original_owner_and_terminal_tombstone() {
+        let mut state = state(vec![coverage(), introduction()]);
+        let projection = NativeCallProjection::fold(&state).unwrap();
+        assert!(projection.covered());
+        let ProviderCallLookup::Pending(original) = projection
+            .lookup("provider-call", Some("provider-parent"), "provider-search")
+            .unwrap()
+        else {
+            panic!("validated pending provider");
+        };
+        assert_eq!(original.source(), &call().source);
+        assert_eq!(original.owner(), &owner());
+        assert!(
+            projection
+                .lookup("provider-call", None, "provider-search")
+                .is_err()
+        );
+        assert!(
+            projection
+                .lookup("provider-call", Some("provider-parent"), "other")
+                .is_err()
+        );
+        let (calls, event) = result();
+        state.records.push(row(
+            2,
+            SourceDetail::Normalized {
+                event: Box::new(event.clone()),
+                owner_turn: None,
+                calls: Some(Box::new(calls)),
+            },
+            Some(&event),
+        ));
+        let projection = NativeCallProjection::fold(&state).unwrap();
+        assert!(matches!(
+            projection
+                .lookup("provider-call", Some("provider-parent"), "provider-search")
+                .unwrap(),
+            ProviderCallLookup::Settled(_)
+        ));
+        assert!(
+            projection
+                .validate(&owner(), &requested().0, Some(&requested().1))
+                .is_err()
+        );
+    }
+    #[test]
+    fn requested_normalization_cannot_change_identity_input_or_source_coordinates() {
+        let state = state(vec![coverage()]);
+        let projection = NativeCallProjection::fold(&state).unwrap();
+        let (calls, event) = requested();
+        projection.validate(&owner(), &calls, Some(&event)).unwrap();
+        for field in ["call", "parent", "tool", "input", "coordinates"] {
+            let mut changed = event.clone();
+            let StreamEventBody::ActionsRequested(data) = &mut changed.body else {
+                unreachable!()
+            };
+            let RuntimeActionRequest::ToolCall {
+                call_id,
+                parent_call_id,
+                tool_name,
+                input,
+            } = &mut data.actions[0]
+            else {
+                unreachable!()
+            };
+            match field {
+                "call" => *call_id = "other-call".into(),
+                "parent" => *parent_call_id = None,
+                "tool" => *tool_name = "other-tool".into(),
+                "input" => {
+                    input.insert("query".into(), json!("rewritten"));
+                }
+                _ => data.step_index += 1,
+            }
+            assert!(
+                projection
+                    .validate(&owner(), &calls, Some(&changed))
+                    .is_err(),
+                "changed {field}"
+            );
+        }
+        let mut wrong = calls;
+        wrong.provider[0].owner.step_id = "foreign-step".into();
+        assert!(projection.validate(&owner(), &wrong, Some(&event)).is_err());
+    }
+    #[test]
+    fn missing_coverage_and_untagged_calls_never_supply_provider_ownership() {
+        let projection = NativeCallProjection::fold(&state(vec![])).unwrap();
+        assert!(matches!(
+            projection.lookup("unused", None, "tool").unwrap(),
+            ProviderCallLookup::Unavailable
+        ));
+        let (_, event) = requested();
+        let projection = NativeCallProjection::fold(&state(vec![
+            coverage(),
+            row(
+                1,
+                SourceDetail::Normalized {
+                    event: Box::new(event.clone()),
+                    owner_turn: None,
+                    calls: None,
+                },
+                Some(&event),
+            ),
+        ]))
+        .unwrap();
+        assert!(matches!(
+            projection
+                .lookup("provider-call", Some("provider-parent"), "provider-search")
+                .unwrap(),
+            ProviderCallLookup::Unavailable
+        ));
+        assert!(
+            projection
+                .validate(&owner(), &requested().0, Some(&event))
+                .is_err()
+        );
+        let mut wrong = owner();
+        wrong.attempt = 2;
+        assert!(
+            NativeCallProjection::fold(&state(vec![row(
+                0,
+                SourceDetail::CallCoverage { owner: wrong },
+                None
+            )]))
+            .is_err()
+        );
+    }
+    #[test]
+    fn suppressed_pending_is_unavailable_but_suppressed_terminal_is_a_tombstone() {
+        let (intro, _) = requested();
+        let mut state = state(vec![
+            coverage(),
+            row(
+                1,
+                SourceDetail::CallSuppressed {
+                    calls: Box::new(intro),
+                },
+                None,
+            ),
+        ]);
+        assert!(matches!(
+            NativeCallProjection::fold(&state)
+                .unwrap()
+                .lookup("provider-call", Some("provider-parent"), "provider-search")
+                .unwrap(),
+            ProviderCallLookup::Unavailable
+        ));
+        state.records.push(row(
+            2,
+            SourceDetail::CallSuppressed {
+                calls: Box::new(result().0),
+            },
+            None,
+        ));
+        assert!(matches!(
+            NativeCallProjection::fold(&state)
+                .unwrap()
+                .lookup("provider-call", Some("provider-parent"), "provider-search")
+                .unwrap(),
+            ProviderCallLookup::Settled(_)
+        ));
+        state.records.push(row(
+            3,
+            SourceDetail::CallAcknowledged {
+                owner: owner(),
+                ordinal: 2,
+            },
+            None,
+        ));
+        NativeCallProjection::fold(&state).unwrap();
+        state.records.push(row(
+            4,
+            SourceDetail::CallAcknowledged {
+                owner: owner(),
+                ordinal: 9,
+            },
+            None,
+        ));
+        assert!(NativeCallProjection::fold(&state).is_err());
+    }
+    #[test]
+    fn partials_only_allow_same_native_owner_completion_and_do_not_authorize_results() {
+        let partial = StreamEvent {
+            body: StreamEventBody::ActionInputAppended(adam_protocol::ActionInputAppendedData {
+                call_id: "provider-call".into(),
+                tool_name: "provider-search".into(),
+                input_text_delta: "{".into(),
+                sequence: 7,
+                step_index: 3,
+                turn_id: "original-turn".into(),
+            }),
+            meta: None,
+        };
+        let state = state(vec![
+            coverage(),
+            row(
+                1,
+                SourceDetail::Normalized {
+                    event: Box::new(partial.clone()),
+                    owner_turn: None,
+                    calls: None,
+                },
+                Some(&partial),
+            ),
+        ]);
+        let projection = NativeCallProjection::fold(&state).unwrap();
+        assert!(matches!(
+            projection
+                .lookup("provider-call", Some("provider-parent"), "provider-search")
+                .unwrap(),
+            ProviderCallLookup::Unavailable
+        ));
+        projection
+            .validate(&owner(), &requested().0, Some(&requested().1))
+            .unwrap();
+        assert!(
+            projection
+                .validate(&owner(), &result().0, Some(&result().1))
+                .is_err()
+        );
+        let mut foreign = requested().0;
+        let mut foreign_owner = owner();
+        foreign_owner.step_id = "native-b".into();
+        foreign.provider[0].owner = foreign_owner.clone();
+        assert!(
+            projection
+                .validate(&foreign_owner, &foreign, Some(&requested().1))
+                .is_err()
+        );
+    }
+    #[test]
+    fn abandoned_requires_current_older_attempt_or_actual_failed_source() {
+        let mut state = state(vec![coverage(), introduction()]);
+        state.steps[0].attempt = 2;
+        let projection = NativeCallProjection::fold(&state).unwrap();
+        let mut current = owner();
+        current.attempt = 2;
+        assert_eq!(projection.abandoned(&state, &current).unwrap().len(), 1);
+        state.steps[0].status = StepStatus::Completed;
+        let mut next = state.steps[0].clone();
+        next.step_id = "native-b".into();
+        next.attempt = 1;
+        next.status = StepStatus::Running;
+        state.steps.push(next);
+        current.step_id = "native-b".into();
+        current.attempt = 1;
+        assert!(
+            projection.abandoned(&state, &current).unwrap().is_empty(),
+            "completed earlier source can await a later provider result"
+        );
+        let mut started = state.events[0].clone();
+        started.slot = 3;
+        started.data = EventData::StepStarted {
+            step_name: Some("turnStep".into()),
+            attempt: Some(1),
+            owner_message_id: None,
+        };
+        let mut failed = started.clone();
+        failed.slot = 4;
+        failed.data = EventData::StepFailed {
+            step_name: Some("turnStep".into()),
+            error: adam_workflow::error::StructuredError::new("attempt failed"),
+        };
+        state.events.extend([started, failed]);
+        assert_eq!(projection.abandoned(&state, &current).unwrap().len(), 1);
     }
 }

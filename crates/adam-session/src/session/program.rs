@@ -649,81 +649,84 @@ async fn await_prewarmed_action(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn run_turn(
-    boot: &SessionBoot,
-    cursor: &mut SessionStateCursor,
-    progress: &mut SessionProgress,
-    execution: &SessionExecution,
-    queue: &mut SessionInputQueue,
-    turn_index: &mut u64,
+fn run_turn<'a>(
+    boot: &'a SessionBoot,
+    cursor: &'a mut SessionStateCursor,
+    progress: &'a mut SessionProgress,
+    execution: &'a SessionExecution,
+    queue: &'a mut SessionInputQueue,
+    turn_index: &'a mut u64,
     payload: Option<TurnStepPayload>,
-) -> SessionResult<TurnOutcome> {
-    let opening_turn_id =
-        adam_harness::active_turn_id::active_turn_id(&cursor.session_state().emission_state);
-    if let Some(mut held) =
-        super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
-    {
-        if progress.caller.as_ref() != Some(&held.caller) {
-            return Err(SessionError::message(
-                "Held delegated caller does not match the session owner.",
-            ));
-        }
-        if payload
-            .as_ref()
-            .is_some_and(|payload| payload.control.is_none())
+) -> futures::future::BoxFuture<'a, SessionResult<TurnOutcome>> {
+    Box::pin(async move {
+        let opening_turn_id =
+            adam_harness::active_turn_id::active_turn_id(&cursor.session_state().emission_state);
+        if let Some(mut held) =
+            super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
         {
-            held.contributing_turn_ids.insert(opening_turn_id.clone());
-            write_held_caller(cursor, &held).await?;
+            if progress.caller.as_ref() != Some(&held.caller) {
+                return Err(SessionError::message(
+                    "Held delegated caller does not match the session owner.",
+                ));
+            }
+            if payload
+                .as_ref()
+                .is_some_and(|payload| payload.control.is_none())
+            {
+                held.contributing_turn_ids.insert(opening_turn_id.clone());
+                write_held_caller(cursor, &held).await?;
+            }
         }
-    }
-    if let Some(caller) = progress.caller.clone() {
-        if let Some(task_id) = &caller.task_id {
-            queue.remember_task(task_id);
+        if let Some(caller) = progress.caller.clone() {
+            if let Some(task_id) = &caller.task_id {
+                queue.remember_task(task_id);
+            }
+            let serialized_context = execution
+                .children
+                .bind_turn_caller_context(&caller, cursor.serialized_context().clone())
+                .await?;
+            cursor
+                .apply(&SessionStateTransition {
+                    serialized_context: Some(serialized_context),
+                    session_state: None,
+                })
+                .await?;
         }
-        let serialized_context = execution
-            .children
-            .bind_turn_caller_context(&caller, cursor.serialized_context().clone())
-            .await?;
-        cursor
-            .apply(&SessionStateTransition {
-                serialized_context: Some(serialized_context),
-                session_state: None,
-            })
-            .await?;
-    }
-    progress.turn_id = Some(format!("turn_{turn_index}"));
-    *turn_index += 1;
-    let mut outcome = execution.run_turn(cursor, queue, payload).await?;
-    if boot.mode == RunMode::Conversation
-        && progress.caller.is_none()
-        && let TurnOutcome::Park {
+        progress.turn_id = Some(format!("turn_{turn_index}"));
+        *turn_index += 1;
+        let mut outcome = execution.run_turn(cursor, queue, payload).await?;
+        if boot.mode == RunMode::Conversation
+            && progress.caller.is_none()
+            && let TurnOutcome::Park {
+                settled: Some(settled),
+                ..
+            } = &mut outcome
+            && settled.notify_caller == Some(false)
+        {
+            // An ordinary root conversation has no unanswered delegated owner to retain usage for.
+            settled.usage = Some(cursor.take_session_usage_delta());
+            settled.notify_caller = Some(true);
+        }
+        if let TurnOutcome::Park {
             settled: Some(settled),
             ..
-        } = &mut outcome
-        && settled.notify_caller == Some(false)
-    {
-        // An ordinary root conversation has no unanswered delegated owner to retain usage for.
-        settled.usage = Some(cursor.take_session_usage_delta());
-        settled.notify_caller = Some(true);
-    }
-    if let TurnOutcome::Park {
-        settled: Some(settled),
-        ..
-    } = &outcome
-        && settled.notify_caller == Some(false)
-        && let Some(caller) = progress.caller.clone()
-        && super::held_caller::HeldCaller::read(cursor.session_state().session_state())?.is_none()
-    {
-        write_held_caller(
-            cursor,
-            &super::held_caller::HeldCaller::new(caller, opening_turn_id),
-        )
-        .await?;
-    }
-    if let Some(timeout) = progress.timeout.as_mut() {
-        timeout.record_activity();
-    }
-    Ok(outcome)
+        } = &outcome
+            && settled.notify_caller == Some(false)
+            && let Some(caller) = progress.caller.clone()
+            && super::held_caller::HeldCaller::read(cursor.session_state().session_state())?
+                .is_none()
+        {
+            write_held_caller(
+                cursor,
+                &super::held_caller::HeldCaller::new(caller, opening_turn_id),
+            )
+            .await?;
+        }
+        if let Some(timeout) = progress.timeout.as_mut() {
+            timeout.record_activity();
+        }
+        Ok(outcome)
+    })
 }
 
 async fn write_held_caller(

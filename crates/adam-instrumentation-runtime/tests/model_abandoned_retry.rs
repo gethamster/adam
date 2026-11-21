@@ -165,9 +165,48 @@ fn assert_keys_and_settlements(case: &Case, step: &Step, cut: bool) {
     }
 }
 
+fn assert_completed_body_receipt(case: &Case, step: &Step, receipt: &Value) {
+    assert_eq!(receipt["version"], 2);
+    assert_eq!(receipt["run_id"], case.session_id);
+    assert_eq!(receipt["session_id"], case.session_id);
+    assert_eq!(receipt["step_id"], step.step_id);
+    assert_eq!(receipt["attempt"], step.attempt);
+    let models = receipt["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["outcome"], "completed");
+    let fact: adam_harness::usage_handoff::ModelAttemptFact =
+        serde_json::from_value(models[0].clone()).unwrap();
+    assert_eq!(
+        fact.attempt_id,
+        adam_harness::usage_handoff::model_attempt_id(
+            &case.session_id,
+            &step.step_id,
+            step.attempt,
+            &fact.turn_id,
+            fact.step_index,
+            fact.attempt_index
+        )
+    );
+    let result: DurableStepResult = serde_json::from_value(step.output.clone().unwrap()).unwrap();
+    let session = read_durable_session(&result.fields.session_state).unwrap();
+    let usage = get_turn_usage_state(session.state.as_ref()).unwrap();
+    let observations = receipt["observations"].as_array().unwrap();
+    assert_eq!(observations.len(), 1);
+    let calls = case.model.calls.load(Ordering::SeqCst) as u64;
+    assert_eq!(observations[0]["input_tokens"], calls * 10);
+    assert_eq!(observations[0]["output_tokens"], calls * 2);
+    assert_eq!(observations[0]["cost_usd"], calls as f64 / 8.0);
+    let paid = calls * (calls + 1) / 2;
+    assert_eq!(usage.session.input_tokens, paid * 10);
+    assert_eq!(usage.session.output_tokens, paid * 2);
+    assert_eq!(usage.session.cost_usd, paid as f64 / 8.0);
+}
+
 async fn assert_private_facts(case: &Case, step: &Step, started: bool) {
     let records = host::failed_receipts(case).await;
-    assert_eq!(records.len(), 1);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["input_sha256"], records[0]["input_sha256"]);
+    assert_completed_body_receipt(case, step, &records[1]);
     assert_eq!(records[0]["version"], 2);
     assert_eq!(records[0]["run_id"], case.session_id);
     assert_eq!(records[0]["step_id"], step.step_id);
@@ -295,11 +334,17 @@ async fn repeated_cuts_settle_every_started_key(dir: &std::path::Path) {
             );
         }
         let receipts = host::failed_receipts(&case).await;
-        assert_eq!(receipts.len(), failures);
-        for receipt in receipts {
+        assert_eq!(receipts.len(), failures + usize::from(!exhausted));
+        for (index, receipt) in receipts[..failures].iter().enumerate() {
+            assert_eq!(receipt["attempt"], index as u32 + 1);
             assert_eq!(receipt["models"][0]["outcome"], "abandoned");
         }
         if !exhausted {
+            assert_eq!(
+                receipts[failures]["input_sha256"],
+                receipts[0]["input_sha256"]
+            );
+            assert_completed_body_receipt(&case, step, &receipts[failures]);
             assert_reopen_does_not_repeat(&case, &path).await;
         }
         drop(case.runtime);

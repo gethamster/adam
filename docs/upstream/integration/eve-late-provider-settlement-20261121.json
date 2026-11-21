@@ -1,0 +1,31 @@
+{
+  "source_commit": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
+  "gap_keys": [
+    "eve-5647-211"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/late-provider-settlement-native/worker-qualification-receipt.json",
+  "worker_receipt_sha256": "1ed7a45815bab815e2cb768fa862752bb760416fe01540b37bdfc7fe3d409028",
+  "source_manifest_sha256": "9eba2a89881735577f1f6c42e82133b74feb115f609d959009ede0ca44531d7b",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/late-provider-settlement-native/final-source-9ad7be25/source.patch",
+  "source_patch_sha256": "4454a42831d20c0070d2063497e1718e122abf7b545dc89d33d79bfbb774abf2",
+  "artifact_manifest_sha256": "54cbaff3e730982c79fe06791f88b22f04fa46870995237a983c2485861767d3",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-late-provider-final-verification-9ad7be25.json",
+  "root_verification_sha256": "5253e808e1b300633adc98c85acf5a1a0ac9a27fdc1a0f13fd695bc453265971",
+  "acceptance_and_limits": {
+    "behavior": "Supported native Sessions settle an earlier provider call from its exact private Pending/Settled source without another requested/started pair; first committed terminal outcome and callback remain once across retries and lost acknowledgements. Original session/run/step/attempt/call/input ownership is retained. Public history supplies no authority; uncovered, legacy and non-atomic paths remain unavailable.",
+    "actual": "Complete native Memory/SQLite and 25/27-stream journeys cover prior-step settlement, paid checkpoint retry, lost ACK, cold reads, raw-ID reuse, foreign and ambiguous calls, source-prefix refusal, approval/cancellation and SDK effects. Existing instrumentation and all20 manual-compaction scenarios preserve paid usage, authorization, model/effect counts and cold replay.",
+    "limits": "Known ordinary completion uses existing v2 usage receipts; manual v3 behavior and unknown-spend refusal remain intact. Physical write retry requires confirmed rollback, exact receipt reconciliation and current ownership fencing. Domain, ownership, cleanup and uncertain outcomes remain nonretryable. Only measured private future carriers and existing store-task boundaries changed; no global stack/runtime override, whole-v27 or general-stack closure. No provider/model-policy, public protocol, SDK-consumer, System, tenant or Hamster deployment."
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1844 distinct named passes: Harness1319, Session447 with2 pre-existing ignored excluded, Workflow42, complete unfiltered actual34 in624.08s, instrumentation1 in70.66s, and manual-compaction1 covering20 internal scenarios in83.25s. Four scoped strict groups, formatting30 Rust files and diff check pass. Final source9ad7 owns30 paths on current canonical0fe. Instrumentation retains its actual compiled b83 source with an exact five-path applicability bridge for later budget-only/test changes; no image relabelling. Focused, failed and prior runs add no count. Root verified raw names, source/index/archive/patch equality and1844-count/check provenance, reusing valid proofs;996 retained external files match manifest bytes/hashes. Qualified final actual image and60 database files have Native verified gzip readbacks; all failures remain preserved. Native retired233 verified task-owned original database directories and retained shared36GiB cache, accepted lock, runtime128 and protected evidence. Empty stale budget answers no longer start a model merely because text interpretation is disabled; cancellation projects away removed message carriers while preserving surviving answer coordinates. Existing authorization, usage, model/effect and cold-replay oracles remain unchanged. Component publication pending; no Hamster deployment."
+}

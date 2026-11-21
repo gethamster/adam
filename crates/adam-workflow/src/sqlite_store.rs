@@ -129,6 +129,26 @@ fn storage(error: sqlx::Error) -> WorldError {
     WorldError::Storage(error.to_string())
 }
 
+async fn rollback_publication_write(
+    tx: sqlx::Transaction<'_, sqlx::Sqlite>,
+    error: sqlx::Error,
+) -> WorldError {
+    let physical_io = matches!(&error, sqlx::Error::Io(_))
+        || error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .and_then(|code| code.parse::<u32>().ok())
+            .is_some_and(|code| matches!(code & 0xff, 5 | 6 | 10 | 13));
+    let original = error.to_string();
+    match tx.rollback().await {
+        Ok(()) if physical_io => WorldError::PublicationWriteNotCommitted(original),
+        Ok(()) => WorldError::Storage(original),
+        Err(cleanup) => WorldError::Storage(format!(
+            "{original}; publication rollback was not confirmed: {cleanup}"
+        )),
+    }
+}
+
 fn json<T: serde::Serialize>(value: &T) -> Result<String, WorldError> {
     serde_json::to_string(value).map_err(|e| WorldError::Storage(e.to_string()))
 }
@@ -1362,7 +1382,7 @@ impl WorldStore for SqliteStore {
             let bytes = PublicationRecord::new(&request, receipt.clone()).encode()?;
             for (append, range) in request.appends.iter().zip(&receipt.ranges) {
                 for (offset, chunk) in append.chunks.iter().enumerate() {
-                    sqlx::query(
+                    if let Err(error) = sqlx::query(
                         "INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)",
                     )
                     .bind(run_id)
@@ -1371,26 +1391,38 @@ impl WorldStore for SqliteStore {
                     .bind(chunk.as_ref())
                     .execute(&mut *tx)
                     .await
-                    .map_err(storage)?;
+                    {
+                        return Err(rollback_publication_write(tx, error).await);
+                    }
                 }
-                sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
+                if let Err(error) = sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
                     .bind(run_id).bind(&append.name).bind((range.first_index + range.chunk_count) as i64)
-                    .execute(&mut *tx).await.map_err(storage)?;
+                    .execute(&mut *tx).await {
+                    return Err(rollback_publication_write(tx, error).await);
+                }
             }
-            sqlx::query("INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)")
-                .bind(run_id)
-                .bind(PUBLICATION_RECEIPTS_STREAM)
-                .bind(count)
-                .bind(bytes.as_ref())
-                .execute(&mut *tx)
-                .await
-                .map_err(storage)?;
-            sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
+            if let Err(error) = sqlx::query(
+                "INSERT INTO stream_chunks (run_id, name, idx, bytes) VALUES (?, ?, ?, ?)",
+            )
+            .bind(run_id)
+            .bind(PUBLICATION_RECEIPTS_STREAM)
+            .bind(count)
+            .bind(bytes.as_ref())
+            .execute(&mut *tx)
+            .await
+            {
+                return Err(rollback_publication_write(tx, error).await);
+            }
+            if let Err(error) = sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 0, ?) ON CONFLICT(run_id, name) DO UPDATE SET chunk_count = excluded.chunk_count")
                 .bind(run_id).bind(PUBLICATION_RECEIPTS_STREAM).bind(count.checked_add(1).ok_or_else(|| WorldError::Storage("Publication journal overflow".into()))?)
-                .execute(&mut *tx).await.map_err(storage)?;
+                .execute(&mut *tx).await {
+                    return Err(rollback_publication_write(tx, error).await);
+                }
             for name in &request.close {
-                sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 1, 0) ON CONFLICT(run_id, name) DO UPDATE SET closed = 1")
-                    .bind(run_id).bind(name).execute(&mut *tx).await.map_err(storage)?;
+                if let Err(error) = sqlx::query("INSERT INTO streams (run_id, name, closed, chunk_count) VALUES (?, ?, 1, 0) ON CONFLICT(run_id, name) DO UPDATE SET closed = 1")
+                    .bind(run_id).bind(name).execute(&mut *tx).await {
+                    return Err(rollback_publication_write(tx, error).await);
+                }
             }
             self.ensure_owner(&mut tx, run_id, owner, None).await?;
             tx.commit().await.map_err(storage)?;
@@ -2045,6 +2077,84 @@ impl WorldStore for SqliteStore {
 
     fn subscribe(&self) -> broadcast::Receiver<StoreNotice> {
         self.notices.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod publication_write_failure_tests {
+    use super::*;
+
+    async fn pool() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE write_probe (value INTEGER UNIQUE)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool
+    }
+
+    #[tokio::test]
+    async fn confirmed_physical_rollback_removes_uncommitted_rows() {
+        let pool = pool().await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO write_probe VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let error = rollback_publication_write(
+            tx,
+            sqlx::Error::Io(std::io::Error::other("fixture physical write failure")),
+        )
+        .await;
+        assert!(matches!(error, WorldError::PublicationWriteNotCommitted(_)));
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM write_probe")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn rolled_back_constraint_failure_is_not_physical_io() {
+        let pool = pool().await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO write_probe VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let original = sqlx::query("INSERT INTO write_probe VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .unwrap_err();
+        let error = rollback_publication_write(tx, original).await;
+        assert!(matches!(error, WorldError::Storage(_)));
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM write_probe")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_rollback_preserves_original_error_without_retry_proof() {
+        let pool = pool().await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("ROLLBACK").execute(&mut *tx).await.unwrap();
+        let error = rollback_publication_write(
+            tx,
+            sqlx::Error::Io(std::io::Error::other("first physical failure")),
+        )
+        .await;
+        assert!(matches!(error, WorldError::Storage(_)));
+        assert!(error.to_string().contains("first physical failure"));
+        assert!(error.to_string().contains("rollback was not confirmed"));
+        pool.close().await;
     }
 }
 

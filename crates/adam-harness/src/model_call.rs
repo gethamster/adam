@@ -465,8 +465,9 @@ fn run_driver(
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
     let (part_tx, part_rx) = mpsc::unbounded_channel::<HarnessStreamPart>();
     let ambient = current_context();
-    // Task-local values do not cross spawn: retain this invocation's allocation data explicitly.
+    // Task-local values do not cross spawn: retain this invocation's handles as explicit data.
     let provider_call_ids = crate::provider_call_ids::ProviderCallIds::captured();
+    let native_reference_sink = crate::usage_handoff::current_session_delivery_sink();
     let finished = CancelToken::new();
     let driver_finished = finished.clone();
     let driver = async move {
@@ -479,6 +480,7 @@ fn run_driver(
             signin_calls,
             report,
             provider_call_ids,
+            native_reference_sink,
         )
         .await;
         let _ = result_tx.send(outcome);
@@ -903,6 +905,10 @@ fn spawn_tool(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the existing SDK invocation carries its captured allocation and native source handles"
+)]
 async fn drive(
     settings: ModelCallSettings,
     messages: Vec<ModelMessage>,
@@ -911,6 +917,7 @@ async fn drive(
     signin_calls: Vec<ResumedCall>,
     report: Option<Arc<crate::authorization::CompletionReport>>,
     provider_call_ids: Option<crate::provider_call_ids::ProviderCallIds>,
+    native_reference_sink: Option<Arc<dyn crate::usage_handoff::SessionDeliveryDecisionSink>>,
 ) -> HarnessResult<HarnessStepResult> {
     let provider_call_ids = match provider_call_ids {
         Some(ids) => ids,
@@ -1301,7 +1308,11 @@ async fn drive(
         },
     };
     let mut stream = match opened {
-        Ok(stream) => provider_call_ids.normalize_with_history(stream, &messages),
+        Ok(stream) => provider_call_ids.normalize_with_native_history(
+            stream,
+            &messages,
+            native_reference_sink,
+        ),
         // The approved calls this call resumed already ran. Their results are this step's
         // output, so a new model call reads them and does not run the tools again.
         Err(error) if inline_work_ran => {

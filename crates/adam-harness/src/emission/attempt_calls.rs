@@ -7,7 +7,13 @@ use adam_protocol::{
 };
 use parking_lot::Mutex;
 
-use crate::{error::HarnessResult, types::HarnessEmitFn};
+use crate::usage_handoff::{
+    ProviderCallDescriptor, ProviderCallLookup, current_session_delivery_sink,
+};
+use crate::{
+    error::{HarnessError, HarnessResult},
+    types::HarnessEmitFn,
+};
 
 type CallKey = (Option<String>, String);
 
@@ -17,6 +23,7 @@ struct AnnouncedCall {
     sequence: u64,
     step_index: u64,
     turn_id: String,
+    provider: Option<ProviderCallDescriptor>,
 }
 
 /// Runtime-only publication state for one model attempt. It grants no execution authority.
@@ -49,6 +56,7 @@ impl AttemptCalls {
                         sequence: data.sequence,
                         step_index: data.step_index,
                         turn_id: data.turn_id.clone(),
+                        provider: None,
                     });
             }
             StreamEventBody::ActionsRequested(data) => {
@@ -62,16 +70,19 @@ impl AttemptCalls {
                         RuntimeActionRequest::SubagentCall { name, .. }
                         | RuntimeActionRequest::RemoteAgentCall { name, .. } => name,
                     };
+                    let key = (
+                        action.parent_call_id().map(str::to_owned),
+                        action.call_id().into(),
+                    );
+                    let provider = calls.get(&key).and_then(|call| call.provider.clone());
                     calls.insert(
-                        (
-                            action.parent_call_id().map(str::to_owned),
-                            action.call_id().into(),
-                        ),
+                        key,
                         AnnouncedCall {
                             tool_name: name.into(),
                             sequence: data.sequence,
                             step_index: data.step_index,
                             turn_id: data.turn_id.clone(),
+                            provider,
                         },
                     );
                 }
@@ -84,6 +95,35 @@ impl AttemptCalls {
             }
             _ => {}
         }
+    }
+
+    /// Retains a candidate before the queue can commit it without acknowledging its handler.
+    pub(crate) fn track_provider(&self, descriptor: ProviderCallDescriptor) {
+        let source = descriptor.source();
+        let name = match &source.request {
+            RuntimeActionRequest::ToolCall { tool_name, .. }
+            | RuntimeActionRequest::WorkflowToolCall { tool_name, .. } => tool_name.as_str(),
+            RuntimeActionRequest::LoadSkill { .. } => "load_skill",
+            RuntimeActionRequest::SubagentCall { name, .. }
+            | RuntimeActionRequest::RemoteAgentCall { name, .. } => name.as_str(),
+        };
+        self.0.lock().insert(
+            (
+                source.request.parent_call_id().map(str::to_owned),
+                source.request.call_id().into(),
+            ),
+            AnnouncedCall {
+                tool_name: name.into(),
+                sequence: source.sequence,
+                step_index: source.step_index,
+                turn_id: source.turn_id.clone(),
+                provider: Some(descriptor),
+            },
+        );
+    }
+
+    pub(crate) fn acknowledged_provider(&self, event: &StreamEventBody) {
+        self.observe(event);
     }
 
     /// Transfers calls still owned by an accepted step to their native approval/task owner.
@@ -118,30 +158,59 @@ impl AttemptCalls {
             let Some(((parent_call_id, call_id), call)) = next else {
                 return Ok(());
             };
+            let provider_sink = if let Some(descriptor) = &call.provider {
+                let sink = current_session_delivery_sink().ok_or_else(|| {
+                    HarnessError::message("Native provider-call publication is unavailable.")
+                })?;
+                match sink
+                    .lookup_provider_call(&call_id, parent_call_id.as_deref(), &call.tool_name)
+                    .await?
+                {
+                    ProviderCallLookup::Settled(actual) if actual == *descriptor => {
+                        self.0.lock().remove(&(parent_call_id, call_id));
+                        continue;
+                    }
+                    ProviderCallLookup::Absent => {
+                        self.0.lock().remove(&(parent_call_id, call_id));
+                        continue;
+                    }
+                    ProviderCallLookup::Pending(actual) if actual == *descriptor => Some(sink),
+                    _ => {
+                        return Err(HarnessError::message(
+                            "The abandoned provider call has no verified native owner.",
+                        ));
+                    }
+                }
+            } else {
+                None
+            };
             let message = "The model attempt ended without a confirmed outcome for this call.";
-            emit(
-                StreamEventBody::ActionResult(ActionResultData {
-                    error: Some(ActionResultError {
-                        code: "MODEL_CALL_ATTEMPT_ABANDONED".into(),
-                        message: message.into(),
-                    }),
-                    presentation: None,
-                    result: RuntimeActionResult::ToolResult(ToolResultActionResult {
-                        call_id: call_id.clone(),
-                        parent_call_id: parent_call_id.clone(),
-                        is_error: Some(true),
-                        kind: Default::default(),
-                        output: serde_json::json!({"message":message}),
-                        tool_name: call.tool_name,
-                    }),
-                    sequence: call.sequence,
-                    step_index: call.step_index,
-                    turn_id: call.turn_id,
-                    status: ActionResultStatus::Failed,
+            let event = StreamEventBody::ActionResult(ActionResultData {
+                error: Some(ActionResultError {
+                    code: "MODEL_CALL_ATTEMPT_ABANDONED".into(),
+                    message: message.into(),
                 }),
-                None,
-            )
-            .await?;
+                presentation: None,
+                result: RuntimeActionResult::ToolResult(ToolResultActionResult {
+                    call_id: call_id.clone(),
+                    parent_call_id: parent_call_id.clone(),
+                    is_error: Some(true),
+                    kind: Default::default(),
+                    output: serde_json::json!({"message":message}),
+                    tool_name: call.tool_name,
+                }),
+                sequence: call.sequence,
+                step_index: call.step_index,
+                turn_id: call.turn_id,
+                status: ActionResultStatus::Failed,
+            });
+            match (provider_sink, call.provider) {
+                (Some(sink), Some(descriptor)) => {
+                    sink.emit_provider_call(vec![descriptor], event, None)
+                        .await?
+                }
+                _ => emit(event, None).await?,
+            }
             self.0.lock().remove(&(parent_call_id, call_id));
         }
     }

@@ -41,6 +41,9 @@ use crate::tool_call_input_errors::{
 };
 use crate::tool_presentation::{project_delta_presentation, project_result_presentation};
 use crate::types::{HarnessEmitFn, HarnessToolMap, StepInput};
+use crate::usage_handoff::{
+    ProviderCallDescriptor, ProviderCallEmitFn, ProviderCallLookup, current_session_delivery_sink,
+};
 
 pub use crate::emission_state::{
     get_harness_emission_state, is_harness_between_turns, set_harness_emission_state,
@@ -398,15 +401,49 @@ pub async fn emit_stream_content(
         }
         acknowledged_emit(event, messages)
     });
-    let emitter = OrderedStreamEmitter::new(acknowledged_emit);
+    // Capture this actual per-step sink once. The queued event carries its descriptor;
+    // the pump never rediscovers ownership through ambient context or public bytes.
+    let native =
+        current_session_delivery_sink().filter(|sink| sink.provider_call_owner().is_some());
+    let provider_emit: Option<ProviderCallEmitFn> = native.clone().map(|sink| {
+        let calls = options.and_then(|options| options.attempt_calls.clone());
+        Arc::new(
+            move |descriptors: Vec<ProviderCallDescriptor>,
+                  event: StreamEventBody,
+                  messages: Option<Vec<ModelMessage>>| {
+                let sink = sink.clone();
+                let calls = calls.clone();
+                Box::pin(async move {
+                    sink.emit_provider_call(descriptors, event.clone(), messages)
+                        .await?;
+                    if let Some(calls) = calls {
+                        calls.acknowledged_provider(&event);
+                    }
+                    Ok(())
+                }) as futures::future::BoxFuture<'static, HarnessResult<()>>
+            },
+        ) as ProviderCallEmitFn
+    });
+    let emitter = OrderedStreamEmitter::with_provider_dispatch(acknowledged_emit, provider_emit);
     let ordered_emit = emitter.emit_fn();
-    let mut provider_batch = ProviderStreamActionBatch::new(ordered_emit.clone(), state);
+    let mut provider_batch = ProviderStreamActionBatch::with_native_publication(
+        ordered_emit.clone(),
+        state,
+        emitter.clone(),
+        native,
+        options.and_then(|options| options.attempt_calls.clone()),
+    );
     let failure = emitter.failure_signal.clone();
     let failure_for_stream = failure.clone();
+    let failure_source = emitter.clone();
     let interrupted = interrupt_stream_on_failure(
         full_stream.map(Ok::<HarnessStreamPart, HarnessError>),
         failure_for_stream,
-        || HarnessError::message("The ordered stream emitter failed."),
+        move || {
+            failure_source
+                .failure()
+                .unwrap_or_else(|| HarnessError::message("The ordered stream emitter failed."))
+        },
     );
     let result = consume_stream_content(
         &ordered_emit,
@@ -445,6 +482,9 @@ async fn consume_stream_content(
     let mut finish_reason = AssistantStepFinishReason::Stop;
     let mut stream_error: Option<HarnessError> = None;
     let mut tool_call_ids_seen: HashSet<String> = HashSet::new();
+    // This pairs actual current-response SDK parts only; it never owns an earlier provider call.
+    let mut current_stream_calls: std::collections::HashMap<String, (String, Option<String>)> =
+        std::collections::HashMap::new();
     let mut emitted_action_call_ids: HashSet<String> = HashSet::new();
     let mut emitted_action_result_call_ids: HashSet<String> = HashSet::new();
     let mut provider_tool_call_ids_seen: HashSet<String> = HashSet::new();
@@ -485,6 +525,22 @@ async fn consume_stream_content(
                 flush_message!();
             }
         };
+    }
+
+    fn matches_current_stream_call(
+        calls: &std::collections::HashMap<String, (String, Option<String>)>,
+        call_id: &str,
+        tool_name: &str,
+    ) -> HarnessResult<bool> {
+        let Some((original_tool, parent)) = calls.get(call_id) else {
+            return Ok(false);
+        };
+        if original_tool != tool_name || parent.is_some() {
+            return Err(HarnessError::message(
+                "Streamed result differs from its current response call.",
+            ));
+        }
+        Ok(true)
     }
 
     async fn emit_action_result(
@@ -692,6 +748,11 @@ async fn consume_stream_content(
                     match create_presented_runtime_action_request_from_tool_call(&tool_call, tools)
                     {
                         Ok(projection) => {
+                            let first = !emitted_action_call_ids.contains(&tool_call.tool_call_id);
+                            let original = (
+                                tool_call.tool_name.clone(),
+                                projection.action.parent_call_id().map(str::to_owned),
+                            );
                             emit_action_request(
                                 emit,
                                 state,
@@ -701,6 +762,10 @@ async fn consume_stream_content(
                                 projection,
                             )
                             .await?;
+                            if first {
+                                current_stream_calls
+                                    .insert(tool_call.tool_call_id.clone(), original);
+                            }
                         }
                         Err(error @ HarnessError::Type(_)) => {
                             let tool_error =
@@ -800,13 +865,18 @@ async fn consume_stream_content(
                     }
                     continue;
                 }
-                if tool_result.provider_executed {
-                    collect_provider_tool_call(
+                if tool_result.provider_executed
+                    && !matches_current_stream_call(
+                        &current_stream_calls,
+                        &tool_result.tool_call_id,
+                        &tool_result.tool_name,
+                    )?
+                {
+                    settle_provider_tool_result(
                         emit,
                         state,
                         tools,
-                        &tool_result.tool_call_id,
-                        &tool_result.tool_name,
+                        create_runtime_tool_result_from_step_result(&tool_result),
                         Some(&tool_result.input),
                         &mut provider_tool_call_ids_seen,
                         &mut emitted_action_call_ids,
@@ -817,16 +887,6 @@ async fn consume_stream_content(
                         &mut action_inputs,
                         &mut current_message,
                         provider_batch,
-                    )
-                    .await?;
-                    provider_batch.flush().await?;
-                    emit_action_result(
-                        emit,
-                        state,
-                        tools,
-                        &mut emitted_action_result_call_ids,
-                        &action_inputs,
-                        create_runtime_tool_result_from_step_result(&tool_result),
                     )
                     .await?;
                     continue;
@@ -869,13 +929,18 @@ async fn consume_stream_content(
                 handled_inline.insert(tool_result.tool_call_id.clone());
             }
             HarnessStreamPart::ToolError(tool_error) => {
-                if tool_error.provider_executed {
-                    collect_provider_tool_call(
+                if tool_error.provider_executed
+                    && !matches_current_stream_call(
+                        &current_stream_calls,
+                        &tool_error.tool_call_id,
+                        &tool_error.tool_name,
+                    )?
+                {
+                    settle_provider_tool_result(
                         emit,
                         state,
                         tools,
-                        &tool_error.tool_call_id,
-                        &tool_error.tool_name,
+                        create_runtime_tool_result_from_tool_error(&tool_error),
                         Some(&tool_error.input),
                         &mut provider_tool_call_ids_seen,
                         &mut emitted_action_call_ids,
@@ -886,16 +951,6 @@ async fn consume_stream_content(
                         &mut action_inputs,
                         &mut current_message,
                         provider_batch,
-                    )
-                    .await?;
-                    provider_batch.flush().await?;
-                    emit_action_result(
-                        emit,
-                        state,
-                        tools,
-                        &mut emitted_action_result_call_ids,
-                        &action_inputs,
-                        create_runtime_tool_result_from_tool_error(&tool_error),
                     )
                     .await?;
                 } else if emitted_action_call_ids.contains(&tool_error.tool_call_id) {
@@ -1062,10 +1117,118 @@ async fn collect_provider_tool_call(
         }
         Ok(request) => {
             action_inputs.insert(tool_call_id.to_string(), request.action.input().clone());
-            provider_batch.observe(request);
+            provider_batch.observe(request)?;
         }
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_provider_tool_result<'a>(
+    emit: &'a HarnessEmitFn,
+    state: &'a HarnessEmissionState,
+    tools: &'a HarnessToolMap,
+    mut result: ToolResultActionResult,
+    input: Option<&'a adam_protocol::JsonValue>,
+    provider_seen: &'a mut HashSet<String>,
+    emitted_calls: &'a mut HashSet<String>,
+    emitted_results: &'a mut HashSet<String>,
+    invalid_input: &'a mut HashSet<String>,
+    handled_inline: &'a mut HashSet<String>,
+    trailing_parts: &'a mut Vec<ToolContentPart>,
+    action_inputs: &'a mut std::collections::HashMap<String, JsonObject>,
+    current_message: &'a mut String,
+    batch: &'a mut ProviderStreamActionBatch,
+) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+    Box::pin(async move {
+        if emitted_results.contains(&result.call_id) {
+            return Ok(());
+        }
+        let mut descriptor = batch.descriptor(&result.call_id).cloned();
+        if !provider_seen.contains(&result.call_id) {
+            let native = batch.native_sink().ok_or_else(|| {
+                HarnessError::message(
+                    "Native provider-call publication is unavailable for a late provider result.",
+                )
+            })?;
+            match native
+                .lookup_provider_call(
+                    &result.call_id,
+                    result.parent_call_id.as_deref(),
+                    &result.tool_name,
+                )
+                .await?
+            {
+                ProviderCallLookup::Pending(owner) => descriptor = Some(owner),
+                ProviderCallLookup::Settled(_) => {
+                    emitted_results.insert(result.call_id.clone());
+                    return Ok(());
+                }
+                ProviderCallLookup::Absent => {}
+                ProviderCallLookup::Unavailable => {
+                    return Err(HarnessError::message(
+                        "Native provider-call publication is unavailable for a late provider result.",
+                    ));
+                }
+            }
+        }
+        if descriptor.is_none() {
+            collect_provider_tool_call(
+                emit,
+                state,
+                tools,
+                &result.call_id,
+                &result.tool_name,
+                input,
+                provider_seen,
+                emitted_calls,
+                emitted_results,
+                invalid_input,
+                handled_inline,
+                trailing_parts,
+                action_inputs,
+                current_message,
+                batch,
+            )
+            .await?;
+            descriptor = batch.descriptor(&result.call_id).cloned();
+        }
+        batch.flush().await?;
+        if !emitted_results.insert(result.call_id.clone()) {
+            return Ok(());
+        }
+        let (sequence, step_index, turn_id) = match &descriptor {
+            Some(owner) => {
+                let source = owner.source();
+                result.parent_call_id = source.request.parent_call_id().map(str::to_owned);
+                action_inputs.insert(result.call_id.clone(), source.request.input().clone());
+                (source.sequence, source.step_index, source.turn_id.clone())
+            }
+            None => (state.sequence, state.step_index, state.turn_id.clone()),
+        };
+        let presentation = if result.is_error == Some(true) {
+            None
+        } else {
+            project_result_presentation(
+                tools.get(&result.tool_name),
+                &result.call_id,
+                action_inputs.get(&result.call_id),
+                &result.output,
+            )
+        };
+        let event = create_action_result_event(
+            presentation,
+            false,
+            adam_protocol::RuntimeActionResult::ToolResult(result),
+            sequence,
+            step_index,
+            turn_id,
+        );
+        match descriptor {
+            Some(owner) => batch.emit_result(owner, event).await,
+            None => emit(event, None).await,
+        }
+    })
 }
 
 /// A tool call seen on the stream, for consumers that only track identity.

@@ -452,9 +452,35 @@ fn cancelled_budget_deferred_input(
     };
     let deferred: crate::types::StepInput =
         serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+    let retained_plain: Vec<_> = deferred
+        .input_responses
+        .iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, response)| !request_ids.contains(&response.request_id))
+        .map(|(index, _)| index)
+        .collect();
+    let retained_attributed: Vec<_> = deferred
+        .attributed_input_responses
+        .iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, entry)| !request_ids.contains(&entry.response.request_id))
+        .map(|(index, _)| index)
+        .collect();
+    let session_delivery_carriers = crate::usage_handoff::project_delivery_carriers(
+        &deferred,
+        &retained_plain,
+        &retained_attributed,
+        false,
+    )
+    .filter(|carriers| {
+        !carriers.plain_responses.is_empty() || !carriers.attributed_responses.is_empty()
+    });
     // This turn's queued work cannot become runnable merely because cancellation removed its
     // budget gate. Other request answers and native runtime results retain their own owners.
     Ok(Some(crate::types::StepInput {
+        session_delivery_carriers,
         message: None,
         message_auth: None,
         input_text: None,
@@ -1352,7 +1378,22 @@ mod tests {
 
     #[tokio::test]
     async fn budget_withdrawal_discards_only_held_work_and_keeps_other_answers() {
+        let selector = adam_protocol::SessionDeliveryCarrier {
+            source_event_id: "native-queued-delivery".into(),
+            payload_index: 0,
+            response_index: Some(1),
+            kind: adam_protocol::SessionDeliveryCarrierKind::InputResponse,
+        };
         let deferred = crate::types::StepInput {
+            session_delivery_carriers: Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+                plain_responses: vec![None, Some(selector.clone())],
+                message: Some(adam_protocol::SessionDeliveryCarrier {
+                    response_index: None,
+                    kind: adam_protocol::SessionDeliveryCarrierKind::Message,
+                    ..selector.clone()
+                }),
+                ..Default::default()
+            })),
             message: Some("work cancelled with budget hold".into()),
             context: Some(vec!["held context".into()]),
             client_context: Some(vec!["held client context".into()]),
@@ -1398,6 +1439,30 @@ mod tests {
         assert_eq!(
             queued.input_responses,
             Some(vec![deferred.input_responses.unwrap()[1].clone()])
+        );
+        assert_eq!(
+            queued.session_delivery_carriers,
+            Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+                plain_responses: vec![Some(selector.clone())],
+                ..Default::default()
+            }))
+        );
+        let message_only = crate::types::StepInput {
+            message: Some("cancelled queued message".into()),
+            session_delivery_carriers: Some(Box::new(adam_protocol::SessionDeliveryCarriers {
+                message: Some(selector),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let message_only =
+            crate::pending_input_batches::queue_deferred_step_input(&held_budget(), &message_only);
+        assert!(
+            cancelled_budget_deferred_input(&message_only, &["limit".into()])
+                .unwrap()
+                .unwrap()
+                .session_delivery_carriers
+                .is_none()
         );
         let events = events.lock().unwrap();
         let [StreamEventBody::InputResolved(resolved)] = events.as_slice() else {

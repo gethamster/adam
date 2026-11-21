@@ -2881,7 +2881,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/emission.ts#L232"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
+        "verification": "1844 distinct named passes: Harness1319, Session447 with2 pre-existing ignored excluded, Workflow42, complete unfiltered actual34 in624.08s, instrumentation1 in70.66s, and manual-compaction1 covering20 internal scenarios in83.25s. Four scoped strict groups, formatting30 Rust files and diff check pass. Final source9ad7 owns30 paths on current canonical0fe. Instrumentation retains its actual compiled b83 source with an exact five-path applicability bridge for later budget-only/test changes; no image relabelling. Focused, failed and prior runs add no count. Root verified raw names, source/index/archive/patch equality and1844-count/check provenance, reusing valid proofs;996 retained external files match manifest bytes/hashes. Qualified final actual image and60 database files have Native verified gzip readbacks; all failures remain preserved. Native retired233 verified task-owned original database directories and retained shared36GiB cache, accepted lock, runtime128 and protected evidence. Empty stale budget answers no longer start a model merely because text interpretation is disabled; cancellation projects away removed message carriers while preserving surviving answer coordinates. Existing authorization, usage, model/effect and cold-replay oracles remain unchanged. Component publication pending; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-late-provider-settlement-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-5772-220",
@@ -22907,10 +22916,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "56dab0b57651840e30fee8a35e3c2a3ee0df4ae7",
-    "implemented_gap_entries": 144,
-    "open_gap_entries": 504,
-    "evidence": "docs/upstream/integration/eve-unsupported-controls-20261120.json",
+    "source_commit": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
+    "implemented_gap_entries": 145,
+    "open_gap_entries": 503,
+    "evidence": "docs/upstream/integration/eve-late-provider-settlement-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23899,6 +23908,14 @@
           "eve-5622-203"
         ],
         "evidence": "docs/upstream/integration/eve-unsupported-controls-20261120.json"
+      },
+      {
+        "source_commit": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
+        "gap_entries": 1,
+        "gap_keys": [
+          "eve-5647-211"
+        ],
+        "evidence": "docs/upstream/integration/eve-late-provider-settlement-20261121.json"
       }
     ],
     "partial_batches": [

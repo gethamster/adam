@@ -170,6 +170,24 @@ async fn manual(model: &Model, scenario: Scenario) {
     let id = host.start(scenario).await;
     let before = host.checkpoint(&id, false).await;
     let before_usage = usage(&before);
+    let ordinary_receipts = host.receipts(&id).await;
+    assert_eq!(ordinary_receipts.len(), 1);
+    let ordinary_receipt = &ordinary_receipts[0];
+    assert_eq!(ordinary_receipt["version"], 2);
+    assert_eq!(ordinary_receipt["run_id"], id);
+    assert_eq!(ordinary_receipt["session_id"], id);
+    let ordinary_step = host
+        .database
+        .get_step(&id, ordinary_receipt["step_id"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(ordinary_step.status, StepStatus::Completed);
+    assert_eq!(ordinary_step.step_name, "turnStep");
+    assert_eq!(ordinary_receipt["attempt"], ordinary_step.attempt);
+    assert_eq!(ordinary_receipt["observations"][0]["input_tokens"], 7);
+    assert_eq!(ordinary_receipt["observations"][0]["output_tokens"], 2);
+    assert_eq!(ordinary_receipt["observations"][0]["cost_usd"], 0.125);
+    assert_eq!(ordinary_receipt["models"][0]["outcome"], "completed");
     assert_eq!(model.observation(&id).ordinary, 1);
     let waiting_before = event_count(&host.events(&id).await, "session.waiting");
     if scenario == Scenario::TwoSummaries {
@@ -192,6 +210,7 @@ async fn manual(model: &Model, scenario: Scenario) {
         let first_result: adam_session::session::turn_step_types::DurableStepResult =
             serde_json::from_value(first_checkpoints[0].output.clone().unwrap()).unwrap();
         assert_eq!(first_result.fields.session_state, first);
+        assert_eq!(host.receipts(&id).await, ordinary_receipts);
         // Explicitly request and adopt a second maintenance operation. A smaller tail must
         // never manufacture a second generate inside the first operation merely to fit it.
         host.compact(&id).await;
@@ -228,9 +247,10 @@ async fn manual(model: &Model, scenario: Scenario) {
         assert_ne!(completed[0].id, completed[1].id);
         assert_latest_memory(&second, 2);
         assert_memory_bindings(&host, model, &id, 2).await;
-        assert!(
-            host.receipts(&id).await.is_empty(),
-            "successful maintenance needs no failed-attempt handoff"
+        assert_eq!(
+            host.receipts(&id).await,
+            ordinary_receipts,
+            "successful maintenance adds no receipt to the original ordinary-body handoff"
         );
     } else {
         host.compact(&id).await;
@@ -252,6 +272,9 @@ async fn manual(model: &Model, scenario: Scenario) {
     );
     let committed_compacts = compact_checkpoints(&host, &id).await;
     let compacted_receipts = host.receipts(&id).await;
+    if !matches!(scenario, Scenario::Blank | Scenario::HookError) {
+        assert_eq!(compacted_receipts, ordinary_receipts);
+    }
     let compacted_usage = usage(&compacted);
     assert_summary_delta(&before_usage, &compacted_usage, summaries);
     let events = host.events(&id).await;
@@ -381,6 +404,10 @@ async fn paid_fault(model: &Model, unknown: bool) {
     let host = Host::open(&path).await;
     let id = host.start(scenario).await;
     let before = usage(&host.checkpoint(&id, false).await);
+    let ordinary_receipts = host.receipts(&id).await;
+    assert_eq!(ordinary_receipts.len(), 1);
+    assert_eq!(ordinary_receipts[0]["version"], 2);
+    assert_eq!(ordinary_receipts[0]["models"][0]["outcome"], "completed");
     host.fault_completed(unknown);
     host.compact(&id).await;
     assert!(
@@ -391,7 +418,12 @@ async fn paid_fault(model: &Model, unknown: bool) {
         "the actual completed-summary publication must reach the store fault"
     );
     let actual = model.observation(&id);
-    let records = host.receipts(&id).await;
+    let all_records = host.receipts(&id).await;
+    assert!(
+        all_records.starts_with(&ordinary_receipts),
+        "maintenance cannot change the original ordinary-body receipt"
+    );
+    let records = &all_records[ordinary_receipts.len()..];
     if unknown {
         assert_eq!(
             actual.summaries, 1,
@@ -681,12 +713,37 @@ async fn approved_window_retry(model: &Model) {
     );
 
     let records = host.receipts(&id).await;
+    let continuation_steps: Vec<_> = host
+        .database
+        .list_steps(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|step| step.run_id == id && step.step_name == "turnStep")
+        .filter_map(|step| {
+            let journal: TurnStepJournalInput = serde_json::from_value(step.input.clone()).unwrap();
+            let delivery = journal.input.and_then(|input| input.delivery)?;
+            let alice = delivery
+                .auth
+                .flatten()
+                .is_some_and(|auth| auth.principal_id == "alice");
+            let continues = delivery.payloads.iter().any(|payload| {
+                payload.input_responses.as_ref().is_some_and(|responses| {
+                    responses.iter().any(|response| {
+                        response.request_id == request
+                            && response.option_id.as_deref() == Some("continue")
+                    })
+                })
+            });
+            (alice && continues).then_some(step.step_id)
+        })
+        .collect();
+    assert_eq!(continuation_steps.len(), 1);
     let paid: Vec<_> = records
         .iter()
         .filter(|record| {
-            record["observations"]
-                .as_array()
-                .is_some_and(|values| values.iter().any(|value| value["input_tokens"] == 10))
+            record["step_id"].as_str() == Some(continuation_steps[0].as_str())
+                && record["attempt"] == 1
         })
         .collect();
     assert_eq!(paid.len(), 1);

@@ -2,6 +2,7 @@
 use super::*;
 use adam_definitions::approval::ApprovalResponseDecision;
 use adam_protocol::{AttributedInputResponse, SessionAuthContext};
+use futures::StreamExt;
 
 type Effects = StdArc<PlMutex<Vec<(String, JsonValue)>>>;
 
@@ -597,5 +598,105 @@ async fn overlapping_indistinguishable_input_streams_never_execute_a_guessed_cal
                 .to_string()
                 .contains("must not execute")
         );
+    }
+}
+
+struct ReferenceSink {
+    current_run: String,
+    lookup: crate::usage_handoff::ProviderCallLookup,
+}
+impl crate::usage_handoff::SessionDeliveryDecisionSink for ReferenceSink {
+    fn provider_call_owner(&self) -> Option<crate::usage_handoff::ProviderCallOwner> {
+        Some(crate::usage_handoff::ProviderCallOwner {
+            run_id: self.current_run.clone(),
+            step_id: "current".into(),
+            attempt: 1,
+        })
+    }
+    fn lookup_provider_call<'a>(
+        &'a self,
+        _id: &'a str,
+        _parent: Option<&'a str>,
+        _name: &'a str,
+    ) -> futures::future::BoxFuture<
+        'a,
+        crate::HarnessResult<crate::usage_handoff::ProviderCallLookup>,
+    > {
+        Box::pin(async { Ok(self.lookup.clone()) })
+    }
+    fn record(
+        &self,
+        _input: &crate::types::StepInput,
+        _decision: crate::usage_handoff::SessionDeliveryDecision,
+    ) -> crate::HarnessResult<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn native_reference_validation_preserves_ids_and_refuses_foreign_or_ambiguous_sources() {
+    use crate::usage_handoff::{
+        ProviderCallDescriptor, ProviderCallLookup, ProviderCallOwner, ProviderCallSource,
+        UsageHandoffCapture,
+    };
+    for case in 0..12 {
+        let owner = ProviderCallOwner {
+            run_id: if case == 4 { "foreign" } else { "session" }.into(),
+            step_id: "original".into(),
+            attempt: 1,
+        };
+        let source = ProviderCallSource {
+            request: adam_protocol::RuntimeActionRequest::ToolCall {
+                call_id: if case == 8 { "other" } else { "prior" }.into(),
+                parent_call_id: (case == 6).then(|| "foreign-parent".into()),
+                tool_name: if case == 5 { "other" } else { "provider" }.into(),
+                input: object(json!({"original":true})),
+            },
+            sequence: 0,
+            step_index: 0,
+            turn_id: "original-turn".into(),
+        };
+        let descriptor = ProviderCallDescriptor::from_native(source, owner);
+        let lookup = match case {
+            1 => ProviderCallLookup::Pending(descriptor),
+            2 => ProviderCallLookup::Unavailable,
+            3 => ProviderCallLookup::Absent,
+            _ => ProviderCallLookup::Settled(descriptor),
+        };
+        let capture = UsageHandoffCapture::new("session")
+            .unwrap()
+            .with_delivery_decision_sink(StdArc::new(ReferenceSink {
+                current_run: if case == 7 { "foreign" } else { "session" }.into(),
+                lookup,
+            }));
+        capture.scope(async {
+            let ids = crate::provider_call_ids::ProviderCallIds::new("session", ["prior".into()]).unwrap();
+            let part = ModelStreamPart::ToolResult {
+                tool_call_id: "prior".into(), tool_name: "provider".into(),
+                result: json!({"original":"unchanged"}), is_error: false,
+            };
+            let introduction = json!({"role":"assistant","content":[{
+                "type":"tool-call","toolCallId":"prior","toolName":if case==10 {"different"} else {"provider"},
+                "input":{},"providerExecuted":case!=11
+            }]});
+            let messages = if case == 9 {
+                serde_json::from_value(json!([introduction.clone(),introduction])).unwrap()
+            } else if case >= 10 {
+                serde_json::from_value(json!([introduction])).unwrap()
+            } else { vec![] };
+            let stream = futures::stream::iter(vec![Ok(part.clone()), Ok(part.clone())]).boxed();
+            let output: Vec<_> = ids.normalize_with_history(stream, &messages).collect().await;
+            assert_eq!(output[0].is_ok(), case < 2, "case {case}");
+            if case < 2 {
+                assert_eq!(output[0].as_ref().unwrap(), &part);
+                assert!(output[1].is_err(), "one source reference per response");
+                let next = futures::stream::iter(vec![Ok(ModelStreamPart::ToolCall {
+                    tool_call_id: "prior".into(), tool_name: "provider".into(), input: json!({}),
+                    raw_input: "{}".into(), provider_executed: true, invalid: None, provider_metadata: None,
+                })]).boxed();
+                let next: Vec<_> = ids.normalize(next).collect().await;
+                assert!(matches!(&next[0], Ok(ModelStreamPart::ToolCall{tool_call_id,..}) if tool_call_id=="prior_2"));
+            } else { assert_eq!(output.len(), 1); }
+        }).await;
     }
 }

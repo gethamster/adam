@@ -189,7 +189,9 @@ fn normalized(
             let binding: SourceBinding =
                 serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
             match binding.detail {
-                SourceDetail::Normalized { event, owner_turn } => {
+                SourceDetail::Normalized {
+                    event, owner_turn, ..
+                } => {
                     if owner.is_none_or(|owner| owner_turn.as_deref() == Some(owner)) {
                         events.push(*event);
                     }
@@ -203,7 +205,10 @@ fn normalized(
                 SourceDetail::Decisions {
                     decisions: incoming,
                 } => decisions.extend(incoming),
-                SourceDetail::Transition => {}
+                SourceDetail::Transition
+                | SourceDetail::CallSuppressed { .. }
+                | SourceDetail::CallAcknowledged { .. }
+                | SourceDetail::CallCoverage { .. } => {}
             }
         }
     }

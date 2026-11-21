@@ -33,6 +33,7 @@ struct EventFailure {
 /// Wraps a store and fails the N-th `create_event` call.
 pub struct ChaosStore {
     inner: Arc<dyn WorldStore>,
+    atomic_publication: bool,
     calls: AtomicUsize,
     fail_at: AtomicUsize,
     mode: ChaosMode,
@@ -48,6 +49,7 @@ impl ChaosStore {
     pub fn new(inner: Arc<dyn WorldStore>, fail_at_call: usize, mode: ChaosMode) -> Self {
         Self {
             inner,
+            atomic_publication: true,
             calls: AtomicUsize::new(0),
             fail_at: AtomicUsize::new(fail_at_call),
             mode,
@@ -58,6 +60,12 @@ impl ChaosStore {
             stream_event_fault: None,
             event_fault: Mutex::new(None),
         }
+    }
+
+    /// Exercises supported legacy creation while retaining the real underlying store.
+    pub fn without_atomic_publication(mut self) -> Self {
+        self.atomic_publication = false;
+        self
     }
 
     /// Number of `create_event` calls observed so far.
@@ -177,7 +185,7 @@ impl WorldStore for ChaosStore {
     }
 
     fn supports_atomic_publication(&self) -> bool {
-        self.inner.supports_atomic_publication()
+        self.atomic_publication && self.inner.supports_atomic_publication()
     }
 
     fn publish_owned<'a>(
@@ -193,7 +201,7 @@ impl WorldStore for ChaosStore {
                 .any(|append| self.stream_should_fail(&append.name, &append.chunks));
             if fail && self.mode == ChaosMode::BeforeCommit {
                 self.failures.fetch_add(1, Ordering::SeqCst);
-                return Err(WorldError::Storage(
+                return Err(WorldError::PublicationWriteNotCommitted(
                     "chaos: publication failed before commit".into(),
                 ));
             }

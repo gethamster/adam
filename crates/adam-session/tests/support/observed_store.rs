@@ -301,13 +301,15 @@ impl WorldStore for ObservedStore {
                     if *after_commit {
                         after_fault = Some(message);
                     } else {
-                        return Box::pin(async move { Err(WorldError::Storage(message)) });
+                        return Box::pin(async move {
+                            Err(WorldError::PublicationWriteNotCommitted(message))
+                        });
                     }
                 }
             }
         }
         if let Some(message) = self.stream_write_fault.lock().clone() {
-            return Box::pin(async move { Err(WorldError::Storage(message)) });
+            return Box::pin(async move { Err(WorldError::PublicationWriteNotCommitted(message)) });
         }
         Box::pin(async move {
             let receipt = self.inner.publish_owned(run_id, request, owner).await?;

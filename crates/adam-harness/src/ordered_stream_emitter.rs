@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 
 use crate::error::{HarnessError, HarnessResult};
 use crate::types::HarnessEmitFn;
+use crate::usage_handoff::{ProviderCallDescriptor, ProviderCallEmitFn};
 
 const MAX_PENDING_EVENTS: usize = 64;
 const MAX_PENDING_DELTA_CHARACTERS: usize = 64 * 1024;
@@ -23,6 +24,7 @@ struct PendingEmission {
     event: StreamEventBody,
     messages: Option<Vec<ModelMessage>>,
     source_events: usize,
+    provider_calls: Option<Vec<ProviderCallDescriptor>>,
 }
 
 struct State {
@@ -37,6 +39,7 @@ struct State {
 /// The ordered emitter: `emit` queues, a single pump drains in order.
 pub struct OrderedStreamEmitter {
     emit_fn: HarnessEmitFn,
+    provider_emit: Option<ProviderCallEmitFn>,
     state: Arc<Mutex<State>>,
     capacity: Arc<Notify>,
     idle: Arc<Notify>,
@@ -51,12 +54,28 @@ impl OrderedStreamEmitter {
     }
 
     pub fn with_max_pending_events(emit_fn: HarnessEmitFn, max_pending_events: usize) -> Arc<Self> {
+        Self::with_dispatch(emit_fn, None, max_pending_events)
+    }
+
+    pub(crate) fn with_provider_dispatch(
+        emit_fn: HarnessEmitFn,
+        provider_emit: Option<ProviderCallEmitFn>,
+    ) -> Arc<Self> {
+        Self::with_dispatch(emit_fn, provider_emit, MAX_PENDING_EVENTS)
+    }
+
+    fn with_dispatch(
+        emit_fn: HarnessEmitFn,
+        provider_emit: Option<ProviderCallEmitFn>,
+        max_pending_events: usize,
+    ) -> Arc<Self> {
         assert!(
             max_pending_events >= 1,
             "maxPendingEvents must be a positive integer."
         );
         Arc::new(Self {
             emit_fn,
+            provider_emit,
             state: Arc::new(Mutex::new(State {
                 pending: VecDeque::new(),
                 close_requested: false,
@@ -81,6 +100,11 @@ impl OrderedStreamEmitter {
         })
     }
 
+    /// The pump's original failure; reading it does not change producer-error precedence.
+    pub(crate) fn failure(&self) -> Option<HarnessError> {
+        self.state.lock().failure.clone()
+    }
+
     fn has_capacity(state: &State, max_pending_events: usize) -> bool {
         state.pending_source_events < max_pending_events
             && state.pending_delta_characters < MAX_PENDING_DELTA_CHARACTERS
@@ -99,7 +123,7 @@ impl OrderedStreamEmitter {
         let emitter = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                let next = {
+                let mut next = {
                     let mut state = emitter.state.lock();
                     match state.pending.pop_front() {
                         None => {
@@ -117,7 +141,17 @@ impl OrderedStreamEmitter {
                     }
                 };
                 let messages = next.messages.clone();
-                let result = (emitter.emit_fn)(materialize_event(next), messages).await;
+                let provider_calls = next.provider_calls.take();
+                let event = materialize_event(next);
+                let result = match provider_calls {
+                    Some(calls) => match &emitter.provider_emit {
+                        Some(emit) => emit(calls, event, messages).await,
+                        None => Err(HarnessError::message(
+                            "Native provider-call publication is unavailable.",
+                        )),
+                    },
+                    None => (emitter.emit_fn)(event, messages).await,
+                };
                 if let Err(error) = result {
                     let mut state = emitter.state.lock();
                     if state.failure.is_none() {
@@ -137,10 +171,28 @@ impl OrderedStreamEmitter {
         true
     }
 
-    pub async fn emit(
+    pub fn emit(
         self: &Arc<Self>,
         event: StreamEventBody,
         messages: Option<Vec<ModelMessage>>,
+    ) -> impl std::future::Future<Output = HarnessResult<()>> + Send + '_ {
+        self.emit_internal(event, messages, None)
+    }
+
+    pub(crate) fn emit_provider_call(
+        self: &Arc<Self>,
+        calls: Vec<ProviderCallDescriptor>,
+        event: StreamEventBody,
+        messages: Option<Vec<ModelMessage>>,
+    ) -> impl std::future::Future<Output = HarnessResult<()>> + Send + '_ {
+        self.emit_internal(event, messages, Some(calls))
+    }
+
+    async fn emit_internal(
+        self: &Arc<Self>,
+        event: StreamEventBody,
+        messages: Option<Vec<ModelMessage>>,
+        provider_calls: Option<Vec<ProviderCallDescriptor>>,
     ) -> HarnessResult<()> {
         let wait_for_capacity = {
             let mut state = self.state.lock();
@@ -152,8 +204,10 @@ impl OrderedStreamEmitter {
             }
             let delta_len = append_delta(&event).map(|d| d.len()).unwrap_or(0);
             let merged = match state.pending.back_mut() {
-                Some(last) => merge_adjacent_emissions(last, &event, messages.as_ref()),
-                None => false,
+                Some(last) if provider_calls.is_none() && last.provider_calls.is_none() => {
+                    merge_adjacent_emissions(last, &event, messages.as_ref())
+                }
+                _ => false,
             };
             if merged {
                 let last = state.pending.back_mut().expect("just merged");
@@ -166,6 +220,7 @@ impl OrderedStreamEmitter {
                     event,
                     messages,
                     source_events: 1,
+                    provider_calls,
                 });
             }
             state.pending_delta_characters += delta_len;

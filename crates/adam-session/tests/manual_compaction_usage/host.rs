@@ -510,6 +510,11 @@ pub fn memory_retry_after_recall(model: &Model) -> adam_definitions::BoxFuture<'
         let host = Host::open(&path).await;
         let id = host.start(Scenario::MemoryRetry).await;
         let before = usage(&host.checkpoint(&id, false).await);
+        let ordinary_receipts = host.receipts(&id).await;
+        assert_eq!(ordinary_receipts.len(), 1);
+        assert_eq!(ordinary_receipts[0]["version"], 2);
+        assert_eq!(ordinary_receipts[0]["run_id"], id);
+        assert_eq!(ordinary_receipts[0]["models"][0]["outcome"], "completed");
         host.fault_after_memory_recall();
         host.compact(&id).await;
         assert!(
@@ -545,10 +550,22 @@ pub fn memory_retry_after_recall(model: &Model) -> adam_definitions::BoxFuture<'
         let checkpoint = host.checkpoint(&id, true).await;
         assert_latest_memory(&checkpoint, 1);
         assert_summary_delta(&before, &usage(&checkpoint), 2);
-        let paid = host.receipts(&id).await;
+        let all_paid = host.receipts(&id).await;
+        assert!(all_paid.starts_with(&ordinary_receipts));
+        let paid = &all_paid[ordinary_receipts.len()..];
         assert_eq!(paid.len(), 1);
         assert_eq!(paid[0]["version"], 3);
-        assert_eq!(paid[0]["observations"][0]["session_only"], true);
+        assert_eq!(paid[0]["run_id"], id);
+        assert_eq!(paid[0]["session_id"], id);
+        assert_eq!(paid[0]["step_id"], step.step_id);
+        assert_eq!(paid[0]["attempt"], 1);
+        let observations = paid[0]["observations"].as_array().unwrap();
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0]["session_only"], true);
+        assert_eq!(observations[0]["input_tokens"], 14);
+        assert_eq!(observations[0]["output_tokens"], 3);
+        assert_eq!(observations[0]["cost_usd"], 0.25);
+        assert_eq!(paid[0]["models"], serde_json::json!([]));
         let events = host.events(&id).await;
         host.close().await;
         let host = Host::open(&path).await;
@@ -560,7 +577,7 @@ pub fn memory_retry_after_recall(model: &Model) -> adam_definitions::BoxFuture<'
         );
         assert_eq!(model.observation(&id).summaries, 2);
         assert_eq!(host.openings(&id).await, openings);
-        assert_eq!(host.receipts(&id).await, paid);
+        assert_eq!(host.receipts(&id).await, all_paid);
         assert_eq!(host.events(&id).await, events);
         assert_eq!(host.checkpoint(&id, true).await, checkpoint);
         host.close().await;

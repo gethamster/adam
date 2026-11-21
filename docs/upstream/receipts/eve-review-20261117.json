@@ -17325,9 +17325,10 @@
       "source_merge_commit": "d8368c0bdd0cb1806104d2ca779a1a090b6ff903",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The source test reproduces a provider result arriving one model step late. Current Eve now consults the session call before introducing it again. Native emission initializes deduplication sets for each consume_stream_content invocation and collect_provider_tool_call unconditionally introduces a newly seen per-call ID, without querying prior session calls. Confirmed remaining behavior: Settle a provider call already introduced by an earlier step without publishing another requested/started pair.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-late-provider-settlement-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-late-provider-settlement-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/emission.rs:384",
           "crates/adam-harness/src/emission.rs:936",
@@ -17335,7 +17336,7 @@
           "https://github.com/vercel/eve/commit/d8368c0bdd0cb1806104d2ca779a1a090b6ff903",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/emission.ts#L232"
         ],
-        "adam_commit": null,
+        "adam_commit": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
         "release": null
       }
     },
@@ -17344,16 +17345,17 @@
       "source_merge_commit": "6c620dfdaaca9b41c59021f408cfb90c9e817198",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve now looks up the session-wide call before publishing a late provider result and suppresses already settled retries. Adam emission keeps provider_seen and emitted_action_call_ids only within the current stream invocation and unconditionally collects a provider call on a result; a result in a later step is not reconciled against a session-wide call row. Confirmed remaining behavior: Reconcile late provider results with prior-step call identity and suppress duplicate terminal emissions on retries.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-late-provider-settlement-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-late-provider-settlement-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/emission.rs:734",
           "crates/adam-harness/src/emission.rs:936",
           "https://github.com/vercel/eve/commit/6c620dfdaaca9b41c59021f408cfb90c9e817198.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/emission.ts#L232"
         ],
-        "adam_commit": null,
+        "adam_commit": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
         "release": null
       }
     },

@@ -1496,12 +1496,11 @@ impl<'a> StepExecution<'a> {
                     && input.output_schema.is_none()
                     && input.runtime_action_results.is_none()
                     && input.framework_message_kind.is_none()
-                    && !input.text_responses_disabled
             })
         {
             // Removing an obsolete control response leaves no work to start a new turn.
-            // A native receipt records that removed response, not new work. Companion input
-            // and pending workflow/provider results keep their normal path.
+            // Native receipts and text-response restrictions are metadata, not new work.
+            // Companion input and pending workflow/provider results keep their normal path.
             return Ok(StepResult::park(session));
         }
 
@@ -3666,6 +3665,11 @@ impl<'a> ModelCallState<'a> {
         let config = self.config;
         // A failed settlement write cannot let the replacement model run first.
         if let Some(emit) = &self.emit {
+            if let Some(sink) = crate::usage_handoff::current_session_delivery_sink() {
+                for descriptor in sink.abandoned_provider_calls().await? {
+                    self.attempt_calls.track_provider(descriptor);
+                }
+            }
             self.attempt_calls.settle(emit).await?;
         }
         let mut prepared = self.prepare_model_tools(opts)?;

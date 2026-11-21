@@ -769,3 +769,6 @@ mod end_control;
 
 #[path = "native_client_approval_retry_reload_3762/delivery_outcomes.rs"]
 mod delivery_outcomes;
+
+#[path = "native_client_approval_retry_reload_3762/late_provider_settlement.rs"]
+mod late_provider_settlement;

@@ -1,4 +1,4 @@
-//! Pending usage from one failed native Session step attempt, separate from its dead public sink.
+//! Pending usage from one native Session step attempt, separate from its public sink.
 //!
 //! Successful `StepCompleted` is the acknowledgement: every retry has the same original input,
 //! and a later step ID never reads this step's private namespace. Totals remain TurnUsageState.
@@ -229,6 +229,31 @@ impl UsageHandoff {
         }
         durable.state = usage.state;
         Ok(replace_durable_session_snapshot(state, &durable))
+    }
+
+    /// Preserve known completed-body usage before the native checkpoint can fail.
+    pub(crate) async fn persist_known_completion(&self) -> SessionResult<()> {
+        // Manual compaction owns its version-three receipt; do not even finalize its
+        // capture through this ordinary successful-body path.
+        if self.manual_compaction {
+            return Ok(());
+        }
+        let snapshot = self.capture.snapshot();
+        if snapshot.reserved == 0
+            || snapshot.observations.len() != snapshot.reserved as usize
+            || snapshot.observations.iter().any(|observation| {
+                let delta = &observation.delta;
+                delta.input_tokens.is_none()
+                    && delta.output_tokens.is_none()
+                    && delta.cache_read_tokens.is_none()
+                    && delta.cache_write_tokens.is_none()
+                    && delta.cost_usd.is_none()
+            })
+        {
+            // A live interrupted call or missing receipt remains unknown, never zero spend.
+            return Ok(());
+        }
+        self.persist_failure().await
     }
 
     /// Await this before returning a failed step. An unknown append cannot grant a retry.

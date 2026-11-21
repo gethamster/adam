@@ -306,213 +306,215 @@ pub async fn run_session_step(
     outcome
 }
 
-async fn run_session_step_with_completion_journal(
-    input: &TurnStepInput,
-    deps: &TurnStepDependencies,
-    workflow_ctx: &adam_workflow::WorkflowCtx,
-) -> SessionResult<DurableStepResult> {
-    // The delivery as accepted, before authorization callbacks are matched out of it.
-    let mut raw_delivery = input
-        .input
-        .as_ref()
-        .and_then(|input| input.delivery.clone());
-    let mut delivery = raw_delivery.clone();
-    let runtime_results = input
-        .input
-        .as_ref()
-        .and_then(|input| input.runtime_results.clone());
+fn run_session_step_with_completion_journal<'a>(
+    input: &'a TurnStepInput,
+    deps: &'a TurnStepDependencies,
+    workflow_ctx: &'a adam_workflow::WorkflowCtx,
+) -> futures::future::BoxFuture<'a, SessionResult<DurableStepResult>> {
+    Box::pin(async move {
+        // The delivery as accepted, before authorization callbacks are matched out of it.
+        let mut raw_delivery = input
+            .input
+            .as_ref()
+            .and_then(|input| input.delivery.clone());
+        let mut delivery = raw_delivery.clone();
+        let runtime_results = input
+            .input
+            .as_ref()
+            .and_then(|input| input.runtime_results.clone());
 
-    let durable_session = read_durable_session(&input.session_state)?;
-    let mut container = deserialize_context(input.serialized_context.clone()).await?;
-    #[cfg(feature = "test-seams")]
-    if let Some(bundle) = &deps.bundle_override {
-        container.set(&BUNDLE_KEY, bundle.clone());
-    }
-    let adapter = container
-        .get(&CHANNEL_KEY)
-        .cloned()
-        .ok_or_else(|| SessionError::message("The session context is missing its channel."))?;
-    let bundle = container
-        .get(&BUNDLE_KEY)
-        .cloned()
-        .ok_or_else(|| SessionError::message("The session context is missing its bundle."))?;
-    let effective_agent = resolve_effective_agent_runtime(&bundle, &container)?;
-    // Only a successfully reconstructed current callback may supersede legacy quota state.
-    let durable_session =
-        crate::durable_session_store::normalize_session_usage_checkpoint(&durable_session)?;
-    let mode = container
-        .get(&MODE_KEY)
-        .copied()
-        .unwrap_or(RunMode::Conversation);
-    let capabilities = container.get(&CAPABILITIES_KEY).copied();
-    let admission_session = hydrate(&durable_session, &effective_agent)?;
-    let previous_auth = container.get(&AUTH_KEY).cloned();
-    // A callback answers its exact runtime-owned challenge, including a responder's sign-in.
-    // Take it before filtering foreign conversational input; it never changes turn ownership.
-    let completed_auths = crate::authorization_callback_match::take_authorization_callbacks(
-        &mut container,
-        &durable_session,
-        &mut delivery,
-    )?;
-    let durable_session = completed_auths.session;
-    let completed_auths = completed_auths.matches;
-    let foreign_active_delivery = super::turn_principal::holds_turn_principal(&admission_session)
-        && delivery.as_ref().is_some_and(|delivery| {
-            !super::turn_principal::delivery_matches_turn_principal(
-                previous_auth.as_ref().and_then(Option::as_ref),
-                delivery,
-            )
-        });
-    if foreign_active_delivery {
-        // External actor/project conflicts retain their durable rejection receipt. A
-        // structured responder is interpreted separately and never changes execution auth.
-        if let Some(incoming) = &delivery
-            && incoming.payloads.iter().any(|payload| {
-                payload.message.is_some()
-                    || payload.context.is_some()
-                    || payload.output_schema.is_some()
-            })
-            && let Some(auth) = incoming.auth.clone()
-            && let Err(error) = super::external_turn_auth::delivery_auth(
+        let durable_session = read_durable_session(&input.session_state)?;
+        let mut container = deserialize_context(input.serialized_context.clone()).await?;
+        #[cfg(feature = "test-seams")]
+        if let Some(bundle) = &deps.bundle_override {
+            container.set(&BUNDLE_KEY, bundle.clone());
+        }
+        let adapter = container
+            .get(&CHANNEL_KEY)
+            .cloned()
+            .ok_or_else(|| SessionError::message("The session context is missing its channel."))?;
+        let bundle = container
+            .get(&BUNDLE_KEY)
+            .cloned()
+            .ok_or_else(|| SessionError::message("The session context is missing its bundle."))?;
+        let effective_agent = resolve_effective_agent_runtime(&bundle, &container)?;
+        // Only a successfully reconstructed current callback may supersede legacy quota state.
+        let durable_session =
+            crate::durable_session_store::normalize_session_usage_checkpoint(&durable_session)?;
+        let mode = container
+            .get(&MODE_KEY)
+            .copied()
+            .unwrap_or(RunMode::Conversation);
+        let capabilities = container.get(&CAPABILITIES_KEY).copied();
+        let admission_session = hydrate(&durable_session, &effective_agent)?;
+        let previous_auth = container.get(&AUTH_KEY).cloned();
+        // A callback answers its exact runtime-owned challenge, including a responder's sign-in.
+        // Take it before filtering foreign conversational input; it never changes turn ownership.
+        let completed_auths = crate::authorization_callback_match::take_authorization_callbacks(
+            &mut container,
+            &durable_session,
+            &mut delivery,
+        )?;
+        let durable_session = completed_auths.session;
+        let completed_auths = completed_auths.matches;
+        let foreign_active_delivery =
+            super::turn_principal::holds_turn_principal(&admission_session)
+                && delivery.as_ref().is_some_and(|delivery| {
+                    !super::turn_principal::delivery_matches_turn_principal(
+                        previous_auth.as_ref().and_then(Option::as_ref),
+                        delivery,
+                    )
+                });
+        if foreign_active_delivery {
+            // External actor/project conflicts retain their durable rejection receipt. A
+            // structured responder is interpreted separately and never changes execution auth.
+            if let Some(incoming) = &delivery
+                && incoming.payloads.iter().any(|payload| {
+                    payload.message.is_some()
+                        || payload.context.is_some()
+                        || payload.output_schema.is_some()
+                })
+                && let Some(auth) = incoming.auth.clone()
+                && let Err(error) = super::external_turn_auth::delivery_auth(
+                    previous_auth.as_ref().and_then(Option::as_ref),
+                    auth,
+                    false,
+                )
+            {
+                tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
+                emit_actor_scope_rejection(input, deps, incoming).await?;
+                delivery = None;
+            }
+            // Foreign text belongs in the owner's input queue, never this turn. Only current,
+            // structured answers can cross the boundary, under their responder's identity.
+            let pending_ids = adam_harness::input_requests::get_pending_input_request_ids(
+                admission_session.state.as_ref(),
+            );
+            if let Some(incoming) = &mut delivery {
+                let selected: Vec<_> = incoming
+                    .payloads
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, payload)| {
+                        let responses: Vec<_> = payload
+                            .input_responses
+                            .iter()
+                            .flatten()
+                            .filter(|response| pending_ids.contains(&response.request_id))
+                            .cloned()
+                            .collect();
+                        (!responses.is_empty()).then_some((
+                            index,
+                            adam_protocol::DeliverPayload {
+                                approval_response_source_id: payload
+                                    .approval_response_source_id
+                                    .clone(),
+                                input_responses: Some(responses),
+                                state: payload.state.clone(),
+                                ..Default::default()
+                            },
+                        ))
+                    })
+                    .collect();
+                *incoming = crate::deliver_payloads::select_deliver_payloads(incoming, &selected);
+                if incoming.payloads.is_empty() {
+                    delivery = None;
+                }
+            }
+            raw_delivery = delivery.clone();
+        }
+        // Refresh claims only for the fixed turn owner. A separately authenticated responder
+        // cannot replace the execution principal, including on an anonymous response.
+        if !foreign_active_delivery
+            && let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone())
+        {
+            let auth = super::external_turn_auth::delivery_auth(
                 previous_auth.as_ref().and_then(Option::as_ref),
                 auth,
-                false,
-            )
-        {
-            tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
-            emit_actor_scope_rejection(input, deps, incoming).await?;
-            delivery = None;
+                is_harness_between_turns(&admission_session),
+            );
+            match auth {
+                Err(error) => {
+                    tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
+                    if let Some(incoming) = &delivery {
+                        emit_actor_scope_rejection(input, deps, incoming).await?;
+                    }
+                    raw_delivery = None;
+                    delivery = None;
+                }
+                Ok(auth) => {
+                    container.set(&AUTH_KEY, auth.clone());
+                    if !container.has(&INITIATOR_AUTH_KEY) {
+                        container.set(&INITIATOR_AUTH_KEY, auth);
+                    }
+                }
+            }
         }
-        // Foreign text belongs in the owner's input queue, never this turn. Only current,
-        // structured answers can cross the boundary, under their responder's identity.
-        let pending_ids = adam_harness::input_requests::get_pending_input_request_ids(
-            admission_session.state.as_ref(),
-        );
-        if let Some(incoming) = &mut delivery {
-            let selected: Vec<_> = incoming
-                .payloads
+
+        // A callback-only normal sign-in resumes its original execution requester. A remaining
+        // delivery owns its own input; approval candidates keep their separate responder binding.
+        if delivery.is_none()
+            && let Some(requester) = completed_auths
                 .iter()
-                .enumerate()
-                .filter_map(|(index, payload)| {
-                    let responses: Vec<_> = payload
-                        .input_responses
-                        .iter()
-                        .flatten()
-                        .filter(|response| pending_ids.contains(&response.request_id))
-                        .cloned()
-                        .collect();
-                    (!responses.is_empty()).then_some((
-                        index,
-                        adam_protocol::DeliverPayload {
-                            approval_response_source_id: payload
-                                .approval_response_source_id
-                                .clone(),
-                            input_responses: Some(responses),
-                            state: payload.state.clone(),
-                            ..Default::default()
-                        },
-                    ))
-                })
-                .collect();
-            *incoming = crate::deliver_payloads::select_deliver_payloads(incoming, &selected);
-            if incoming.payloads.is_empty() {
-                delivery = None;
-            }
+                .find_map(|matched| matched.requester.as_ref())
+        {
+            container.set(&AUTH_KEY, requester.clone());
         }
-        raw_delivery = delivery.clone();
-    }
-    // Refresh claims only for the fixed turn owner. A separately authenticated responder
-    // cannot replace the execution principal, including on an anonymous response.
-    if !foreign_active_delivery
-        && let Some(auth) = delivery.as_ref().and_then(|delivery| delivery.auth.clone())
-    {
-        let auth = super::external_turn_auth::delivery_auth(
-            previous_auth.as_ref().and_then(Option::as_ref),
-            auth,
-            is_harness_between_turns(&admission_session),
-        );
-        match auth {
-            Err(error) => {
-                tracing::warn!(%error, "rejected unauthorized steering delivery; continuing admitted turn");
-                if let Some(incoming) = &delivery {
-                    emit_actor_scope_rejection(input, deps, incoming).await?;
-                }
-                raw_delivery = None;
-                delivery = None;
-            }
-            Ok(auth) => {
-                container.set(&AUTH_KEY, auth.clone());
-                if !container.has(&INITIATOR_AUTH_KEY) {
-                    container.set(&INITIATOR_AUTH_KEY, auth);
-                }
-            }
+
+        // A delivery's explicit policy replaces the session's; the inbox reads the persisted value
+        // when it selects the next input (`TaskDeliveryPolicyKey`).
+        let task_delivery_policy = raw_delivery
+            .as_ref()
+            .and_then(|delivery| delivery.task_delivery_policy)
+            .or_else(|| container.get(&TASK_DELIVERY_POLICY_KEY).copied())
+            .unwrap_or(TaskDeliveryPolicy::Auto);
+        container.set(&TASK_DELIVERY_POLICY_KEY, task_delivery_policy);
+
+        // `getBackgroundTaskDelivery(delivery)`: a child task waking this session.
+        let background_task_delivery_id = delivery
+            .as_ref()
+            .filter(|delivery| delivery.task_delivery_id.is_some())
+            .and_then(|delivery| match &delivery.task_delivery_ids {
+                Some(ids) => ids.first().cloned(),
+                None => delivery.task_delivery_id.clone(),
+            });
+
+        let mut initial_session = hydrate(&durable_session, &effective_agent)?;
+        if let Ok(reconciled) = crate::session::prompt_reconciliation::reconcile_prompt_state(
+            &deps.session_writable,
+            &initial_session,
+        )
+        .await
+        {
+            initial_session = reconciled;
         }
-    }
+        initial_session = crate::inline_completion::authorization::fold(
+            &crate::inline_completion::CompletionLog::for_workflow(workflow_ctx),
+            &initial_session,
+        )
+        .await?;
+        // A failed legacy read leaves native matching unavailable. Explicit structured admission
+        // remains governed by its original owner; publish_prompt_view marks the read API unavailable.
 
-    // A callback-only normal sign-in resumes its original execution requester. A remaining
-    // delivery owns its own input; approval candidates keep their separate responder binding.
-    if delivery.is_none()
-        && let Some(requester) = completed_auths
-            .iter()
-            .find_map(|matched| matched.requester.as_ref())
-    {
-        container.set(&AUTH_KEY, requester.clone());
-    }
-
-    // A delivery's explicit policy replaces the session's; the inbox reads the persisted value
-    // when it selects the next input (`TaskDeliveryPolicyKey`).
-    let task_delivery_policy = raw_delivery
-        .as_ref()
-        .and_then(|delivery| delivery.task_delivery_policy)
-        .or_else(|| container.get(&TASK_DELIVERY_POLICY_KEY).copied())
-        .unwrap_or(TaskDeliveryPolicy::Auto);
-    container.set(&TASK_DELIVERY_POLICY_KEY, task_delivery_policy);
-
-    // `getBackgroundTaskDelivery(delivery)`: a child task waking this session.
-    let background_task_delivery_id = delivery
-        .as_ref()
-        .filter(|delivery| delivery.task_delivery_id.is_some())
-        .and_then(|delivery| match &delivery.task_delivery_ids {
-            Some(ids) => ids.first().cloned(),
-            None => delivery.task_delivery_id.clone(),
-        });
-
-    let mut initial_session = hydrate(&durable_session, &effective_agent)?;
-    if let Ok(reconciled) = crate::session::prompt_reconciliation::reconcile_prompt_state(
-        &deps.session_writable,
-        &initial_session,
-    )
-    .await
-    {
-        initial_session = reconciled;
-    }
-    initial_session = crate::inline_completion::authorization::fold(
-        &crate::inline_completion::CompletionLog::for_workflow(workflow_ctx),
-        &initial_session,
-    )
-    .await?;
-    // A failed legacy read leaves native matching unavailable. Explicit structured admission
-    // remains governed by its original owner; publish_prompt_view marks the read API unavailable.
-
-    #[cfg(feature = "test-seams")]
-    let identity_stage = deps.history_identity_stage.clone();
-    #[cfg(not(feature = "test-seams"))]
-    let identity_stage = None;
-    let provider_call_ids = match super::provider_call_ids::seed(
-        workflow_ctx,
-        &deps.session_writable,
-        &initial_session,
-        input.abort.as_ref(),
-    )
-    .await
-    {
-        Ok(ids) => ids,
-        Err(error) if error.is_turn_cancellation() => {
-            let retained = if foreign_active_delivery {
-                None
-            } else {
-                delivery.as_ref().and_then(|delivery| {
-                    delivery
+        #[cfg(feature = "test-seams")]
+        let identity_stage = deps.history_identity_stage.clone();
+        #[cfg(not(feature = "test-seams"))]
+        let identity_stage = None;
+        let provider_call_ids = match super::provider_call_ids::seed(
+            workflow_ctx,
+            &deps.session_writable,
+            &initial_session,
+            input.abort.as_ref(),
+        )
+        .await
+        {
+            Ok(ids) => ids,
+            Err(error) if error.is_turn_cancellation() => {
+                let retained = if foreign_active_delivery {
+                    None
+                } else {
+                    delivery.as_ref().and_then(|delivery| {
+                        delivery
                         .payloads
                         .iter()
                         .filter_map(|payload| {
@@ -536,609 +538,624 @@ async fn run_session_step_with_completion_journal(
                             )
                         })
                         .reduce(|left, right| coalesce_turn_inputs(&left, &right))
-                })
-            };
-            if let Some(raw_delivery) = &raw_delivery {
-                retain_native_delivery_ids(
-                    &mut container,
-                    raw_delivery,
-                    &input.session_state.emission_state,
-                );
+                    })
+                };
+                if let Some(raw_delivery) = &raw_delivery {
+                    retain_native_delivery_ids(
+                        &mut container,
+                        raw_delivery,
+                        &input.session_state.emission_state,
+                    );
+                }
+                return create_cancelled_model_call_batch_result(
+                    &input.serialized_context,
+                    None,
+                    &share(container),
+                    &initial_session,
+                    retained.as_ref(),
+                )
+                .await;
             }
-            return create_cancelled_model_call_batch_result(
-                &input.serialized_context,
-                None,
-                &share(container),
-                &initial_session,
-                retained.as_ref(),
-            )
-            .await;
-        }
-        Err(error) => return Err(error),
-    };
-    let history = ExecutionHistoryView::with_identity_stage(&initial_session, identity_stage)?;
-    let initial_emission_state = input.session_state.emission_state.clone();
+            Err(error) => return Err(error),
+        };
+        let history = ExecutionHistoryView::with_identity_stage(&initial_session, identity_stage)?;
+        let initial_emission_state = input.session_state.emission_state.clone();
 
-    if !initial_emission_state.session_started
-        && !container.has(&SESSION_TITLE_KEY)
-        && !container.has(&PARENT_SESSION_KEY)
-    {
-        let message: Option<UserContent> = raw_delivery.as_ref().and_then(|delivery| {
-            delivery
-                .payloads
-                .iter()
-                .find_map(|payload| payload.message.clone())
-        });
-        // eve: `deriveSessionTitle(rawDelivery?.title ?? message)`.
-        let title = match raw_delivery
-            .as_ref()
-            .and_then(|delivery| delivery.title.as_deref())
+        if !initial_emission_state.session_started
+            && !container.has(&SESSION_TITLE_KEY)
+            && !container.has(&PARENT_SESSION_KEY)
         {
-            Some(title) => derive_session_title_from_text(title),
-            None => message.as_ref().and_then(derive_session_title),
-        };
-        if let Some(title) = title {
-            container.set(&SESSION_TITLE_KEY, title);
-        }
-    }
-
-    let ctx = share(container);
-    if let Some(recorder) = &deps.held_request_admission {
-        ctx.lock()
-            .set_virtual_context(&super::held_request_admission::RECORDER, recorder.clone());
-    }
-    crate::inline_completion::install_inline_completion_journal(&ctx, workflow_ctx);
-    let background_tool_execution_provider =
-        crate::tasks::parent::tool_execution::BackgroundToolExecutionProvider {
-            workflow_ctx: workflow_ctx.clone(),
-        };
-    // The host-installed instrumentation runtime binds itself to this step: it supplies the
-    // harness's instrumentation hooks and the event-sink observer, and parks the turn span's
-    // identity on session state so a worker retry re-parents onto the same span.
-    let instrumentation = match crate::session::instrumentation::session_instrumentation_installer()
-    {
-        None => crate::session::instrumentation::BoundSessionInstrumentation::default(),
-        Some(installer) => {
-            installer
-                .bind(
-                    crate::session::instrumentation::BindSessionInstrumentationInput {
-                        ctx: &ctx,
-                        agent_name: bundle
-                            .resolved_agent()
-                            .config
-                            .as_ref()
-                            .map(|config| config.name.as_str())
-                            .unwrap_or(effective_agent.turn_agent.id.as_str()),
-                        root_session_id: &initial_session.session_id,
-                        session_id: &initial_session.session_id,
-                        environment: crate::node_step::instrumentation_environment(),
-                        adam_version: crate::node_step::ADAM_VERSION,
-                        has_input: delivery.is_some() || runtime_results.is_some(),
-                        session_state: initial_session.state.as_ref(),
-                    },
-                )
-                .await
-        }
-    };
-    if let Some((key, value)) = &instrumentation.session_state_patch {
-        let mut state = initial_session.state.clone().unwrap_or_default();
-        state.insert(key.clone(), value.clone());
-        initial_session = initial_session.with_state(Some(state));
-    }
-    // Prepare only the session trace boundary here, before the delivery is instrumented; turn
-    // trace state stays owned by the tool loop (eve: preparing it this early would persist stale
-    // principals and a stale start time for deliveries that never start a turn, the park path).
-    if let (Some(delivery), Some(harness)) = (&raw_delivery, &instrumentation.harness) {
-        // eve omits `turnId` from this call (unlike the tool loop's own `preparePreambleTrace`),
-        // so only the session boundary is prepared here; an empty turn id is adam's "no turn"
-        // sentinel for `prepare_preamble`, matching `active_turn_id`'s treatment elsewhere.
-        harness
-            .prepare_preamble(adam_harness::types::PreparePreambleInput {
-                sequence: initial_emission_state.sequence,
-                session_started: initial_emission_state.session_started,
-                turn_id: String::new(),
-            })
-            .await?;
-        harness
-            .start_channel_deliveries(adam_harness::types::StartChannelDeliveriesInput {
-                sequence: initial_emission_state.sequence,
-                turn_id: active_turn_id(&initial_emission_state),
-                delivery: delivery.clone(),
-            })
-            .await?;
-    }
-    // Definitions and dynamic connection scopes survive across turn steps. Each provider scope
-    // closes its lazily initialized clients when the step ends (see `connection_provider`).
-    let connection_registry = crate::connection_provider::connection_registry_for_session(
-        &bundle,
-        &initial_session.session_id,
-    );
-    // The runtime's resolver-driven lifecycles for this node: the per-event dispatcher the sink
-    // routes `observe` through, and the four resolver hooks the harness config takes.
-    let lifecycles = Arc::new(adam_runtime::lifecycles::SessionLifecycles::new(
-        adam_runtime::lifecycles::SessionLifecyclesInput {
-            bundle: bundle.clone(),
-            turn_agent: effective_agent.turn_agent.clone(),
-            catalog: crate::node_step::default_model_catalog()
-                .unwrap_or_else(|| Arc::new(adam_model::catalog::GatewayModelCatalog::new(None))),
-            // The deployed code revision: the compiled-artifact cache key, which folds in the
-            // source-graph hash, so a rebuild invalidates session-scoped dynamic resolutions.
-            runtime_revision:
-                adam_runtime::loaders::resolve_runtime_compiled_artifacts_versioned_cache_key(
-                    &adam_runtime::runtime_session::get_active_runtime_session(),
-                    &bundle.compiled_artifacts_source,
-                ),
-            abort: input.abort.clone(),
-            connection_registry: Some(Arc::new(
-                crate::connection_provider::RuntimeConnectionRegistry(connection_registry.clone()),
-            )),
-            prepared_tool_lowering: crate::node_step::default_prepared_tool_lowering(),
-            memory_instrumentation: None,
-        },
-    ));
-    adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &initial_session)?;
-    let hook_cancellation = match (
-        input.input.as_ref().and_then(|payload| payload.control),
-        input.abort.as_ref(),
-    ) {
-        (Some(TurnStepControl::Clear | TurnStepControl::Compact), _) => {
-            HookTurnCancellation::Ineligible
-        }
-        (None, Some(abort)) => HookTurnCancellation::Active {
-            turn_id: active_turn_id(&initial_emission_state),
-            abort: abort.clone(),
-        },
-        (None, None) if !bundle.hook_registry().is_empty() => {
-            return Err(SessionError::message(
-                "Authored turn hooks require the owning cancellation signal.",
-            ));
-        }
-        (None, None) => HookTurnCancellation::Ineligible,
-    };
-    let sink = create_session_event_sink_with_cancellation(
-        SessionEventSinkInput {
-            adapter: adapter.clone(),
-            ctx: ctx.clone(),
-            agent_id: effective_agent.turn_agent.id.clone(),
-            agent_name: bundle
-                .resolved_agent()
-                .config
+            let message: Option<UserContent> = raw_delivery.as_ref().and_then(|delivery| {
+                delivery
+                    .payloads
+                    .iter()
+                    .find_map(|payload| payload.message.clone())
+            });
+            // eve: `deriveSessionTitle(rawDelivery?.title ?? message)`.
+            let title = match raw_delivery
                 .as_ref()
-                .map(|config| config.name.clone()),
-            hook_registry: Arc::new(bundle.hook_registry().clone()),
-            session_writable: deps.session_writable.clone(),
-            session_id: initial_session.session_id.clone(),
-            is_first_turn: initial_emission_state.sequence == 0,
-            extensions: Arc::new(LifecycleEventSinkExtensions {
-                lifecycles: lifecycles.clone(),
-                inner: match &instrumentation.extensions {
-                    None => deps.extensions.clone(),
-                    Some(extensions) => Arc::new(ChainedEventSinkExtensions {
-                        first: extensions.clone(),
-                        second: deps.extensions.clone(),
-                    }),
-                },
-            }),
-        },
-        hook_cancellation,
-    );
-
-    // Run the adapter's deliver hook for each queued payload and coalesce the resulting step
-    // inputs; runtime results ride the same input.
-    let previous_adapter_state = match (&delivery, is_harness_between_turns(&initial_session)) {
-        (Some(_), false) => Some(sink.adapter_ctx.state_snapshot()),
-        (Some(_), true) if foreign_active_delivery => Some(sink.adapter_ctx.state_snapshot()),
-        _ => None,
-    };
-    let mut resolved: Option<StepInput> = None;
-    if let Some(delivery) = &delivery {
-        delivery
-            .validate_original_delivery_auth()
-            .map_err(SessionError::message)?;
-        let mut results: Vec<StepInput> = Vec::new();
-        for (payload_index, payload) in delivery.payloads.iter().enumerate() {
-            // `payload.state` (`ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching
-            // an already-running session) is the channel's to consume: eve's turn step hands the
-            // payload straight to the adapter's `deliver` hook, and only a *new* session shallow-
-            // merges the patch onto the adapter (`ChannelAddress::deliver`). The hook must see the
-            // live state untouched — Teams merges `pendingApprovalCards` with the existing entries
-            // winning — so no generic merge runs here; an adapter without a hook drops the patch.
-            let original = delivery
-                .original_delivery_auth
-                .as_ref()
-                .map(|entries| &entries[payload_index]);
-            let delivered_auth = match original {
-                Some(original) => original
-                    .auth
-                    .clone()
-                    .unwrap_or_else(|| previous_auth.clone().flatten()),
-                None => delivery
-                    .auth
-                    .clone()
-                    .unwrap_or_else(|| ctx.lock().get(&AUTH_KEY).cloned().flatten()),
+                .and_then(|delivery| delivery.title.as_deref())
+            {
+                Some(title) => derive_session_title_from_text(title),
+                None => message.as_ref().and_then(derive_session_title),
             };
-            let response_source = original
-                .and_then(|entry| entry.source_delivery_id.clone())
-                .or_else(|| {
-                    delivery
-                        .delivery_metadata
-                        .iter()
-                        .flatten()
-                        .find(|entry| entry.payload_index == payload_index as u64)
-                        .map(|entry| format!("channel:{}", entry.metadata.delivery_id))
-                        .or_else(|| {
-                            payload
-                                .approval_response_source_id
-                                .as_ref()
-                                .map(|source| format!("queue:{source}"))
-                        })
-                });
-            if foreign_active_delivery {
-                ctx.lock().set(&AUTH_KEY, delivered_auth.clone());
+            if let Some(title) = title {
+                container.set(&SESSION_TITLE_KEY, title);
             }
-            let projected = if adapter.behavior.has_deliver() {
-                scoped(
-                    ctx.clone(),
-                    adapter
-                        .behavior
-                        .deliver_with_source_indices(payload, &sink.adapter_ctx),
-                )
-                .await
-                .map_err(SessionError::from_box)?
-            } else {
-                adam_channel::adapter::AdapterDelivery {
-                    input: default_deliver_result(payload),
-                    source_indices: Some(adam_channel::adapter::DeliveryInputIndices::identity(
-                        payload,
-                    )),
+        }
+
+        let ctx = share(container);
+        if let Some(recorder) = &deps.held_request_admission {
+            ctx.lock()
+                .set_virtual_context(&super::held_request_admission::RECORDER, recorder.clone());
+        }
+        crate::inline_completion::install_inline_completion_journal(&ctx, workflow_ctx);
+        let background_tool_execution_provider =
+            crate::tasks::parent::tool_execution::BackgroundToolExecutionProvider {
+                workflow_ctx: workflow_ctx.clone(),
+            };
+        // The host-installed instrumentation runtime binds itself to this step: it supplies the
+        // harness's instrumentation hooks and the event-sink observer, and parks the turn span's
+        // identity on session state so a worker retry re-parents onto the same span.
+        let instrumentation =
+            match crate::session::instrumentation::session_instrumentation_installer() {
+                None => crate::session::instrumentation::BoundSessionInstrumentation::default(),
+                Some(installer) => {
+                    installer
+                        .bind(
+                            crate::session::instrumentation::BindSessionInstrumentationInput {
+                                ctx: &ctx,
+                                agent_name: bundle
+                                    .resolved_agent()
+                                    .config
+                                    .as_ref()
+                                    .map(|config| config.name.as_str())
+                                    .unwrap_or(effective_agent.turn_agent.id.as_str()),
+                                root_session_id: &initial_session.session_id,
+                                session_id: &initial_session.session_id,
+                                environment: crate::node_step::instrumentation_environment(),
+                                adam_version: crate::node_step::ADAM_VERSION,
+                                has_input: delivery.is_some() || runtime_results.is_some(),
+                                session_state: initial_session.state.as_ref(),
+                            },
+                        )
+                        .await
                 }
             };
-            let source_indices = projected.source_indices;
-            let outcome = projected.input;
-            if outcome.is_none()
-                && let (Some(capture), Some(origin)) = (
-                    adam_harness::usage_handoff::current_session_delivery_sink(),
-                    input.input.as_ref().and_then(|input| {
+        if let Some((key, value)) = &instrumentation.session_state_patch {
+            let mut state = initial_session.state.clone().unwrap_or_default();
+            state.insert(key.clone(), value.clone());
+            initial_session = initial_session.with_state(Some(state));
+        }
+        // Prepare only the session trace boundary here, before the delivery is instrumented; turn
+        // trace state stays owned by the tool loop (eve: preparing it this early would persist stale
+        // principals and a stale start time for deliveries that never start a turn, the park path).
+        if let (Some(delivery), Some(harness)) = (&raw_delivery, &instrumentation.harness) {
+            // eve omits `turnId` from this call (unlike the tool loop's own `preparePreambleTrace`),
+            // so only the session boundary is prepared here; an empty turn id is adam's "no turn"
+            // sentinel for `prepare_preamble`, matching `active_turn_id`'s treatment elsewhere.
+            harness
+                .prepare_preamble(adam_harness::types::PreparePreambleInput {
+                    sequence: initial_emission_state.sequence,
+                    session_started: initial_emission_state.session_started,
+                    turn_id: String::new(),
+                })
+                .await?;
+            harness
+                .start_channel_deliveries(adam_harness::types::StartChannelDeliveriesInput {
+                    sequence: initial_emission_state.sequence,
+                    turn_id: active_turn_id(&initial_emission_state),
+                    delivery: delivery.clone(),
+                })
+                .await?;
+        }
+        // Definitions and dynamic connection scopes survive across turn steps. Each provider scope
+        // closes its lazily initialized clients when the step ends (see `connection_provider`).
+        let connection_registry = crate::connection_provider::connection_registry_for_session(
+            &bundle,
+            &initial_session.session_id,
+        );
+        // The runtime's resolver-driven lifecycles for this node: the per-event dispatcher the sink
+        // routes `observe` through, and the four resolver hooks the harness config takes.
+        let lifecycles = Arc::new(adam_runtime::lifecycles::SessionLifecycles::new(
+            adam_runtime::lifecycles::SessionLifecyclesInput {
+                bundle: bundle.clone(),
+                turn_agent: effective_agent.turn_agent.clone(),
+                catalog: crate::node_step::default_model_catalog().unwrap_or_else(|| {
+                    Arc::new(adam_model::catalog::GatewayModelCatalog::new(None))
+                }),
+                // The deployed code revision: the compiled-artifact cache key, which folds in the
+                // source-graph hash, so a rebuild invalidates session-scoped dynamic resolutions.
+                runtime_revision:
+                    adam_runtime::loaders::resolve_runtime_compiled_artifacts_versioned_cache_key(
+                        &adam_runtime::runtime_session::get_active_runtime_session(),
+                        &bundle.compiled_artifacts_source,
+                    ),
+                abort: input.abort.clone(),
+                connection_registry: Some(Arc::new(
+                    crate::connection_provider::RuntimeConnectionRegistry(
+                        connection_registry.clone(),
+                    ),
+                )),
+                prepared_tool_lowering: crate::node_step::default_prepared_tool_lowering(),
+                memory_instrumentation: None,
+            },
+        ));
+        adam_harness::prompt_selection::publish_prompt_view_in(&ctx, &initial_session)?;
+        let hook_cancellation = match (
+            input.input.as_ref().and_then(|payload| payload.control),
+            input.abort.as_ref(),
+        ) {
+            (Some(TurnStepControl::Clear | TurnStepControl::Compact), _) => {
+                HookTurnCancellation::Ineligible
+            }
+            (None, Some(abort)) => HookTurnCancellation::Active {
+                turn_id: active_turn_id(&initial_emission_state),
+                abort: abort.clone(),
+            },
+            (None, None) if !bundle.hook_registry().is_empty() => {
+                return Err(SessionError::message(
+                    "Authored turn hooks require the owning cancellation signal.",
+                ));
+            }
+            (None, None) => HookTurnCancellation::Ineligible,
+        };
+        let sink = create_session_event_sink_with_cancellation(
+            SessionEventSinkInput {
+                adapter: adapter.clone(),
+                ctx: ctx.clone(),
+                agent_id: effective_agent.turn_agent.id.clone(),
+                agent_name: bundle
+                    .resolved_agent()
+                    .config
+                    .as_ref()
+                    .map(|config| config.name.clone()),
+                hook_registry: Arc::new(bundle.hook_registry().clone()),
+                session_writable: deps.session_writable.clone(),
+                session_id: initial_session.session_id.clone(),
+                is_first_turn: initial_emission_state.sequence == 0,
+                extensions: Arc::new(LifecycleEventSinkExtensions {
+                    lifecycles: lifecycles.clone(),
+                    inner: match &instrumentation.extensions {
+                        None => deps.extensions.clone(),
+                        Some(extensions) => Arc::new(ChainedEventSinkExtensions {
+                            first: extensions.clone(),
+                            second: deps.extensions.clone(),
+                        }),
+                    },
+                }),
+            },
+            hook_cancellation,
+        );
+
+        // Run the adapter's deliver hook for each queued payload and coalesce the resulting step
+        // inputs; runtime results ride the same input.
+        let previous_adapter_state = match (&delivery, is_harness_between_turns(&initial_session)) {
+            (Some(_), false) => Some(sink.adapter_ctx.state_snapshot()),
+            (Some(_), true) if foreign_active_delivery => Some(sink.adapter_ctx.state_snapshot()),
+            _ => None,
+        };
+        let mut resolved: Option<StepInput> = None;
+        if let Some(delivery) = &delivery {
+            delivery
+                .validate_original_delivery_auth()
+                .map_err(SessionError::message)?;
+            let mut results: Vec<StepInput> = Vec::new();
+            for (payload_index, payload) in delivery.payloads.iter().enumerate() {
+                // `payload.state` (`ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching
+                // an already-running session) is the channel's to consume: eve's turn step hands the
+                // payload straight to the adapter's `deliver` hook, and only a *new* session shallow-
+                // merges the patch onto the adapter (`ChannelAddress::deliver`). The hook must see the
+                // live state untouched — Teams merges `pendingApprovalCards` with the existing entries
+                // winning — so no generic merge runs here; an adapter without a hook drops the patch.
+                let original = delivery
+                    .original_delivery_auth
+                    .as_ref()
+                    .map(|entries| &entries[payload_index]);
+                let delivered_auth = match original {
+                    Some(original) => original
+                        .auth
+                        .clone()
+                        .unwrap_or_else(|| previous_auth.clone().flatten()),
+                    None => delivery
+                        .auth
+                        .clone()
+                        .unwrap_or_else(|| ctx.lock().get(&AUTH_KEY).cloned().flatten()),
+                };
+                let response_source = original
+                    .and_then(|entry| entry.source_delivery_id.clone())
+                    .or_else(|| {
+                        delivery
+                            .delivery_metadata
+                            .iter()
+                            .flatten()
+                            .find(|entry| entry.payload_index == payload_index as u64)
+                            .map(|entry| format!("channel:{}", entry.metadata.delivery_id))
+                            .or_else(|| {
+                                payload
+                                    .approval_response_source_id
+                                    .as_ref()
+                                    .map(|source| format!("queue:{source}"))
+                            })
+                    });
+                if foreign_active_delivery {
+                    ctx.lock().set(&AUTH_KEY, delivered_auth.clone());
+                }
+                let projected = if adapter.behavior.has_deliver() {
+                    scoped(
+                        ctx.clone(),
+                        adapter
+                            .behavior
+                            .deliver_with_source_indices(payload, &sink.adapter_ctx),
+                    )
+                    .await
+                    .map_err(SessionError::from_box)?
+                } else {
+                    adam_channel::adapter::AdapterDelivery {
+                        input: default_deliver_result(payload),
+                        source_indices: Some(
+                            adam_channel::adapter::DeliveryInputIndices::identity(payload),
+                        ),
+                    }
+                };
+                let source_indices = projected.source_indices;
+                let outcome = projected.input;
+                if outcome.is_none()
+                    && let (Some(capture), Some(origin)) = (
+                        adam_harness::usage_handoff::current_session_delivery_sink(),
+                        input.input.as_ref().and_then(|input| {
+                            input
+                                .delivery_origins
+                                .iter()
+                                .find(|origin| origin.selected_index == payload_index)
+                        }),
+                    )
+                {
+                    capture.record_skipped_delivery(&origin.event_id, origin.payload_index)?;
+                }
+
+                if foreign_active_delivery {
+                    ctx.lock().set(&AUTH_KEY, previous_auth.clone().flatten());
+                }
+                if let Some(mut result) = outcome {
+                    // Adapter/serialized selectors cannot choose a native carrier.
+                    result.session_delivery_carriers = None;
+                    let native_origin = input.input.as_ref().and_then(|input| {
                         input
                             .delivery_origins
                             .iter()
                             .find(|origin| origin.selected_index == payload_index)
-                    }),
-                )
-            {
-                capture.record_skipped_delivery(&origin.event_id, origin.payload_index)?;
-            }
-
-            if foreign_active_delivery {
-                ctx.lock().set(&AUTH_KEY, previous_auth.clone().flatten());
-            }
-            if let Some(mut result) = outcome {
-                // Adapter/serialized selectors cannot choose a native carrier.
-                result.session_delivery_carriers = None;
-                let native_origin = input.input.as_ref().and_then(|input| {
-                    input
-                        .delivery_origins
-                        .iter()
-                        .find(|origin| origin.selected_index == payload_index)
-                });
-                validate_native_delivery_indices(&result, payload, &source_indices, native_origin)?;
-
-                // Adapter output cannot choose the authenticated responder attribution.
-                result.attributed_input_responses =
-                    result.input_responses.take().map(|responses| {
-                        responses
-                            .into_iter()
-                            .map(|response| adam_protocol::AttributedInputResponse {
-                                auth: delivered_auth.clone(),
-                                source_delivery_id: response_source.clone(),
-                                response,
-                            })
-                            .collect()
                     });
-                // Adapter output cannot manufacture acknowledgement credit. Match only the
-                // exact structured answer retained beside this native turn input.
-                result.native_approval_receipts = result
-                    .attributed_input_responses
-                    .iter()
-                    .flatten()
-                    .filter_map(|entry| {
-                        let evidence = input
-                            .input
-                            .as_ref()
-                            .map(|input| input.receipt_evidence.as_slice())
-                            .unwrap_or_default();
-                        let receipt = super::delivery_receipts::receipt_for_response(
-                            evidence,
-                            &initial_session.session_id,
-                            payload.approval_response_source_id.as_deref(),
-                            &entry.response,
-                        )?;
-                        adam_protocol::NativeApprovalReceipt::for_admitted_response(
-                            receipt,
-                            &initial_session.session_id,
-                            entry.auth.clone(),
-                            entry.source_delivery_id.clone(),
-                            entry.response.clone(),
-                        )
-                    })
-                    .collect();
-                adam_channel::input_text::bind_delivered_input_text(
-                    payload,
-                    &mut result,
-                    delivered_auth.clone(),
-                    response_source.clone(),
-                );
-                if let Some(origin) = input.input.as_ref().and_then(|input| {
-                    input
-                        .delivery_origins
+                    validate_native_delivery_indices(
+                        &result,
+                        payload,
+                        &source_indices,
+                        native_origin,
+                    )?;
+
+                    // Adapter output cannot choose the authenticated responder attribution.
+                    result.attributed_input_responses =
+                        result.input_responses.take().map(|responses| {
+                            responses
+                                .into_iter()
+                                .map(|response| adam_protocol::AttributedInputResponse {
+                                    auth: delivered_auth.clone(),
+                                    source_delivery_id: response_source.clone(),
+                                    response,
+                                })
+                                .collect()
+                        });
+                    // Adapter output cannot manufacture acknowledgement credit. Match only the
+                    // exact structured answer retained beside this native turn input.
+                    result.native_approval_receipts = result
+                        .attributed_input_responses
                         .iter()
-                        .find(|origin| origin.selected_index == payload_index)
-                }) {
-                    bind_native_delivery_carriers(&mut result, payload, &source_indices, origin);
-                }
-                if foreign_active_delivery {
-                    // A responder's button answer cannot steer through adapter-added text.
-                    result.message = None;
-                    result.message_auth = None;
-                    result.input_text = None;
-                    result.message_source_delivery_id = None;
-                    if let Some(carriers) = result.session_delivery_carriers.as_mut() {
-                        carriers.message = None;
+                        .flatten()
+                        .filter_map(|entry| {
+                            let evidence = input
+                                .input
+                                .as_ref()
+                                .map(|input| input.receipt_evidence.as_slice())
+                                .unwrap_or_default();
+                            let receipt = super::delivery_receipts::receipt_for_response(
+                                evidence,
+                                &initial_session.session_id,
+                                payload.approval_response_source_id.as_deref(),
+                                &entry.response,
+                            )?;
+                            adam_protocol::NativeApprovalReceipt::for_admitted_response(
+                                receipt,
+                                &initial_session.session_id,
+                                entry.auth.clone(),
+                                entry.source_delivery_id.clone(),
+                                entry.response.clone(),
+                            )
+                        })
+                        .collect();
+                    adam_channel::input_text::bind_delivered_input_text(
+                        payload,
+                        &mut result,
+                        delivered_auth.clone(),
+                        response_source.clone(),
+                    );
+                    if let Some(origin) = input.input.as_ref().and_then(|input| {
+                        input
+                            .delivery_origins
+                            .iter()
+                            .find(|origin| origin.selected_index == payload_index)
+                    }) {
+                        bind_native_delivery_carriers(
+                            &mut result,
+                            payload,
+                            &source_indices,
+                            origin,
+                        );
                     }
-                    result.context = None;
-                    result.client_context = None;
-                    result.output_schema = None;
+                    if foreign_active_delivery {
+                        // A responder's button answer cannot steer through adapter-added text.
+                        result.message = None;
+                        result.message_auth = None;
+                        result.input_text = None;
+                        result.message_source_delivery_id = None;
+                        if let Some(carriers) = result.session_delivery_carriers.as_mut() {
+                            carriers.message = None;
+                        }
+                        result.context = None;
+                        result.client_context = None;
+                        result.output_schema = None;
+                    }
+                    // `getBackgroundTaskDelivery(delivery)`: a task-owned delivery stamps its
+                    // messages with the `execution.background_task` framework kind.
+                    results.push(
+                        if adam_tasks::delivery_context::background_task_delivery_id(delivery)
+                            .is_some()
+                        {
+                            adam_tasks::delivery_context::mark_background_task_step_input(result)
+                        } else {
+                            result
+                        },
+                    );
                 }
-                // `getBackgroundTaskDelivery(delivery)`: a task-owned delivery stamps its
-                // messages with the `execution.background_task` framework kind.
-                results.push(
-                    if adam_tasks::delivery_context::background_task_delivery_id(delivery).is_some()
-                    {
-                        adam_tasks::delivery_context::mark_background_task_step_input(result)
-                    } else {
-                        result
-                    },
+            }
+            resolved = results
+                .into_iter()
+                .reduce(|left, right| coalesce_turn_inputs(&left, &right));
+        }
+
+        let ignored_active_delivery =
+            delivery.is_some() && resolved.is_none() && !is_harness_between_turns(&initial_session);
+        {
+            let mut guard = ctx.lock();
+            if ignored_active_delivery || foreign_active_delivery {
+                // The adapter sees the responder, while execution and the reply destination
+                // remain bound to the person who owns the turn.
+                match previous_auth.clone() {
+                    None => {
+                        guard.delete(&AUTH_KEY);
+                    }
+                    Some(auth) => {
+                        guard.set(&AUTH_KEY, auth);
+                    }
+                }
+                if let Some(state) = previous_adapter_state {
+                    *sink.adapter_ctx.state.lock() = state;
+                }
+            }
+            if !ignored_active_delivery && let Some(raw_delivery) = &raw_delivery {
+                retain_native_delivery_ids(&mut guard, raw_delivery, &initial_emission_state);
+            }
+            if raw_delivery.is_some() {
+                let state = sink.adapter_ctx.state_snapshot();
+                set_channel_context(&mut guard, adapter.with_state(state));
+            }
+        }
+
+        if let Some(runtime_results) = &runtime_results {
+            let mut next = resolved.unwrap_or_default();
+            next.runtime_action_results = Some(runtime_results.results.clone());
+            resolved = Some(next);
+        }
+
+        // A task wake carries its cohort's `[Task state]` as delivery context and selects the
+        // pending/settled delivery policy (`resolveTaskDeliveryContext`).
+        let mut task_root_turn_id: Option<String> = None;
+        if let (Some(next), Some(task_delivery_id)) =
+            (resolved.as_mut(), &background_task_delivery_id)
+            && let Some(task_context) = resolve_task_delivery_context(
+                initial_session.state.as_ref(),
+                task_delivery_id,
+                task_delivery_policy,
+            )
+            .map_err(|error| SessionError::message(error.to_string()))?
+        {
+            task_root_turn_id = Some(task_context.root_turn_id.clone());
+            ctx.lock().set(
+                &TURN_TASK_DELIVERY_KEY,
+                match task_context.phase {
+                    CohortPhase::Pending => TaskDeliveryPhase::Pending,
+                    CohortPhase::Settled => TaskDeliveryPhase::Settled,
+                },
+            );
+            next.context
+                .get_or_insert_with(Vec::new)
+                .push(task_context.context);
+        }
+        // Tasks this turn has launched keep the launch-acknowledgement policy
+        // (`resolveInitiatingTaskContext`).
+        {
+            let mut guard = ctx.lock();
+            // `activityCohort.updateActivityRootForDelivery`: the cohort this turn reports under.
+            crate::activity_cohort::update_activity_root_for_delivery(
+                &mut guard,
+                &active_turn_id(&initial_emission_state),
+                if ignored_active_delivery || foreign_active_delivery {
+                    None
+                } else {
+                    raw_delivery.as_ref()
+                },
+                initial_session.state.as_ref(),
+                task_root_turn_id.as_deref(),
+            );
+            if matches!(
+                guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
+                Some(TaskDeliveryPhase::None | TaskDeliveryPhase::Initiating)
+            ) && resolve_initiating_task_context(
+                initial_session.state.as_ref(),
+                &active_turn_id(&initial_emission_state),
+            )
+            .map_err(|error| SessionError::message(error.to_string()))?
+            .is_some()
+            {
+                guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::Initiating);
+            }
+        }
+
+        // A delivery the adapter fully consumed while the session is parked never starts a turn.
+        if delivery.is_some() && resolved.is_none() && is_harness_between_turns(&initial_session) {
+            let aliased = {
+                let guard = ctx.lock();
+                reconcile_session_continuation_token(&*guard, &initial_session)
+            };
+            let next_state = if aliased == initial_session {
+                input.session_state.clone()
+            } else {
+                create_durable_session_state(&aliased)
+            };
+            let serialized = serialize_context(&ctx.lock())?;
+            return Ok(DurableStepResult {
+                action: DurableStepAction::Park {
+                    pending: derive_pending_state(&aliased),
+                    settled: None,
+                },
+                fields: DurableStepResultFields {
+                    workflow_agents: Default::default(),
+                    background_task_context: None,
+                    background_task_state: None,
+                    background_tasks: None,
+                    serialized_context: serialized,
+                    session_state: next_state,
+                },
+            });
+        }
+
+        {
+            let mut guard = ctx.lock();
+            let static_model = match &effective_agent.turn_agent.model {
+                adam_runtime::bootstrap::RuntimeTurnAgentModel::Static(model) => {
+                    Some(adam_context::keys::RuntimeModelReference {
+                        model: model.clone(),
+                        reasoning: effective_agent.turn_agent.reasoning,
+                    })
+                }
+                _ => None,
+            };
+            // Set before the runtime-revision refresh below, as eve does: session-scoped resolvers
+            // read the effective model.
+            guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, static_model);
+            // Framework tools (`connection_search`, wrapped connection tools) and `ctx.get_token` /
+            // `ctx.require_auth` reach the connections tier through `ConnectionProvider`, which runs
+            // inside the step's context scope: that scope clears every virtual value first, so an
+            // install here would be gone before the first model call.
+            // The origin interactive sign-in callbacks are minted against (`CallbackBaseUrlKey` from
+            // `resolveWorkflowCallbackBaseUrl(getWorkflowMetadata().url)` in eve's turn step).
+            // Without it every `start_authorization` fails closed with "no authorization callback
+            // URL could be minted".
+            if let Some(base_url) = crate::workflow_callback_url::callback_base_url() {
+                guard.set(
+                    &adam_harness::authorization::CALLBACK_BASE_URL_KEY,
+                    base_url,
                 );
             }
         }
-        resolved = results
-            .into_iter()
-            .reduce(|left, right| coalesce_turn_inputs(&left, &right));
-    }
 
-    let ignored_active_delivery =
-        delivery.is_some() && resolved.is_none() && !is_harness_between_turns(&initial_session);
-    {
-        let mut guard = ctx.lock();
-        if ignored_active_delivery || foreign_active_delivery {
-            // The adapter sees the responder, while execution and the reply destination
-            // remain bound to the person who owns the turn.
-            match previous_auth.clone() {
-                None => {
-                    guard.delete(&AUTH_KEY);
-                }
-                Some(auth) => {
-                    guard.set(&AUTH_KEY, auth);
-                }
-            }
-            if let Some(state) = previous_adapter_state {
-                *sink.adapter_ctx.state.lock() = state;
-            }
-        }
-        if !ignored_active_delivery && let Some(raw_delivery) = &raw_delivery {
-            retain_native_delivery_ids(&mut guard, raw_delivery, &initial_emission_state);
-        }
-        if raw_delivery.is_some() {
-            let state = sink.adapter_ctx.state_snapshot();
-            set_channel_context(&mut guard, adapter.with_state(state));
-        }
-    }
-
-    if let Some(runtime_results) = &runtime_results {
-        let mut next = resolved.unwrap_or_default();
-        next.runtime_action_results = Some(runtime_results.results.clone());
-        resolved = Some(next);
-    }
-
-    // A task wake carries its cohort's `[Task state]` as delivery context and selects the
-    // pending/settled delivery policy (`resolveTaskDeliveryContext`).
-    let mut task_root_turn_id: Option<String> = None;
-    if let (Some(next), Some(task_delivery_id)) = (resolved.as_mut(), &background_task_delivery_id)
-        && let Some(task_context) = resolve_task_delivery_context(
-            initial_session.state.as_ref(),
-            task_delivery_id,
-            task_delivery_policy,
-        )
-        .map_err(|error| SessionError::message(error.to_string()))?
-    {
-        task_root_turn_id = Some(task_context.root_turn_id.clone());
-        ctx.lock().set(
-            &TURN_TASK_DELIVERY_KEY,
-            match task_context.phase {
-                CohortPhase::Pending => TaskDeliveryPhase::Pending,
-                CohortPhase::Settled => TaskDeliveryPhase::Settled,
-            },
-        );
-        next.context
-            .get_or_insert_with(Vec::new)
-            .push(task_context.context);
-    }
-    // Tasks this turn has launched keep the launch-acknowledgement policy
-    // (`resolveInitiatingTaskContext`).
-    {
-        let mut guard = ctx.lock();
-        // `activityCohort.updateActivityRootForDelivery`: the cohort this turn reports under.
-        crate::activity_cohort::update_activity_root_for_delivery(
-            &mut guard,
-            &active_turn_id(&initial_emission_state),
-            if ignored_active_delivery || foreign_active_delivery {
-                None
-            } else {
-                raw_delivery.as_ref()
-            },
-            initial_session.state.as_ref(),
-            task_root_turn_id.as_deref(),
-        );
-        if matches!(
-            guard.get(&TURN_TASK_DELIVERY_KEY).copied(),
-            Some(TaskDeliveryPhase::None | TaskDeliveryPhase::Initiating)
-        ) && resolve_initiating_task_context(
-            initial_session.state.as_ref(),
-            &active_turn_id(&initial_emission_state),
-        )
-        .map_err(|error| SessionError::message(error.to_string()))?
-        .is_some()
-        {
-            guard.set(&TURN_TASK_DELIVERY_KEY, TaskDeliveryPhase::Initiating);
-        }
-    }
-
-    // A delivery the adapter fully consumed while the session is parked never starts a turn.
-    if delivery.is_some() && resolved.is_none() && is_harness_between_turns(&initial_session) {
-        let aliased = {
-            let guard = ctx.lock();
-            reconcile_session_continuation_token(&*guard, &initial_session)
-        };
-        let next_state = if aliased == initial_session {
-            input.session_state.clone()
+        // Session-scoped dynamic tools and subagents follow the deployed code revision (eve's
+        // `refreshDynamicSession{Subagents,Tools}ForRuntimeRevision`): a fresh session records the
+        // revision its first resolution counts against; a resumed one re-resolves when the
+        // deployment changed, and turn-scoped tool callbacks a fresh process lost are re-registered.
+        let runtime_identity =
+            crate::node_step::build_runtime_identity(&bundle.node, &effective_agent.turn_agent);
+        if !initial_emission_state.session_started {
+            lifecycles.seed_runtime_revision(&ctx);
         } else {
-            create_durable_session_state(&aliased)
-        };
-        let serialized = serialize_context(&ctx.lock())?;
-        return Ok(DurableStepResult {
-            action: DurableStepAction::Park {
-                pending: derive_pending_state(&aliased),
-                settled: None,
-            },
-            fields: DurableStepResultFields {
-                workflow_agents: Default::default(),
-                background_task_context: None,
-                background_task_state: None,
-                background_tasks: None,
-                serialized_context: serialized,
-                session_state: next_state,
-            },
-        });
-    }
-
-    {
-        let mut guard = ctx.lock();
-        let static_model = match &effective_agent.turn_agent.model {
-            adam_runtime::bootstrap::RuntimeTurnAgentModel::Static(model) => {
-                Some(adam_context::keys::RuntimeModelReference {
-                    model: model.clone(),
-                    reasoning: effective_agent.turn_agent.reasoning,
-                })
-            }
-            _ => None,
-        };
-        // Set before the runtime-revision refresh below, as eve does: session-scoped resolvers
-        // read the effective model.
-        guard.set_virtual_context(&STATIC_MODEL_REFERENCE_KEY, static_model);
-        // Framework tools (`connection_search`, wrapped connection tools) and `ctx.get_token` /
-        // `ctx.require_auth` reach the connections tier through `ConnectionProvider`, which runs
-        // inside the step's context scope: that scope clears every virtual value first, so an
-        // install here would be gone before the first model call.
-        // The origin interactive sign-in callbacks are minted against (`CallbackBaseUrlKey` from
-        // `resolveWorkflowCallbackBaseUrl(getWorkflowMetadata().url)` in eve's turn step).
-        // Without it every `start_authorization` fails closed with "no authorization callback
-        // URL could be minted".
-        if let Some(base_url) = crate::workflow_callback_url::callback_base_url() {
-            guard.set(
-                &adam_harness::authorization::CALLBACK_BASE_URL_KEY,
-                base_url,
-            );
-        }
-    }
-
-    // Session-scoped dynamic tools and subagents follow the deployed code revision (eve's
-    // `refreshDynamicSession{Subagents,Tools}ForRuntimeRevision`): a fresh session records the
-    // revision its first resolution counts against; a resumed one re-resolves when the
-    // deployment changed, and turn-scoped tool callbacks a fresh process lost are re-registered.
-    let runtime_identity =
-        crate::node_step::build_runtime_identity(&bundle.node, &effective_agent.turn_agent);
-    if !initial_emission_state.session_started {
-        lifecycles.seed_runtime_revision(&ctx);
-    } else {
-        let messages = history.initial().messages.clone();
-        let refresh_event = adam_protocol::SessionStartedData {
-            invocation: None,
-            runtime: Some(runtime_identity.clone()),
-            trace: None,
-        };
-        scoped(
-            ctx.clone(),
-            lifecycles.refresh_for_runtime_revision(&ctx, &refresh_event, &messages),
-        )
-        .await
-        .map_err(SessionError::from_box)?;
-        // Only the active parked turn owns callbacks to restore. Between turns, the next
-        // turn.started event must establish its context before authored resolvers run.
-        if !is_harness_between_turns(&initial_session) {
-            let turn_started =
-                adam_protocol::StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {
-                    sequence: initial_emission_state.sequence,
-                    turn_id: active_turn_id(&initial_emission_state),
-                    trace: None,
-                });
+            let messages = history.initial().messages.clone();
+            let refresh_event = adam_protocol::SessionStartedData {
+                invocation: None,
+                runtime: Some(runtime_identity.clone()),
+                trace: None,
+            };
             scoped(
                 ctx.clone(),
-                lifecycles.rebind_turn_dynamic_tool_callbacks(&ctx, &turn_started, &messages),
+                lifecycles.refresh_for_runtime_revision(&ctx, &refresh_event, &messages),
             )
             .await
             .map_err(SessionError::from_box)?;
+            // Only the active parked turn owns callbacks to restore. Between turns, the next
+            // turn.started event must establish its context before authored resolvers run.
+            if !is_harness_between_turns(&initial_session) {
+                let turn_started =
+                    adam_protocol::StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {
+                        sequence: initial_emission_state.sequence,
+                        turn_id: active_turn_id(&initial_emission_state),
+                        trace: None,
+                    });
+                scoped(
+                    ctx.clone(),
+                    lifecycles.rebind_turn_dynamic_tool_callbacks(&ctx, &turn_started, &messages),
+                )
+                .await
+                .map_err(SessionError::from_box)?;
+            }
         }
-    }
 
-    let model_resolver = model_resolver_from_context(&*ctx.lock())?;
-    let control = input.input.as_ref().and_then(|input| input.control);
-    let history_projector = history.projector();
-    let harness = create_execution_node_step(CreateExecutionNodeStepInput {
-        session_usage_limit: effective_agent.session_usage_limit.clone(),
-        approval_wait_message_policy: deps.approval_wait_message_policy,
-        input_text_policy: input_text_policy_from_context(&*ctx.lock()),
-        steering: input.steering.clone(),
-        abort: input.abort.clone(),
-        capabilities,
-        clear_only: control == Some(TurnStepControl::Clear),
-        compact_only: control == Some(TurnStepControl::Compact),
-        handle_event: Some(sink.handle_event.clone()),
-        history_projector: Some(history_projector),
-        history_view: Some(history.initial().clone()),
-        instrumentation: instrumentation.harness.clone(),
-        mode,
-        model_resolver,
-        model_resolution_scope: adam_runtime::model::RuntimeModelResolutionScope {
-            module_map: bundle.module_map.clone(),
-            node_id: bundle.node_id.clone(),
-        },
-        node: bundle.node.clone(),
-        turn_agent: effective_agent.turn_agent.clone(),
-        tasks_enabled: None,
-        lifecycles: Some(lifecycles.clone()),
-    })
-    .with_provider_call_ids(provider_call_ids);
+        let model_resolver = model_resolver_from_context(&*ctx.lock())?;
+        let control = input.input.as_ref().and_then(|input| input.control);
+        let history_projector = history.projector();
+        let harness = create_execution_node_step(CreateExecutionNodeStepInput {
+            session_usage_limit: effective_agent.session_usage_limit.clone(),
+            approval_wait_message_policy: deps.approval_wait_message_policy,
+            input_text_policy: input_text_policy_from_context(&*ctx.lock()),
+            steering: input.steering.clone(),
+            abort: input.abort.clone(),
+            capabilities,
+            clear_only: control == Some(TurnStepControl::Clear),
+            compact_only: control == Some(TurnStepControl::Compact),
+            handle_event: Some(sink.handle_event.clone()),
+            history_projector: Some(history_projector),
+            history_view: Some(history.initial().clone()),
+            instrumentation: instrumentation.harness.clone(),
+            mode,
+            model_resolver,
+            model_resolution_scope: adam_runtime::model::RuntimeModelResolutionScope {
+                module_map: bundle.module_map.clone(),
+                node_id: bundle.node_id.clone(),
+            },
+            node: bundle.node.clone(),
+            turn_agent: effective_agent.turn_agent.clone(),
+            tasks_enabled: None,
+            lifecycles: Some(lifecycles.clone()),
+        })
+        .with_provider_call_ids(provider_call_ids);
 
-    // `runStep`: the harness step runs inside the framework context scope, so the session
-    // provider has published `eve.session` before any tool executes.
-    let harness = Arc::new(harness);
-    let agent_output_schema = effective_agent.turn_agent.output_schema.clone();
-    let emit = sink.handle_event.clone();
-    let history_view = history.initial().clone();
-    // The checkpoint of the last model call that committed inside the batch: cancellation
-    // commits it rather than discarding the work it already did.
-    let completed_model_call: Arc<parking_lot::Mutex<Option<CompletedModelCallCheckpoint>>> =
-        Arc::new(parking_lot::Mutex::new(None));
-    let authorization_reports: Arc<
-        parking_lot::Mutex<Vec<Arc<adam_harness::authorization::CompletionReport>>>,
-    > = Arc::default();
-    // Entry cancellation uses the same durable cancellation conversion as a cancelled batch.
-    // It must settle before park-resume stages without escaping as a failed native attempt.
-    let outcome = if let Err(error) = throw_if_turn_aborted(input.abort.as_ref()) {
-        Err(SessionError::from(error))
-    } else {
-        let resolved_for_batch = resolved.clone();
-        run_model_call_batch(
+        // `runStep`: the harness step runs inside the framework context scope, so the session
+        // provider has published `eve.session` before any tool executes.
+        let harness = Arc::new(harness);
+        let agent_output_schema = effective_agent.turn_agent.output_schema.clone();
+        let emit = sink.handle_event.clone();
+        let history_view = history.initial().clone();
+        // The checkpoint of the last model call that committed inside the batch: cancellation
+        // commits it rather than discarding the work it already did.
+        let completed_model_call: Arc<parking_lot::Mutex<Option<CompletedModelCallCheckpoint>>> =
+            Arc::new(parking_lot::Mutex::new(None));
+        let authorization_reports: Arc<
+            parking_lot::Mutex<Vec<Arc<adam_harness::authorization::CompletionReport>>>,
+        > = Arc::default();
+        // Entry cancellation uses the same durable cancellation conversion as a cancelled batch.
+        // It must settle before park-resume stages without escaping as a failed native attempt.
+        let outcome = if let Err(error) = throw_if_turn_aborted(input.abort.as_ref()) {
+            Err(SessionError::from(error))
+        } else {
+            let resolved_for_batch = resolved.clone();
+            run_model_call_batch(
             input.steering.as_ref(),
             resolved.clone(),
             initial_session.clone(),
@@ -1303,79 +1320,80 @@ async fn run_session_step_with_completion_journal(
             },
         )
         .await
-    };
+        };
 
-    instrumentation.finish();
-    let step_result = match outcome {
-        Ok(result) => result,
-        Err(error) => {
-            // The native dead sink owns this failure even if its caller cancelled meanwhile.
-            // Its usage-only handoff and fresh writer retry cannot be replaced by rollback.
-            if adam_harness::session_stream_write_error::find_session_stream_write_error(&error)
-                .is_some()
-            {
-                return Err(error);
+        instrumentation.finish();
+        let step_result = match outcome {
+            Ok(result) => result,
+            Err(error) => {
+                // The native dead sink owns this failure even if its caller cancelled meanwhile.
+                // Its usage-only handoff and fresh writer retry cannot be replaced by rollback.
+                if adam_harness::session_stream_write_error::find_session_stream_write_error(&error)
+                    .is_some()
+                {
+                    return Err(error);
+                }
+                // A trusted cleanup failure must never become cancellation rollback of effects.
+                if error.is_boundary_hook()
+                    || (!error.is_turn_cancellation()
+                        && !input
+                            .abort
+                            .as_ref()
+                            .is_some_and(|abort| abort.is_cancelled()))
+                {
+                    return Err(error);
+                }
+                let checkpoint = completed_model_call.lock().clone();
+                let mut cancelled = create_cancelled_model_call_batch_result(
+                    &input.serialized_context,
+                    checkpoint.as_ref(),
+                    &ctx,
+                    &initial_session,
+                    resolved.as_ref(),
+                )
+                .await?;
+                for state in std::iter::once(&mut cancelled.fields.session_state)
+                    .chain(cancelled.fields.background_task_state.iter_mut())
+                {
+                    state.snapshot.session.state =
+                        adam_harness::authorization::fold_completion_reports(
+                            &state.session_id,
+                            state.snapshot.session.state.as_ref(),
+                            &authorization_reports.lock(),
+                        )?;
+                }
+                return Ok(cancelled);
             }
-            // A trusted cleanup failure must never become cancellation rollback of effects.
-            if error.is_boundary_hook()
-                || (!error.is_turn_cancellation()
-                    && !input
-                        .abort
-                        .as_ref()
-                        .is_some_and(|abort| abort.is_cancelled()))
-            {
-                return Err(error);
-            }
-            let checkpoint = completed_model_call.lock().clone();
-            let mut cancelled = create_cancelled_model_call_batch_result(
-                &input.serialized_context,
-                checkpoint.as_ref(),
-                &ctx,
-                &initial_session,
-                resolved.as_ref(),
-            )
-            .await?;
-            for state in std::iter::once(&mut cancelled.fields.session_state)
-                .chain(cancelled.fields.background_task_state.iter_mut())
-            {
-                state.snapshot.session.state =
-                    adam_harness::authorization::fold_completion_reports(
-                        &state.session_id,
-                        state.snapshot.session.state.as_ref(),
-                        &authorization_reports.lock(),
-                    )?;
-            }
-            return Ok(cancelled);
+        };
+
+        let aliased = {
+            let guard = ctx.lock();
+            reconcile_session_continuation_token(&*guard, &step_result.session)
+        };
+        let aliased = match &deps.held_request_admission {
+            Some(recorder) => recorder.fold(&aliased)?,
+            None => aliased,
+        };
+        let next_serialized_context = serialize_context(&ctx.lock())?;
+        let step_result = step_result.with_session(aliased);
+        let mut durable = resolve_session_step_result_for_turn(
+            &step_result,
+            next_serialized_context,
+            mode,
+            &input.serialized_context,
+            Some(&active_turn_id(&initial_emission_state)),
+            control.is_none(),
+        )?;
+        // `resolveWorkflowAgentMetadata(ctx)`: eve resolves the callable-agent snapshot from the
+        // live step context when it dispatches the coordination batch. The owner dispatches after
+        // this step returns, so the snapshot rides out with the durable result.
+        durable.fields.workflow_agents =
+            crate::tools::workflow::agent_metadata::resolve_workflow_agent_metadata(&ctx.lock());
+        if matches!(durable.action, DurableStepAction::Done { .. }) {
+            sink.close().await?;
         }
-    };
-
-    let aliased = {
-        let guard = ctx.lock();
-        reconcile_session_continuation_token(&*guard, &step_result.session)
-    };
-    let aliased = match &deps.held_request_admission {
-        Some(recorder) => recorder.fold(&aliased)?,
-        None => aliased,
-    };
-    let next_serialized_context = serialize_context(&ctx.lock())?;
-    let step_result = step_result.with_session(aliased);
-    let mut durable = resolve_session_step_result_for_turn(
-        &step_result,
-        next_serialized_context,
-        mode,
-        &input.serialized_context,
-        Some(&active_turn_id(&initial_emission_state)),
-        control.is_none(),
-    )?;
-    // `resolveWorkflowAgentMetadata(ctx)`: eve resolves the callable-agent snapshot from the
-    // live step context when it dispatches the coordination batch. The owner dispatches after
-    // this step returns, so the snapshot rides out with the durable result.
-    durable.fields.workflow_agents =
-        crate::tools::workflow::agent_metadata::resolve_workflow_agent_metadata(&ctx.lock());
-    if matches!(durable.action, DurableStepAction::Done { .. }) {
-        sink.close().await?;
-    }
-    Ok(durable)
+        Ok(durable)
+    })
 }
 
 async fn emit_actor_scope_rejection(

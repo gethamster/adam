@@ -84,7 +84,10 @@ fn turn_step_failure(
         "turn step attempt failed before durable checkpoint"
     );
     let message = format!("Turn step failed ({error_name}; errorId: {TURN_STEP_FAILURE_ID}).");
-    if error.is_boundary_hook() || super::delivery_publication::is_publication_failure(error) {
+    if error.is_boundary_hook()
+        || (super::delivery_publication::is_publication_failure(error)
+            && !super::delivery_publication::is_confirmed_publication_rollback(error))
+    {
         // A native cleanup failure that escaped settlement cannot safely rerun the durable
         // step and its already-started tool effects.
         adam_workflow::StepError::fatal(message)
@@ -127,6 +130,17 @@ fn finish_turn_step_result<'a>(
             return Err(adam_workflow::StepError::fatal(
                 "The failed Session step's usage handoff could not be verified.",
             ));
+        }
+        if result.is_ok()
+            && let Err(error) = handoff.persist_known_completion().await
+        {
+            return Err(if error.is_execution_ownership_lost() {
+                adam_workflow::StepError::OwnershipLost
+            } else {
+                adam_workflow::StepError::fatal(
+                    "The completed Session step's usage handoff could not be verified.",
+                )
+            });
         }
         let result = result.map_err(|error| turn_step_failure(&error, step))?;
         // eve's turn step tags the run with the title it derived for a top-level
@@ -549,127 +563,143 @@ impl SessionExecution {
     /// session checkpoint) is the step input, and the durable result is memoized, so a worker
     /// that dies mid-turn replays the committed result instead of re-running the model call. The
     /// abort and steering signals stay process-local and are re-attached on each attempt.
-    async fn run_turn_step(
+    fn run_turn_step(
         &self,
         input: TurnStepInput,
-    ) -> SessionResult<(
-        DurableStepResult,
-        adam_workflow::store::SessionCompletedSource,
-    )> {
-        let journal = TurnStepJournalInput::from(&input);
-        let payload = serde_json::to_value(&journal)?;
-        let deps = self.deps.clone();
-        let abort = input.abort.clone();
-        let steering = input.steering.clone();
-        let workflow_ctx = self.ctx.clone();
-        let session_id = self.session_id.clone();
-        let source_input = payload.clone();
-        let pending_step = self.ctx.step("turnStep", payload, move |step, payload| {
-            let deps = deps.clone();
-            let abort = abort.clone();
-            let steering = steering.clone();
-            let workflow_ctx = workflow_ctx.clone();
-            let session_id = session_id.clone();
-            async move {
-                let deps = TurnStepDependencies {
-                    session_writable: step
-                        .bind_writable(&deps.session_writable)
-                        .map_err(adam_workflow::StepError::from)?,
-                    held_request_admission: Some(
-                        super::held_request_admission::HeldRequestAdmission::new(session_id, &step),
-                    ),
-                    ..deps
-                };
-                let mut journal: TurnStepJournalInput = serde_json::from_value(payload.clone())
-                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
-                let publication = super::delivery_publication::DeliveryCapture::prepare(
-                    &step,
-                    &payload,
-                    journal
-                        .input
-                        .as_ref()
-                        .map(|input| input.delivery_origins.as_slice())
-                        .unwrap_or_default(),
-                    journal
-                        .input
-                        .as_ref()
-                        .is_some_and(|input| input.control.is_some()),
-                )
-                .await
-                .map_err(super::delivery_publication::step_error)?;
-                let handoff = crate::usage_handoff::UsageHandoff::open(
-                    &workflow_ctx,
-                    &step,
-                    &payload,
-                    &journal.session_state.session_id,
-                )
-                .await
-                .map_err(|error| {
-                    if error.is_execution_ownership_lost() {
-                        adam_workflow::StepError::OwnershipLost
-                    } else {
-                        adam_workflow::StepError::fatal(
-                            "The prior Session usage handoff could not be verified.",
-                        )
-                    }
-                })?;
-                let original_session =
-                    read_durable_session(&journal.session_state).map_err(|_| {
-                        adam_workflow::StepError::fatal(
-                            "The original Session usage checkpoint is invalid.",
-                        )
+    ) -> futures::future::BoxFuture<
+        '_,
+        SessionResult<(
+            DurableStepResult,
+            adam_workflow::store::SessionCompletedSource,
+        )>,
+    > {
+        Box::pin(async move {
+            let journal = TurnStepJournalInput::from(&input);
+            let payload = serde_json::to_value(&journal)?;
+            let deps = self.deps.clone();
+            let abort = input.abort.clone();
+            let steering = input.steering.clone();
+            let workflow_ctx = self.ctx.clone();
+            let session_id = self.session_id.clone();
+            let source_input = payload.clone();
+            let pending_step = self.ctx.step("turnStep", payload, move |step, payload| {
+                let deps = deps.clone();
+                let abort = abort.clone();
+                let steering = steering.clone();
+                let workflow_ctx = workflow_ctx.clone();
+                let session_id = session_id.clone();
+                async move {
+                    let deps = TurnStepDependencies {
+                        session_writable: step
+                            .bind_writable(&deps.session_writable)
+                            .map_err(adam_workflow::StepError::from)?,
+                        held_request_admission: Some(
+                            super::held_request_admission::HeldRequestAdmission::new(
+                                session_id, &step,
+                            ),
+                        ),
+                        ..deps
+                    };
+                    let mut journal: TurnStepJournalInput = serde_json::from_value(payload.clone())
+                        .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                    let publication = super::delivery_publication::DeliveryCapture::prepare(
+                        &step,
+                        &payload,
+                        journal
+                            .input
+                            .as_ref()
+                            .map(|input| input.delivery_origins.as_slice())
+                            .unwrap_or_default(),
+                        journal
+                            .input
+                            .as_ref()
+                            .is_some_and(|input| input.control.is_some()),
+                    )
+                    .await
+                    .map_err(super::delivery_publication::step_error)?;
+                    let handoff = crate::usage_handoff::UsageHandoff::open(
+                        &workflow_ctx,
+                        &step,
+                        &payload,
+                        &journal.session_state.session_id,
+                    )
+                    .await
+                    .map_err(|error| {
+                        if error.is_execution_ownership_lost() {
+                            adam_workflow::StepError::OwnershipLost
+                        } else {
+                            adam_workflow::StepError::fatal(
+                                "The prior Session usage handoff could not be verified.",
+                            )
+                        }
                     })?;
-                let approved_window = adam_harness::turn_tag_state::approved_session_usage_window(
-                    original_session.state.as_ref(),
-                )
-                .map_err(|_| {
-                    adam_workflow::StepError::fatal("The original Session usage window is invalid.")
-                })?;
-                // open verified the immutable native payload; bind its baseline BEFORE failed
-                // attempts are adopted. This hint grants nothing until owned Continue resolves.
-                let handoff = handoff.with_usage_window(approved_window);
-                journal.session_state = handoff.adopt(&journal.session_state).map_err(|_| {
+                    let original_session =
+                        read_durable_session(&journal.session_state).map_err(|_| {
+                            adam_workflow::StepError::fatal(
+                                "The original Session usage checkpoint is invalid.",
+                            )
+                        })?;
+                    let approved_window =
+                        adam_harness::turn_tag_state::approved_session_usage_window(
+                            original_session.state.as_ref(),
+                        )
+                        .map_err(|_| {
+                            adam_workflow::StepError::fatal(
+                                "The original Session usage window is invalid.",
+                            )
+                        })?;
+                    // open verified the immutable native payload; bind its baseline BEFORE failed
+                    // attempts are adopted. This hint grants nothing until owned Continue resolves.
+                    let handoff = handoff.with_usage_window(approved_window);
+                    journal.session_state = handoff.adopt(&journal.session_state).map_err(|_| {
                     adam_workflow::StepError::fatal(
                         "The prior Session usage handoff does not belong to this checkpoint.",
                     )
                 })?;
-                let prior_title = journal
-                    .serialized_context
-                    .get(SESSION_TITLE_CONTEXT_KEY)
-                    .cloned();
-                let input = TurnStepInput {
-                    abort,
-                    steering,
-                    input: journal.input,
-                    serialized_context: journal.serialized_context,
-                    session_state: journal.session_state,
-                };
-                let usage_capture = match &publication {
-                    Some(publication) => handoff
-                        .capture()
-                        .clone()
-                        .with_delivery_decision_sink(std::sync::Arc::new(publication.clone())),
-                    None => handoff.capture().clone(),
-                };
-                let run = async {
-                    match &deps.step_runner {
-                        Some(runner) => runner(input).await,
-                        None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
-                    }
-                };
-                let result = usage_capture.scope(run).await;
-                finish_turn_step_result(&step, &handoff, publication.as_ref(), prior_title, result)
+                    let prior_title = journal
+                        .serialized_context
+                        .get(SESSION_TITLE_CONTEXT_KEY)
+                        .cloned();
+                    let input = TurnStepInput {
+                        abort,
+                        steering,
+                        input: journal.input,
+                        serialized_context: journal.serialized_context,
+                        session_state: journal.session_state,
+                    };
+                    let usage_capture = match &publication {
+                        Some(publication) => handoff
+                            .capture()
+                            .clone()
+                            .with_delivery_decision_sink(std::sync::Arc::new(publication.clone())),
+                        None => handoff.capture().clone(),
+                    };
+                    let run = async {
+                        match &deps.step_runner {
+                            Some(runner) => runner(input).await,
+                            None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
+                        }
+                    };
+                    let result = usage_capture.scope(run).await;
+                    finish_turn_step_result(
+                        &step,
+                        &handoff,
+                        publication.as_ref(),
+                        prior_title,
+                        result,
+                    )
                     .await
-            }
-        });
-        let source_step_id = pending_step.step_id().to_owned();
-        let value = self.inbox.with_pump(pending_step).await?;
-        let source = adam_workflow::store::SessionCompletedSource {
-            step_id: source_step_id,
-            input: source_input,
-            output: value.clone(),
-        };
-        Ok((serde_json::from_value(value)?, source))
+                }
+            });
+            let source_step_id = pending_step.step_id().to_owned();
+            let value = self.inbox.with_pump(pending_step).await?;
+            let source = adam_workflow::store::SessionCompletedSource {
+                step_id: source_step_id,
+                input: source_input,
+                output: value.clone(),
+            };
+            Ok((serde_json::from_value(value)?, source))
+        })
     }
 
     /// Releases task events only after the parent session index committed

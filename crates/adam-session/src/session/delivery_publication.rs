@@ -1,6 +1,13 @@
 //! One native publisher for admission, consumption and completed-source settlement.
-use super::delivery_state::{DeliveryState, SourceBinding, SourceDetail, invalid};
+use super::delivery_state::{
+    DeliveryState, NativeCallBinding, NativeCallEvent, NativeCallProjection, NativeProviderCall,
+    SourceBinding, SourceDetail, invalid,
+};
 use crate::error::SessionResult;
+use adam_harness::usage_handoff::{
+    ProviderCallCommit, ProviderCallDescriptor, ProviderCallLookup, ProviderCallOwner,
+    ProviderCallSource, WeakProviderCallEmitFn,
+};
 use adam_protocol::{CommitLine, JsonValue, SessionRecord, SessionScope, StoredSessionLine};
 use adam_workflow::store::{
     OwnedPublication, PublicationAppend, PublicationKey, PublicationReceipt, SESSION_LINES_STREAM,
@@ -440,12 +447,24 @@ pub(super) struct CaptureInner {
     pub(super) input: JsonValue,
     pub(super) state: DeliveryState,
     ordinal: tokio::sync::Mutex<u64>,
+    provider_available: bool,
+    provider_emitter: parking_lot::Mutex<Option<WeakProviderCallEmitFn>>,
     pub(super) decisions:
         parking_lot::Mutex<Vec<adam_harness::usage_handoff::SessionDeliveryDecision>>,
     failure: parking_lot::Mutex<Option<FrozenPublicationFailure>>,
     skipped: parking_lot::Mutex<Vec<super::delivery_state::DeliveryOrigin>>,
     pub(super) maintenance:
         parking_lot::Mutex<Option<adam_harness::usage_handoff::SessionMaintenanceDecision>>,
+}
+
+// Called only when the existing publication task is polled. Constructing the large
+// normalized body here keeps that future out of the task's parent-stack carrier.
+fn normalized_publication_body(
+    capture: DeliveryCapture,
+    event: adam_protocol::StreamEvent,
+    bytes: Bytes,
+) -> futures::future::BoxFuture<'static, SessionResult<u64>> {
+    Box::pin(async move { capture.normalized(&event, bytes).await })
 }
 
 impl DeliveryCapture {
@@ -462,7 +481,7 @@ impl DeliveryCapture {
     }
 
     pub(crate) async fn open(step: &StepCtx, input: &JsonValue) -> SessionResult<Option<Self>> {
-        let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
+        let Some(mut state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
             return Ok(None);
         };
         let native = state
@@ -476,11 +495,63 @@ impl DeliveryCapture {
         {
             return Err(invalid());
         }
+        let mut ordinal = 0;
+        // A baseline alone cannot prove absence of old, suppressed provider introductions.
+        // Start coverage only before the first actual native turnStep can emit a call.
+        if !NativeCallProjection::fold(&state)?.covered()
+            && step.attempt == 1
+            && state
+                .steps
+                .iter()
+                .filter(|native| native.step_name == "turnStep")
+                .count()
+                == 1
+            && state
+                .events
+                .iter()
+                .find(|event| {
+                    matches!(&event.data,
+                adam_workflow::EventData::StepCreated { step_name, .. } if step_name == "turnStep")
+                })
+                .is_some_and(|event| event.correlation_id.as_deref() == Some(step.step_id.as_str()))
+            && state
+                .provider_call_prefix_complete(step.engine.store())
+                .await?
+        {
+            publish_with_detail(
+                step,
+                input,
+                0,
+                SessionTerminalDelta::default(),
+                Vec::new(),
+                Vec::new(),
+                SourceDetail::CallCoverage {
+                    owner: ProviderCallOwner {
+                        run_id: step.run_id.clone(),
+                        step_id: step.step_id.clone(),
+                        attempt: step.attempt,
+                    },
+                },
+                Vec::new(),
+            )
+            .await?
+            .ok_or_else(invalid)?;
+            ordinal = 1;
+            state = DeliveryState::load(step.engine.store(), &step.run_id)
+                .await?
+                .ok_or_else(invalid)?;
+        }
+        let provider_available = NativeCallProjection::fold(&state)?.covered()
+            && state
+                .provider_call_prefix_complete(step.engine.store())
+                .await?;
         Ok(Some(Self(std::sync::Arc::new(CaptureInner {
             step: step.clone(),
             input: input.clone(),
             state,
-            ordinal: tokio::sync::Mutex::new(0),
+            ordinal: tokio::sync::Mutex::new(ordinal),
+            provider_available,
+            provider_emitter: parking_lot::Mutex::new(None),
             decisions: parking_lot::Mutex::new(Vec::new()),
             failure: parking_lot::Mutex::new(None),
             skipped: parking_lot::Mutex::new(Vec::new()),
@@ -504,6 +575,396 @@ impl DeliveryCapture {
         )
     }
 
+    pub(super) fn native_provider_available(&self) -> bool {
+        self.0.provider_available
+    }
+
+    pub(super) fn native_provider_owner(&self) -> ProviderCallOwner {
+        ProviderCallOwner {
+            run_id: self.0.step.run_id.clone(),
+            step_id: self.0.step.step_id.clone(),
+            attempt: self.0.step.attempt,
+        }
+    }
+
+    pub(super) fn native_mint_provider(
+        &self,
+        source: ProviderCallSource,
+    ) -> adam_harness::HarnessResult<ProviderCallDescriptor> {
+        self.ensure_live()
+            .map_err(|error| self.harness_failure(error))?;
+        if !self.native_provider_available() {
+            return Err(adam_harness::HarnessError::message(
+                "Native provider-call publication is unavailable.",
+            ));
+        }
+        // The descriptor carries data, not authority. The physical append rechecks it against
+        // the actual publisher and original event under the publication lock and native fence.
+        Ok(ProviderCallDescriptor::from_native(
+            source,
+            self.native_provider_owner(),
+        ))
+    }
+
+    async fn provider_state(&self) -> SessionResult<DeliveryState> {
+        self.ensure_live()?;
+        let writer = self.0.step.writable(Some(SESSION_LINES_STREAM))?;
+        writer.write_many(Vec::new()).await?;
+        let state = DeliveryState::load(self.0.step.engine.store(), &self.0.step.run_id)
+            .await?
+            .ok_or_else(invalid)?;
+        writer.write_many(Vec::new()).await?;
+        Ok(state)
+    }
+
+    pub(super) fn native_lookup_provider<'a>(
+        &'a self,
+        call_id: &'a str,
+        parent: Option<&'a str>,
+        tool: &'a str,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<ProviderCallLookup>> {
+        let capture = self.clone();
+        let (call_id, parent, tool) = (
+            call_id.to_owned(),
+            parent.map(str::to_owned),
+            tool.to_owned(),
+        );
+        Box::pin(async move {
+            if !self.native_provider_available() {
+                return Ok(ProviderCallLookup::Unavailable);
+            }
+            self.ensure_live()
+                .map_err(|error| self.harness_failure(error))?;
+            let handle = tokio::spawn(async move {
+                let state = capture.provider_state().await?;
+                if !state
+                    .provider_call_prefix_complete(capture.0.step.engine.store())
+                    .await?
+                {
+                    return Ok(ProviderCallLookup::Unavailable);
+                }
+                NativeCallProjection::fold(&state)?.lookup(&call_id, parent.as_deref(), &tool)
+            });
+            self.observe_provider_task(handle, false).await
+        })
+    }
+
+    // Reuse the narrow publication task boundary outside the large Harness poll stack.
+    // Pure reads abort without inventing write uncertainty; actual writes freeze before abort.
+    fn observe_provider_task<T: Send + 'static>(
+        &self,
+        handle: tokio::task::JoinHandle<SessionResult<T>>,
+        physical_write: bool,
+    ) -> futures::future::BoxFuture<'_, adam_harness::HarnessResult<T>> {
+        Box::pin(async move {
+            let mut task = PublicationTask {
+                failure: physical_write.then_some(&self.0.failure),
+                handle,
+                armed: true,
+            };
+            let result = (&mut task.handle).await;
+            task.armed = false;
+            let result = match result {
+                Ok(result) => result.map_err(|error| {
+                    if physical_write || error.is_execution_ownership_lost() {
+                        self.harness_failure(error)
+                    } else {
+                        adam_harness::HarnessError::message(error.to_string())
+                    }
+                })?,
+                Err(error) => {
+                    return Err(if physical_write {
+                        self.harness_failure(crate::error::SessionError::Other(Box::new(error)))
+                    } else {
+                        adam_harness::HarnessError::message(error.to_string())
+                    });
+                }
+            };
+            self.ensure_live()
+                .map_err(|error| self.harness_failure(error))?;
+            Ok(result)
+        })
+    }
+
+    pub(super) fn native_bind_provider(
+        &self,
+        emitter: WeakProviderCallEmitFn,
+    ) -> adam_harness::HarnessResult<()> {
+        self.ensure_live()
+            .map_err(|error| self.harness_failure(error))?;
+        if !self.native_provider_available() || emitter.strong_count() == 0 {
+            return Err(adam_harness::HarnessError::message(
+                "Native provider-call publication is unavailable.",
+            ));
+        }
+        *self.0.provider_emitter.lock() = Some(emitter);
+        Ok(())
+    }
+
+    pub(super) fn native_emit_provider(
+        &self,
+        descriptors: Vec<ProviderCallDescriptor>,
+        event: adam_protocol::StreamEventBody,
+        messages: Option<Vec<adam_protocol::ModelMessage>>,
+    ) -> futures::future::BoxFuture<'static, adam_harness::HarnessResult<()>> {
+        let emitter = self
+            .0
+            .provider_emitter
+            .lock()
+            .as_ref()
+            .and_then(|weak| weak.upgrade());
+        match (self.ensure_live(), emitter) {
+            (Ok(()), Some(emitter)) => emitter(descriptors, event, messages),
+            (Err(error), _) => {
+                let error = self.harness_failure(error);
+                Box::pin(async move { Err(error) })
+            }
+            _ => Box::pin(async {
+                Err(adam_harness::HarnessError::message(
+                    "Native provider-call dispatch is unavailable.",
+                ))
+            }),
+        }
+    }
+
+    pub(super) fn native_abandoned_calls<'a>(
+        &'a self,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<Vec<ProviderCallDescriptor>>>
+    {
+        let capture = self.clone();
+        Box::pin(async move {
+            if !self.native_provider_available() {
+                return Ok(Vec::new());
+            }
+            self.ensure_live()
+                .map_err(|error| self.harness_failure(error))?;
+            let handle = tokio::spawn(async move {
+                let state = capture.provider_state().await?;
+                if !state
+                    .provider_call_prefix_complete(capture.0.step.engine.store())
+                    .await?
+                {
+                    return Err(invalid());
+                }
+                NativeCallProjection::fold(&state)?
+                    .abandoned(&state, &capture.native_provider_owner())
+            });
+            self.observe_provider_task(handle, false).await
+        })
+    }
+
+    pub(super) fn native_publish_call<'a>(
+        &'a self,
+        descriptors: &'a [ProviderCallDescriptor],
+        original: &'a adam_protocol::StreamEventBody,
+        normalized: Option<&'a adam_protocol::StreamEvent>,
+        bytes: Option<Bytes>,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<Option<ProviderCallCommit>>>
+    {
+        let Some(original) = NativeCallEvent::from_event(original) else {
+            return Box::pin(async { Ok(None) });
+        };
+        if !self.native_provider_available() {
+            return Box::pin(async { Ok(None) });
+        }
+        if adam_workflow::body_guard::in_workflow_body_poll() {
+            let error = self.harness_failure(crate::error::SessionError::message(
+                "Native Session publication must run inside a durable step.",
+            ));
+            return Box::pin(async move { Err(error) });
+        }
+        let capture = self.clone();
+        let binding = NativeCallBinding {
+            provider: descriptors
+                .iter()
+                .map(|descriptor| NativeProviderCall {
+                    source: descriptor.source().clone(),
+                    owner: descriptor.owner().clone(),
+                })
+                .collect(),
+            original,
+        };
+        let normalized = normalized.cloned();
+        Box::pin(async move {
+            self.ensure_live()
+                .map_err(|error| self.harness_failure(error))?;
+            let mut task = PublicationTask {
+                failure: Some(&self.0.failure),
+                handle: tokio::spawn(async move {
+                    capture.publish_call(binding, normalized, bytes).await
+                }),
+                armed: true,
+            };
+            let result = (&mut task.handle).await;
+            task.armed = false;
+            let commit = match result {
+                Ok(result) => result.map_err(|error| self.harness_failure(error))?,
+                Err(error) => {
+                    return Err(
+                        self.harness_failure(crate::error::SessionError::Other(Box::new(error)))
+                    );
+                }
+            };
+            self.ensure_live()
+                .map_err(|error| self.harness_failure(error))?;
+            Ok(Some(commit))
+        })
+    }
+
+    async fn publish_call(
+        &self,
+        calls: NativeCallBinding,
+        normalized: Option<adam_protocol::StreamEvent>,
+        bytes: Option<Bytes>,
+    ) -> SessionResult<ProviderCallCommit> {
+        if adam_workflow::body_guard::in_workflow_body_poll() {
+            return Err(invalid());
+        }
+        let mut ordinal = self.0.ordinal.lock().await;
+        let state = self.provider_state().await?;
+        if !state
+            .provider_call_prefix_complete(self.0.step.engine.store())
+            .await?
+        {
+            return Err(invalid());
+        }
+        let owner = self.native_provider_owner();
+        NativeCallProjection::fold(&state)?.validate(&owner, &calls, normalized.as_ref())?;
+        let (detail, extra) = match (normalized, bytes) {
+            (Some(event), Some(bytes))
+                if adam_protocol::encode_message_stream_event(&event) == bytes =>
+            {
+                (
+                    SourceDetail::Normalized {
+                        event: Box::new(event),
+                        calls: Some(Box::new(calls)),
+                        owner_turn: state
+                            .terminal
+                            .turns
+                            .iter()
+                            .find(|turn| !turn.settled)
+                            .map(|turn| turn.turn_id.clone()),
+                    },
+                    vec![PublicationAppend {
+                        name: "default".into(),
+                        chunks: vec![bytes],
+                    }],
+                )
+            }
+            (None, None) => (
+                SourceDetail::CallSuppressed {
+                    calls: Box::new(calls),
+                },
+                Vec::new(),
+            ),
+            _ => return Err(invalid()),
+        };
+        let receipt = publish_with_detail(
+            &self.0.step,
+            &self.0.input,
+            *ordinal,
+            SessionTerminalDelta::default(),
+            Vec::new(),
+            Vec::new(),
+            detail,
+            extra,
+        )
+        .await?
+        .ok_or_else(invalid)?;
+        let commit = ProviderCallCommit {
+            owner,
+            ordinal: *ordinal,
+            position: receipt
+                .ranges
+                .iter()
+                .find(|range| range.name == "default")
+                .map(|range| range.first_index),
+        };
+        *ordinal += 1;
+        Ok(commit)
+    }
+
+    pub(super) fn native_ack_call<'a>(
+        &'a self,
+        commit: ProviderCallCommit,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
+        let capture = self.clone();
+        Box::pin(async move {
+            self.ensure_live()
+                .map_err(|error| self.harness_failure(error))?;
+            self.observe_provider_task(
+                tokio::spawn(async move { capture.ack_call(commit).await }),
+                true,
+            )
+            .await
+        })
+    }
+
+    async fn ack_call(&self, commit: ProviderCallCommit) -> SessionResult<()> {
+        let mut ordinal = self.0.ordinal.lock().await;
+        let state = self.provider_state().await?;
+        if commit.owner != self.native_provider_owner() {
+            return Err(invalid());
+        }
+        let mut found = false;
+        for record in &state.records {
+            let adam_workflow::store::SessionJournalRecord::Publication(record) = record else {
+                continue;
+            };
+            let binding: SourceBinding = serde_json::from_slice(&record.binding)?;
+            if record.key.step_id == commit.owner.step_id
+                && record.key.attempt == Some(commit.owner.attempt)
+                && record.key.ordinal == commit.ordinal
+            {
+                if !matches!(
+                    &binding.detail,
+                    SourceDetail::Normalized { calls: Some(_), .. }
+                        | SourceDetail::CallSuppressed { .. }
+                ) || record.receipt.committed_attempt != commit.owner.attempt
+                    || record
+                        .receipt
+                        .ranges
+                        .iter()
+                        .find(|range| range.name == "default")
+                        .map(|range| range.first_index)
+                        != commit.position
+                {
+                    return Err(invalid());
+                }
+                found = true;
+            }
+            if let SourceDetail::CallAcknowledged {
+                owner,
+                ordinal: acknowledged,
+            } = binding.detail
+                && owner == commit.owner
+                && acknowledged == commit.ordinal
+            {
+                return if found { Ok(()) } else { Err(invalid()) };
+            }
+        }
+        if !found {
+            return Err(invalid());
+        }
+        publish_with_detail(
+            &self.0.step,
+            &self.0.input,
+            *ordinal,
+            SessionTerminalDelta::default(),
+            Vec::new(),
+            Vec::new(),
+            SourceDetail::CallAcknowledged {
+                owner: commit.owner,
+                ordinal: commit.ordinal,
+            },
+            Vec::new(),
+        )
+        .await?
+        .ok_or_else(invalid)?;
+        *ordinal += 1;
+        Ok(())
+    }
+
     pub(crate) async fn publish_normalized(
         &self,
         event: &adam_protocol::StreamEvent,
@@ -521,8 +982,10 @@ impl DeliveryCapture {
         let capture = self.clone();
         let event = event.clone();
         let mut task = PublicationTask {
-            failure: &self.0.failure,
-            handle: tokio::spawn(async move { capture.normalized(&event, bytes).await }),
+            failure: Some(&self.0.failure),
+            handle: tokio::spawn(Box::pin(async move {
+                normalized_publication_body(capture, event, bytes).await
+            })),
             armed: true,
         };
         let result = (&mut task.handle).await;
@@ -556,6 +1019,7 @@ impl DeliveryCapture {
             Vec::new(),
             SourceDetail::Normalized {
                 event: Box::new(event.clone()),
+                calls: None,
                 owner_turn: self
                     .0
                     .state
@@ -822,23 +1286,25 @@ fn freeze_failure(
     crate::error::SessionError::Other(Box::new(retain_failure(failure, error).original))
 }
 
-struct PublicationTask<'a> {
-    failure: &'a parking_lot::Mutex<Option<FrozenPublicationFailure>>,
-    handle: tokio::task::JoinHandle<SessionResult<u64>>,
+struct PublicationTask<'a, T = u64> {
+    failure: Option<&'a parking_lot::Mutex<Option<FrozenPublicationFailure>>>,
+    handle: tokio::task::JoinHandle<SessionResult<T>>,
     armed: bool,
 }
 
-impl Drop for PublicationTask<'_> {
+impl<T> Drop for PublicationTask<'_, T> {
     fn drop(&mut self) {
         if self.armed {
             // Abort requests cancellation, not rollback: a native commit or its ACK may race it.
             // Freeze the attempt before requesting abort so no later publication can succeed.
-            freeze_failure(
-                self.failure,
-                crate::error::SessionError::message(
-                    "The native Session publication outcome was not observed.",
-                ),
-            );
+            if let Some(failure) = self.failure {
+                freeze_failure(
+                    failure,
+                    crate::error::SessionError::message(
+                        "The native Session publication outcome was not observed.",
+                    ),
+                );
+            }
             self.handle.abort();
         }
     }
@@ -859,6 +1325,22 @@ pub(crate) fn is_publication_failure(error: &(dyn std::error::Error + 'static)) 
     while let Some(error) = cause {
         if error.is::<PublicationFailure>() {
             return true;
+        }
+        cause = match error.downcast_ref::<crate::error::SessionError>() {
+            Some(crate::error::SessionError::Other(inner)) => Some(inner.as_ref()),
+            _ => error.source(),
+        };
+    }
+    false
+}
+
+pub(crate) fn is_confirmed_publication_rollback(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        if let Some(PublicationFailure(original)) = error.downcast_ref::<PublicationFailure>() {
+            return matches!(original.as_ref(), crate::error::SessionError::Other(inner)
+                if matches!(inner.downcast_ref::<adam_workflow::WorldError>(),
+                    Some(adam_workflow::WorldError::PublicationWriteNotCommitted(_))));
         }
         cause = match error.downcast_ref::<crate::error::SessionError>() {
             Some(crate::error::SessionError::Other(inner)) => Some(inner.as_ref()),
@@ -1085,6 +1567,49 @@ mod publication_task_tests {
         assert!(super::is_publication_failure(&wrapped));
     }
 
+    #[test]
+    fn only_confirmed_original_publication_rollback_is_retryable() {
+        let failure = Mutex::new(None);
+        let error = freeze_failure(
+            &failure,
+            adam_workflow::WorldError::PublicationWriteNotCommitted("actual rollback".into())
+                .into(),
+        );
+        assert!(super::is_confirmed_publication_rollback(&error));
+        let retained = super::retain_failure(&failure, SessionError::message("later report"));
+        let wrapped = SessionError::from(adam_harness::HarnessError::SessionStreamWrite(
+            retained.writer,
+        ));
+        assert!(super::is_confirmed_publication_rollback(&wrapped));
+        let bare = SessionError::from(adam_workflow::WorldError::PublicationWriteNotCommitted(
+            "not a publisher".into(),
+        ));
+        assert!(!super::is_confirmed_publication_rollback(&bare));
+    }
+
+    #[test]
+    fn source_refusal_and_uncertain_outcome_cannot_be_promoted_by_later_io() {
+        for original in [
+            SessionError::from(adam_workflow::WorldError::Storage("binding refusal".into())),
+            SessionError::from(adam_workflow::WorldError::InvalidRequest(
+                "invalid source".into(),
+            )),
+            SessionError::from(adam_workflow::WorldError::ExecutionOwnershipLost),
+            SessionError::message("publication outcome was not observed"),
+        ] {
+            let failure = Mutex::new(None);
+            let first = freeze_failure(&failure, original);
+            let later = freeze_failure(
+                &failure,
+                adam_workflow::WorldError::PublicationWriteNotCommitted("later write".into())
+                    .into(),
+            );
+            assert_eq!(first.to_string(), later.to_string());
+            assert!(!super::is_confirmed_publication_rollback(&first));
+            assert!(!super::is_confirmed_publication_rollback(&later));
+        }
+    }
+
     #[tokio::test]
     async fn dropping_publication_task_freezes_before_aborting_and_preserves_prior_error() {
         struct Aborted(Option<oneshot::Sender<()>>);
@@ -1101,11 +1626,11 @@ mod publication_task_tests {
         let handle = tokio::spawn(async move {
             let _aborted = Aborted(Some(dropped));
             let _ = started.send(());
-            std::future::pending().await
+            std::future::pending::<crate::error::SessionResult<u64>>().await
         });
         ready.await.unwrap();
         let task = PublicationTask {
-            failure: &failure,
+            failure: Some(&failure),
             handle,
             armed: true,
         };

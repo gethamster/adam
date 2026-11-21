@@ -236,18 +236,52 @@ impl ProviderCallIds {
         stream: ModelStream,
         messages: &[ModelMessage],
     ) -> ModelStream {
+        self.normalize_with_native_history(
+            stream,
+            messages,
+            crate::usage_handoff::current_session_delivery_sink(),
+        )
+    }
+
+    pub(crate) fn normalize_with_native_history(
+        &self,
+        stream: ModelStream,
+        messages: &[ModelMessage],
+        native: Option<Arc<dyn crate::usage_handoff::SessionDeliveryDecisionSink>>,
+    ) -> ModelStream {
         futures::stream::unfold(
-            (stream, RenamedCalls::new(self.clone(), messages), false),
+            (
+                stream,
+                RenamedCalls::new(self.clone(), messages).with_native(native),
+                false,
+            ),
             |(mut stream, mut calls, stopped)| async move {
                 if stopped {
                     return None;
                 }
                 let part = stream.next().await?;
                 let (part, stopped) = match part {
-                    Ok(part) => match calls.apply(part) {
-                        Ok(part) => (Ok(part), false),
-                        Err(error) => (Err(error), true),
-                    },
+                    Ok(part) => {
+                        let reference = match &part {
+                            ModelStreamPart::ToolResult { tool_call_id, .. } => {
+                                Some(tool_call_id.clone())
+                            }
+                            _ => None,
+                        };
+                        let result = match calls.native_reference(&part) {
+                            Some((id, name)) => calls.resolve_native(part, id, name).await,
+                            None => calls.apply(part),
+                        };
+                        match result {
+                            Ok(part) => {
+                                if let Some(id) = reference {
+                                    calls.referenced.insert(id);
+                                }
+                                (Ok(part), false)
+                            }
+                            Err(error) => (Err(error), true),
+                        }
+                    }
                     Err(error) => (Err(error), false),
                 };
                 Some((part, (stream, calls, stopped)))
@@ -299,6 +333,10 @@ struct RenamedCalls {
     ids: ProviderCallIds,
     current: HashMap<String, CurrentCall>,
     deferred: HashMap<String, String>,
+    // Retained messages can deny an ambiguous/mismatched reference, never authorize one.
+    history_names: HashMap<String, Option<String>>,
+    referenced: HashSet<String>,
+    native: Option<Arc<dyn crate::usage_handoff::SessionDeliveryDecisionSink>>,
 }
 
 impl RenamedCalls {
@@ -347,17 +385,107 @@ impl RenamedCalls {
             }
         }
         let deferred = introduced
-            .into_iter()
+            .iter()
             .filter_map(|(id, name)| {
-                name.filter(|_| !answered.contains(&id))
-                    .map(|name| (id, name))
+                name.as_ref()
+                    .filter(|_| !answered.contains(id))
+                    .map(|name| (id.clone(), name.clone()))
             })
             .collect();
         Self {
             ids,
             current: HashMap::new(),
             deferred,
+            history_names: introduced,
+            referenced: HashSet::new(),
+            native: None,
         }
+    }
+
+    fn with_native(
+        self,
+        native: Option<Arc<dyn crate::usage_handoff::SessionDeliveryDecisionSink>>,
+    ) -> Self {
+        let native = native.filter(|sink| {
+            !self.ids.session_id.is_empty()
+                && sink
+                    .provider_call_owner()
+                    .is_some_and(|owner| owner.run_id == self.ids.session_id)
+        });
+        Self { native, ..self }
+    }
+
+    fn native_reference(&self, part: &ModelStreamPart) -> Option<(String, String)> {
+        let ModelStreamPart::ToolResult {
+            tool_call_id,
+            tool_name,
+            ..
+        } = part
+        else {
+            return None;
+        };
+        if self.native.is_none()
+            || tool_call_id.is_empty()
+            || tool_name.is_empty()
+            || self.current.contains_key(tool_call_id)
+            || self.deferred.contains_key(tool_call_id)
+            || self.referenced.contains(tool_call_id)
+            || self
+                .history_names
+                .get(tool_call_id)
+                .is_some_and(|name| name.as_deref() != Some(tool_name.as_str()))
+        {
+            return None;
+        }
+        Some((tool_call_id.clone(), tool_name.clone()))
+    }
+
+    fn resolve_native<'a>(
+        &'a self,
+        part: ModelStreamPart,
+        id: String,
+        name: String,
+    ) -> futures::future::BoxFuture<'a, ModelResult<ModelStreamPart>> {
+        Box::pin(async move {
+            use crate::usage_handoff::ProviderCallLookup;
+            let sink = self.native.as_ref().ok_or_else(invalid_reference)?;
+            let descriptor = match sink.lookup_provider_call(&id, None, &name).await.map_err(
+                |error| match error {
+                    HarnessError::TurnCancelled { .. } | HarnessError::GenerationSteered => {
+                        ModelError::Aborted
+                    }
+                    other => ModelError::other(other.to_string()),
+                },
+            )? {
+                ProviderCallLookup::Pending(descriptor)
+                | ProviderCallLookup::Settled(descriptor) => descriptor,
+                ProviderCallLookup::Unavailable | ProviderCallLookup::Absent => {
+                    return Err(invalid_reference());
+                }
+            };
+            let source = descriptor.source();
+            let original_name = match &source.request {
+                adam_protocol::RuntimeActionRequest::LoadSkill { .. } => "load_skill",
+                adam_protocol::RuntimeActionRequest::ToolCall { tool_name, .. }
+                | adam_protocol::RuntimeActionRequest::WorkflowToolCall { tool_name, .. } => {
+                    tool_name
+                }
+                adam_protocol::RuntimeActionRequest::SubagentCall { name, .. }
+                | adam_protocol::RuntimeActionRequest::RemoteAgentCall { name, .. } => name,
+            };
+            if descriptor.owner().run_id != self.ids.session_id
+                || descriptor.owner().step_id.is_empty()
+                || descriptor.owner().attempt == 0
+                || source.request.call_id() != id
+                || source.request.parent_call_id().is_some()
+                || original_name != name
+            {
+                return Err(invalid_reference());
+            }
+            // Native lookup validates the complete private source. This is only the same
+            // recorded reference; it allocates no ID and grants no replay or execution.
+            Ok(part)
+        })
     }
 
     fn introduce(&mut self, raw: &str, tool_name: &str, phase: CallPhase) -> ModelResult<String> {

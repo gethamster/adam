@@ -248,7 +248,42 @@ async fn does_not_persist_provider_executed_deferred_tool_results_as_generic_too
     let mut parts = vec![search_result(call_id, web_search_output(), false)];
     parts.extend(reply("Search result captured.", FinishReason::Stop));
 
-    let result = run_search(session, "continue", parts, &EventCollector::new()).await;
+    let collector = EventCollector::new();
+    // This framing test supplies an explicit earlier introduction through the emitter.
+    // Handwritten model history is not call ownership; actual native ownership/recovery is
+    // covered by the Session/SQLite fixture, not this controlled dispatch contract.
+    let native =
+        super::deferred_provider_results::ProviderDispatchFixture::new(collector.emit_fn());
+    let capture = native.capture();
+    let source = crate::model_call::HarnessStreamPart::ToolCall(crate::step_hooks::StepToolCall {
+        tool_call_id: call_id.into(),
+        tool_name: "web_search".into(),
+        input: json!({"query":"eve release note current"}),
+        raw_input: None,
+        provider_executed: true,
+        invalid: None,
+        dynamic: false,
+        provider_metadata: None,
+    });
+    let state = crate::emission_state::HarnessEmissionState {
+        session_started: true,
+        turn_id: "earlier-unit-turn".into(),
+        ..Default::default()
+    };
+    capture
+        .scope(crate::emission::emit_stream_content(
+            &collector.emit_fn(),
+            &state,
+            Box::pin(futures::stream::iter([source])),
+            None,
+        ))
+        .await
+        .unwrap();
+    let result = capture
+        .scope(run_search(session, "continue", parts, &collector))
+        .await;
+    assert_eq!(events_of(&collector, "actions.requested").len(), 1);
+    assert_eq!(events_of(&collector, "action.result").len(), 1);
 
     let history = history_json(&result.session);
     let history = history.as_array().unwrap();

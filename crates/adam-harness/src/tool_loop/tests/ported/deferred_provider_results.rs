@@ -3,7 +3,112 @@ use super::*;
 use crate::announcements::{Announcement, set_pending_announcement};
 use adam_context::ContextReaderExt;
 use adam_context::keys::{HISTORY_STATE_KEY, HistoryState};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::usage_handoff::{
+    ProviderCallDescriptor, ProviderCallLookup, ProviderCallOwner, ProviderCallSource,
+    SessionDeliveryDecision, SessionDeliveryDecisionSink, UsageHandoffCapture,
+};
+
+/// Controlled dispatch contract only. Real native ownership, persistence and recovery are
+/// exercised by the Session/SQLite fixture; this sink cannot stand in for that authority.
+pub(super) struct ProviderDispatchFixture {
+    emit: crate::types::HarnessEmitFn,
+    calls: StdArc<PlMutex<std::collections::BTreeMap<String, (ProviderCallDescriptor, bool)>>>,
+    fail_terminal_ack: StdArc<AtomicBool>,
+}
+
+impl ProviderDispatchFixture {
+    pub(super) fn new(emit: crate::types::HarnessEmitFn) -> StdArc<Self> {
+        StdArc::new(Self {
+            emit,
+            calls: StdArc::default(),
+            fail_terminal_ack: StdArc::default(),
+        })
+    }
+    pub(super) fn capture(self: &StdArc<Self>) -> UsageHandoffCapture {
+        UsageHandoffCapture::new("sess-test")
+            .unwrap()
+            .with_delivery_decision_sink(self.clone())
+    }
+}
+
+impl SessionDeliveryDecisionSink for ProviderDispatchFixture {
+    fn record(&self, _: &StepInput, _: SessionDeliveryDecision) -> HarnessResult<()> {
+        Ok(())
+    }
+    fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
+        Some(ProviderCallOwner {
+            run_id: "unit-native-run".into(),
+            step_id: "unit-native-step".into(),
+            attempt: 1,
+        })
+    }
+    fn mint_provider_call(
+        &self,
+        source: ProviderCallSource,
+    ) -> HarnessResult<ProviderCallDescriptor> {
+        Ok(ProviderCallDescriptor::from_native(
+            source,
+            self.provider_call_owner().unwrap(),
+        ))
+    }
+    fn lookup_provider_call<'a>(
+        &'a self,
+        call_id: &'a str,
+        parent: Option<&'a str>,
+        tool: &'a str,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<ProviderCallLookup>> {
+        Box::pin(async move {
+            match self.calls.lock().get(call_id) {
+                None => Ok(ProviderCallLookup::Absent),
+                Some((descriptor, settled)) => {
+                    let request = &descriptor.source().request;
+                    let adam_protocol::RuntimeActionRequest::ToolCall { tool_name, .. } = request
+                    else {
+                        return Err(HarnessError::message("Not a provider tool source."));
+                    };
+                    if request.parent_call_id() != parent || tool_name != tool {
+                        return Err(HarnessError::message(
+                            "Provider source parent/tool mismatch.",
+                        ));
+                    }
+                    Ok(if *settled {
+                        ProviderCallLookup::Settled(descriptor.clone())
+                    } else {
+                        ProviderCallLookup::Pending(descriptor.clone())
+                    })
+                }
+            }
+        })
+    }
+    fn emit_provider_call(
+        &self,
+        descriptors: Vec<ProviderCallDescriptor>,
+        event: StreamEventBody,
+        messages: Option<Vec<ModelMessage>>,
+    ) -> futures::future::BoxFuture<'static, HarnessResult<()>> {
+        let calls = self.calls.clone();
+        let fail = self.fail_terminal_ack.clone();
+        let emit = self.emit.clone();
+        Box::pin(async move {
+            let terminal = matches!(event, StreamEventBody::ActionResult(_));
+            emit(event, messages).await?;
+            for descriptor in descriptors {
+                calls.lock().insert(
+                    descriptor.source().request.call_id().into(),
+                    (descriptor, terminal),
+                );
+            }
+            if terminal && fail.swap(false, Ordering::SeqCst) {
+                return Err(HarnessError::boundary_hook(HarnessError::message(
+                    "after physical terminal",
+                )));
+            }
+            Ok(())
+        })
+    }
+}
 
 fn provider_call() -> ModelStreamPart {
     let mut part = tool_call("server", "web_search", json!({"query":"Current facts"}));
@@ -156,6 +261,8 @@ async fn run_deferred_case(result_arrives: bool, empty_retry: bool, quiet_respon
         Ok(reply("Steering applied.", FinishReason::Stop))
     });
     let collector = EventCollector::new();
+    let native = ProviderDispatchFixture::new(collector.emit_fn());
+    let capture = native.capture();
     let config = || {
         scripted_config(
             RunMode::Conversation,
@@ -164,15 +271,16 @@ async fn run_deferred_case(result_arrives: bool, empty_retry: bool, quiet_respon
             &collector,
         )
     };
-    let first = adam_context::scoped(
-        context.clone(),
-        Box::pin(ToolLoopHarness::new(config()).run_step(
-            test_session(),
-            Some(user_input("Search and read the file.")),
-        )),
-    )
-    .await
-    .unwrap();
+    let first = capture
+        .scope(adam_context::scoped(
+            context.clone(),
+            Box::pin(ToolLoopHarness::new(config()).run_step(
+                test_session(),
+                Some(user_input("Search and read the file.")),
+            )),
+        ))
+        .await
+        .unwrap();
     assert!(first.next.is_continue());
     assert_eq!(effects.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -190,12 +298,13 @@ async fn run_deferred_case(result_arrives: bool, empty_retry: bool, quiet_respon
         client_context: Some(vec!["Current client page".into()]),
         ..Default::default()
     };
-    let second = adam_context::scoped(
-        context.clone(),
-        Box::pin(ToolLoopHarness::new(config()).run_step(first.session, Some(steering))),
-    )
-    .await
-    .unwrap();
+    let second = capture
+        .scope(adam_context::scoped(
+            context.clone(),
+            Box::pin(ToolLoopHarness::new(config()).run_step(first.session, Some(steering))),
+        ))
+        .await
+        .unwrap();
     assert!(
         second.next.is_continue(),
         "Queued input is released after one response"
@@ -222,14 +331,16 @@ async fn run_deferred_case(result_arrives: bool, empty_retry: bool, quiet_respon
     cold.set_virtual_context(&adam_context::keys::SESSION_KEY, bound);
     let cold = adam_context::share(cold);
     set_catalog(&cold, "v2");
-    let done = adam_context::scoped(
-        cold.clone(),
-        Box::pin(
-            ToolLoopHarness::new(config()).run_step(serde_json::from_slice(&bytes).unwrap(), None),
-        ),
-    )
-    .await
-    .unwrap();
+    let done = capture
+        .scope(adam_context::scoped(
+            cold.clone(),
+            Box::pin(
+                ToolLoopHarness::new(config())
+                    .run_step(serde_json::from_slice(&bytes).unwrap(), None),
+            ),
+        ))
+        .await
+        .unwrap();
     assert!(done.next.is_park());
     assert_eq!(model.calls(), response_index + 2);
     assert_eq!(effects.load(Ordering::SeqCst), 1);
@@ -241,6 +352,33 @@ async fn run_deferred_case(result_arrives: bool, empty_retry: bool, quiet_respon
     let history = serde_json::to_string(&done.session.history).unwrap();
     assert_eq!(history.matches("Steering instruction").count(), 1);
     assert!(!history.contains("previous reply was empty"));
+    let requests = events_of(&collector, "actions.requested");
+    let introductions: Vec<_> = requests
+        .iter()
+        .filter(|event| {
+            event["data"]["actions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|action| action["callId"] == "server")
+        })
+        .collect();
+    assert_eq!(
+        introductions.len(),
+        1,
+        "A deferred result never reintroduces its call"
+    );
+    for result in events_of(&collector, "action.result")
+        .iter()
+        .filter(|event| event["data"]["result"]["callId"] == "server")
+    {
+        for coordinate in ["sequence", "stepIndex", "turnId"] {
+            assert_eq!(
+                result["data"][coordinate],
+                introductions[0]["data"][coordinate]
+            );
+        }
+    }
     let provider_events = events_of(&collector, "action.result")
         .into_iter()
         .filter(|event| event["data"]["result"]["callId"] == "server")
@@ -310,4 +448,298 @@ fn steering_split_keeps_attributed_answers_and_native_receipt_evidence_in_the_cu
     let saved = serde_json::to_value(&queued).unwrap();
     assert!(!saved.to_string().contains("approval-1"));
     assert_eq!(serde_json::from_value::<StepInput>(saved).unwrap(), queued);
+}
+
+fn source_state(sequence: u64, step_index: u64) -> crate::emission_state::HarnessEmissionState {
+    crate::emission_state::HarnessEmissionState {
+        assistant_output_started: None,
+        session_started: true,
+        sequence,
+        step_index,
+        turn_id: format!("turn-{sequence}"),
+    }
+}
+fn streamed_provider_call() -> crate::model_call::HarnessStreamPart {
+    crate::model_call::HarnessStreamPart::ToolCall(crate::step_hooks::StepToolCall {
+        tool_call_id: "server".into(),
+        tool_name: "web_search".into(),
+        input: json!({"query":"original"}),
+        raw_input: None,
+        provider_executed: true,
+        invalid: None,
+        dynamic: false,
+        provider_metadata: None,
+    })
+}
+fn streamed_provider_result(error: bool) -> crate::model_call::HarnessStreamPart {
+    if error {
+        crate::model_call::HarnessStreamPart::ToolError(crate::step_hooks::StepToolError {
+            tool_call_id: "server".into(),
+            tool_name: "web_search".into(),
+            input: json!({"query":"changed result-side data"}),
+            error: "late search failed".into(),
+            provider_executed: true,
+        })
+    } else {
+        crate::model_call::HarnessStreamPart::ToolResult(crate::step_hooks::StepToolResult {
+            tool_call_id: "server".into(),
+            tool_name: "web_search".into(),
+            input: json!({"query":"changed result-side data"}),
+            output: json!({"actual":"late search"}),
+            provider_executed: true,
+            preliminary: false,
+        })
+    }
+}
+async fn consume_provider_parts(
+    collector: &StdArc<EventCollector>,
+    state: &crate::emission_state::HarnessEmissionState,
+    parts: Vec<crate::model_call::HarnessStreamPart>,
+    calls: Option<crate::emission::AttemptCalls>,
+) -> HarnessResult<crate::emission::EmittedStreamContent> {
+    let options = crate::emission::StreamActionEmissionOptions {
+        result_origins: Default::default(),
+        attempt_calls: calls,
+        excluded_action_tool_names: Default::default(),
+        tools: HarnessToolMap::new(),
+    };
+    crate::emission::emit_stream_content(
+        &collector.emit_fn(),
+        state,
+        Box::pin(futures::stream::iter(parts)),
+        Some(&options),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn native_descriptor_settles_late_success_and_error_at_original_coordinates_once() {
+    for error in [false, true] {
+        let collector = EventCollector::new();
+        let native = ProviderDispatchFixture::new(collector.emit_fn());
+        let original = source_state(7, 2);
+        native
+            .capture()
+            .scope(consume_provider_parts(
+                &collector,
+                &original,
+                vec![streamed_provider_call()],
+                None,
+            ))
+            .await
+            .unwrap();
+        let later = source_state(11, 4);
+        // Fresh runtime capture, retained source descriptor; model-result input cannot replace it.
+        native
+            .capture()
+            .scope(consume_provider_parts(
+                &collector,
+                &later,
+                vec![streamed_provider_result(error)],
+                None,
+            ))
+            .await
+            .unwrap();
+        native
+            .capture()
+            .scope(consume_provider_parts(
+                &collector,
+                &later,
+                vec![streamed_provider_result(!error)],
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(events_of(&collector, "actions.requested").len(), 1);
+        let results = events_of(&collector, "action.result");
+        assert_eq!(results.len(), 1, "Settled calls cannot be resurrected");
+        assert_eq!(results[0]["data"]["sequence"], 7);
+        assert_eq!(results[0]["data"]["stepIndex"], 2);
+        assert_eq!(results[0]["data"]["turnId"], "turn-7");
+        assert_eq!(results[0]["data"]["result"]["toolName"], "web_search");
+        assert_eq!(
+            results[0]["data"]["status"],
+            if error { "failed" } else { "completed" }
+        );
+        let calls = native.calls.lock();
+        assert_eq!(
+            calls["server"].0.source().request.input(),
+            &object(json!({"query":"original"}))
+        );
+    }
+}
+
+#[tokio::test]
+async fn terminal_commit_without_handler_ack_is_not_replaced_by_abandonment_or_repeated_result() {
+    let collector = EventCollector::new();
+    let native = ProviderDispatchFixture::new(collector.emit_fn());
+    let calls = crate::emission::AttemptCalls::default();
+    let state = source_state(3, 1);
+    native
+        .capture()
+        .scope(consume_provider_parts(
+            &collector,
+            &state,
+            vec![streamed_provider_call()],
+            Some(calls.clone()),
+        ))
+        .await
+        .unwrap();
+    native.fail_terminal_ack.store(true, Ordering::SeqCst);
+    let error = native
+        .capture()
+        .scope(consume_provider_parts(
+            &collector,
+            &source_state(4, 8),
+            vec![streamed_provider_result(false)],
+            Some(calls.clone()),
+        ))
+        .await
+        .unwrap_err();
+    assert!(
+        error.is_boundary_hook(),
+        "The original handler failure stays observable; actual {error:?}"
+    );
+    native
+        .capture()
+        .scope(calls.settle(&collector.emit_fn()))
+        .await
+        .unwrap();
+    native
+        .capture()
+        .scope(consume_provider_parts(
+            &collector,
+            &source_state(4, 8),
+            vec![streamed_provider_result(false)],
+            None,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(events_of(&collector, "actions.requested").len(), 1);
+    let results = events_of(&collector, "action.result");
+    assert_eq!(results.len(), 1);
+    assert_eq!(
+        results[0]["data"]["result"]["output"],
+        json!({"actual":"late search"})
+    );
+    assert!(results[0]["data"]["error"].is_null());
+}
+
+#[tokio::test]
+async fn missing_native_owner_never_fabricates_a_late_introduction_but_same_stream_still_validates()
+{
+    let collector = EventCollector::new();
+    let state = source_state(1, 0);
+    let error = consume_provider_parts(
+        &collector,
+        &state,
+        vec![streamed_provider_result(false)],
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("unavailable"));
+    assert!(collector.events.lock().is_empty());
+    consume_provider_parts(
+        &collector,
+        &state,
+        vec![streamed_provider_call(), streamed_provider_result(false)],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(events_of(&collector, "actions.requested").len(), 1);
+    assert_eq!(events_of(&collector, "action.result").len(), 1);
+}
+
+#[tokio::test]
+async fn source_lookup_refuses_foreign_parent_or_tool_without_new_publication() {
+    for (parent, tool) in [(Some("foreign-parent"), "web_search"), (None, "other-tool")] {
+        let collector = EventCollector::new();
+        let native = ProviderDispatchFixture::new(collector.emit_fn());
+        let source = ProviderCallSource {
+            request: adam_protocol::RuntimeActionRequest::ToolCall {
+                call_id: "server".into(),
+                parent_call_id: parent.map(str::to_owned),
+                input: object(json!({"query":"original"})),
+                tool_name: tool.into(),
+            },
+            sequence: 2,
+            step_index: 1,
+            turn_id: "owned-turn".into(),
+        };
+        native.calls.lock().insert(
+            "server".into(),
+            (native.mint_provider_call(source).unwrap(), false),
+        );
+        let error = native
+            .capture()
+            .scope(consume_provider_parts(
+                &collector,
+                &source_state(9, 8),
+                vec![streamed_provider_result(false)],
+                None,
+            ))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("parent/tool mismatch"));
+        assert!(collector.events.lock().is_empty());
+        assert!(!native.calls.lock()["server"].1);
+    }
+}
+
+#[tokio::test]
+async fn unavailable_prefix_and_invalid_absent_input_cannot_acquire_call_ownership() {
+    struct Unavailable;
+    impl SessionDeliveryDecisionSink for Unavailable {
+        fn record(&self, _: &StepInput, _: SessionDeliveryDecision) -> HarnessResult<()> {
+            Ok(())
+        }
+        fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
+            Some(ProviderCallOwner {
+                run_id: "unavailable".into(),
+                step_id: "unavailable".into(),
+                attempt: 1,
+            })
+        }
+    }
+    let collector = EventCollector::new();
+    let capture = UsageHandoffCapture::new("sess-test")
+        .unwrap()
+        .with_delivery_decision_sink(StdArc::new(Unavailable));
+    let error = capture
+        .scope(consume_provider_parts(
+            &collector,
+            &source_state(1, 0),
+            vec![streamed_provider_result(false)],
+            None,
+        ))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("unavailable"));
+    assert!(collector.events.lock().is_empty());
+
+    let native = ProviderDispatchFixture::new(collector.emit_fn());
+    let mut result = streamed_provider_result(false);
+    let crate::model_call::HarnessStreamPart::ToolResult(result) = &mut result else {
+        unreachable!()
+    };
+    result.input = json!("invalid object");
+    let part = crate::model_call::HarnessStreamPart::ToolResult(result.clone());
+    native
+        .capture()
+        .scope(consume_provider_parts(
+            &collector,
+            &source_state(1, 0),
+            vec![part],
+            None,
+        ))
+        .await
+        .unwrap();
+    assert!(events_of(&collector, "actions.requested").is_empty());
+    assert_eq!(events_of(&collector, "action.result").len(), 1);
+    assert!(
+        native.calls.lock().is_empty(),
+        "Invalid fallback cannot mint an introduction"
+    );
 }

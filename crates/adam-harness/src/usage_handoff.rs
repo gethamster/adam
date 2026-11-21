@@ -89,10 +89,154 @@ pub enum SessionMaintenanceOutcome {
     Failed { code: String, message: String },
 }
 
+/// Original native provider introduction data; serialized copies confer no publication authority.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderCallSource {
+    pub request: adam_protocol::RuntimeActionRequest,
+    pub sequence: u64,
+    pub step_index: u64,
+    pub turn_id: String,
+}
+
+/// The actual native Session publisher that introduced a call, not a model-supplied identity.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProviderCallOwner {
+    pub run_id: String,
+    pub step_id: String,
+    pub attempt: u32,
+}
+
+/// Runtime-only source descriptor minted and revalidated by the owning native Session sink.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderCallDescriptor {
+    source: ProviderCallSource,
+    owner: ProviderCallOwner,
+}
+
+impl ProviderCallDescriptor {
+    /// Constructs native data only. The sink must validate the actual owner and journal source.
+    pub fn from_native(source: ProviderCallSource, owner: ProviderCallOwner) -> Self {
+        Self { source, owner }
+    }
+    pub fn source(&self) -> &ProviderCallSource {
+        &self.source
+    }
+    pub fn owner(&self) -> &ProviderCallOwner {
+        &self.owner
+    }
+}
+
+/// Runtime-only handle to one actual native physical publication, not its handler acknowledgement.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderCallCommit {
+    pub owner: ProviderCallOwner,
+    pub ordinal: u64,
+    pub position: Option<u64>,
+}
+
+/// Lookup through a complete, validated native prefix. Missing ownership is never absence.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProviderCallLookup {
+    Unavailable,
+    Absent,
+    Pending(ProviderCallDescriptor),
+    Settled(ProviderCallDescriptor),
+}
+
+/// Explicit tagged dispatch through the same Session adapter, physical writer and handler chain.
+#[doc(hidden)]
+pub type ProviderCallEmitFn = Arc<
+    dyn Fn(
+            Vec<ProviderCallDescriptor>,
+            adam_protocol::StreamEventBody,
+            Option<Vec<adam_protocol::ModelMessage>>,
+        ) -> futures::future::BoxFuture<'static, HarnessResult<()>>
+        + Send
+        + Sync,
+>;
+
+/// The capture retains only a weak dispatch reference, avoiding a Session writer/capture cycle.
+#[doc(hidden)]
+pub type WeakProviderCallEmitFn = std::sync::Weak<
+    dyn Fn(
+            Vec<ProviderCallDescriptor>,
+            adam_protocol::StreamEventBody,
+            Option<Vec<adam_protocol::ModelMessage>>,
+        ) -> futures::future::BoxFuture<'static, HarnessResult<()>>
+        + Send
+        + Sync,
+>;
+
 /// The native Session owner supplies this sink; ordinary Harness hosts have no sink.
 /// Serialized decisions and selectors remain data until that owner validates their sources.
 #[doc(hidden)]
 pub trait SessionDeliveryDecisionSink: Send + Sync {
+    fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
+        None
+    }
+    fn mint_provider_call(
+        &self,
+        _source: ProviderCallSource,
+    ) -> HarnessResult<ProviderCallDescriptor> {
+        Err(HarnessError::message(
+            "Native provider-call publication is unavailable.",
+        ))
+    }
+    fn lookup_provider_call<'a>(
+        &'a self,
+        _call_id: &'a str,
+        _parent_call_id: Option<&'a str>,
+        _tool_name: &'a str,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<ProviderCallLookup>> {
+        Box::pin(async { Ok(ProviderCallLookup::Unavailable) })
+    }
+    /// Only provably abandoned native attempts; accepted earlier pending calls are excluded.
+    fn abandoned_provider_calls<'a>(
+        &'a self,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<Vec<ProviderCallDescriptor>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Binds original source to the actual normalized write or explicit suppression.
+    fn publish_call_event<'a>(
+        &'a self,
+        _descriptors: &'a [ProviderCallDescriptor],
+        _original: &'a adam_protocol::StreamEventBody,
+        _normalized: Option<&'a adam_protocol::StreamEvent>,
+        _bytes: Option<bytes::Bytes>,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<Option<ProviderCallCommit>>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Called only after the complete dispatch/handler chain acknowledged that publication.
+    fn acknowledge_call_event<'a>(
+        &'a self,
+        _commit: ProviderCallCommit,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn bind_provider_call_emitter(&self, _emitter: WeakProviderCallEmitFn) -> HarnessResult<()> {
+        Err(HarnessError::message(
+            "Native provider-call publication is unavailable.",
+        ))
+    }
+    fn emit_provider_call(
+        &self,
+        _descriptors: Vec<ProviderCallDescriptor>,
+        _event: adam_protocol::StreamEventBody,
+        _messages: Option<Vec<adam_protocol::ModelMessage>>,
+    ) -> futures::future::BoxFuture<'static, HarnessResult<()>> {
+        Box::pin(async {
+            Err(HarnessError::message(
+                "Native provider-call publication is unavailable.",
+            ))
+        })
+    }
     /// Optional physical Session publication on this same actual per-step capture Arc.
     fn ensure_publication_live(&self) -> HarnessResult<()> {
         Ok(())
