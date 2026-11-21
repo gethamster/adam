@@ -19,7 +19,44 @@
     "limits": "Known ordinary completion uses existing v2 usage receipts; manual v3 behavior and unknown-spend refusal remain intact. Physical write retry requires confirmed rollback, exact receipt reconciliation and current ownership fencing. Domain, ownership, cleanup and uncertain outcomes remain nonretryable. Only measured private future carriers and existing store-task boundaries changed; no global stack/runtime override, whole-v27 or general-stack closure. No provider/model-policy, public protocol, SDK-consumer, System, tenant or Hamster deployment."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "f7cba813718b1b17a6a7154bd10c64d5f5308789",
+    "product_source": "9ad7be25be0825c73d9ee6cdf87d4976d25fd4f7",
+    "build_id": "ddcd63905c4550b255223a32c2d6cebff9b17f29a3d3f7a884985f3ae4a859bc",
+    "publication_generation": 6982,
+    "artifact": {
+      "bytes": 23163383,
+      "sha256": "35fb1e62ef0a39c3031015fbd671905c60ad8b8af4445faa41bb801706dd8561",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/f7cba813718b1b17a6a7154bd10c64d5f5308789/35fb1e62ef0a39c3031015fbd671905c60ad8b8af4445faa41bb801706dd8561/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "e19c8f9f12eeb7481556d5bf24097bdaae3b647995a757a30d30bb2a3764936f",
+      "signature_verified": true,
+      "preview_generation": 6982,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "f7cba813718b1b17a6a7154bd10c64d5f5308789",
+        "version": "f7cba813718b1b17a6a7154bd10c64d5f5308789"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "d700c3a8ec1c0a858593db93caf850eb865cdb73f61f456c85e31f0df830ff77",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/f7cba813718b1b17a6a7154bd10c64d5f5308789/35fb1e62ef0a39c3031015fbd671905c60ad8b8af4445faa41bb801706dd8561.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-late-provider-settlement/managed-adam-publication-proof.json",
+    "proof_sha256": "34b8cddcae987f20e5b8d79e0e346740e569200f332c8b7d812a6b35435d56fd",
+    "artifact_manifest_sha256": "c92bb712395012bbb4d9a4414d5755515df9fd9c279d8e5b9378b092ebf37a9b",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-late-provider-publication-verification.json",
+    "root_verification_sha256": "f53f31001300a2ec58ac14160492588273d51cf94c8711537e68d59d5df27f43",
+    "fresh_packaging_smoke_completed_at": "2026-11-21T09:08:18.927298+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 516.927298,
+    "queue_wait_seconds": 15,
+    "build_execution_seconds": 440,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "Prior CLI bytes with fresh actual execution and a new verified signed source binding. Native behavior is separately proven by 1,844 tests; no SDK consumer, System, tenant or Hamster deployment, whole-v27 or general-stack closure."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -27,5 +64,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1844 distinct named passes: Harness1319, Session447 with2 pre-existing ignored excluded, Workflow42, complete unfiltered actual34 in624.08s, instrumentation1 in70.66s, and manual-compaction1 covering20 internal scenarios in83.25s. Four scoped strict groups, formatting30 Rust files and diff check pass. Final source9ad7 owns30 paths on current canonical0fe. Instrumentation retains its actual compiled b83 source with an exact five-path applicability bridge for later budget-only/test changes; no image relabelling. Focused, failed and prior runs add no count. Root verified raw names, source/index/archive/patch equality and1844-count/check provenance, reusing valid proofs;996 retained external files match manifest bytes/hashes. Qualified final actual image and60 database files have Native verified gzip readbacks; all failures remain preserved. Native retired233 verified task-owned original database directories and retained shared36GiB cache, accepted lock, runtime128 and protected evidence. Empty stale budget answers no longer start a model merely because text interpretation is disabled; cancellation projects away removed message carriers while preserving surviving answer coordinates. Existing authorization, usage, model/effect and cold-replay oracles remain unchanged. Component publication pending; no Hamster deployment."
+  "verification": "1844 distinct named passes: Harness1319, Session447 with2 pre-existing ignored excluded, Workflow42, complete unfiltered actual34 in624.08s, instrumentation1 in70.66s, and manual-compaction1 covering20 internal scenarios in83.25s. Four scoped strict groups, formatting30 Rust files and diff check pass. Final source9ad7 owns30 paths on current canonical0fe. Instrumentation retains its actual compiled b83 source with an exact five-path applicability bridge for later budget-only/test changes; no image relabelling. Focused, failed and prior runs add no count. Root verified raw names, source/index/archive/patch equality and1844-count/check provenance, reusing valid proofs;996 retained external files match manifest bytes/hashes. Qualified final actual image and60 database files have Native verified gzip readbacks; all failures remain preserved. Native retired233 verified task-owned original database directories and retained shared36GiB cache, accepted lock, runtime128 and protected evidence. Empty stale budget answers no longer start a model merely because text interpretation is disabled; cancellation projects away removed message carriers while preserving surviving answer coordinates. Existing authorization, usage, model/effect and cold-replay oracles remain unchanged. Original automatic build ddcd6390 is publication-qualified through signed generation 6982. Fresh actual Linux CLI version/help passed at 2026-11-21T09:08:18.927298Z, 516.927298 seconds from commit (15 seconds queued, 440 seconds building). Root verified 22 sealed files, both saved signatures against the established prior key, and exact accepted source/tree/recipe/descriptor/retained-public archive bindings. Prior CLI archive bytes have fresh execution and a new signed source binding. Native SDK behavior remains separately proven by 1,844 tests; no SDK consumer, System, tenant or Hamster deployment."
 }
