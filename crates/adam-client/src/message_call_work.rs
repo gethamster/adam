@@ -15,11 +15,32 @@ enum State {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct CallWork {
     calls: BTreeMap<CallKey, State>,
+    tasks: BTreeMap<CallKey, adam_protocol::TaskCallLifecycle>,
     pending: BTreeMap<(String, String), CallKey>,
     ended: BTreeSet<String>,
 }
 
 impl CallWork {
+    pub(crate) fn accepts_result(&self, result: &adam_protocol::ActionResultData) -> bool {
+        let key = (
+            result.turn_id.clone(),
+            result.result.parent_call_id().map(str::to_owned),
+            result.result.call_id().into(),
+        );
+        match (&result.task, self.tasks.get(&key)) {
+            (None, None) => true,
+            (None, Some(_)) => false,
+            (Some(next), previous) => {
+                next.matches_result(result)
+                    && previous.is_none_or(|previous| {
+                        previous.same_owner(next)
+                            && previous.phase == adam_protocol::TaskCallPhase::Receipt
+                            && next.phase == adam_protocol::TaskCallPhase::Outcome
+                    })
+            }
+        }
+    }
+
     pub(crate) fn observe(&mut self, event: &StreamEventBody) {
         match event {
             StreamEventBody::ActionInputAppended(data) => {
@@ -89,11 +110,27 @@ impl CallWork {
                 }
             }
             StreamEventBody::ActionResult(data) => {
+                if !self.accepts_result(data) {
+                    return;
+                }
                 let key = (
                     data.turn_id.clone(),
                     data.result.parent_call_id().map(str::to_owned),
                     data.result.call_id().into(),
                 );
+                if let Some(task) = data.task.as_deref() {
+                    self.tasks.insert(key.clone(), task.clone());
+                    let state = if task.phase == adam_protocol::TaskCallPhase::Receipt {
+                        State::Task
+                    } else {
+                        State::Settled
+                    };
+                    if state == State::Settled {
+                        self.pending.retain(|_, pending| pending != &key);
+                    }
+                    self.calls.insert(key, state);
+                    return;
+                }
                 let task_receipt = matches!(&data.result, RuntimeActionResult::SubagentResult(SubagentResult::Child(result)) if result.background_task.is_some());
                 // A late start receipt must not replace a task's definitive completion.
                 let prior = self.calls.get(&key).copied();
@@ -138,6 +175,12 @@ impl CallWork {
             !self.ended.contains(&key.0)
                 || *state == State::Task
                 || self.pending.values().any(|pending| pending == key)
+        });
+        self.tasks.retain(|key, task| {
+            task.phase == adam_protocol::TaskCallPhase::Receipt
+                || messages
+                    .iter()
+                    .any(|message| message.metadata.turn_id.as_ref() == Some(&key.0))
         });
         // Terminal identities follow retained message history, so late start/result receipts
         // cannot resurrect finished call facts. Live owners survive even if a view is trimmed.

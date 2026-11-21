@@ -23,6 +23,24 @@ pub async fn emit_subagent_event(
     session_writable: RunWritable,
     event: StreamEventBody,
 ) -> Result<JsonObject, String> {
+    emit_subagent_event_with_cancellation(
+        container,
+        session_id,
+        session_writable,
+        event,
+        HookTurnCancellation::Ineligible,
+    )
+    .await
+}
+
+/// The caller supplies the actual live turn binding; lifecycle metadata cannot create it.
+pub async fn emit_subagent_event_with_cancellation(
+    container: ContextContainer,
+    session_id: &str,
+    session_writable: RunWritable,
+    event: StreamEventBody,
+    cancellation: HookTurnCancellation,
+) -> Result<JsonObject, String> {
     let bundle = container
         .get(&BUNDLE_KEY)
         .cloned()
@@ -44,7 +62,7 @@ pub async fn emit_subagent_event(
             is_first_turn: false,
             extensions: Arc::new(NoSessionEventSinkExtensions),
         },
-        HookTurnCancellation::Ineligible,
+        cancellation,
     );
     (sink.handle_event)(event, None)
         .await
@@ -396,5 +414,59 @@ mod tests {
         container.set(&BUNDLE_KEY, bundle);
         let result = emit_subagent_event(container, "parent", writable(), completed_event()).await;
         assert!(result.is_ok(), "{result:?}");
+    }
+    #[tokio::test]
+    async fn native_task_receipt_preserves_live_hook_cancellation_but_outcomes_cannot_cancel_later_turns()
+     {
+        for (phase, eligible) in [("receipt", true), ("receipt", false), ("outcome", false)] {
+            let abort = adam_definitions::context::CancelToken::new();
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let hook_calls = calls.clone();
+            let mut events: BTreeMap<HookEventKey, HookHandler> = BTreeMap::new();
+            events.insert(
+                HookEventKey::Event("action.result"),
+                Arc::new(move |_, ctx| {
+                    let calls = hook_calls.clone();
+                    Box::pin(async move {
+                        assert_eq!(ctx.session.session().turn.id, "turn");
+                        assert_eq!(ctx.cancel().is_ok(), eligible);
+                        calls.lock().unwrap().push("result");
+                        Ok(())
+                    })
+                }),
+            );
+            let registry = create_runtime_hook_registry(&[ResolvedHookDefinition {
+                slug: "task-result".into(),
+                definition: Arc::new(HookDefinition { events }),
+                source: ModuleSourceRef::new("hooks/task-result.rs", "hooks/task-result.rs"),
+            }]);
+            let bundle = bundle_with_hook_registry(registry).await;
+            let mut container = ContextContainer::new();
+            container.set(&adam_context::keys::AUTH_KEY, None);
+            container.set(&adam_context::keys::SESSION_ID_KEY, "parent".into());
+            let state = serde_json::json!({"eve.harness.emission":{"sessionStarted":true,"sequence":0,"stepIndex":0,"turnId":"turn"}});
+            let mut container =
+                crate::runtime::hydrate_event_context(container, state.as_object()).unwrap();
+            container.set(&CHANNEL_KEY, ChannelAdapter::bare("test"));
+            container.set(&BUNDLE_KEY, bundle);
+            let event:StreamEventBody=serde_json::from_value(serde_json::json!({"type":"action.result","data":{
+                "task":{"kind":"tool","sessionId":"parent","turnId":"turn","callId":"call","taskId":"task","ownerTurnId":"turn","ownerCallId":"call","phase":phase},
+                "result":{"kind":"tool-result","callId":"call","toolName":"research","output":null},
+                "turnId":"turn","stepIndex":0,"sequence":0,"status":"completed"
+            }})).unwrap();
+            let binding = if eligible {
+                HookTurnCancellation::Active {
+                    turn_id: "turn".into(),
+                    abort: abort.clone(),
+                }
+            } else {
+                HookTurnCancellation::Ineligible
+            };
+            emit_subagent_event_with_cancellation(container, "parent", writable(), event, binding)
+                .await
+                .unwrap();
+            assert_eq!(abort.is_cancelled(), eligible);
+            assert_eq!(calls.lock().unwrap().len(), 1);
+        }
     }
 }

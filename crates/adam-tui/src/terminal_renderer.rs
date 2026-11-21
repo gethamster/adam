@@ -694,6 +694,9 @@ struct RendererState {
     /// Subagent calls whose dispatch returned a background receipt: their sections stay live
     /// across parent turns (eve's `#backgroundSubagentCallIds`).
     background_subagent_call_ids: BTreeSet<String>,
+    /// Typed native task owners persist across turn renderers, just like their tool blocks.
+    task_calls: HashMap<String, adam_protocol::TaskCallLifecycle>,
+    tool_turns: HashMap<String, String>,
     /// Subagent calls completed non-authoritatively (the child boundary arrived before
     /// `subagent.completed`): kept live until the authoritative completion (eve's
     /// `#provisionalSubagentCallIds`).
@@ -970,6 +973,8 @@ impl TerminalRenderer {
             startup_phase: None,
             child_tool_call_ids: BTreeSet::new(),
             background_subagent_call_ids: BTreeSet::new(),
+            task_calls: HashMap::new(),
+            tool_turns: HashMap::new(),
             provisional_subagent_call_ids: BTreeSet::new(),
             local_subagent_names: BTreeSet::new(),
             file_contents: crate::file_content_cache::FileContentCache::new(),
@@ -1991,6 +1996,8 @@ impl RendererState {
         self.parent_tool_block_ids.clear();
         self.subagent_headers.clear();
         self.background_subagent_call_ids.clear();
+        self.task_calls.clear();
+        self.tool_turns.clear();
         self.provisional_subagent_call_ids.clear();
         self.subagent_calls_by_name.clear();
         self.todo_items = None;
@@ -3552,7 +3559,14 @@ impl RendererState {
     /// settled prefix.
     fn finalize_blocks(&mut self, abandoned: bool) {
         for block in &mut self.blocks {
+            let live_task = block
+                .id
+                .as_deref()
+                .and_then(|id| id.strip_prefix("tool:"))
+                .and_then(|call| self.task_calls.get(call))
+                .is_some_and(|task| task.phase == adam_protocol::TaskCallPhase::Receipt);
             if abandoned
+                && !live_task
                 && block.kind == BlockKind::Tool
                 && block.status == Some(ToolStatus::Running)
             {
@@ -3591,6 +3605,10 @@ impl RendererState {
 
     /// eve's `#applyStreamEvent`: folds one turn event into the block list.
     fn apply_stream_event(&mut self, event: &AgentTUIStreamEvent) {
+        self.apply_stream_event_inner(event, false)
+    }
+
+    fn apply_stream_event_inner(&mut self, event: &AgentTUIStreamEvent, owned_task: bool) {
         use AgentTUIStreamEvent as Event;
         // eve's `updateTurnActivity` decides what the activity line says next.
         if let Some(turn) = self.turn.as_mut() {
@@ -3757,6 +3775,16 @@ impl RendererState {
                 tool_name,
                 input,
             } => {
+                if self
+                    .task_calls
+                    .get(tool_call_id)
+                    .is_some_and(|task| self.model_turn_id.as_ref() == Some(&task.turn_id))
+                {
+                    return;
+                }
+                if let Some(turn) = &self.model_turn_id {
+                    self.tool_turns.insert(tool_call_id.clone(), turn.clone());
+                }
                 if let Some(diagnostics) = &self.diagnostics {
                     diagnostics.record_tool_call(tool_name);
                 }
@@ -3770,6 +3798,7 @@ impl RendererState {
                     false,
                 );
             }
+            Event::TaskResult { result } => self.apply_task_result(result),
             Event::ToolApprovalRequest { tool_call_id, .. } => {
                 self.set_tool_status(tool_call_id, ToolStatus::Approval);
             }
@@ -3777,6 +3806,9 @@ impl RendererState {
                 tool_call_id,
                 output,
             } => {
+                if !owned_task && self.task_calls.contains_key(tool_call_id) {
+                    return;
+                }
                 if let Some(tool_name) = self.tool_name_of(tool_call_id) {
                     self.render_native_tool_block(
                         tool_call_id,
@@ -3793,6 +3825,9 @@ impl RendererState {
                 tool_call_id,
                 error_text,
             } => {
+                if !owned_task && self.task_calls.contains_key(tool_call_id) {
+                    return;
+                }
                 // Tool failures reach the diagnostic log even when tool display is hidden.
                 if let Some(diagnostics) = &self.diagnostics {
                     let subject = self
@@ -3899,6 +3934,53 @@ impl RendererState {
         ) {
             self.sync_native_tool_block_liveness();
         }
+    }
+
+    fn apply_task_result(&mut self, result: &adam_protocol::ActionResultData) {
+        let Some(task) = result.task.as_deref() else {
+            return;
+        };
+        if !task.matches_result(result)
+            || self
+                .tool_turns
+                .get(&task.call_id)
+                .is_none_or(|turn| turn != &task.turn_id)
+            || self.task_calls.get(&task.call_id).is_some_and(|previous| {
+                !previous.same_owner(task)
+                    || previous.phase == adam_protocol::TaskCallPhase::Outcome
+                    || task.phase == adam_protocol::TaskCallPhase::Receipt
+            })
+        {
+            return;
+        }
+        self.task_calls.insert(task.call_id.clone(), task.clone());
+        if task.phase == adam_protocol::TaskCallPhase::Receipt {
+            if let Some(name) = self.tool_name_of(&task.call_id) {
+                self.render_native_tool_block(
+                    &task.call_id,
+                    &name,
+                    None,
+                    Some(serde_json::Value::Null),
+                    ToolStatus::Running,
+                    None,
+                    false,
+                );
+                self.sync_native_tool_block_liveness();
+            }
+            return;
+        }
+        let event = if result.status == adam_protocol::ActionResultStatus::Completed {
+            AgentTUIStreamEvent::ToolResult {
+                tool_call_id: task.call_id.clone(),
+                output: result.result.output().clone(),
+            }
+        } else {
+            AgentTUIStreamEvent::ToolError {
+                tool_call_id: task.call_id.clone(),
+                error_text: crate::client_turns::format_action_result_error(result),
+            }
+        };
+        self.apply_stream_event_inner(&event, true);
     }
 
     /// The tool name behind a call id, from the block that carries it.
@@ -5715,5 +5797,90 @@ mod tests {
             question.await,
             crate::setup_flow::SetupSelectResult::Chosen(vec!["web".to_string()])
         );
+    }
+}
+
+#[cfg(test)]
+mod task_lifecycle_tests {
+    use super::*;
+    use serde_json::json;
+    fn result(phase: &str, failed: bool) -> AgentTUIStreamEvent {
+        AgentTUIStreamEvent::TaskResult { result:serde_json::from_value(json!({
+            "task":{"kind":"tool","sessionId":"session","turnId":"turn","callId":"call","taskId":"task","ownerTurnId":"turn","ownerCallId":"call","phase":phase},
+            "result":{"kind":"tool-result","callId":"call","toolName":"research","output":{"answer":42}},
+            "error":if failed {json!({"code":"ACTION_RESULT_FAILED","message":"Public failure."})} else {serde_json::Value::Null},
+            "sequence":9,"stepIndex":0,"turnId":"turn","status":if failed {"failed"} else {"completed"}
+        })).unwrap() }
+    }
+    #[test]
+    fn task_block_survives_parent_cancel_and_first_outcome_survives_late_or_foreign_receipts() {
+        for failed in [false, true] {
+            for terminal_first in [false, true] {
+                let harness = super::eve_tests::make_renderer(80, 30);
+                let renderer = &harness.renderer;
+                renderer.apply_stream_event(&AgentTUIStreamEvent::TurnStart {
+                    turn_id: "turn".into(),
+                });
+                renderer.apply_stream_event(&super::eve_tests::tool_call(
+                    "call",
+                    "research",
+                    json!({"topic":"notes"}),
+                ));
+                if !terminal_first {
+                    renderer.apply_stream_event(&result("receipt", false));
+                    let mut state = renderer.state.lock();
+                    state.finalize_blocks(true);
+                    assert_eq!(
+                        state.find_block("tool:call").unwrap().status,
+                        Some(ToolStatus::Running)
+                    );
+                }
+                renderer.apply_stream_event(&result("outcome", failed));
+                let terminal = renderer
+                    .state
+                    .lock()
+                    .find_block("tool:call")
+                    .unwrap()
+                    .clone();
+                assert_eq!(
+                    terminal.status,
+                    Some(if failed {
+                        ToolStatus::Error
+                    } else {
+                        ToolStatus::Done
+                    })
+                );
+                renderer.apply_stream_event(&result("receipt", false));
+                renderer.apply_stream_event(&result("outcome", !failed));
+                let mut foreign = result("outcome", false);
+                if let AgentTUIStreamEvent::TaskResult { result } = &mut foreign {
+                    result.task.as_mut().unwrap().task_id = "foreign".into();
+                }
+                renderer.apply_stream_event(&foreign);
+                renderer.apply_stream_event(&super::eve_tests::tool_result(
+                    "call",
+                    json!("untyped late receipt"),
+                ));
+                assert_eq!(
+                    renderer
+                        .state
+                        .lock()
+                        .find_block("tool:call")
+                        .unwrap()
+                        .status,
+                    terminal.status
+                );
+                assert_eq!(
+                    renderer
+                        .state
+                        .lock()
+                        .find_block("tool:call")
+                        .unwrap()
+                        .result,
+                    terminal.result
+                );
+                renderer.shutdown();
+            }
+        }
     }
 }

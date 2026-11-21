@@ -178,6 +178,11 @@ fn is_turn_cancellation_message(message: &str) -> bool {
 /// One background call's bookkeeping through this step
 /// (`BackgroundToolExecutionRecord`).
 struct Record {
+    tool_name: String,
+    reference: bool,
+    receipt: Option<adam_protocol::ActionResultData>,
+    turn_id: String,
+    step_index: u64,
     call_id: String,
     /// A continuation call's claim on an existing agent handle.
     claim: Option<RecordClaim>,
@@ -300,6 +305,8 @@ impl BackgroundToolExecutionScope {
                         return None;
                     }
                     Some(StartedBackgroundTask {
+                        reference: record.reference,
+                        receipt: record.receipt.clone(),
                         call_id: Some(record.call_id.clone()),
                         task_inbox_token: task.address.hook_token.clone(),
                         task_id: task.task.task_id.clone(),
@@ -428,6 +435,11 @@ impl BackgroundToolExecutionScope {
         let record_index = {
             let mut inner = self.inner.lock();
             inner.records.push(Record {
+                tool_name: definition.name.clone(),
+                reference: false,
+                receipt: None,
+                turn_id: parent_turn_id.clone(),
+                step_index: emission.step_index,
                 call_id: call_id.clone(),
                 claim: None,
                 reservation: None,
@@ -529,6 +541,8 @@ impl BackgroundToolExecutionScope {
                         {
                             let mut inner = self.inner.lock();
                             inner.records[record_index].settled = true;
+                            inner.records[record_index].reference = true;
+                            inner.records[record_index].task = Some(entry.clone());
                         }
                         let mut receipt = JsonObject::new();
                         receipt.insert("agentId".into(), JsonValue::String(identity.id.clone()));
@@ -768,6 +782,9 @@ impl BackgroundToolExecutionScope {
             let (task, claim, reservation) = {
                 let inner = self.inner.lock();
                 let record = &inner.records[index];
+                if record.reference {
+                    continue;
+                }
                 (
                     record.task.clone(),
                     record.claim.as_ref().map(|claim| claim.task_id.clone()),
@@ -935,6 +952,62 @@ pub fn read_retained_background_tool_result(
 }
 
 impl BackgroundToolExecutor for BackgroundToolExecutionScope {
+    fn defer_task_receipt(
+        &self,
+        result: &adam_protocol::ActionResultData,
+    ) -> adam_harness::HarnessResult<bool> {
+        let mut inner = self.inner.lock();
+        let Some(index) = inner.records.iter().position(|record| {
+            record.settled && record.call_id == result.result.call_id() && record.task.is_some()
+        }) else {
+            return Ok(false);
+        };
+        let expected = inner.executed.get(result.result.call_id()).cloned();
+        let record = &mut inner.records[index];
+        let task = record.task.as_mut().expect("matched native task");
+        if result.task.is_some()
+            || result.status != adam_protocol::ActionResultStatus::Completed
+            || result.result.parent_call_id().is_some()
+            || result.turn_id != record.turn_id
+            || result.step_index != record.step_index
+            || !matches!(&result.result, adam_protocol::RuntimeActionResult::ToolResult(value)
+                if value.tool_name == record.tool_name && Some(&value.output) == expected.as_ref())
+        {
+            return Err(adam_harness::HarnessError::message(
+                "Task receipt does not match its native invocation.",
+            ));
+        }
+        let mut receipt = result.clone();
+        receipt.task = Some(Box::new(adam_protocol::TaskCallLifecycle {
+            kind: task.task.metadata.kind.clone(),
+            session_id: self.initial_session.session_id.clone(),
+            turn_id: record.turn_id.clone(),
+            call_id: record.call_id.clone(),
+            owner_turn_id: task.origin.turn_id.clone(),
+            owner_call_id: task.call_id.clone(),
+            task_id: task.task.task_id.clone(),
+            phase: adam_protocol::TaskCallPhase::Receipt,
+        }));
+        if record
+            .receipt
+            .as_ref()
+            .is_some_and(|previous| previous != &receipt)
+        {
+            return Err(adam_harness::HarnessError::message(
+                "Task receipt changed its native invocation.",
+            ));
+        }
+        record.receipt = Some(receipt.clone());
+        if record.reference {
+            if !task.task.references.contains(&receipt) {
+                task.task.references.push(receipt);
+            }
+        } else {
+            task.task.receipt = Some(receipt);
+        }
+        Ok(true)
+    }
+
     fn has_pending_tasks(&self) -> bool {
         // An unreadable registry cannot establish that a scheduled owner may finish.
         let persisted_pending =

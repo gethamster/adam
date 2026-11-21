@@ -187,6 +187,12 @@ pub fn create_background_tool_call_batch() -> BackgroundToolCallBatch {
 
 /// Executes admitted background calls; installed per step by the session layer.
 pub trait BackgroundToolExecutor: Send + Sync {
+    /// Retains only a result owned by this executor's actual native task record. The Session
+    /// publishes it after committing the parent index, before releasing the readiness barrier.
+    fn defer_task_receipt(&self, _result: &adam_protocol::ActionResultData) -> HarnessResult<bool> {
+        Ok(false)
+    }
+
     fn has_pending_tasks(&self) -> bool {
         false
     }

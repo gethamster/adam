@@ -188,6 +188,7 @@ async fn emit_background_receipt(ctx: &SharedContext, events: &Recorded) -> Stri
         .expect("actions.requested");
         handle_event(
             StreamEventBody::ActionResult(ActionResultData {
+                task: None,
                 error: None,
                 presentation: None,
                 result: RuntimeActionResult::ToolResult(ToolResultActionResult {
@@ -493,6 +494,7 @@ async fn a_settlement_through_the_session_seam_closes_the_background_action_span
         .expect("actions.requested");
         publisher(
             StreamEventBody::ActionResult(ActionResultData {
+                task: None,
                 error: None,
                 presentation: None,
                 result: RuntimeActionResult::ToolResult(ToolResultActionResult {

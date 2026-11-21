@@ -628,7 +628,13 @@ impl FakeServer {
                     .collect();
                 ScriptedResponse::ndjson(
                     200,
-                    vec![("x-eve-stream-version".into(), "25".into())],
+                    vec![
+                        ("x-eve-stream-version".into(), "25".into()),
+                        (
+                            "x-eve-stream-tail-index".into(),
+                            (start + lines.len() as i64 - 1).to_string(),
+                        ),
+                    ],
                     lines.iter().map(String::as_str).collect(),
                 )
             }

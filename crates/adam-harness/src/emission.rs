@@ -391,6 +391,8 @@ pub async fn emit_stream_content(
     let result_origins = options
         .map(|options| options.result_origins.clone())
         .unwrap_or_default();
+    // Capture the native handle before OrderedStreamEmitter moves polling to its task.
+    let task_executor = crate::background_tools::current_background_tool_executor();
     let acknowledged_emit: HarnessEmitFn = Arc::new(move |mut event, messages| {
         if let StreamEventBody::ActionResult(result) = &mut event
             && let Some(origin) = result_origins.get(result.result.call_id())
@@ -398,6 +400,17 @@ pub async fn emit_stream_content(
             result.sequence = origin.sequence;
             result.step_index = origin.step_index;
             result.turn_id = origin.turn_id.clone();
+        }
+        // A native task is not admitted publicly until the parent commits its task index.
+        // The executor retains this exact source event in the existing durable handoff.
+        if let StreamEventBody::ActionResult(result) = &event
+            && let Some(executor) = &task_executor
+        {
+            match executor.defer_task_receipt(result) {
+                Ok(true) => return Box::pin(async { Ok(()) }),
+                Ok(false) => {}
+                Err(error) => return Box::pin(async move { Err(error) }),
+            }
         }
         acknowledged_emit(event, messages)
     });

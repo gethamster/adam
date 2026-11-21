@@ -288,9 +288,9 @@ async fn retries_a_cancel_that_raced_turn_dispatch_and_scopes_it_once_the_turn_i
 
     let cancels = session.cancels.lock().clone();
     assert_eq!(cancels.len(), 2, "{cancels:?}");
-    // The first attempt fired before `turn.started` named the turn; the retry carries the
-    // observed id so it can never cancel a later turn.
-    assert_eq!(cancels[0].get("turnId"), None);
+    // An early key waits for this dispatch's first turn. A no-active-turn race retries
+    // that same exact owner instead of sending an unscoped cancellation.
+    assert_eq!(cancels[0]["turnId"], json!("turn-1"));
     assert_eq!(cancels[1]["turnId"], json!("turn-1"));
 }
 

@@ -76,6 +76,12 @@ impl TaskAgentDispatchContext {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowTaskPayload {
+    /// Native message calls that reached this canonical invocation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<adam_protocol::ActionResultData>,
+    /// Source event retained with its original call coordinates. Not read from tool output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<adam_protocol::ActionResultData>,
     pub task_id: String,
     pub metadata: TaskMetadata,
     pub dispatch_context: TaskAgentDispatchContext,
@@ -98,6 +104,8 @@ impl WorkflowTaskPayload {
         dispatch_context: TaskAgentDispatchContext,
     ) -> Self {
         Self {
+            references: Vec::new(),
+            receipt: None,
             task_id: task_id.into(),
             metadata,
             dispatch_context,
@@ -581,6 +589,37 @@ fn validate_registry_runs(runs: &[WorkflowToolRun]) -> TaskResult<()> {
                 "Corrupt workflow tool run registry: Run identities must be unique.",
             ));
         }
+        if let WorkflowToolRun::Background(run) = entry {
+            for receipt in run.task.receipt.iter().chain(run.task.references.iter()) {
+                let Some(owner) = receipt.task.as_ref() else {
+                    return Err(TaskError::new("Task receipt has no native owner."));
+                };
+                if !owner.matches_result(receipt)
+                    || owner.task_id != run.task.task_id
+                    || owner.owner_turn_id != run.origin.turn_id
+                    || owner.owner_call_id != run.call_id
+                    || owner.kind != run.task.metadata.kind
+                    || owner.phase != adam_protocol::TaskCallPhase::Receipt
+                    || !matches!(
+                        receipt.result,
+                        adam_protocol::RuntimeActionResult::ToolResult(_)
+                    )
+                {
+                    return Err(TaskError::new(
+                        "Task receipt differs from its canonical invocation.",
+                    ));
+                }
+            }
+            for reference in &run.task.references {
+                if !identities
+                    .insert((reference.turn_id.clone(), reference.result.call_id().into()))
+                {
+                    return Err(TaskError::new(
+                        "Task reference call identities must be unique.",
+                    ));
+                }
+            }
+        }
         if let Some(task) = entry.task()
             && !tasks.insert(task.task_id.clone())
         {
@@ -788,7 +827,37 @@ pub fn register_workflow_tool_run(
                 let mut metadata = merge_json(&previous_task.metadata, &run.task.metadata);
                 metadata.extra =
                     merge_objects(&previous_task.metadata.extra, &run.task.metadata.extra);
+                if previous_task
+                    .receipt
+                    .as_ref()
+                    .zip(run.task.receipt.as_ref())
+                    .is_some_and(|(previous, next)| previous != next)
+                {
+                    return Err(TaskError::new(
+                        "Replayed invocation changed its task receipt.",
+                    ));
+                }
+                let mut references = previous_task.references.clone();
+                for receipt in &run.task.references {
+                    if let Some(previous) = references.iter().find(|previous| {
+                        previous.turn_id == receipt.turn_id
+                            && previous.result.call_id() == receipt.result.call_id()
+                    }) {
+                        if previous != receipt {
+                            return Err(TaskError::new(
+                                "Replayed task reference changed its receipt.",
+                            ));
+                        }
+                    } else {
+                        references.push(receipt.clone());
+                    }
+                }
                 run.task = WorkflowTaskPayload {
+                    references,
+                    receipt: previous_task
+                        .receipt
+                        .clone()
+                        .or_else(|| run.task.receipt.clone()),
                     task_id: run.task.task_id.clone(),
                     metadata,
                     dispatch_context: previous_task.dispatch_context.clone(),

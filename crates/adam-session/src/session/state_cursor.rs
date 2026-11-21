@@ -181,11 +181,78 @@ impl SessionStateCursor {
         Ok(result.cancelled)
     }
 
+    pub(crate) async fn publish_task_result(
+        &mut self,
+        children: &dyn ChildSessionRuntime,
+        result: adam_protocol::ActionResultData,
+        cancellation: super::event_sink::HookTurnCancellation,
+    ) -> SessionResult<()> {
+        use super::event_sink::HookTurnCancellation;
+        if let HookTurnCancellation::Active { turn_id, .. } = &cancellation
+            && (result.turn_id != *turn_id
+                || adam_harness::active_turn_id::active_turn_id(&self.session_state.emission_state)
+                    != *turn_id
+                || result
+                    .task
+                    .as_ref()
+                    .is_none_or(|task| task.phase != adam_protocol::TaskCallPhase::Receipt))
+        {
+            return Err(crate::error::SessionError::message(
+                "Task receipt does not own the active turn.",
+            ));
+        }
+        let event = adam_protocol::StreamEventBody::ActionResult(result);
+        let operation = children.prepare_task_call_result(
+            self.serialized_context(),
+            self.session_state(),
+            self.session_writable(),
+            event.clone(),
+            cancellation.clone(),
+        );
+        let during = cancellation.clone();
+        let recorded = self.workflow_ctx().step("emitTaskCallResult", serde_json::to_value(event)?, move |_step, _| {
+            let operation = operation.clone(); let during = during.clone();
+            async move {
+                Ok(match operation().await {
+                    Ok(transition) => serde_json::json!({"ok": crate::child_session_runtime::SessionEventPublicationResult {
+                        transition, cancelled: matches!(&during, HookTurnCancellation::Active { abort, .. } if abort.is_cancelled()),
+                    }}),
+                    Err(error) => serde_json::json!({"error": crate::child_session_steps::encode_error(&error)}),
+                })
+            }
+        }).await?;
+        let result: crate::child_session_runtime::SessionEventPublicationResult =
+            crate::child_session_steps::decode_envelope(recorded)?;
+        self.apply(&result.transition).await?;
+        if result.cancelled {
+            match cancellation {
+                HookTurnCancellation::Active { abort, .. } => abort.cancel(),
+                HookTurnCancellation::Ineligible => {
+                    return Err(crate::error::SessionError::message(
+                        "Background task outcome cannot cancel a turn.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Owns background completion durability for both raw and step-wrapped child runtimes.
     pub async fn emit_background_subagent_completed_step(
         &self,
         children: &dyn ChildSessionRuntime,
         event: adam_protocol::StreamEventBody,
+    ) -> SessionResult<SessionStateTransition> {
+        self.emit_background_result_step(children, event, "emitSubagentCompleted")
+            .await
+    }
+
+    /// Reuses the existing runtime's generic typed-event preparation for raw hosts and hooks.
+    async fn emit_background_result_step(
+        &self,
+        children: &dyn ChildSessionRuntime,
+        event: adam_protocol::StreamEventBody,
+        step_name: &str,
     ) -> SessionResult<SessionStateTransition> {
         let operation = children.prepare_background_subagent_completed(
             self.serialized_context(),
@@ -196,7 +263,7 @@ impl SessionStateCursor {
         let recorded = self
             .workflow_ctx()
             .step(
-                "emitSubagentCompleted",
+                step_name,
                 serde_json::to_value(event)?,
                 move |_step, _input| {
                     let operation = operation.clone();

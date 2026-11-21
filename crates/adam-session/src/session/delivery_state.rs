@@ -1577,6 +1577,7 @@ mod native_call_projection_tests {
     fn result() -> (NativeCallBinding, StreamEvent) {
         let event = StreamEvent {
             body: StreamEventBody::ActionResult(adam_protocol::ActionResultData {
+                task: None,
                 result: RuntimeActionResult::ToolResult(adam_protocol::ToolResultActionResult {
                     call_id: "provider-call".into(),
                     parent_call_id: Some("provider-parent".into()),

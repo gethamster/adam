@@ -2125,6 +2125,8 @@ mod tests {
                 extra: Default::default(),
             },
             task: WorkflowTaskPayload {
+                references: Vec::new(),
+                receipt: None,
                 task_id: "task_0".into(),
                 metadata: metadata(),
                 dispatch_context: TaskAgentDispatchContext {

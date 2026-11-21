@@ -226,6 +226,7 @@ async fn one_turn_with_one_tool_call_produces_the_eve_span_tree() {
         .expect("actions.requested");
         publisher(
             StreamEventBody::ActionResult(ActionResultData {
+                task: None,
                 error: None,
                 presentation: None,
                 result: RuntimeActionResult::ToolResult(ToolResultActionResult {

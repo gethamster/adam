@@ -542,6 +542,24 @@ pub trait ChildSessionRuntime: Send + Sync {
         })
     }
 
+    /// Task-result publication retains a native live-turn binding for start receipts only.
+    /// Raw hosts have no authored hooks; hydrated runtimes preserve the supplied cancellation.
+    fn prepare_task_call_result(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &RunWritable,
+        event: adam_protocol::StreamEventBody,
+        _cancellation: crate::session::event_sink::HookTurnCancellation,
+    ) -> BackgroundSubagentCompletion {
+        self.prepare_background_subagent_completed(
+            serialized_context,
+            session_state,
+            session_writable,
+            event,
+        )
+    }
+
     /// Dispatches the agent-delegation half of a coordination batch
     /// (`coordination-dispatch-step.ts`). Returns the results that settled synchronously.
     fn dispatch_agent_coordination<'a>(

@@ -535,6 +535,7 @@ pub mod testing {
         is_error: Option<bool>,
     ) -> StreamEvent {
         event(StreamEventBody::ActionResult(ActionResultData {
+            task: None,
             error: None,
             presentation: None,
             result: RuntimeActionResult::ToolResult(ToolResultActionResult {

@@ -814,6 +814,23 @@ impl ChildSessionRuntime for StepChildSessionRuntime {
         )
     }
 
+    fn prepare_task_call_result(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &RunWritable,
+        event: adam_protocol::StreamEventBody,
+        cancellation: crate::session::event_sink::HookTurnCancellation,
+    ) -> crate::child_session_runtime::BackgroundSubagentCompletion {
+        self.inner.prepare_task_call_result(
+            serialized_context,
+            session_state,
+            session_writable,
+            event,
+            cancellation,
+        )
+    }
+
     fn dispatch_agent_coordination<'a>(
         &'a self,
         serialized_context: &'a JsonObject,

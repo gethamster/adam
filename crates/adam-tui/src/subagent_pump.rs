@@ -302,6 +302,7 @@ struct SubagentRun {
 
 #[derive(Default)]
 struct PumpState {
+    task_lifecycles: HashMap<String, adam_protocol::TaskCallLifecycle>,
     runs: HashMap<String, SubagentRun>,
     pending_background_calls: HashSet<String>,
     pumps: HashMap<String, CancelSignal>,
@@ -440,12 +441,55 @@ impl SubagentPump {
         if existed {
             return;
         }
+        let terminal = self.state.lock().task_lifecycles.values().any(|task| {
+            task.phase == adam_protocol::TaskCallPhase::Outcome
+                && task.owner_call_id == call_id
+                && task.owner_turn_id == called.turn_id
+                && task.session_id == called.session_id
+        });
+        if terminal {
+            self.finalize_run(&call_id, true);
+            return;
+        }
         self.activate_or_queue(&call_id);
     }
 
     /// eve's `settle`.
     pub fn settle(self: &Arc<Self>, call_id: &str) {
         self.finalize_run(call_id, false);
+    }
+
+    /// Keeps the canonical task owner distinct from message calls that reference it.
+    pub fn task_result(self: &Arc<Self>, result: &adam_protocol::ActionResultData) {
+        let Some(task) = result
+            .task
+            .as_deref()
+            .filter(|task| task.kind == "subagent" && task.matches_result(result))
+        else {
+            return;
+        };
+        {
+            let mut state = self.state.lock();
+            if state
+                .task_lifecycles
+                .get(&task.task_id)
+                .is_some_and(|previous| {
+                    !previous.same_task(task)
+                        || previous.phase == adam_protocol::TaskCallPhase::Outcome
+                        || task.phase == adam_protocol::TaskCallPhase::Receipt
+                })
+            {
+                return;
+            }
+            state
+                .task_lifecycles
+                .insert(task.task_id.clone(), task.clone());
+        }
+        if task.phase == adam_protocol::TaskCallPhase::Receipt {
+            self.background(&task.owner_call_id);
+        } else {
+            self.finalize_run(&task.owner_call_id, true);
+        }
     }
 
     /// eve's `background`.
@@ -474,6 +518,7 @@ impl SubagentPump {
         state.pumps.clear();
         state.runs.clear();
         state.pending_background_calls.clear();
+        state.task_lifecycles.clear();
         state.child_stream_indices.clear();
         state.active_child_calls.clear();
         state.queued_child_calls.clear();
@@ -1436,6 +1481,7 @@ mod tests {
             ),
             event(
                 StreamEventBody::ActionResult(ActionResultData {
+                    task: None,
                     error: None,
                     presentation: None,
                     result: RuntimeActionResult::ToolResult(
@@ -1527,6 +1573,7 @@ mod tests {
             ),
             event(
                 StreamEventBody::ActionResult(ActionResultData {
+                    task: None,
                     error: None,
                     presentation: None,
                     result: RuntimeActionResult::ToolResult(
@@ -1936,5 +1983,47 @@ mod tests {
         assert!(SubagentToolStatus::Done.is_terminal());
         assert!(SubagentToolStatus::Failed.is_terminal());
         assert!(!SubagentToolStatus::Preparing.is_terminal());
+    }
+    #[tokio::test]
+    async fn definitive_native_task_outcome_cannot_reopen_from_a_late_receipt_or_start() {
+        for before_start in [false, true] {
+            let pump = SubagentPump::new(SubagentPumpOptions {
+                source: None,
+                view: Some(Arc::new(RecordingView::default())),
+                format_action_result_error: Arc::new(|_| "failed".into()),
+                on_tool_completed: None,
+                sleeper: Arc::new(crate::env::ManualSleeper),
+            });
+            let receipt:adam_protocol::ActionResultData=serde_json::from_value(serde_json::json!({
+                "task":{"kind":"subagent","sessionId":"parent","turnId":"turn","callId":"call","taskId":"task","ownerTurnId":"turn","ownerCallId":"call","phase":"receipt"},
+                "result":{"kind":"tool-result","callId":"call","toolName":"researcher","output":null},
+                "turnId":"turn","stepIndex":0,"sequence":1,"status":"completed"
+            })).unwrap();
+            if !before_start {
+                pump.begin(&called("call", "turn"));
+            }
+            pump.task_result(&receipt);
+            let mut outcome = receipt.clone();
+            outcome.task.as_mut().unwrap().phase = adam_protocol::TaskCallPhase::Outcome;
+            outcome.status = adam_protocol::ActionResultStatus::Failed;
+            pump.task_result(&outcome);
+            if before_start {
+                pump.begin(&called("call", "turn"));
+            }
+            assert!(matches!(
+                pump.state.lock().runs["call"].status,
+                RunStatus::Authoritative
+            ));
+            pump.task_result(&receipt);
+            let mut foreign = receipt.clone();
+            foreign.task.as_mut().unwrap().owner_turn_id = "foreign".into();
+            pump.task_result(&foreign);
+            pump.begin(&called("call", "turn"));
+            assert!(matches!(
+                pump.state.lock().runs["call"].status,
+                RunStatus::Authoritative
+            ));
+            pump.abort_all();
+        }
     }
 }

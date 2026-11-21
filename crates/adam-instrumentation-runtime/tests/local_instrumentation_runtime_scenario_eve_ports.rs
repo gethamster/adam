@@ -248,6 +248,7 @@ async fn persists_the_agent_trace_hierarchy_in_local_trace_segments() {
             .expect("actions.requested");
             publisher(
                 StreamEventBody::ActionResult(ActionResultData {
+                    task: None,
                     error: None,
                     presentation: None,
                     result: RuntimeActionResult::ToolResult(ToolResultActionResult {

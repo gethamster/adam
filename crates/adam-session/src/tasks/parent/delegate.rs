@@ -86,6 +86,63 @@ pub fn prepare_background_task(input: PrepareBackgroundTaskInput<'_>) -> Backgro
     }
 }
 
+/// Publishes only receipts retained by the exact invocation now present in the committed index.
+/// Old completed step results omit the receipt and are never backfilled from their output JSON.
+pub async fn publish_committed_task_receipts(
+    cursor: &mut crate::session::state_cursor::SessionStateCursor,
+    children: &dyn crate::child_session_runtime::ChildSessionRuntime,
+    cancellation: crate::session::event_sink::HookTurnCancellation,
+    tasks: &[StartedBackgroundTask],
+) -> crate::error::SessionResult<()> {
+    for task in tasks {
+        let Some(receipt) = &task.receipt else {
+            continue;
+        };
+        let entry = adam_tasks::workflow_tool_runs::find_background_workflow_tool_run(
+            cursor.session_state().session_state(),
+            &task.task_id,
+        )
+        .map_err(|error| crate::error::SessionError::message(error.to_string()))?
+        .ok_or_else(|| {
+            crate::error::SessionError::message("Committed task receipt has no invocation.")
+        })?;
+        let session = cursor.session_state().session();
+        if entry.address.run_id != task.task_run_id
+            || entry.address.hook_token != task.task_inbox_token
+            || if task.reference {
+                !entry.task.references.contains(receipt)
+            } else {
+                entry.task.receipt.as_ref() != Some(receipt)
+            }
+            || !receipt.task.as_ref().is_some_and(|owner| {
+                owner.matches_result(receipt)
+                    && owner.kind == entry.task.metadata.kind
+                    && owner.session_id == session.session_id
+                    && owner.task_id == entry.task.task_id
+                    && owner.owner_turn_id == entry.origin.turn_id
+                    && owner.owner_call_id == entry.call_id
+                    && owner.phase == adam_protocol::TaskCallPhase::Receipt
+            })
+        {
+            return Err(crate::error::SessionError::message(
+                "Committed task receipt differs from its invocation.",
+            ));
+        }
+        cursor
+            .publish_task_result(children, receipt.clone(), cancellation.clone())
+            .await?;
+        if let Some(view) = adam_tasks::workflow_tool_runs::read_workflow_task_view(&entry.task)
+            .map_err(|error| crate::error::SessionError::message(error.to_string()))?
+        {
+            crate::session_workflow_tool_run::publish_task_call_outcome(
+                cursor, children, &entry, &view, receipt,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// Releases task events only after the parent session index committed
 /// (`acknowledgeDelegatedTasksStep`): every task run started by the step waits for `ready` on its
 /// inbox before it runs its body, so nothing it sends can race this turn's commit.
@@ -94,6 +151,9 @@ pub async fn acknowledge_delegated_tasks_step(
     tasks: &[StartedBackgroundTask],
 ) -> Result<(), WorkflowError> {
     for task in tasks {
+        if task.reference {
+            continue;
+        }
         let owner = send_task_command_to_owner(
             ctx,
             &task.task_inbox_token,

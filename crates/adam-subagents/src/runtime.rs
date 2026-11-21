@@ -1079,12 +1079,30 @@ impl ChildSessionRuntime for SubagentChildRuntime {
         session_writable: &adam_workflow::RunWritable,
         event: adam_protocol::StreamEventBody,
     ) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
+        self.prepare_task_call_result(
+            serialized_context,
+            session_state,
+            session_writable,
+            event,
+            adam_session::session::event_sink::HookTurnCancellation::Ineligible,
+        )
+    }
+
+    fn prepare_task_call_result(
+        &self,
+        serialized_context: &JsonObject,
+        session_state: &DurableSessionState,
+        session_writable: &adam_workflow::RunWritable,
+        event: adam_protocol::StreamEventBody,
+        cancellation: adam_session::session::event_sink::HookTurnCancellation,
+    ) -> adam_session::child_session_runtime::BackgroundSubagentCompletion {
         let (context, state, writable) = (
             serialized_context.clone(),
             session_state.clone(),
             session_writable.clone(),
         );
         Arc::new(move || {
+            let cancellation = cancellation.clone();
             let (context, state, writable, event) = (
                 context.clone(),
                 state.clone(),
@@ -1097,10 +1115,15 @@ impl ChildSessionRuntime for SubagentChildRuntime {
                     .await
                     .map_err(SessionError::from)?;
                 let container = hydrate_event_context(container, durable.state.as_ref())?;
-                let merged =
-                    emit_subagent_event(container, &context_session_id(&context), writable, event)
-                        .await
-                        .map_err(SessionError::message)?;
+                let merged = crate::tools::emit_event_step::emit_subagent_event_with_cancellation(
+                    container,
+                    &context_session_id(&context),
+                    writable,
+                    event,
+                    cancellation,
+                )
+                .await
+                .map_err(SessionError::message)?;
                 Ok(SessionStateTransition {
                     serialized_context: Some(merged),
                     session_state: None,

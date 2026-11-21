@@ -421,6 +421,8 @@ mod tests {
         .unwrap();
         let mut result = StepResult::new(StepNext::Continue, session());
         result.background_tasks = Some(vec![StartedBackgroundTask {
+            reference: false,
+            receipt: None,
             call_id: Some("call-1".into()),
             task_inbox_token: "inbox".into(),
             task_id: "task-1".into(),

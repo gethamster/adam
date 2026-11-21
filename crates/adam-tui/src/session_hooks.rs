@@ -256,6 +256,10 @@ fn challenge_of(
 }
 
 impl StreamObserver for SessionHooks {
+    fn task_result(&self, result: &adam_protocol::ActionResultData) {
+        self.pump.task_result(result);
+    }
+
     fn subagent_called(&self, called: &adam_protocol::message::SubagentCalledData) {
         self.pump.begin(called);
     }

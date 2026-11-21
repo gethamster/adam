@@ -385,9 +385,70 @@ pub struct InputResolvedData {
     pub turn_id: String,
 }
 
+/// Native task ownership attached to a start receipt or its definitive outcome.
+/// This is presentation provenance, never execution, caller, or responder authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TaskCallLifecycle {
+    pub kind: String,
+    /// Canonical invocation owner; reference receipts retain their own outer call coordinates.
+    pub owner_turn_id: String,
+    pub owner_call_id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub call_id: String,
+    pub task_id: String,
+    pub phase: TaskCallPhase,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskCallPhase {
+    Receipt,
+    Outcome,
+}
+
+impl TaskCallLifecycle {
+    pub fn matches_result(&self, result: &ActionResultData) -> bool {
+        matches!(self.kind.as_str(), "tool" | "subagent")
+            && !self.owner_turn_id.is_empty()
+            && !self.owner_call_id.is_empty()
+            && !self.session_id.is_empty()
+            && !self.task_id.is_empty()
+            && !self.turn_id.is_empty()
+            && !self.call_id.is_empty()
+            && self.turn_id == result.turn_id
+            && self.call_id == result.result.call_id()
+            && result.result.parent_call_id().is_none()
+            && matches!(result.result, RuntimeActionResult::ToolResult(_))
+            && match self.phase {
+                TaskCallPhase::Receipt => {
+                    result.status == ActionResultStatus::Completed && result.error.is_none()
+                }
+                TaskCallPhase::Outcome => matches!(
+                    result.status,
+                    ActionResultStatus::Completed | ActionResultStatus::Failed
+                ),
+            }
+    }
+
+    pub fn same_task(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.owner_turn_id == other.owner_turn_id
+            && self.owner_call_id == other.owner_call_id
+            && self.session_id == other.session_id
+            && self.task_id == other.task_id
+    }
+    pub fn same_owner(&self, other: &Self) -> bool {
+        self.same_task(other) && self.turn_id == other.turn_id && self.call_id == other.call_id
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionResultData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<Box<TaskCallLifecycle>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ActionResultError>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1281,6 +1342,7 @@ pub fn create_action_result_event(
         normalize_action_result_outcome(&result)
     };
     StreamEventBody::ActionResult(ActionResultData {
+        task: None,
         error,
         presentation,
         result,
@@ -1984,5 +2046,53 @@ mod tests {
             HandleMessageRequestBody::InputResponses { .. }
         ));
         assert!(serde_json::from_value::<HandleMessageRequestBody>(json!({})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod task_lifecycle_compatibility_tests {
+    use super::*;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FrozenActionResult {
+        error: Option<ActionResultError>,
+        presentation: Option<ActionPresentationByCallId>,
+        result: RuntimeActionResult,
+        sequence: u64,
+        status: ActionResultStatus,
+        step_index: u64,
+        turn_id: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(tag = "type", content = "data")]
+    enum FrozenEvent {
+        #[serde(rename = "action.result")]
+        Result(FrozenActionResult),
+    }
+    #[test]
+    fn task_lifecycle_is_additive_to_the_pre_extension_native_v25_result() {
+        let raw = serde_json::json!({"type":"action.result","data":{
+            "task":{"kind":"tool","sessionId":"session","turnId":"turn","callId":"call","taskId":"task","ownerTurnId":"turn","ownerCallId":"call","phase":"receipt"},
+            "result":{"kind":"tool-result","callId":"call","toolName":"research","output":null},
+            "sequence":9,"stepIndex":2,"turnId":"turn","status":"completed"}});
+        let FrozenEvent::Result(old) = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(
+            (old.sequence, old.step_index, old.turn_id.as_str()),
+            (9, 2, "turn")
+        );
+        assert_eq!(old.result.call_id(), "call");
+        assert_eq!(old.status, ActionResultStatus::Completed);
+        assert!(old.error.is_none() && old.presentation.is_none());
+        let event = crate::message_version::normalize_message_stream_event(
+            crate::stream_version::MessageStreamVersion::V25,
+            raw,
+        )
+        .unwrap();
+        let StreamEventBody::ActionResult(result) = event.body else {
+            panic!("result");
+        };
+        assert!(result.task.as_ref().unwrap().matches_result(&result));
+        let encoded = serde_json::to_value(&result).unwrap();
+        assert_eq!(encoded["task"]["taskId"], "task");
     }
 }

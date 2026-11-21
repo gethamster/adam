@@ -227,6 +227,11 @@ async fn keeps_a_subagent_section_open_when_action_result_returns_a_working_rece
         vec![
             subagent_called("researcher"),
             json!({"type": "action.result", "data": {
+                "task": {
+                    "kind": "subagent", "sessionId": "parent-session",
+                    "turnId": "turn-parent", "callId": "call-child", "taskId": "task_123",
+                    "ownerTurnId": "turn-parent", "ownerCallId": "call-child", "phase": "receipt"
+                },
                 "status": "completed",
                 "sequence": 1,
                 "stepIndex": 0,

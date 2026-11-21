@@ -297,6 +297,23 @@ fn step_reference_workflow() -> WorkflowToolExecuteFn {
 // Harness (`createWorkflowToolRuntime`, `buildSerializedContext`)
 // ---------------------------------------------------------------------------------------------
 
+fn retained_app(name: &str) -> TestApp {
+    use adam_definitions::agent::{
+        AgentDefinition, Experimental, WorkflowConfig, WorkflowRetention,
+    };
+    let app = TestApp::named(name);
+    let model = app.model.clone();
+    app.with_agent(AgentDefinition {
+        experimental: Some(Experimental {
+            workflow: Some(WorkflowConfig {
+                retention: Some(WorkflowRetention::Default),
+                ..Default::default()
+            }),
+        }),
+        ..AgentDefinition::new(model)
+    })
+}
+
 async fn workflow_tool_runtime(
     agent_name: &str,
     tool_name: &str,
@@ -304,7 +321,7 @@ async fn workflow_tool_runtime(
     execute: WorkflowToolExecuteFn,
     input_schema: Option<Value>,
 ) -> TestRuntime {
-    TestRuntime::start(TestApp::named(agent_name).with_tool(
+    TestRuntime::start(retained_app(agent_name).with_tool(
         tool_name,
         workflow_tool(
             &format!("{agent_name}/{tool_name}"),
@@ -383,7 +400,16 @@ async fn start(runtime: &TestRuntime, start: Start<'_>) -> TestSession {
     input.capabilities = Some(SessionCapabilities {
         request_input: Some(start.request_input),
     });
-    runtime.create_session(input).await
+    let session = runtime.create_session(input).await;
+    let native = runtime
+        .engine
+        .store()
+        .get_run(&session.session_id)
+        .await
+        .expect("native session");
+    assert_eq!(native.retention, adam_workflow::RunRetention::Default);
+    assert!(native.expired_at.is_none());
+    session
 }
 
 /// eve's `String((await run.returnValue).output)`.
@@ -513,7 +539,7 @@ async fn invokes_restored_step_references_with_bound_arguments_and_receivers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn runs_the_framework_sleep_tool_through_the_workflow_tool_path() {
     let runtime = TestRuntime::start(
-        TestApp::named("workflow-tool-sleep").with_tool("sleep", adam_tools::tools::sleep::sleep()),
+        retained_app("workflow-tool-sleep").with_tool("sleep", adam_tools::tools::sleep::sleep()),
     )
     .await;
     let session = start(
@@ -545,7 +571,12 @@ async fn routes_workflow_reports_human_input_and_outcome_through_the_session_own
     )
     .await;
 
-    let asked = session.next_turn().await;
+    // The foreground question holds its owning turn until the actual answer arrives.
+    let asked = session
+        .next_until("the foreground question", |event| {
+            event["type"] == "input.requested"
+        })
+        .await;
     assert_eq!(
         outputs(&asked, "action.partial"),
         vec![json!("awaiting approval").to_string()],
@@ -649,11 +680,11 @@ async fn lets_a_deadline_win_a_race_against_an_unanswered_ask() {
         .requesting_input(),
     )
     .await;
-    // Asking parks the turn; the sleep then wins and the same turn resumes.
+    // The deadline may settle within this same captured turn.
     let asked = session.next_turn().await;
     assert_eq!(events_of(&asked, "input.requested").len(), 1, "{asked:#?}");
 
-    let mut results = Vec::new();
+    let mut results = outputs(&asked, "action.result");
     // A replayed parked boundary may arrive before the deadline result.
     for _ in 0..5 {
         if !results.is_empty() {
@@ -792,8 +823,33 @@ async fn runs_a_session_owned_background_workflow_invocation() {
         .find(|event| event["data"]["result"]["kind"] == "tool-result")
         .unwrap_or_else(|| panic!("{receipt_turn:#?}"));
     assert_eq!(receipt["data"]["result"]["output"]["status"], "working");
+    let owner = &receipt["data"]["task"];
+    assert_eq!(owner["phase"], "receipt");
+    assert_eq!(owner["sessionId"], session.session_id);
+    assert_eq!(owner["callId"], receipt["data"]["result"]["callId"]);
+    assert_eq!(owner["ownerCallId"], owner["callId"]);
+    assert_eq!(owner["ownerTurnId"], receipt["data"]["turnId"]);
+    assert_eq!(
+        owner["taskId"],
+        receipt["data"]["result"]["output"]["taskId"]
+    );
     assert!(events_of(&receipt_turn, "turn.failed").is_empty());
 
+    let completed = session
+        .next_until("native task outcome", |event| {
+            event["data"]["task"]["phase"] == "outcome"
+        })
+        .await;
+    let terminal = completed
+        .iter()
+        .find(|event| event["data"]["task"]["phase"] == "outcome")
+        .expect("owned task outcome");
+    assert_eq!(terminal["data"]["task"]["taskId"], owner["taskId"]);
+    assert_eq!(terminal["data"]["result"]["callId"], owner["callId"]);
+    assert_eq!(terminal["data"]["turnId"], receipt["data"]["turnId"]);
+    assert_eq!(terminal["data"]["sequence"], receipt["data"]["sequence"]);
+    assert_eq!(terminal["data"]["stepIndex"], receipt["data"]["stepIndex"]);
+    assert_eq!(terminal["data"]["status"], "completed");
     let text = wake_until(&mut session, |text| text.contains("is completed")).await;
     assert!(!text.contains("Review plan:api"), "{text}");
     assert!(!text.contains("update: planned api"), "{text}");
@@ -1296,10 +1352,9 @@ async fn closes_authorization_on(disposition: &str, background: bool) {
         .await
         .expect("the callback hook belongs to the executor run")
         .run_id;
-    let code = if disposition == "denied" {
-        "denied"
-    } else {
-        "approved"
+    let code = match disposition {
+        "denied" | "rejected" => disposition,
+        _ => "approved",
     };
     let callback_url = with_code(&url, code);
     if disposition == "cancel" {

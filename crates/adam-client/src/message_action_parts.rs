@@ -53,6 +53,7 @@ pub fn create_tool_metadata(
 ) -> EveMessageToolMetadata {
     EveMessageToolMetadata {
         eve: Some(EveToolMetadataInner {
+            task_id: None,
             input_request,
             input_response: None,
             kind: descriptor.kind,
@@ -88,6 +89,10 @@ pub fn merge_tool_metadata(
         .or_else(|| current_inner.and_then(|c| c.input_response.clone()));
     EveMessageToolMetadata {
         eve: Some(EveToolMetadataInner {
+            task_id: next_inner
+                .as_ref()
+                .and_then(|next| next.task_id.clone())
+                .or_else(|| current_inner.and_then(|current| current.task_id.clone())),
             input_request,
             input_response,
             kind,

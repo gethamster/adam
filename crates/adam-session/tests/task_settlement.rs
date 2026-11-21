@@ -169,10 +169,8 @@ async fn records_a_parked_parent_s_task(status: &str) {
         }),
     );
     let b = view("B", "worker", "completed", json!("done B"));
-    let first = notification(&a);
     let handle = support::start_ctx(&world.engine, "owner-1", move |ctx| {
         let state = state.clone();
-        let first = first.clone();
         async move {
             let inbox = SessionInbox::new(ctx.clone(), "session-1");
             inbox
@@ -186,9 +184,6 @@ async fn records_a_parked_parent_s_task(status: &str) {
                 state,
             );
             let mut queue = SessionInputQueue::new();
-            let delivery: DeliverHookPayload = serde_json::from_value(first)
-                .map_err(|error| WorkflowError::failed(error.to_string()))?;
-            queue.enqueue_delivery(delivery);
             let next = inbox
                 .with_pump(next_turn_delivery(
                     &ctx,
@@ -218,7 +213,14 @@ async fn records_a_parked_parent_s_task(status: &str) {
     })
     .await;
 
-    // The owner settles A on its own and parks on its inbox waiting for B: no model turn yet.
+    // Both notifications enter through the claimed native hook, retaining each source.
+    world.drive("owner-1", 50).await;
+    world
+        .engine
+        .resume_hook(&session_inbox_hook_token(TOKEN), notification(&a))
+        .await
+        .expect("A's notification reaches the session");
+    // The owner settles A and parks on its inbox waiting for B: no model turn yet.
     world.drive("owner-1", 50).await;
     let before_b = completed_events(&stream_events(&world.engine, "owner-1").await);
     assert_eq!(
@@ -344,4 +346,170 @@ async fn publishes_a_background_subagent_result_only_for_a_newly_recorded_succes
 #[tokio::test]
 async fn publishes_a_background_subagent_result_only_for_a_newly_recorded_success_cancelled() {
     publishes_a_background_subagent_result_only_for_a_newly_recorded_success("cancelled").await;
+}
+
+fn native_task_receipt(call: &str, turn: &str) -> adam_protocol::ActionResultData {
+    serde_json::from_value(json!({
+        "task":{"kind":"tool","sessionId":"session-1","turnId":turn,"callId":call,"taskId":"task","ownerTurnId":"turn","ownerCallId":"task","phase":"receipt"},
+        "result":{"kind":"tool-result","toolName":"research","callId":call,"output":{"status":"working","taskId":"task"}},
+        "sequence":17,"stepIndex":0,"turnId":turn,"status":"completed"
+    })).unwrap()
+}
+
+#[tokio::test]
+async fn publishes_first_owned_task_outcomes_and_late_committed_references_without_readying_again()
+{
+    for status in ["completed", "failed", "cancelled"] {
+        let world = world();
+        let mut registered = run("task", "research");
+        registered["task"]["metadata"]["kind"] = json!("tool");
+        registered["task"]["receipt"] =
+            serde_json::to_value(native_task_receipt("task", "turn")).unwrap();
+        let state = create_durable_session_state(&session_with_runs(vec![registered]));
+        let mut first = view(
+            "task",
+            "research",
+            status,
+            if status == "completed" {
+                json!({"answer":42})
+            } else {
+                json!({"message":"Public failure.","privateDetail":"must-not-be-published"})
+            },
+        );
+        first["metadata"]["kind"] = json!("tool");
+        let first: adam_protocol::TaskView = serde_json::from_value(first).unwrap();
+        let expected = first.clone();
+        let handle = support::start_ctx(&world.engine, "session-1", move |ctx| {
+            let state = state.clone();
+            let first = first.clone();
+            async move {
+                let inbox = SessionInbox::new(ctx.clone(), "session-1");
+                let mut cursor =
+                    SessionStateCursor::new(inbox, ctx.writable(None), JsonObject::new(), state);
+                use adam_session::session_workflow_tool_run::record_terminal_task_view;
+                assert!(
+                    record_terminal_task_view(&mut cursor, &Children, first.clone())
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                assert!(
+                    record_terminal_task_view(&mut cursor, &Children, first.clone())
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                let mut conflicting = first.clone();
+                conflicting.state = adam_protocol::TaskViewState::Completed {
+                    last_output: adam_protocol::TaskResultOutput {
+                        output_type: Default::default(),
+                        data: json!("late conflicting success"),
+                    },
+                };
+                assert!(
+                    record_terminal_task_view(&mut cursor, &Children, conflicting)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                let mut entry = find_background_workflow_tool_run(
+                    cursor.session_state().session_state(),
+                    "task",
+                )
+                .unwrap()
+                .unwrap();
+                let reference = native_task_receipt("message-call", "message-turn");
+                entry.task.references.push(reference.clone());
+                let next = adam_tasks::workflow_tool_runs::register_workflow_tool_run(
+                    cursor.session_state().session_state(),
+                    entry.clone().into(),
+                )
+                .unwrap();
+                let mut session = cursor.session_state().session().clone();
+                session.state = next;
+                let next = adam_session::durable_session_store::replace_durable_session_snapshot(
+                    cursor.session_state(),
+                    &session,
+                );
+                cursor
+                    .apply(
+                        &adam_session::child_session_runtime::SessionStateTransition {
+                            session_state: Some(next),
+                            serialized_context: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                let handoff = adam_harness::types::StartedBackgroundTask {
+                    reference: true,
+                    receipt: Some(reference),
+                    call_id: Some("message-call".into()),
+                    task_inbox_token: entry.address.hook_token,
+                    task_run_id: entry.address.run_id,
+                    task_id: "task".into(),
+                };
+                adam_session::tasks::parent::delegate::publish_committed_task_receipts(
+                    &mut cursor,
+                    &Children,
+                    adam_session::session::event_sink::HookTurnCancellation::Ineligible,
+                    std::slice::from_ref(&handoff),
+                )
+                .await
+                .unwrap();
+                // There is no task-command hook in this fixture: Ready on a reference would wait.
+                adam_session::tasks::parent::delegate::acknowledge_delegated_tasks_step(
+                    &ctx,
+                    &[handoff],
+                )
+                .await?;
+                Ok(serde_json::to_value(cursor.session_state()).unwrap())
+            }
+        })
+        .await;
+        world.drive("session-1", 200).await;
+        let final_state: DurableSessionState =
+            serde_json::from_value(handle.return_value().await.unwrap()).unwrap();
+        let entry = find_background_workflow_tool_run(final_state.session_state(), "task")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            adam_tasks::workflow_tool_runs::read_workflow_task_view(&entry.task).unwrap(),
+            Some(expected)
+        );
+        assert_eq!(entry.origin.turn_id, "turn");
+        assert_eq!(entry.call_id, "task");
+        let events = stream_events(&world.engine, "session-1").await;
+        let outcomes: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event["type"] == "action.result" && event["data"]["task"]["phase"] == "outcome"
+            })
+            .collect();
+        assert_eq!(
+            outcomes.len(),
+            2,
+            "one first result for the creating call and late reference"
+        );
+        for outcome in outcomes {
+            assert_eq!(outcome["data"]["task"]["taskId"], "task");
+            assert_eq!(outcome["data"]["task"]["ownerCallId"], "task");
+            assert_eq!(outcome["data"]["sequence"], 17);
+            assert_eq!(
+                outcome["data"]["status"],
+                if status == "completed" {
+                    "completed"
+                } else {
+                    "failed"
+                }
+            );
+            assert!(!outcome.to_string().contains("must-not-be-published"));
+        }
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event["data"]["task"]["phase"] == "receipt")
+                .count(),
+            1
+        );
+    }
 }

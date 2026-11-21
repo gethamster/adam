@@ -238,6 +238,7 @@ pub struct EveMessageToolMetadata {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EveToolMetadataInner {
+    pub task_id: Option<String>,
     pub input_request: Option<EveMessageInputRequest>,
     pub input_response: Option<InputResponse>,
     pub kind: ToolMetadataKind,

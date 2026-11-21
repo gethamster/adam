@@ -104,6 +104,9 @@ type SharedPendingInputRequests = Arc<Mutex<Vec<InputRequest>>>;
 /// pump, the connection-authorization panels and the registry-setup queue. Every method
 /// defaults to a no-op.
 pub trait StreamObserver: Send + Sync {
+    /// Definitive native task provenance, distinct from provisional child-stream completion.
+    fn task_result(&self, _result: &ActionResultData) {}
+
     /// `subagent.called`: a child dispatch was announced.
     fn subagent_called(&self, _called: &SubagentCalledData) {}
     /// A dispatch returned a background receipt (a `working` action result or a
@@ -145,20 +148,6 @@ pub fn registry_handoff_address(
         .get("address")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string)
-}
-
-/// Whether an action result's output is a background-task receipt (`status: "working"` with a
-/// `taskId` and `agentId`), which keeps its subagent section open across turns.
-fn is_background_receipt(output: &serde_json::Value) -> bool {
-    output.as_object().is_some_and(|output| {
-        output.get("status").and_then(serde_json::Value::as_str) == Some("working")
-            && output
-                .get("taskId")
-                .is_some_and(serde_json::Value::is_string)
-            && output
-                .get("agentId")
-                .is_some_and(serde_json::Value::is_string)
-    })
 }
 
 /// eve's `toAgentTUIToolApprovalRequest`.
@@ -717,11 +706,15 @@ impl EveStreamTranslator {
                 if data.result.parent_call_id().is_some() {
                     return out;
                 }
-                if data.status == ActionResultStatus::Completed
-                    && is_background_receipt(data.result.output())
-                {
-                    let call_id = data.result.call_id().to_string();
-                    self.observe(|observer| observer.subagent_backgrounded(&call_id));
+                if let Some(task) = &data.task {
+                    if !task.matches_result(data) {
+                        return out;
+                    }
+                    self.observe(|observer| observer.task_result(data));
+                    out.push(AgentTUIStreamEvent::TaskResult {
+                        result: data.clone(),
+                    });
+                    return out;
                 }
                 let RuntimeActionResult::ToolResult(result) = &data.result else {
                     return out;

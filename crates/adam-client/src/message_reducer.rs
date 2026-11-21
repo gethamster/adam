@@ -91,6 +91,11 @@ fn reduce_server_event(
     mut data: EveMessageData,
     event: &adam_protocol::message::StreamEvent,
 ) -> EveMessageData {
+    if let StreamEventBody::ActionResult(result) = &event.body
+        && !data.call_work.accepts_result(result)
+    {
+        return data;
+    }
     // Derive lifecycle facts before presentation; ordinary output JSON grants no task lifetime.
     let prior_work = if matches!(
         event.body,
@@ -174,6 +179,7 @@ fn reduce_server_event(
                 .and_then(|e| e.tool_metadata.clone())
                 .unwrap_or_else(|| crate::message_reducer_types::EveMessageToolMetadata {
                     eve: Some(crate::message_reducer_types::EveToolMetadataInner {
+                        task_id: None,
                         input_request: None,
                         input_response: None,
                         kind: crate::message_reducer_types::ToolMetadataKind::Unknown,
@@ -198,6 +204,17 @@ fn reduce_server_event(
             }
         }
         StreamEventBody::ActionsRequested(d) => d.actions.iter().fold(data, |acc, action| {
+            if find_task_tool(&acc, &d.turn_id, action.parent_call_id(), action.call_id())
+                .is_some_and(|tool| {
+                    tool.tool_metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.eve.as_ref())
+                        .and_then(|metadata| metadata.task_id.as_ref())
+                        .is_some()
+                })
+            {
+                return acc;
+            }
             let descriptor = normalize_action_request(action);
             update_assistant_message(acc, &d.turn_id, |m| {
                 let message = ensure_step_start_part(m, d.step_index);
@@ -217,6 +234,19 @@ fn reduce_server_event(
             })
         }),
         StreamEventBody::InputRequested(d) => d.requests.iter().fold(data, |acc, request| {
+            let existing = find_task_tool(
+                &acc,
+                &d.turn_id,
+                request.action.parent_call_id.as_deref(),
+                &request.action.call_id,
+            )
+            .cloned();
+            if existing
+                .as_ref()
+                .is_some_and(EveDynamicToolPart::is_settled)
+            {
+                return acc;
+            }
             let action =
                 adam_protocol::action_types::RuntimeActionRequest::from(request.action.clone());
             let descriptor = normalize_action_request(&action);
@@ -228,9 +258,14 @@ fn reduce_server_event(
                         parent_call_id: request.action.parent_call_id.clone(),
                         step_index: Some(d.step_index),
                         tool_call_id: request.action.call_id.clone(),
-                        tool_metadata: Some(create_tool_metadata(
-                            &descriptor,
-                            Some(to_message_input_request(request)),
+                        tool_metadata: Some(merge_tool_metadata(
+                            existing
+                                .as_ref()
+                                .and_then(|tool| tool.tool_metadata.as_ref()),
+                            create_tool_metadata(
+                                &descriptor,
+                                Some(to_message_input_request(request)),
+                            ),
                         )),
                         tool_name: descriptor.tool_name.clone(),
                         state: ToolPartState::ApprovalRequested {
@@ -280,6 +315,9 @@ fn reduce_server_event(
             )
         }
         StreamEventBody::ActionResult(d) => {
+            if d.task.is_some() {
+                return reduce_task_result(data, d);
+            }
             if d.status == adam_protocol::ActionResultStatus::Failed
                 && d.error
                     .as_ref()
@@ -522,6 +560,87 @@ fn reduce_server_event(
     }
 }
 
+pub(crate) fn find_task_tool<'a>(
+    data: &'a EveMessageData,
+    turn: &str,
+    parent: Option<&str>,
+    call: &str,
+) -> Option<&'a EveDynamicToolPart> {
+    data.messages
+        .iter()
+        .filter(|message| message.metadata.turn_id.as_deref() == Some(turn))
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            EveMessagePart::DynamicTool(tool)
+                if tool.tool_call_id == call && tool.parent_call_id.as_deref() == parent =>
+            {
+                Some(tool)
+            }
+            _ => None,
+        })
+}
+
+fn reduce_task_result(
+    data: EveMessageData,
+    result: &adam_protocol::ActionResultData,
+) -> EveMessageData {
+    let task = result.task.as_ref().expect("typed task result");
+    let existing = find_task_tool(&data, &result.turn_id, None, result.result.call_id()).cloned();
+    let descriptor = normalize_action_result(&result.result);
+    let mut metadata = create_tool_metadata(&descriptor, None);
+    metadata.eve.as_mut().expect("tool metadata").task_id = Some(task.task_id.clone());
+    let metadata = merge_tool_metadata(
+        existing
+            .as_ref()
+            .and_then(|tool| tool.tool_metadata.as_ref()),
+        metadata,
+    );
+    let input = existing.as_ref().and_then(|tool| tool.input().cloned());
+    let state = if task.phase == adam_protocol::TaskCallPhase::Receipt {
+        existing
+            .as_ref()
+            .filter(|tool| !tool.is_settled())
+            .map(|tool| tool.state.clone())
+            .unwrap_or(ToolPartState::InputAvailable {
+                input: input.unwrap_or(serde_json::Value::Null),
+            })
+    } else if result.status == adam_protocol::ActionResultStatus::Completed {
+        ToolPartState::OutputAvailable {
+            input,
+            output: result.result.output().clone(),
+            approval: approved_approval(existing.as_ref()),
+            partial: false,
+        }
+    } else {
+        ToolPartState::OutputError {
+            input,
+            error_text: result
+                .error
+                .as_ref()
+                .map(|error| error.message.clone())
+                .unwrap_or_else(|| stringify_unknown(result.result.output())),
+            approval: approved_approval(existing.as_ref()),
+        }
+    };
+    let next = EveDynamicToolPart {
+        parent_call_id: None,
+        step_index: Some(result.step_index),
+        tool_call_id: result.result.call_id().into(),
+        tool_metadata: Some(metadata),
+        tool_name: existing
+            .as_ref()
+            .map(|tool| tool.tool_name.clone())
+            .unwrap_or(descriptor.tool_name),
+        state,
+    };
+    update_assistant_message(data, &result.turn_id, |message| {
+        upsert_part(
+            ensure_step_start_part(message, result.step_index),
+            EveMessagePart::DynamicTool(next),
+        )
+    })
+}
+
 pub(crate) fn remove_unsettled_tool_parts(
     parts: Vec<EveMessagePart>,
     work: &crate::message_reducer_types::CallWork,
@@ -549,6 +668,7 @@ fn respond_to_input_request(data: EveMessageData, response: &InputResponse) -> E
         existing.tool_metadata.as_ref(),
         crate::message_reducer_types::EveMessageToolMetadata {
             eve: Some(crate::message_reducer_types::EveToolMetadataInner {
+                task_id: None,
                 input_request: None,
                 input_response: Some(response.clone()),
                 kind: existing
@@ -585,6 +705,17 @@ fn resolve_input_request(data: EveMessageData, resolution: &InputResolution) -> 
     else {
         return data;
     };
+    if existing.is_settled()
+        && existing
+            .tool_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.eve.as_ref())
+            .and_then(|metadata| metadata.task_id.as_ref())
+            .is_some()
+    {
+        return data;
+    }
+
     let output = serde_json::json!({ "status": outcome_str(resolution.outcome) });
     let next = EveDynamicToolPart {
         state: ToolPartState::OutputAvailable {
@@ -943,6 +1074,7 @@ mod tests {
             data,
             &server(StreamEventBody::ActionResult(
                 adam_protocol::message::ActionResultData {
+                    task: None,
                     error: None,
                     presentation: None,
                     result: adam_protocol::action_types::RuntimeActionResult::ToolResult(
@@ -991,3 +1123,118 @@ mod tests {
 #[cfg(test)]
 #[path = "message_reducer_eve_ports.rs"]
 mod eve_ports;
+
+#[cfg(test)]
+mod task_lifecycle_tests {
+    use super::*;
+    use adam_protocol::*;
+    use serde_json::json;
+
+    fn event(value: serde_json::Value) -> EveAgentReducerEvent {
+        EveAgentReducerEvent::Server(serde_json::from_value(value).unwrap())
+    }
+    fn requested(turn: &str) -> EveAgentReducerEvent {
+        event(
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","callId":"call","toolName":"research","input":{"topic":"notes"}}],"turnId":turn,"stepIndex":2,"sequence":3}}),
+        )
+    }
+    fn result(turn: &str, phase: &str, status: &str) -> EveAgentReducerEvent {
+        event(json!({"type":"action.result","data":{
+            "task":{"kind":"tool","sessionId":"session","turnId":turn,"callId":"call","taskId":"task","ownerTurnId":"canonical-turn","ownerCallId":"canonical-call","phase":phase},
+            "result":{"kind":"tool-result","callId":"call","toolName":"research","output":if phase=="receipt" {json!({"status":"working","taskId":"untrusted-output"})} else {json!({"answer":42})}},
+            "error":if status=="failed" {json!({"code":"ACTION_RESULT_FAILED","message":"Task failed or cancelled."})} else {serde_json::Value::Null},
+            "turnId":turn,"stepIndex":2,"sequence":4,"status":status}}))
+    }
+    fn part(data: &EveMessageData, turn: &str) -> EveDynamicToolPart {
+        find_task_tool(data, turn, None, "call").unwrap().clone()
+    }
+    #[test]
+    fn task_receipt_stays_running_and_first_outcome_survives_late_receipts_and_requests() {
+        for status in ["completed", "failed"] {
+            for late in [false, true] {
+                let reducer = DefaultMessageReducer;
+                let mut data = reducer.reduce(reducer.initial(), &requested("turn"));
+                if !late {
+                    data = reducer.reduce(data, &result("turn", "receipt", "completed"));
+                    assert!(matches!(
+                        part(&data, "turn").state,
+                        ToolPartState::InputAvailable { .. }
+                    ));
+                    assert_eq!(
+                        part(&data, "turn")
+                            .tool_metadata
+                            .unwrap()
+                            .eve
+                            .unwrap()
+                            .task_id
+                            .as_deref(),
+                        Some("task")
+                    );
+                    data = reducer.reduce(
+                        data,
+                        &event(
+                            json!({"type":"turn.completed","data":{"turnId":"turn","sequence":5}}),
+                        ),
+                    );
+                    assert!(!part(&data, "turn").is_settled());
+                }
+                data = reducer.reduce(data, &result("turn", "outcome", status));
+                let settled = part(&data, "turn");
+                assert!(settled.is_settled());
+                assert_eq!(
+                    matches!(settled.state, ToolPartState::OutputError { .. }),
+                    status == "failed"
+                );
+                data = reducer.reduce(data, &result("turn", "receipt", "completed"));
+                data = reducer.reduce(
+                    data,
+                    &result(
+                        "turn",
+                        "outcome",
+                        if status == "failed" {
+                            "completed"
+                        } else {
+                            "failed"
+                        },
+                    ),
+                );
+                data = reducer.reduce(data, &requested("turn"));
+                assert_eq!(part(&data, "turn"), settled);
+            }
+        }
+    }
+    #[test]
+    fn task_result_cannot_join_an_unrelated_owner_or_another_turns_reused_call_id() {
+        let reducer = DefaultMessageReducer;
+        let mut data = reducer.reduce(reducer.initial(), &requested("A"));
+        data = reducer.reduce(data, &result("A", "receipt", "completed"));
+        data = reducer.reduce(data, &requested("B"));
+        let other = part(&data, "B");
+        let mut foreign = result("A", "outcome", "failed");
+        if let EveAgentReducerEvent::Server(event) = &mut foreign {
+            if let StreamEventBody::ActionResult(result) = &mut event.body {
+                result.task.as_mut().unwrap().task_id = "foreign".into();
+            }
+        }
+        data = reducer.reduce(data, &foreign);
+        assert!(!part(&data, "A").is_settled());
+        data = reducer.reduce(data, &result("A", "outcome", "completed"));
+        assert!(part(&data, "A").is_settled());
+        assert_eq!(part(&data, "B"), other);
+    }
+    #[test]
+    fn ordinary_output_named_like_a_task_does_not_gain_task_identity() {
+        let reducer = DefaultMessageReducer;
+        let data = reducer.reduce(reducer.initial(), &requested("turn"));
+        let mut receipt = result("turn", "receipt", "completed");
+        if let EveAgentReducerEvent::Server(event) = &mut receipt {
+            if let StreamEventBody::ActionResult(result) = &mut event.body {
+                result.task = None;
+            }
+        }
+        let data = reducer.reduce(data, &receipt);
+        let tool = part(&data, "turn");
+        assert!(tool.is_settled());
+        assert!(tool.tool_metadata.unwrap().eve.unwrap().task_id.is_none());
+    }
+}

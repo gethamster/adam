@@ -186,6 +186,7 @@ impl AttemptCalls {
             };
             let message = "The model attempt ended without a confirmed outcome for this call.";
             let event = StreamEventBody::ActionResult(ActionResultData {
+                task: None,
                 error: Some(ActionResultError {
                     code: "MODEL_CALL_ATTEMPT_ABANDONED".into(),
                     message: message.into(),

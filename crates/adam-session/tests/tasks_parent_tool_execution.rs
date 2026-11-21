@@ -57,7 +57,8 @@ use adam_session::tasks::parent::steer_seam::{
 use adam_session::tasks::parent::tool_execution::BackgroundToolExecutionScope;
 use adam_tasks::workflow_tool_runs::{
     BackgroundWorkflowToolRun, TaskAgentDispatchContext, WorkflowTaskPayload,
-    WorkflowToolRunAddress, WorkflowToolRunOrigin, register_workflow_tool_run,
+    WorkflowToolRunAddress, WorkflowToolRunOrigin, find_background_workflow_tool_run,
+    register_workflow_tool_run,
 };
 
 /// Serializes every test in this file's access to `steer_seam`'s process-wide static, which
@@ -310,10 +311,25 @@ async fn steers_the_existing_child_without_replacing_its_task_claim_or_receipt()
             let receipt = execute_scope(&scope, "steering-call", "agent-1", "research")
                 .await
                 .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+            let result: adam_protocol::ActionResultData = serde_json::from_value(serde_json::json!({
+                "result":{"kind":"tool-result","callId":"steering-call","toolName":"research","output":receipt},
+                "status":"completed","sequence":8,"stepIndex":0,"turnId":"turn_0"
+            })).unwrap();
+            assert!(scope.defer_task_receipt(&result).unwrap());
+            assert!(find_background_workflow_tool_run(session.state.as_ref(), "original-task").unwrap().unwrap().task.references.is_empty(), "attempted reference is not yet committed");
             let committed = scope
                 .commit(session)
                 .await
                 .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+            let task = find_background_workflow_tool_run(committed.state.as_ref(), "original-task").unwrap().unwrap();
+            let reference = &task.task.references[0];
+            let owner = reference.task.as_ref().unwrap();
+            assert_eq!((owner.owner_turn_id.as_str(),owner.owner_call_id.as_str()),("turn-1",task.call_id.as_str()));
+            assert_eq!((owner.turn_id.as_str(),owner.call_id.as_str()),("turn_0","steering-call"));
+            assert_eq!(reference.sequence,8);
+            let decorated=scope.decorate(adam_harness::types::StepResult::new(adam_harness::types::StepNext::Continue,committed.clone()));
+            let handoff=&decorated.background_tasks.as_ref().unwrap()[0];
+            assert!(handoff.reference); assert_eq!(handoff.receipt.as_ref(),Some(reference));
             Ok(serde_json::json!({
                 "receipt": receipt,
                 "handles": handles_of(&committed),
@@ -740,9 +756,33 @@ async fn rollback_does_not_compensate(
                 .commit(session)
                 .await
                 .map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+            let retained = scope.retained_result();
+            if turn_cancellation {
+                let (retained_session, tasks) = retained.as_ref().expect("retains the reference");
+                assert_eq!(handles_of(retained_session), handles_of(&committed));
+                assert_eq!(tasks.len(), 1);
+                let reference = &tasks[0];
+                assert!(reference.reference);
+                assert_eq!(reference.call_id.as_deref(), Some("steering-call"));
+                assert_eq!(reference.task_id, "original-task");
+                assert_eq!(reference.task_run_id, "original-task-run");
+                assert_eq!(reference.task_inbox_token, "original-task-inbox");
+                assert!(
+                    reference.receipt.is_none(),
+                    "direct execution emits no receipt"
+                );
+                assert_eq!(
+                    find_background_workflow_tool_run(
+                        retained_session.state.as_ref(),
+                        "original-task"
+                    )
+                    .expect("retained registry"),
+                    Some(original_task_entry())
+                );
+            }
             Ok(serde_json::json!({
                 "handles": handles_of(&committed),
-                "retained": scope.retained_result().is_some(),
+                "retained": retained.is_some(),
             }))
         }
     })
@@ -753,7 +793,8 @@ async fn rollback_does_not_compensate(
         value["handles"],
         serde_json::to_value(vec![claimed_handle()]).unwrap()
     );
-    assert_eq!(value["retained"], serde_json::json!(false));
+    assert_eq!(value["retained"], serde_json::json!(turn_cancellation));
+    assert_eq!(steerer.calls().len(), 1);
     clear_background_agent_steerer();
 }
 

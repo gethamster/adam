@@ -603,6 +603,7 @@ mod tests {
         let (recorder, gate) = Recorder::new();
         let emitter = OrderedStreamEmitter::new(recorder.emit_fn());
         let result = StreamEventBody::ActionResult(ActionResultData {
+            task: None,
             error: None,
             presentation: None,
             result: RuntimeActionResult::ToolResult(tool_result("call_1", "done")),

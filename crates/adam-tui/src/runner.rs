@@ -179,6 +179,10 @@ pub enum AgentTUIStreamEvent {
         /// The call it gates.
         tool_call_id: String,
     },
+    /// Native task receipt/outcome, retaining its owner through separate turn streams.
+    TaskResult {
+        result: adam_protocol::ActionResultData,
+    },
     /// A tool call returned.
     ToolResult {
         /// The call id.

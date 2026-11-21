@@ -288,10 +288,20 @@ pub struct SettledTurn {
     pub notify_caller: Option<bool>,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// A durable task started by a background tool and awaiting the parent commit barrier.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartedBackgroundTask {
+    /// A message reached a running task; it must not release the task readiness barrier again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reference: bool,
+    /// Exact native receipt withheld until the parent index is committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<adam_protocol::ActionResultData>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call_id: Option<String>,
     pub task_inbox_token: String,

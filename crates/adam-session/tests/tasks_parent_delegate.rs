@@ -25,6 +25,8 @@ async fn acknowledges_a_generic_background_task_after_indexing() {
         acknowledge_delegated_tasks_step(
             &ctx,
             &[StartedBackgroundTask {
+                reference: false,
+                receipt: None,
                 call_id: None,
                 task_id: "task-1".to_string(),
                 task_inbox_token: "task-token".to_string(),
@@ -62,6 +64,8 @@ async fn missing_readiness_hook(status: &str) -> Result<(), String> {
             acknowledge_delegated_tasks_step(
                 &ctx,
                 &[StartedBackgroundTask {
+                    reference: false,
+                    receipt: None,
                     call_id: None,
                     task_id: "task-1".to_string(),
                     task_inbox_token: "task-token-missing".to_string(),

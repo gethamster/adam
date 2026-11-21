@@ -218,6 +218,8 @@ async fn handle_background_workflow_tool_run_outcome(
         return Ok(WorkflowMessageOutcome::None);
     };
     if entry.address.run_id != message.from.run_id
+        || entry.call_id != message.from.call_id
+        || entry.origin.turn_id != message.from.turn_id
         || task_results_discarded(&entry.task).map_err(task_error)?
     {
         return Ok(WorkflowMessageOutcome::None);
@@ -350,6 +352,20 @@ pub async fn record_terminal_task_view(
     cursor.apply(&released).await?;
 
     record_task_view_on_cursor(cursor, &view).await?;
+    let entry = find_background_workflow_tool_run(cursor.session_state().session_state(), &task_id)
+        .map_err(task_error)?
+        .ok_or_else(|| SessionError::message("Recorded task outcome has no invocation."))?;
+
+    // Publish the first recorded outcome to the creating call and every committed native
+    // message reference. Historical invocations without typed receipts are not backfilled.
+    for receipt in entry
+        .task
+        .receipt
+        .iter()
+        .chain(entry.task.references.iter())
+    {
+        publish_task_call_outcome(cursor, children, &entry, &view, receipt).await?;
+    }
 
     if entry.task.metadata.kind == "subagent"
         && let TaskViewState::Completed { last_output } = &view.state
@@ -370,6 +386,106 @@ pub async fn record_terminal_task_view(
         cursor.apply(&emitted).await?;
     }
     Ok(Some(view))
+}
+
+/// Projects a retained first terminal view onto one exact native receipt/reference.
+pub(crate) async fn publish_task_call_outcome(
+    cursor: &mut SessionStateCursor,
+    children: &dyn ChildSessionRuntime,
+    entry: &adam_tasks::workflow_tool_runs::BackgroundWorkflowToolRun,
+    view: &TaskView,
+    receipt: &adam_protocol::ActionResultData,
+) -> SessionResult<()> {
+    if read_workflow_task_view(&entry.task)
+        .map_err(task_error)?
+        .as_ref()
+        != Some(view)
+    {
+        return Err(SessionError::message(
+            "Task publication does not match its retained first outcome.",
+        ));
+    }
+    let owner = receipt
+        .task
+        .as_ref()
+        .filter(|owner| {
+            owner.matches_result(receipt)
+                && owner.kind == entry.task.metadata.kind
+                && owner.session_id == cursor.session_state().session().session_id
+                && owner.task_id == entry.task.task_id
+                && owner.owner_turn_id == entry.origin.turn_id
+                && owner.owner_call_id == entry.call_id
+                && owner.phase == adam_protocol::TaskCallPhase::Receipt
+        })
+        .ok_or_else(|| {
+            SessionError::message("Task outcome receipt differs from its native invocation.")
+        })?;
+    let mut result = receipt.clone();
+    let mut owner = owner.clone();
+    owner.phase = adam_protocol::TaskCallPhase::Outcome;
+    result.task = Some(owner);
+    // Reuse the ordinary workflow tool's public result/error projection. Internal error
+    // objects without a public code collapse to their message rather than being dumped.
+    let outcome = match &view.state {
+        TaskViewState::Completed { last_output } => WorkflowToolRunOutcome::Completed {
+            output: last_output.data.clone(),
+        },
+        TaskViewState::Failed { last_output } => WorkflowToolRunOutcome::Failed {
+            error: last_output.data.clone(),
+        },
+        TaskViewState::Cancelled => WorkflowToolRunOutcome::Cancelled { reason: None },
+        _ => return Err(SessionError::message("Task outcome is not terminal.")),
+    };
+    let tool = workflow_tool_run_outcome_to_tool_result(&WorkflowToolRunOutcomeMessage {
+        from: adam_protocol::WorkflowToolRunRef {
+            call_id: receipt.result.call_id().into(),
+            execution: adam_protocol::WorkflowToolExecution::Background,
+            input: Default::default(), // Unused by this pure result projection; never dispatched.
+            run_id: entry.address.run_id.clone(),
+            sequence: receipt.sequence,
+            step_index: receipt.step_index,
+            tool_name: match &receipt.result {
+                RuntimeActionResult::ToolResult(tool) => tool.tool_name.clone(),
+                _ => {
+                    return Err(SessionError::message(
+                        "Task outcome has no native tool receipt.",
+                    ));
+                }
+            },
+            turn_id: receipt.turn_id.clone(),
+            task_id: Some(entry.task.task_id.clone()),
+        },
+        result: outcome,
+    });
+    let StreamEventBody::ActionResult(projected) = adam_protocol::create_action_result_event(
+        receipt.presentation.clone(),
+        false,
+        RuntimeActionResult::ToolResult(tool),
+        receipt.sequence,
+        receipt.step_index,
+        &receipt.turn_id,
+    ) else {
+        unreachable!("action result constructor");
+    };
+    result.result = projected.result;
+    result.status = if matches!(view.state, TaskViewState::Completed { .. }) {
+        adam_protocol::ActionResultStatus::Completed
+    } else {
+        adam_protocol::ActionResultStatus::Failed
+    };
+    result.error = if result.status == adam_protocol::ActionResultStatus::Failed {
+        projected.error
+    } else {
+        None
+    };
+    cursor
+        .publish_task_result(
+            children,
+            result,
+            crate::session::event_sink::HookTurnCancellation::Ineligible,
+        )
+        .await?;
+    Ok(())
 }
 
 /// Applies the task envelope of one inbound delivery before the delivery reaches a turn

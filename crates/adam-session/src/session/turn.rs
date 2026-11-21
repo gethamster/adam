@@ -294,6 +294,16 @@ impl SessionExecution {
                         session_state: Some(background_state),
                     })
                     .await?;
+                crate::tasks::parent::delegate::publish_committed_task_receipts(
+                    cursor,
+                    self.children.as_ref(),
+                    super::event_sink::HookTurnCancellation::Active {
+                        turn_id: turn.expected_turn_id.clone(),
+                        abort: turn.abort.clone(),
+                    },
+                    result.fields.background_tasks.as_deref().unwrap_or(&[]),
+                )
+                .await?;
                 self.acknowledge_delegated_tasks(
                     result.fields.background_tasks.as_deref().unwrap_or(&[]),
                 )
