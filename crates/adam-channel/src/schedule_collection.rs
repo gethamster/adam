@@ -18,6 +18,7 @@ use adam_protocol::{
 use async_trait::async_trait;
 use parking_lot::Mutex;
 
+use super::send_identity::{OccurrenceSendKeys, scheduled_token};
 use super::{CollectingTarget, ScheduleDispatchResult, ScheduleDispatcher};
 use crate::cross_channel_receive::{create_cross_channel_to_fn, to_cross_channel_targets};
 use crate::runtime::{
@@ -58,14 +59,24 @@ impl ScheduleDispatcher {
                 runtime: self.runtime.clone(),
                 creator: input.auth.clone(),
                 created: created.clone(),
+                schedule_id: input.occurrence.schedule_id.clone(),
             });
             let to = create_cross_channel_to_fn(runtime, to_cross_channel_targets(&self.channels));
             let creator = input.auth.clone();
+            let send_keys = Arc::new(OccurrenceSendKeys::new(
+                input.occurrence.execution_id.clone(),
+            ));
             let collected = sessions.clone();
             let to: DynamicSchedulesToFn = Arc::new(
                 move |channel: &dyn adam_definitions::channel::ChannelExport, target: JsonValue| {
                     let handle = to(channel, target)?;
+                    let (channel_name, receive_target) = handle.send_identity_target();
+                    let channel_name = channel_name.to_string();
+                    let receive_target = receive_target.clone();
                     Ok(Box::new(CreatorTarget {
+                        channel_name,
+                        receive_target,
+                        send_keys: send_keys.clone(),
                         target: CollectingTarget {
                             handle,
                             sessions: sessions.clone(),
@@ -114,6 +125,9 @@ impl ScheduleDispatcher {
 }
 
 struct CreatorTarget {
+    channel_name: String,
+    receive_target: JsonValue,
+    send_keys: Arc<OccurrenceSendKeys>,
     target: CollectingTarget,
     creator: SessionAuthContext,
 }
@@ -121,8 +135,27 @@ impl ProactiveTarget for CreatorTarget {
     fn send(
         &self,
         message: adam_protocol::UserContent,
-        options: ProactiveSendOptions,
+        mut options: ProactiveSendOptions,
     ) -> BoxFuture<'_, Result<adam_definitions::schedule::ProactiveSessionHandle, BoxError>> {
+        // Reserve before making a lazy future: wait_until polling order is not send order.
+        let key = match options.idempotency_key.take() {
+            Some(key) => {
+                if let Err(error) =
+                    adam_protocol::session::validate_delivery_idempotency_key(Some(&key))
+                {
+                    return Box::pin(async move { Err(error.into()) });
+                }
+                key
+            }
+            None => match self
+                .send_keys
+                .next(&self.channel_name, &self.receive_target, &message)
+            {
+                Ok(key) => key,
+                Err(error) => return Box::pin(async move { Err(error) }),
+            },
+        };
+        options.idempotency_key = Some(key);
         self.target.send(
             message,
             ProactiveSendOptions {
@@ -133,11 +166,12 @@ impl ProactiveTarget for CreatorTarget {
     }
 }
 
-/// Only this wrapper can create sessions for collection sends; it never forwards mutations.
+/// Creates or adopts only the schedule-scoped admission owner; it never forwards pinned mutations.
 struct FreshScheduleRuntime {
     runtime: SharedRuntime,
     creator: SessionAuthContext,
     created: Arc<Mutex<BTreeSet<String>>>,
+    schedule_id: String,
 }
 impl FreshScheduleRuntime {
     fn require_created(&self, session_id: &str) -> Result<(), BoxError> {
@@ -151,7 +185,29 @@ impl FreshScheduleRuntime {
 
 #[async_trait]
 impl Runtime for FreshScheduleRuntime {
-    async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+    async fn create_session(&self, mut input: RunInput) -> Result<RunHandle, BoxError> {
+        adam_protocol::session::validate_delivery_idempotency_key(
+            input.idempotency_key.as_deref(),
+        )?;
+        let (continuation_token, continuation_conflict_command) = match input
+            .idempotency_key
+            .as_deref()
+        {
+            Some(key) => {
+                let token =
+                    scheduled_token(&self.schedule_id, input.continuation_token.as_deref(), key)?;
+                let mut command = input
+                    .continuation_conflict_command
+                    .take()
+                    .ok_or("Keyed scheduled receive requires its continuation conflict command.")?;
+                if command.idempotency_key.as_deref() != Some(key) {
+                    return Err("Scheduled receive key differs from its conflict command.".into());
+                }
+                command.auth = Some(Some(self.creator.clone()));
+                (Some(token), Some(command))
+            }
+            None => (None, None),
+        };
         let input = RunInput {
             auth: Some(self.creator.clone()),
             initiator_auth: Some(Some(self.creator.clone())),
@@ -159,8 +215,8 @@ impl Runtime for FreshScheduleRuntime {
             capabilities: Some(SessionCapabilities {
                 request_input: Some(false),
             }),
-            continuation_token: None,
-            continuation_conflict_command: None,
+            continuation_token,
+            continuation_conflict_command,
             external_invocation: None,
             ..input
         };
@@ -241,6 +297,7 @@ mod tests {
             runtime,
             creator: creator(),
             created: Arc::new(Mutex::new(BTreeSet::new())),
+            schedule_id: "fixture-schedule".into(),
         }
     }
 
@@ -282,6 +339,73 @@ mod tests {
         assert!(input.external_invocation.is_none());
         assert!(runtime.require_created(&handle.session_id).is_ok());
         assert!(runtime.require_created("old-session").is_err());
+    }
+
+    #[tokio::test]
+    async fn keyed_create_keeps_the_native_conflict_command_and_scopes_the_recipient() {
+        let underlying = Arc::new(RecordingRuntime::default());
+        let runtime = fresh(underlying.clone());
+        let mut input = RunInput::new(
+            ChannelAdapter::bare("fixture"),
+            Some(creator()),
+            RunInputMessage {
+                message: Some(UserContent::text("work")),
+                ..Default::default()
+            },
+            RunMode::Conversation,
+        );
+        input.continuation_token = Some("ordinary:recipient".into());
+        input.idempotency_key = Some("occurrence-key".into());
+        input.continuation_conflict_command = Some(SendCommand {
+            idempotency_key: input.idempotency_key.clone(),
+            payload: DeliverPayload {
+                message: input.input.message.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        runtime.create_session(input.clone()).await.unwrap();
+        runtime.create_session(input.clone()).await.unwrap();
+        {
+            let created = underlying.created.lock();
+            let first = &created[0];
+            assert_eq!(first.continuation_token, created[1].continuation_token);
+            assert_eq!(
+                first.continuation_token.as_deref(),
+                Some(
+                    scheduled_token(
+                        "fixture-schedule",
+                        Some("ordinary:recipient"),
+                        "occurrence-key"
+                    )
+                    .unwrap()
+                    .as_str()
+                )
+            );
+            assert_ne!(first.continuation_token, input.continuation_token);
+            let conflict = first.continuation_conflict_command.as_ref().unwrap();
+            assert_eq!(
+                conflict.payload,
+                input
+                    .continuation_conflict_command
+                    .as_ref()
+                    .unwrap()
+                    .payload
+            );
+            assert_eq!(conflict.auth, Some(Some(creator())));
+            assert_eq!(conflict.idempotency_key, input.idempotency_key);
+        }
+        input
+            .continuation_conflict_command
+            .as_mut()
+            .unwrap()
+            .idempotency_key = Some("foreign".into());
+        assert!(runtime.create_session(input).await.is_err());
+        assert_eq!(
+            underlying.created.lock().len(),
+            2,
+            "mismatched command cannot start or adopt work"
+        );
     }
 
     #[tokio::test]

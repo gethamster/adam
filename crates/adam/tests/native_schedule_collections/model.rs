@@ -33,9 +33,34 @@ pub struct ModelObservation {
     pub can_request_input: bool,
     pub context: JsonObject,
 }
+#[derive(Clone, Debug)]
+pub struct ScheduledSend {
+    pub recipient: String,
+    pub message: adam_protocol::UserContent,
+    pub key: Option<String>,
+    pub target: Option<Value>,
+    pub extra_channel: bool,
+}
+#[derive(Clone, Debug)]
+pub struct SendObservation {
+    pub recipient: String,
+    pub key: Option<String>,
+    pub session_id: String,
+}
 #[derive(Default)]
 pub struct Control {
     pub revision: AtomicUsize,
+    pub extra_channel: Mutex<Option<Arc<dyn adam_definitions::channel::ChannelExport>>>,
+    pub send_plan: Mutex<Option<Vec<ScheduledSend>>>,
+    pub foreign_receive: Mutex<Option<adam_channel::session::Session>>,
+    pub sent: Mutex<Vec<SendObservation>>,
+    pub allow_bob_scope: std::sync::atomic::AtomicBool,
+    pub reverse_poll: std::sync::atomic::AtomicBool,
+    pub callback_failures: AtomicUsize,
+    pub dispatched_failures: AtomicUsize,
+    pub hold_effect: std::sync::atomic::AtomicBool,
+    pub effect_entered: Notify,
+    pub effect_release: Notify,
     pub scope: Mutex<String>,
     pub denied: Mutex<BTreeSet<ScheduleOperation>>,
     pub auth_decision: Mutex<Option<AuthDecision>>,
@@ -93,6 +118,13 @@ impl Control {
             .expect("native scheduled session was dispatched")
         })
     }
+}
+fn take_failure(counter: &AtomicUsize) -> bool {
+    counter
+        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
+        .is_ok()
 }
 pub fn actor(name: &str) -> SessionAuthContext {
     SessionAuthContext {
@@ -239,19 +271,33 @@ pub fn app(
     use adam_definitions::tool::{ToolDefinition, ToolOutcome};
     use adam_model::mock::{MockModel, MockModelResponse, MockModelToolCall};
 
+    let receive_control = control.clone();
     let receiver = define_channel(
         ChannelDefinition::<()>::new(vec![adam_channel::routes::get(
             "/schedule-outbox",
             |_, _| async { Ok(adam_channel::http::ChannelResponse::ok_json(&json!({}))) },
         )])
-        .receive(|input, ctx| async move {
-            let address = input
-                .target
-                .as_str()
-                .ok_or("fixture target must be a string")?;
-            ctx.from(address)?
-                .send(input.message, ChannelSendOptions::with_auth(input.auth))
-                .await
+        .receive(move |input, ctx| {
+            let foreign = receive_control.foreign_receive.lock().unwrap().clone();
+            async move {
+                if let Some(foreign) = foreign {
+                    return Ok(foreign);
+                }
+                let address = input
+                    .target
+                    .as_str()
+                    .ok_or("fixture target must be a string")?;
+                ctx.from(address)?
+                    .send(
+                        input.message,
+                        ChannelSendOptions {
+                            auth: input.auth,
+                            idempotency_key: input.idempotency_key,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+            }
         }),
     );
     let run_channel = receiver.clone();
@@ -287,6 +333,29 @@ pub fn app(
             Box::pin(async move {
                 control.runs.lock().unwrap().push(json!({"payload":args.payload,"occurrence":args.occurrence,"auth":args.auth}));
                 control.changed.notify_waiters();
+                let plan=control.send_plan.lock().unwrap().clone();
+                if let Some(plan)=plan {
+                    let extra=control.extra_channel.lock().unwrap().clone();
+                    let targets=plan.iter().map(|send| {
+                        let channel:&dyn adam_definitions::channel::ChannelExport=if send.extra_channel {extra.as_ref().expect("authored extra channel").as_ref()} else {channel.as_ref()};
+                        (args.to)(channel,send.target.clone().unwrap_or_else(||json!(send.recipient))).expect("real resolved recipient")
+                    }).collect::<Vec<_>>();
+                    // Calling send here assigns repeat slots before polling any future.
+                    let mut pending=targets.iter().zip(plan).map(|(target,send)| {
+                        let future=target.send(send.message,ProactiveSendOptions {idempotency_key:send.key.clone(),..Default::default()});
+                        let control=control.clone();
+                        Box::pin(async move {
+                            let handle=future.await?;
+                            control.sent.lock().unwrap().push(SendObservation {recipient:send.recipient,key:send.key,session_id:handle.session_id});
+                            control.changed.notify_waiters();
+                            Ok::<_,adam_definitions::BoxError>(())
+                        }) as adam_definitions::BoxFuture<'_,Result<(),adam_definitions::BoxError>>
+                    }).collect::<Vec<_>>();
+                    if control.reverse_poll.load(Ordering::SeqCst) {pending.reverse();}
+                    for result in futures::future::join_all(pending).await {result?;}
+                    if take_failure(&control.callback_failures) {return Err("scheduled callback failed after admitted sends".into());}
+                    return Ok(());
+                }
                 let wait=args.wait_until.clone();
                 wait(Box::pin(async move {
                     if control.hold_run.load(Ordering::SeqCst) { control.release_run.notified().await; }
@@ -308,12 +377,11 @@ pub fn app(
         let control = scopes.clone();
         Box::pin(async move {
             control.scopes.lock().unwrap().push(ctx.operation);
-            if ctx
-                .auth
-                .current
-                .as_ref()
-                .is_none_or(|auth| auth.principal_id != "alice")
-                || control.denied.lock().unwrap().contains(&ctx.operation)
+            if ctx.auth.current.as_ref().is_none_or(|auth| {
+                auth.principal_id != "alice"
+                    && !(auth.principal_id == "bob"
+                        && control.allow_bob_scope.load(Ordering::SeqCst))
+            }) || control.denied.lock().unwrap().contains(&ctx.operation)
             {
                 return Ok(None);
             }
@@ -346,6 +414,17 @@ pub fn app(
         Box::pin(async move {
             payload["preparedRevision"] = json!(revision);
             Ok(payload)
+        })
+    }));
+    let dispatched = control.clone();
+    definition.on_dispatched = Some(Arc::new(move |_| {
+        let control = dispatched.clone();
+        Box::pin(async move {
+            if take_failure(&control.dispatched_failures) {
+                Err("on_dispatched failed after admitted sends".into())
+            } else {
+                Ok(())
+            }
         })
     }));
     let failed = control.clone();
@@ -433,6 +512,10 @@ pub fn app(
             let control = effects.clone();
             let auth = ctx.session().auth.clone();
             Box::pin(async move {
+                if control.hold_effect.load(Ordering::SeqCst) {
+                    control.effect_entered.notify_one();
+                    control.effect_release.notified().await;
+                }
                 control.effects.lock().unwrap().push(auth);
                 Ok(ToolOutcome::Value(json!("effect-committed")))
             })
@@ -467,7 +550,12 @@ pub fn app(
         } else if let Some(json) = text.strip_prefix("PROBE ") {
             ("scope_probe".into(), serde_json::from_str(json).unwrap())
         } else {
-            let fire: Value = serde_json::from_str(text.strip_prefix("FIRE ").unwrap()).unwrap();
+            // Staged files append model-visible descriptions after the authored JSON command.
+            let fire = serde_json::Deserializer::from_str(text.strip_prefix("FIRE ").unwrap())
+                .into_iter::<Value>()
+                .next()
+                .unwrap()
+                .unwrap();
             if fire["mode"] == "approval" {
                 (
                     format!("schedule__{COLLECTION}__disable"),
@@ -495,7 +583,8 @@ pub fn app(
         }),
         ..AgentDefinition::new(adam_test_runtime::TEST_DEFAULT_MODEL_ID)
     };
-    adam_test_runtime::TestApp::named("native-schedule-collections")
+    let extra = control.extra_channel.lock().unwrap().clone();
+    let app = adam_test_runtime::TestApp::named("native-schedule-collections")
         .with_agent(agent)
         .with_model(Arc::new(model))
         .with_tool("scope_probe", scope_probe)
@@ -507,5 +596,12 @@ pub fn app(
         .with_module(ProgrammaticAgentModule::default_export(
             "channels/outbox.rs",
             move || Ok(Export::Channel(receiver.clone())),
-        ))
+        ));
+    match extra {
+        Some(channel) => app.with_module(ProgrammaticAgentModule::default_export(
+            "channels/extra.rs",
+            move || Ok(Export::Channel(channel.clone())),
+        )),
+        None => app,
+    }
 }

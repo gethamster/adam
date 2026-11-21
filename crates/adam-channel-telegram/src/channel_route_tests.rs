@@ -1035,6 +1035,7 @@ async fn fire_receive(
     let receive = channel.receive.clone().expect("telegram defines receive");
     receive(
         adam_channel::compiled_channel::ReceiveInput {
+            idempotency_key: None,
             message: serde_json::from_value(json!("run")).unwrap(),
             target,
             auth: None,

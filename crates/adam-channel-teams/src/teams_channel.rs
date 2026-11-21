@@ -1298,6 +1298,7 @@ async fn teams_receive(
     ctx: ChannelReceiveContext,
     config: Arc<TeamsChannelConfig>,
 ) -> Result<Session, BoxError> {
+    adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: TeamsReceiveTarget = input
         .target_as()
         .map_err(|error| format!("invalid teams receive target: {error}"))?;
@@ -1343,6 +1344,7 @@ async fn teams_receive(
         .send(
             input.message,
             ChannelSendOptions {
+                idempotency_key: input.idempotency_key,
                 auth: input.auth,
                 state: Some(teams_state_to_object(&state)),
                 ..Default::default()

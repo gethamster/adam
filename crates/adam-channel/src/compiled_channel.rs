@@ -25,6 +25,8 @@ use crate::session::Session;
 /// routes a message to it (`GenericReceiveInput`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiveInput {
+    /// Forward unchanged into the receiving session send to deduplicate retries.
+    pub idempotency_key: Option<String>,
     pub message: UserContent,
     /// Channel-specific target (Slack channel id, phone number, ...).
     pub target: JsonValue,

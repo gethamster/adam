@@ -106,6 +106,9 @@ channel-telegram = ["dep:adam-channel-telegram"]
 channel-twilio = ["dep:adam-channel-twilio"]
 
 [dev-dependencies]
+# The native schedule fixture reuses the existing physical store observer.
+bytes.workspace = true
+parking_lot.workspace = true
 adam-chat-adapter.workspace = true
 # Private native store observer implements the existing timestamped WorldStore contract.
 chrono.workspace = true

@@ -22961,9 +22961,10 @@
       "source_merge_commit": "6ac0d45517a875453a6d278444cb5a46389449f0",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Read all five paths. Eve derives continuation tokens from occurrence, message fingerprint and per-target repeat count while honoring explicit keys, preserving fan-out retry identity across order changes and file-byte distinctions. Native ProactiveSendOptions and static dispatcher have no occurrence-derived idempotency key path. Confirmed remaining behavior: Dynamic occurrence sends lack deterministic occurrence/target/message/repeat identity and explicit idempotency override.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-schedule-send-identity-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-schedule-send-identity-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/schedule.rs:20",
           "crates/adam-definitions/src/schedule.rs:87",
@@ -22971,7 +22972,7 @@
           "crates/adam-channel/src/schedule.rs:35",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/schedule.ts#L115"
         ],
-        "adam_commit": null,
+        "adam_commit": "abc5f36f480501d010d6bf7c3ddc4980492759a1",
         "release": null
       }
     },

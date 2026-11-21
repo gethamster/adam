@@ -414,6 +414,7 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
 
     let session = receive(
         ReceiveInput {
+            idempotency_key: None,
             message: UserContent::text("start"),
             target: serde_json::json!({ "agentSessionId": "agent_session_1" }),
             auth: None,
@@ -487,6 +488,7 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
 
     let session = receive(
         ReceiveInput {
+            idempotency_key: None,
             message: UserContent::text("start"),
             target: serde_json::json!({ "issueId": "issue_1" }),
             auth: None,

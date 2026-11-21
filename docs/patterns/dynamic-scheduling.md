@@ -39,11 +39,35 @@ refuses that occurrence before the handler or a Session starts. Infrastructure
 errors remain retryable.
 
 The occurrence handler receives fresh creator auth, an exact schedule handle,
-`to` and `wait_until`. Channel sends start fresh Sessions with the creator as both
-current and initiating principal and with input requests disabled. Send options
-cannot replace that principal or route the work into an existing conversation.
-Ordinary tool and connection approval still applies. An unattended Session does
-not automatically approve management or effect tools.
+`to` and `wait_until`. Channel sends use Sessions scoped to that schedule and
+recipient, with the creator as both current and initiating principal and with
+input requests disabled. Send options cannot replace that principal or route the
+work into an unrelated existing conversation. Ordinary tool and connection
+approval still applies. An unattended Session does not automatically approve
+management or effect tools.
+
+A retried occurrence reuses the Session started by the same send. By default,
+Adam derives a send key from the occurrence, original message and repeat ordinal
+for that target. Reordering fan-out to different targets preserves those keys;
+sending the same message twice to one target reserves two distinct sends. Changed
+text or file bytes creates another send. Pass `ProactiveSendOptions.idempotency_key`
+to keep a changing message tied to one send, or to choose another retry boundary.
+Keys must satisfy the ordinary delivery-key validator.
+
+Custom channel `receive` hooks must forward `ReceiveInput.idempotency_key` unchanged
+to `ChannelSendOptions.idempotency_key`. Built-in receivers do this automatically.
+A threadless Slack target uses the validated key to choose its provisional
+address; actual threads and `initialMessage` anchors retain their own addresses.
+Work a receive hook performs before the session send, including an initial
+external post or resource creation, can repeat.
+
+These keys use the usual Session limits: each live Session remembers its last
+1,024 distinct keys, and duplicates do not refresh insertion order. An evicted
+key can run again. Once the Session ends and releases its address, a retry can
+start a new Session (and a new Slack thread). An unavailable or incompatible
+owner is not clean absence; uncertain writes propagate without choosing another
+address or blindly repeating the effect. Keys do not make arbitrary callback,
+provider, tool or outbound side effects exactly once.
 
 The supplied handle can disable or delete only the verified delivered record,
 using its actual namespace. It does not rerun caller management scope. This lets

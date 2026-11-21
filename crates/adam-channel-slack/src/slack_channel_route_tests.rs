@@ -1533,6 +1533,18 @@ async fn receive(
     Arc<crate::testing::FakeRuntime>,
     Result<(), crate::BoxError>,
 ) {
+    receive_with_key(channel, target, message, None).await
+}
+
+async fn receive_with_key(
+    channel: &SlackChannel,
+    target: JsonValue,
+    message: &str,
+    idempotency_key: Option<&str>,
+) -> (
+    Arc<crate::testing::FakeRuntime>,
+    Result<(), crate::BoxError>,
+) {
     let runtime = Arc::new(crate::testing::FakeRuntime::default());
     let operations = adam_channel::channel_operations::create_channel_operations(
         adam_channel::channel_address::ChannelAddressInput {
@@ -1547,6 +1559,7 @@ async fn receive(
     let receive = channel.receive.clone().expect("slack declares receive()");
     let outcome = receive(
         adam_channel::compiled_channel::ReceiveInput {
+            idempotency_key: idempotency_key.map(str::to_string),
             message: UserContent::text(message),
             target,
             auth: None,
@@ -2672,4 +2685,112 @@ async fn generic_event_sends_and_responses_map_only_a_present_signed_platform_us
             );
         }
     }
+}
+
+#[tokio::test]
+async fn keyed_threadless_receive_stabilizes_only_the_unanchored_recipient_and_forwards_the_key() {
+    let server = slack_server().await;
+    let channel = slack_channel(config(&server));
+    let expected = "slack:C_KEY:key-89c23917b952649d1bb8297f0dc0abe2";
+    for text in ["first", "changed content under explicit key"] {
+        let (runtime, result) = receive_with_key(
+            &channel,
+            json!({"channelId":"C_KEY"}),
+            text,
+            Some("stable-key"),
+        )
+        .await;
+        result.unwrap();
+        let inputs = runtime.create_calls.lock();
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].continuation_token.as_deref(), Some(expected));
+        assert_eq!(inputs[0].idempotency_key.as_deref(), Some("stable-key"));
+        let conflict = inputs[0].continuation_conflict_command.as_ref().unwrap();
+        assert_eq!(conflict.idempotency_key.as_deref(), Some("stable-key"));
+        drop(inputs);
+        assert!(runtime.created_slack_states()[0].thread_ts.is_none());
+    }
+    let (other, result) = receive_with_key(
+        &channel,
+        json!({"channelId":"C_KEY"}),
+        "first",
+        Some("other-key"),
+    )
+    .await;
+    result.unwrap();
+    assert_ne!(
+        other.create_calls.lock()[0].continuation_token.as_deref(),
+        Some(expected)
+    );
+    let (anchored, result) = receive_with_key(
+        &channel,
+        json!({"channelId":"C_KEY","threadTs":"1700000000.001"}),
+        "anchored",
+        Some("stable-key"),
+    )
+    .await;
+    result.unwrap();
+    assert_eq!(
+        anchored.create_calls.lock()[0]
+            .continuation_token
+            .as_deref(),
+        Some("slack:C_KEY:1700000000.001")
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn invalid_receive_key_prevents_initial_slack_post_and_session_dispatch() {
+    let server = MockServer::start().await;
+    let channel = slack_channel(config(&server));
+    for key in [String::new(), "🦀".repeat(129)] {
+        let (runtime, result) = receive_with_key(
+            &channel,
+            json!({"channelId":"C_KEY","initialMessage":{"card":{"children":[]}}}),
+            "work",
+            Some(&key),
+        )
+        .await;
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("idempotencyKey"), "{error}");
+        assert!(runtime.create_calls.lock().is_empty());
+        assert!(runtime.dispatch_calls.lock().is_empty());
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn keyed_receive_preserves_the_actual_initial_message_thread_and_its_external_effect() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/chat.postMessage"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok":true,"ts":"1700000009.000001"})),
+        )
+        .mount(&server)
+        .await;
+    let channel = slack_channel(config(&server));
+    for _ in 0..2 {
+        let (runtime, result) = receive_with_key(
+            &channel,
+            json!({"channelId":"C_KEY","initialMessage":{"card":{"children":[]}}}),
+            "work",
+            Some("stable-key"),
+        )
+        .await;
+        result.unwrap();
+        assert_eq!(
+            runtime.create_calls.lock()[0].continuation_token.as_deref(),
+            Some("slack:C_KEY:1700000009.000001")
+        );
+        assert_eq!(
+            runtime.create_calls.lock()[0].idempotency_key.as_deref(),
+            Some("stable-key")
+        );
+    }
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        2,
+        "the key does not deduplicate pre-admission external initial messages"
+    );
 }

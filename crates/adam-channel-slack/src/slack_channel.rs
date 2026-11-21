@@ -28,6 +28,7 @@ use adam_protocol::{
     TurnPolicy, TurnStartedData, UserContent,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::api::{SlackBotToken, SlackHandle, SlackThread, SlackTransport, SlackWorkspaceHandle};
 use crate::card::CardElement;
@@ -883,6 +884,7 @@ impl SlackInboundEventContext {
     ) -> Result<Session, BoxError> {
         receive_on_slack(
             ReceiveOnSlackInput {
+                idempotency_key: None,
                 auth: options.auth,
                 message: message.into(),
                 target: options.target,
@@ -1160,6 +1162,8 @@ pub fn default_on_input_response(ctx: &SlackInputResponseContext) -> SlackInputR
 /// Arguments for [`receive_on_slack`].
 #[derive(Clone, Debug)]
 pub struct ReceiveOnSlackInput {
+    /// Optional validated recent-window delivery key forwarded to the native Session.
+    pub idempotency_key: Option<String>,
     /// Session auth for the dispatched turn.
     pub auth: Option<SessionAuthContext>,
     /// The message delivered to the agent.
@@ -1195,6 +1199,7 @@ pub async fn receive_on_slack(
     input: ReceiveOnSlackInput,
     deps: ReceiveOnSlackDeps,
 ) -> Result<Session, BoxError> {
+    adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let channel_id = input.target.channel_id.clone();
     if channel_id.is_empty() {
         return Err("slack_channel().receive requires target.channel_id.".into());
@@ -1233,12 +1238,17 @@ pub async fn receive_on_slack(
         thread_ts = posted.id;
     }
 
-    // Threadless proactive runs need distinct identities until their first Slack post supplies the
-    // real thread timestamp and aliases the session.
-    let continuation_thread_ts = if thread_ts.is_empty() {
-        uuid_v4()
-    } else {
+    // Keep actual Slack anchors. A key only stabilizes an otherwise threadless recipient;
+    // posting an initial message remains a separate, potentially repeated external effect.
+    let continuation_thread_ts = if !thread_ts.is_empty() {
         thread_ts.clone()
+    } else if input.target.initial_message.is_none() {
+        match input.idempotency_key.as_deref() {
+            Some(key) => format!("key-{}", &hex::encode(Sha256::digest(key.as_bytes()))[..32]),
+            None => uuid_v4(),
+        }
+    } else {
+        uuid_v4()
     };
 
     let mut state = JsonObject::new();
@@ -1278,6 +1288,7 @@ pub async fn receive_on_slack(
     .send(
         input.message,
         adam_channel::channel_operations::ChannelSendOptions {
+            idempotency_key: input.idempotency_key,
             auth: input.auth,
             state: Some(state),
             title: input.title,
@@ -1496,6 +1507,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                 let target: SlackReceiveTarget = input.target_as()?;
                 receive_on_slack(
                     ReceiveOnSlackInput {
+                        idempotency_key: input.idempotency_key,
                         task_delivery_policy: None,
                         auth: input.auth,
                         message: input.message,

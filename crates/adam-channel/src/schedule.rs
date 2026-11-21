@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 #[path = "schedule_collection.rs"]
 mod collection;
+#[path = "schedule_send_identity.rs"]
+mod send_identity;
 pub use collection::ScheduleCollectionDispatchInput;
 
 use adam_context::keys::SCHEDULE_ID_KEY;
@@ -105,7 +107,7 @@ struct DispatcherArgs {
 struct CollectingTarget {
     handle: CrossChannelTargetHandle,
     sessions: Arc<Mutex<Vec<Session>>>,
-    /// Collection sends accept only sessions actually created by their fresh runtime wrapper.
+    /// Collection sends accept only sessions returned by their scoped create/adopt wrapper.
     created_sessions: Option<Arc<Mutex<std::collections::BTreeSet<String>>>>,
 }
 
@@ -121,6 +123,7 @@ impl ProactiveTarget for CollectingTarget {
                 .send(
                     message,
                     CrossChannelSendOptions {
+                        idempotency_key: options.idempotency_key,
                         auth: options.auth,
                         turn_policy: options.turn_policy,
                         task_delivery_policy: options.task_delivery_policy,
@@ -133,7 +136,7 @@ impl ProactiveTarget for CollectingTarget {
                 .is_some_and(|created| !created.lock().contains(&session.id))
             {
                 return Err(
-                    "Scheduled channel receive returned a session it did not freshly create."
+                    "Scheduled channel receive returned a session outside its scoped create operation."
                         .into(),
                 );
             }

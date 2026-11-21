@@ -632,6 +632,7 @@ async fn handle_twilio_receive(
     ctx: ChannelReceiveContext,
     config: Arc<TwilioChannelConfig>,
 ) -> Result<adam_channel::Session, BoxError> {
+    adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: TwilioReceiveTarget = input.target_as().map_err(|error| -> BoxError {
         format!("invalid twilio receive target: {error}").into()
     })?;
@@ -660,6 +661,7 @@ async fn handle_twilio_receive(
         .send(
             input.message,
             ChannelSendOptions {
+                idempotency_key: input.idempotency_key,
                 auth: input.auth,
                 state: Some(state_to_json(&state)),
                 ..Default::default()
@@ -1708,6 +1710,7 @@ mod tests {
 
         let session = receive(
             ReceiveInput {
+                idempotency_key: None,
                 message: adam_protocol::UserContent::text("start"),
                 target: serde_json::json!({ "phoneNumber": "+15551234567" }),
                 auth: None,

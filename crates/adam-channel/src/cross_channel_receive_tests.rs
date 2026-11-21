@@ -83,6 +83,7 @@ async fn delegates_to_the_target_channel_s_receive_with_a_per_target_send() {
         .send(
             "hello",
             CrossChannelSendOptions {
+                idempotency_key: Some("outer-key".into()),
                 task_delivery_policy: None,
                 auth: Some(auth("u")),
                 turn_policy: None,
@@ -95,6 +96,7 @@ async fn delegates_to_the_target_channel_s_receive_with_a_per_target_send() {
     let calls = slack.calls.lock();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].message, UserContent::text("hello"));
+    assert_eq!(calls[0].idempotency_key.as_deref(), Some("outer-key"));
     assert_eq!(calls[0].target, json!({ "channelId": "C1" }));
     assert_eq!(calls[0].auth.as_ref().unwrap().principal_id, "u");
 }
@@ -221,6 +223,7 @@ async fn forwards_auth_to_the_target_receive_verbatim() {
         .send(
             "go",
             CrossChannelSendOptions {
+                idempotency_key: None,
                 task_delivery_policy: None,
                 auth: Some(auth.clone()),
                 turn_policy: None,
@@ -291,6 +294,7 @@ async fn carries_a_cross_channel_send_policy_through_the_receivers_local_send() 
         .send(
             "Prepare reports",
             CrossChannelSendOptions {
+                idempotency_key: None,
                 task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Cohort),
                 ..Default::default()
             },
@@ -300,4 +304,45 @@ async fn carries_a_cross_channel_send_policy_through_the_receivers_local_send() 
     let commands = runtime.commands.lock().clone();
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0].1["taskDeliveryPolicy"], "cohort");
+}
+
+#[tokio::test]
+async fn rejects_invalid_proactive_keys_before_entering_the_authored_receiver() {
+    let channel = make_channel("guarded");
+    let to = to_fn(vec![channel.target.clone()]);
+    let target = to(
+        &*channel.definition,
+        json!({"initialMessage":"must not post"}),
+    )
+    .unwrap();
+    for key in [String::new(), "🦀".repeat(129)] {
+        let error = target
+            .send(
+                "work",
+                CrossChannelSendOptions {
+                    idempotency_key: Some(key),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("idempotencyKey"), "{error}");
+        assert!(channel.calls.lock().is_empty());
+    }
+    // UTF-16 validation accepts exactly 256 units and preserves the original bytes.
+    let key = "🦀".repeat(128);
+    target
+        .send(
+            "work",
+            CrossChannelSendOptions {
+                idempotency_key: Some(key.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        channel.calls.lock()[0].idempotency_key.as_deref(),
+        Some(key.as_str())
+    );
 }

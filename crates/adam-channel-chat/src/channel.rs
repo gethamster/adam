@@ -463,6 +463,9 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
         .receive(move |input, ctx| {
             let bot = bot_for_receive.clone();
             async move {
+                adam_protocol::session::validate_delivery_idempotency_key(
+                    input.idempotency_key.as_deref(),
+                )?;
                 let thread = serialize_receive_target(&bot, &input.target)?;
                 let source = ctx.from(&thread.id)?;
                 let mut state = serde_json::Map::new();
@@ -471,6 +474,7 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
                     .send(
                         input.message,
                         ChannelSendOptions {
+                            idempotency_key: input.idempotency_key,
                             auth: input.auth,
                             state: Some(state),
                             ..Default::default()

@@ -973,6 +973,7 @@ async fn discord_receive(
     input: ReceiveInput,
     ctx: ChannelReceiveContext,
 ) -> Result<Session, BoxError> {
+    adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target_object = input.target.as_object();
     let channel_id = target_object.and_then(|object| non_empty_string(object.get("channelId")));
     let Some(channel_id) = channel_id else {
@@ -1012,6 +1013,7 @@ async fn discord_receive(
         .send(
             input.message,
             ChannelSendOptions {
+                idempotency_key: input.idempotency_key,
                 auth: input.auth,
                 state: Some(discord_state_to_object(&DiscordChannelState {
                     application_id: None,
@@ -2388,6 +2390,7 @@ mod tests {
         );
         let session = receive(
             ReceiveInput {
+                idempotency_key: None,
                 message: adam_protocol::UserContent::text("start"),
                 target: JsonValue::Object(target),
                 auth: None,

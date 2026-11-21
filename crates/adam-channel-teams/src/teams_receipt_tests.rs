@@ -259,6 +259,7 @@ async fn proactive_group_messages_keep_the_conversation_address_after_an_initial
         &channel,
         "teams",
         ReceiveInput {
+            idempotency_key: None,
             message: adam_protocol::UserContent::text("Begin"),
             target: json!({
                 "conversationId": "19:group@thread.tacv2",

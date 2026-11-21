@@ -365,6 +365,7 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
         &bridge.channel,
         "chat",
         ReceiveInput {
+            idempotency_key: None,
             message: UserContent::text("proactive"),
             target: json!({ "adapterName": "test", "threadId": THREAD_ID }),
             auth: Some(auth()),

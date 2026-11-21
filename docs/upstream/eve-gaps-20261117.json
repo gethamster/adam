@@ -5498,7 +5498,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/channel/schedule.ts#L115"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "abc5f36f480501d010d6bf7c3ddc4980492759a1",
+        "verification": "1,407 distinct named passes across 13 complete targets, zero ignored. Nine owning libraries and three focused integration consumers contribute 1,405 complete passes on their recorded compiled source; exact fixture/dev-only applicability bridges preserve that evidence. The whole two-case native_schedule_collections target with channel-slack passed unfiltered in 176.52 seconds on abc5f36f/default stack and threading. Three strict groups, formatting all 28 Rust files and diff checks pass. Real configured authenticated Schedules/Queue, SessionRuntime/file-backed SQLite and registered Slack cover same-occurrence concurrent admission and retries, reordered fan-out, distinct repeated messages/content/occurrence/file bytes/name/media, explicit key overrides, fresh creator revalidation, native start and HookReceived before/after commit ACK faults, cold reopen, real Slack first-post/alias identity and the documented live-key/terminal-release horizon. Original creator scenario retains actual production 60-second lease renewal and both-region configuration; exact held iad1 no-new-receive/drain/ACK/no-renew-after-settlement controls pass. Separate actual Alice/Bob resources get distinct owners and exact principals, a returned foreign handle refuses before adoption/effects, and unchanged already-qualified native caller/key proof is reused without added counts. Root verified exact 31 Git/archive/index/full-index patch identities, current-main metadata-only composition, all 111 worker artifacts and 20 retained external files. All three failed native images plus the qualified image and eight SQLite copies are lossless/readback verified; eight proven copied originals retired, protected state and nine older uncertain Task roots preserved. Source-only compiler failures and three partial native attempts are excluded. Necessary changes add only existing bytes/parking_lot adam dev-dependencies and their exact lock edges; all package/version/checksum/other lock bytes are unchanged. The original typed-content fingerprint is unaffected by the fixture parser correction for attachment descriptions. Evidence occupies 202,476,004 bytes under 256 MiB; same-cache measured 41 GiB guard changes only bounds and preserves old guards/evidence. Component publication pending; no SDK consumer, System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-schedule-send-identity-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "dynamic-schedule-named-scopes",
@@ -22952,10 +22961,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f12382b0ca079cddee3532ae91c620a49bd2779f",
-    "implemented_gap_entries": 149,
-    "open_gap_entries": 499,
-    "evidence": "docs/upstream/integration/eve-child-interaction-sources-20261121.json",
+    "source_commit": "abc5f36f480501d010d6bf7c3ddc4980492759a1",
+    "implemented_gap_entries": 150,
+    "open_gap_entries": 498,
+    "evidence": "docs/upstream/integration/eve-schedule-send-identity-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23988,6 +23997,14 @@
           "independent-child-interaction-routes"
         ],
         "evidence": "docs/upstream/integration/eve-child-interaction-sources-20261121.json"
+      },
+      {
+        "source_commit": "abc5f36f480501d010d6bf7c3ddc4980492759a1",
+        "gap_entries": 1,
+        "gap_keys": [
+          "dynamic-schedule-idempotent-sends"
+        ],
+        "evidence": "docs/upstream/integration/eve-schedule-send-identity-20261121.json"
       }
     ],
     "partial_batches": [

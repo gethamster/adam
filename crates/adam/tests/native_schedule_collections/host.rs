@@ -31,9 +31,14 @@ use serde_json::{Value, json};
 use super::model::{self, Control, HEADER};
 use super::provider::Service;
 
+#[path = "../../../adam-session/tests/support/observed_store.rs"]
+#[allow(dead_code)]
+pub mod observed_store;
+
 pub struct Fixture {
     pub control: Arc<Control>,
     pub database: Arc<SqliteStore>,
+    pub observed: Option<Arc<observed_store::ObservedStore>>,
     pub state: Arc<AppState>,
     pub pull: SchedulePullConfig,
     pub url: String,
@@ -79,6 +84,21 @@ fn routes() -> Vec<ResolvedChannelDefinition> {
 }
 impl Fixture {
     pub fn open(path: &Path, service: &Service, control: Arc<Control>) -> BoxFuture<'static, Self> {
+        Self::open_mode(path, service, control, false)
+    }
+    pub fn open_observed(
+        path: &Path,
+        service: &Service,
+        control: Arc<Control>,
+    ) -> BoxFuture<'static, Self> {
+        Self::open_mode(path, service, control, true)
+    }
+    fn open_mode(
+        path: &Path,
+        service: &Service,
+        control: Arc<Control>,
+        observe: bool,
+    ) -> BoxFuture<'static, Self> {
         let path = path.to_path_buf();
         let origin = service.origin.clone();
         let token = service.state.clone();
@@ -92,7 +112,11 @@ impl Fixture {
                 }),
             )
             .unwrap();
-            let store = database.clone();
+            let observed = observe.then(|| observed_store::ObservedStore::new(database.clone()));
+            let store: adam_workflow::SharedStore = observed
+                .as_ref()
+                .map(|store| store.clone() as adam_workflow::SharedStore)
+                .unwrap_or_else(|| database.clone());
             let app =
                 model::app(control.clone(), Arc::new(provider.clone())).with_store(move |_| store);
             let runtime = TestRuntime::start(app).await;
@@ -155,6 +179,7 @@ impl Fixture {
             Self {
                 control,
                 database,
+                observed,
                 state,
                 pull,
                 url,
@@ -183,8 +208,17 @@ impl Fixture {
         operation: &'a str,
         input: Value,
     ) -> BoxFuture<'a, (ClientSession, MessageResult)> {
+        self.begin_as("alice", prefix, operation, input)
+    }
+    pub fn begin_as<'a>(
+        &'a self,
+        caller: &'a str,
+        prefix: &'a str,
+        operation: &'a str,
+        input: Value,
+    ) -> BoxFuture<'a, (ClientSession, MessageResult)> {
         Box::pin(async move {
-            let created = bounded(self.client(Some("alice")).sessions.create(
+            let created = bounded(self.client(Some(caller)).sessions.create(
                 format!("{prefix} {}", json!({"operation":operation,"input":input})).into(),
                 SendTurnOptions::default(),
             ))
@@ -261,13 +295,12 @@ impl Fixture {
         })
     }
     pub fn settled<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Vec<Value>> {
+        self.settled_as(id, "alice")
+    }
+    pub fn settled_as<'a>(&'a self, id: &'a str, caller: &'a str) -> BoxFuture<'a, Vec<Value>> {
         Box::pin(async move {
             // Native stream subscription terminates at the actual waiting/completed boundary.
-            let session = self
-                .client(Some("alice"))
-                .sessions
-                .attach(id, None)
-                .unwrap();
+            let session = self.client(Some(caller)).sessions.attach(id, None).unwrap();
             let mut stream = session.stream(Default::default()).unwrap();
             bounded(async {
                 let mut events = Vec::new();
@@ -396,6 +429,48 @@ impl Fixture {
         })
     }
 
+    pub fn session_ids(&self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async move {
+            use adam_workflow::WorldStore;
+            let page = self
+                .database
+                .list_runs(adam_workflow::ListRunsParams {
+                    workflow_name: Some(
+                        adam_protocol::stable_workflow_names::workflow_entry_workflow_id(),
+                    ),
+                    limit: 512,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            assert!(!page.has_more, "complete bounded native Session inventory");
+            let mut ids = page
+                .data
+                .into_iter()
+                .map(|run| run.run_id)
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids
+        })
+    }
+    pub fn end<'a>(&'a self, id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let handle = self
+                .client(Some("alice"))
+                .sessions
+                .attach(id, None)
+                .unwrap();
+            bounded(handle.end(None)).await.unwrap();
+            self.runtime
+                .as_ref()
+                .unwrap()
+                .engine
+                .get_run(id)
+                .wait_for_terminal(Duration::from_secs(25))
+                .await
+                .unwrap();
+        })
+    }
     pub fn close(mut self) -> BoxFuture<'static, ()> {
         Box::pin(async move {
             self.state.wait_until_tracker.close();
@@ -426,4 +501,78 @@ pub async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(25), future)
         .await
         .expect("bounded native schedule operation")
+}
+
+/// Real Slack receive/reply adapter uses this loopback HTTP transport; no runtime facade.
+#[cfg(feature = "channel-slack")]
+pub struct SlackService {
+    pub origin: String,
+    pub posts: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+#[cfg(feature = "channel-slack")]
+impl SlackService {
+    pub fn start() -> BoxFuture<'static, Self> {
+        Box::pin(async {
+            let posts = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+            let log = posts.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let origin = format!("http://{}", listener.local_addr().unwrap());
+            let app=axum::Router::new().fallback(move|request:axum::extract::Request| {
+                let posts=log.clone();async move {
+                    let operation=request.uri().path().rsplit('/').next().unwrap().to_string();
+                    assert_eq!(request.headers()["authorization"],"Bearer fixture-slack-token");
+                    let bytes=axum::body::to_bytes(request.into_body(),1024*1024).await.unwrap();
+                    let body=serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_|json!(reqwest::Url::parse(&format!("http://fixture/?{}",String::from_utf8_lossy(&bytes))).unwrap().query_pairs().into_owned().collect::<std::collections::BTreeMap<_,_>>()));
+                    let mut posts=posts.lock().unwrap();let index=posts.len()+1;
+                    posts.push(json!({"operation":operation,"body":body}));
+                    axum::Json(json!({"ok":true,"ts":format!("1700000001.{index:06}"),"channel":"C-fixture","user_id":"U-bot","team_id":"T-fixture","messages":[]}))
+                }
+            });
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                origin,
+                posts,
+                task: Some(task),
+            }
+        })
+    }
+    pub fn channel(&self) -> Arc<dyn adam_definitions::channel::ChannelExport> {
+        use adam_channel_slack::api::{SlackBotToken, SlackTransport};
+        use adam_channel_slack::slack_channel::{
+            SlackChannelConfig, SlackChannelCredentials, slack_channel,
+        };
+        let transport = SlackTransport {
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            ..SlackTransport::default().with_base_url(format!("{}/api", self.origin))
+        };
+        slack_channel(SlackChannelConfig {
+            transport,
+            credentials: SlackChannelCredentials {
+                bot_token: Some(SlackBotToken::from("fixture-slack-token")),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    }
+    pub fn close(mut self) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            if let Some(task) = self.task.take() {
+                task.abort();
+                let _ = task.await;
+            }
+        })
+    }
+}
+#[cfg(feature = "channel-slack")]
+impl Drop for SlackService {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
 }

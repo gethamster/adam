@@ -489,6 +489,7 @@ async fn handle_receive(
     ctx: ChannelReceiveContext,
     config: Arc<LinearChannelConfig>,
 ) -> Result<Session, BoxError> {
+    adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: LinearReceiveTarget = input.target_as()?;
     let session = resolve_receive_session(&target, &config).await?;
 
@@ -515,6 +516,7 @@ async fn handle_receive(
         .send(
             input.message,
             ChannelSendOptions {
+                idempotency_key: input.idempotency_key,
                 auth: input.auth,
                 state: Some(state_to_json(state_from_agent_session_record(&session))),
                 ..Default::default()

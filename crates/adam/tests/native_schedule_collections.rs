@@ -13,3 +13,11 @@ mod scenarios;
 async fn native_schedule_collection_creator_and_pull_contract() {
     scenarios::run().await;
 }
+
+#[path = "native_schedule_collections/idempotent_sends.rs"]
+mod idempotent_sends;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_schedule_occurrence_send_identity_survives_retry_and_cold_reopen() {
+    idempotent_sends::run().await;
+}

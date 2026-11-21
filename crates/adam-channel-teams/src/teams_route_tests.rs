@@ -552,6 +552,7 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         &channel,
         "teams",
         ReceiveInput {
+            idempotency_key: None,
             message: adam_protocol::UserContent::text("Begin"),
             target: json!({
                 "conversationId": "CONV",

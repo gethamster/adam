@@ -529,6 +529,7 @@ fn advertises_typed_cross_channel_receive_targets_from_raw_definechannel() {
         thread_ts: Option<String>,
     }
     let input = crate::compiled_channel::ReceiveInput {
+        idempotency_key: None,
         message: adam_protocol::UserContent::text("hi"),
         target: json!({ "channelId": "C123" }),
         auth: None,
@@ -537,6 +538,7 @@ fn advertises_typed_cross_channel_receive_targets_from_raw_definechannel() {
     assert_eq!(target.channel_id, "C123");
     assert_eq!(target.thread_ts, None);
     let missing = crate::compiled_channel::ReceiveInput {
+        idempotency_key: None,
         target: json!({}),
         ..input
     };

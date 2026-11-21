@@ -691,6 +691,7 @@ async fn receive_telegram(
     runtime: Arc<TelegramRuntime>,
     bot_username: Option<String>,
 ) -> Result<adam_channel::session::Session, BoxError> {
+    adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: TelegramReceiveTarget = input
         .target_as()
         .map_err(|error| format!("invalid telegram receive target: {error}"))?;
@@ -725,6 +726,7 @@ async fn receive_telegram(
         .send(
             input.message,
             ChannelSendOptions {
+                idempotency_key: input.idempotency_key,
                 auth: input.auth,
                 state: Some(to_json_object(&receive_state)),
                 ..Default::default()

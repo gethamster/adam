@@ -596,10 +596,11 @@ fn renewal_and_stop<'a>(
         );
         assert!(!service.acked(&id));
         consumers.stop();
+        // Another region may already have an HTTP receive in flight when stop is sent.
         let receives = service
             .requests()
             .iter()
-            .filter(|r| r.method == "POST" && r.path.contains("/api/v3/topic/"))
+            .filter(|r| r.method == "POST" && r.path.contains("/queue/iad1/api/v3/topic/"))
             .count();
         fixture.control.hold_auth.store(false, Ordering::SeqCst);
         fixture.control.release_run.notify_one();
@@ -612,10 +613,10 @@ fn renewal_and_stop<'a>(
         assert_eq!(
             after
                 .iter()
-                .filter(|r| r.method == "POST" && r.path.contains("/api/v3/topic/"))
+                .filter(|r| r.method == "POST" && r.path.contains("/queue/iad1/api/v3/topic/"))
                 .count(),
             receives,
-            "stop prevents a new receive before drain"
+            "stop prevents a new iad1 receive after its held handler drains"
         );
         let last_ack = after
             .iter()

@@ -18,6 +18,8 @@ use crate::session::Session;
 /// Options for sending a message to a channel selected with `ctx.to(...)`.
 #[derive(Clone, Debug, Default)]
 pub struct CrossChannelSendOptions {
+    /// Stable send key, validated before invoking the receiving channel.
+    pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,
     pub turn_policy: Option<TurnPolicy>,
     /// Updates the session policy; omission preserves it. New sessions default to `auto`,
@@ -45,16 +47,24 @@ pub struct CrossChannelTargetHandle {
 }
 
 impl CrossChannelTargetHandle {
+    pub(crate) fn send_identity_target(&self) -> (&str, &JsonValue) {
+        (&self.target.name, &self.receive_target)
+    }
+
     pub async fn send(
         &self,
         message: impl Into<UserContent>,
         options: CrossChannelSendOptions,
     ) -> Result<Session, BoxError> {
+        adam_protocol::session::validate_delivery_idempotency_key(
+            options.idempotency_key.as_deref(),
+        )?;
         let name = self.target.name.clone();
         invoke_channel_receive(InvokeChannelReceiveInput {
             runtime: self.runtime.clone(),
             target: self.target.clone(),
             input: ReceiveInput {
+                idempotency_key: options.idempotency_key,
                 message: message.into(),
                 target: self.receive_target.clone(),
                 auth: options.auth,
