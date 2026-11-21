@@ -3,6 +3,9 @@ use adam_channel::runtime::{RunInput, RunInputMessage, Runtime};
 use futures::StreamExt;
 use std::sync::Mutex;
 
+#[path = "request_owner_liveness/request_withdrawal.rs"]
+mod request_withdrawal;
+
 #[derive(Clone)]
 struct Gate {
     phase: usize,

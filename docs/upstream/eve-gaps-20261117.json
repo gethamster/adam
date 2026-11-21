@@ -3872,7 +3872,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L385",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/session-workflow-tool-run.ts#L72",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/withdraw-step.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "ddfbc8be45adc935d0172ff3c209a8a6c10a28a3",
+        "verification": "929 distinct passes at exact final source across ten complete targets:17 Native cases in62.23s (+1 isolated helper exercised by outer), Session452 (+2 preexisting ignored), Subagents401 and59 integration tests across seven targets. Both strict groups and six-file formatting pass. Actual own success/failure/cancellation/clear/reset and descendant success/task cancellation publish one ignored/no-answer settlement at original display coordinates; stale answers cannot revive work and next input completes. Independent workflows in one turn preserve the other live question and its accepted answer. Real blocking ctx.agent root-copy claim proves ended outer workflow withdraws and cancels its claimed child producer. Exact private run/answer-hook/child claim/task ownership controls selection; source strings/public IDs are not capabilities. Journaled authored channel/hook publication precedes route retirement with original native source/step/byte guards, and session identity is retained for prompt-owner closure. Saved setup/fixture errors and missing native operation-registration follow-on are reconciled; final source fully reverified. Root verified sealed exact source, five images, all relevant SQLite and50 fixture-root retirements. No wire/schema/lock/provider/model change, broad ordered ask/v27 claim or SDK consumer/Hamster deployment; CLI publication pending.",
+        "evidence": "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "workflow-call-admission-integrity",
@@ -23015,10 +23024,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "428c2fa7291a4983f3eb7f3e92ef0ff85f3ba011",
-    "implemented_gap_entries": 156,
-    "open_gap_entries": 492,
-    "evidence": "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json",
+    "source_commit": "ddfbc8be45adc935d0172ff3c209a8a6c10a28a3",
+    "implemented_gap_entries": 157,
+    "open_gap_entries": 491,
+    "evidence": "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24106,6 +24115,14 @@
           "workflow-request-owner-liveness"
         ],
         "evidence": "docs/upstream/integration/eve-workflow-request-owner-liveness-20261121.json"
+      },
+      {
+        "source_commit": "ddfbc8be45adc935d0172ff3c209a8a6c10a28a3",
+        "gap_entries": 1,
+        "gap_keys": [
+          "withdraw-ended-run-interactions"
+        ],
+        "evidence": "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json"
       }
     ],
     "partial_batches": [

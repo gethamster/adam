@@ -2238,8 +2238,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: workflow-answer-responder shipped at 6cd0838758c80ccea9c79ba2d7f93cd74d13c3d2, with focused behavior verification in docs/upstream/integration/eve-workflow-responder-20261118.json. This source still contributes open gaps: current-remote-agent-protocol, same-turn-workflow-human-wait, withdraw-ended-run-interactions, workflow-ordered-ask-withdrawal-and-steering, run-owned-agent-session-handles, workflow-progress-session-publication. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: withdraw-ended-run-interactions shipped at ddfbc8be45adc935d0172ff3c209a8a6c10a28a3, with focused behavior verification in docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json. This source still contributes open gaps: current-remote-agent-protocol, same-turn-workflow-human-wait, workflow-ordered-ask-withdrawal-and-steering, run-owned-agent-session-handles, workflow-progress-session-publication. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json",
           "docs/upstream/integration/eve-workflow-responder-20261118.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/tool.rs:321",
@@ -3446,9 +3447,10 @@
       "source_merge_commit": "67ae5b596066ac25099cc9f3367ea8bfde38e7f1",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native task/child release removes proxy route entries, but blocking workflow outcome handling releases invocation owners then accepts tool result without publishing per-question cancelled settlements. Current withdraw-step settles run-owned questions on success/failure/cancel and cancellation clears relayed descendants. Native state retirement avoids future routing but does not notify consumers that shown questions ended. Documentation/tests and legacy helper removals cover this same visible lifecycle. Confirmed remaining behavior: Native task/child release removes proxy route entries, but blocking workflow outcome handling releases invocation owners then accepts tool result without publishing per-question cancelled settlements. Current withdraw-step settles run-owned questions on success/failure/cancel and cancellation clears relayed descendants. Native state retirement avoids future routing but does not notify consumers that shown questions ended. Documentation/tests and legacy helper removals cover this same visible lifecycle.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/proxy_input_requests.rs:157",
           "crates/adam-session/src/tasks/parent/task_cancel.rs:30",
@@ -3457,7 +3459,7 @@
           "crates/adam-session/src/session_workflow_tool_run.rs:115",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/withdraw-step.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "ddfbc8be45adc935d0172ff3c209a8a6c10a28a3",
         "release": null
       }
     },
@@ -6073,8 +6075,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: clear-cancels-turn-tasks-and-unread-results shipped at f59abab35effccee4c8b07eedb7b5ca7db8cd5aa, with focused behavior verification in docs/upstream/integration/eve-clear-turn-tasks-20261118.json. This source still contributes open gaps: withdraw-ended-run-interactions, v27-delivery-line-facts, authoritative-call-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: withdraw-ended-run-interactions shipped at ddfbc8be45adc935d0172ff3c209a8a6c10a28a3, with focused behavior verification in docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json. This source still contributes open gaps: v27-delivery-line-facts, authoritative-call-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json",
           "docs/upstream/integration/eve-clear-turn-tasks-20261118.json",
           "docs/upstream/integration/eve-approved-requester-20261118.json",
           "docs/upstream/integration/eve-approved-schema-20261118.json",

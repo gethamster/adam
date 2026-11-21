@@ -346,6 +346,21 @@ impl SessionStateCursor {
         .await
     }
 
+    /// Withdraws an ended owner's question through the original relay's channel and hooks.
+    pub(crate) async fn emit_finished_run_question_step(
+        &self,
+        children: &dyn ChildSessionRuntime,
+        withdrawn: adam_harness::proxy_input_requests::ProxyInputRequestReplacement,
+    ) -> SessionResult<SessionStateTransition> {
+        self.emit_background_result_step(
+            children,
+            withdrawn.event,
+            "emitFinishedRunQuestionWithdrawn",
+            Some(withdrawn.input_source),
+        )
+        .await
+    }
+
     /// Reuses the existing runtime's generic typed-event preparation for raw hosts and hooks.
     async fn emit_background_result_step(
         &self,

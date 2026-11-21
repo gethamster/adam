@@ -38,6 +38,8 @@ use crate::tools::workflow::owner_inbox::{
 };
 use crate::tools::workflow::workflow::resume_hook_step;
 
+mod withdraw;
+
 /// What applying one workflow-tool-run message leaves for its caller.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorkflowMessageOutcome {
@@ -160,10 +162,15 @@ async fn handle_workflow_tool_run_outcome(
     let Some(recorded) = recorded else {
         return Ok(WorkflowMessageOutcome::None);
     };
-    if recorded.address.run_id != message.from.run_id {
+    if recorded.address.run_id != message.from.run_id
+        || recorded.tool_name != message.from.tool_name
+    {
         return Ok(WorkflowMessageOutcome::None);
     }
     let result = workflow_tool_run_outcome_to_tool_result(message);
+
+    withdraw::withdraw_finished_run_questions(cursor, children, &recorded.address.run_id, None)
+        .await?;
 
     // A failed or cancelled workflow may leave an agent invocation unfinished; release whatever
     // lease it still owns before the outcome is accepted (`cancelAgentInvocationOwnerStep` +
@@ -332,6 +339,14 @@ pub async fn record_terminal_task_view(
     if !view.status().is_terminal() {
         return Ok(None);
     }
+
+    withdraw::withdraw_finished_run_questions(
+        cursor,
+        children,
+        &entry.address.run_id,
+        Some(&task_id),
+    )
+    .await?;
 
     let cancelled = matches!(view.state, TaskViewState::Cancelled);
     children

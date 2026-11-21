@@ -85,6 +85,12 @@ pub async fn deploy(input: Input, ctx: &dyn WorkflowToolContext) -> Result<Outpu
 The model calls `deploy`. The turn parks while the human reads the plan. When they answer, minutes
 or days later, the run resumes, deploys, and returns. The model sees one tool result.
 
+When a workflow or task succeeds, fails, or is cancelled, unanswered questions it still owns
+are withdrawn, including questions relayed from its owned child sessions. Each shown question
+receives one `input.resolved` event with outcome `ignored`, no answer, and its original display
+coordinates. Late answers cannot restart ended work. Already accepted answers keep their
+outcome, and questions belonging to other live workflows remain answerable.
+
 ### Rules
 
 - Write `#[adam::workflow_tool]` on an `async fn(input: Input, ctx: &dyn WorkflowToolContext) ->

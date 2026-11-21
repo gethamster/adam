@@ -1046,7 +1046,7 @@ pub(crate) async fn publish_relay_admission(
     let recorded = workflow.step("publishRelayedInput", serde_json::to_value(source)?, |step,input| async move {
         let result = async {
             let source:SessionCompletedSource = serde_json::from_value(input.clone())?;
-            super::delivery_state::verify_relay_source(&step,&source,&["runProxySubagentEvent","emitRecordedTaskInputRequest","emitTaskInputRequestReplaced","acceptTaskAuthorizationEvent"]).await?;
+            super::delivery_state::verify_relay_source(&step,&source,&["runProxySubagentEvent","emitRecordedTaskInputRequest","emitTaskInputRequestReplaced","emitFinishedRunQuestionWithdrawn","acceptTaskAuthorizationEvent"]).await?;
             let admission:crate::child_session_runtime::NativeRelayAdmission = serde_json::from_value(source.output.get("relayAdmission").cloned().ok_or_else(invalid)?)?;
             if admission.session_id != step.run_id {return Err(invalid());}
             let Some(state)=DeliveryState::load(step.engine.store(),&step.run_id).await? else{return Err(invalid());};
