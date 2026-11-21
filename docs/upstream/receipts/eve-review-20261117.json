@@ -15174,8 +15174,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native base session sends support idempotency/context/output/title/turn policy, but CrossChannelSendOptions and receive carry auth/turn policy only and channel receives discard wider options. Slack threadless proactive sends use random UUID instead of deterministic key-derived ownership. Source centralizes picking/validating every public option before side effects, spreads them through every built-in receive and keys scheduled occurrence sends by schedule/channel/key for race-safe retries. Dynamic schedule subscription forwarding is absent with that native subsystem. Docs and integration tests require one session/one delivery for retry including concurrent initial sends, not a universal arbitrary payload merge. Confirmed remaining behavior: Forward validated context/history/idempotency/outputSchema/title/turn policy through generic/cross-channel/proactive/scheduled sends and every receive adapter, rejecting invalid keys before external posts. Derive stable threadless Slack and schedule occurrence identity from validated delivery key, including concurrent retry before first external post.",
+        "reason": "Partial implementation update: keyed-threadless-scheduled-send-identity shipped at 03e281ddf15009070f7d0993a59a1458ab5e2722, with focused behavior verification in docs/upstream/integration/eve-keyed-threadless-sends-20261121.json. This source still contributes open gaps: server-send-option-parity. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-keyed-threadless-sends-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-channel/src/channel_operations.rs:21",
           "crates/adam-channel/src/cross_channel_receive.rs:20",

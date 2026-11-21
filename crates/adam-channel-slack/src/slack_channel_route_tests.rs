@@ -1250,6 +1250,7 @@ async fn can_start_multiple_turns_through_ctx_send() {
                 ctx.send(
                     format!("turn {index}"),
                     SlackEventSendOptions {
+                        idempotency_key: None,
                         task_delivery_policy: None,
                         auth: None,
                         target: SlackReceiveTarget {
@@ -1295,6 +1296,7 @@ async fn keeps_detached_send_calls_alive_through_the_handler_wait_until() {
                     .send(
                         "detached",
                         SlackEventSendOptions {
+                            idempotency_key: None,
                             task_delivery_policy: None,
                             auth: None,
                             target: SlackReceiveTarget {
@@ -2297,6 +2299,7 @@ async fn binds_slack_state_title_and_task_policy_on_a_generic_event_send() {
             ctx.send(
                 "follow up",
                 SlackEventSendOptions {
+                    idempotency_key: None,
                     auth: None,
                     target: SlackReceiveTarget {
                         channel_id: "C01".to_string(),
@@ -2625,6 +2628,7 @@ async fn generic_event_sends_and_responses_map_only_a_present_signed_platform_us
                 ctx.send(
                     "generic",
                     SlackEventSendOptions {
+                        idempotency_key: None,
                         auth: Some(auth.clone()),
                         target,
                         ..Default::default()
@@ -2792,5 +2796,90 @@ async fn keyed_receive_preserves_the_actual_initial_message_thread_and_its_exter
         server.received_requests().await.unwrap().len(),
         2,
         "the key does not deduplicate pre-admission external initial messages"
+    );
+}
+
+#[tokio::test]
+async fn generic_event_send_keys_reach_the_existing_threadless_receiver_unchanged() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_event: Some(on_event(|ctx, _event| async move {
+            for (index, key) in [
+                Some("stable-key"),
+                Some("stable-key"),
+                Some("other-key"),
+                None,
+                None,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ctx.send(
+                    format!("message {index}"),
+                    SlackEventSendOptions {
+                        idempotency_key: key.map(str::to_owned),
+                        target: SlackReceiveTarget {
+                            channel_id: "C_GENERIC_KEY".into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            }
+            Ok(())
+        })),
+        ..config(&server)
+    });
+    let body = event_body(json!({"type":"team_join","user":"U9"}), None, "T01");
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+    // This owning route fixture records normalization; real native admission/races are
+    // exercised by the composed SQLite fixture rather than a recording runtime.
+    let created = fired.runtime.create_calls.lock();
+    assert_eq!(created.len(), 5);
+    assert_eq!(created[0].idempotency_key.as_deref(), Some("stable-key"));
+    assert_eq!(created[1].idempotency_key, created[0].idempotency_key);
+    assert_eq!(created[1].continuation_token, created[0].continuation_token);
+    assert_ne!(created[2].continuation_token, created[0].continuation_token);
+    assert_ne!(created[3].continuation_token, created[4].continuation_token);
+    assert!(created[3].idempotency_key.is_none());
+    assert!(created[4].idempotency_key.is_none());
+}
+
+#[tokio::test]
+async fn invalid_generic_event_key_refuses_before_initial_post_or_native_dispatch() {
+    let server = slack_server().await;
+    let channel = slack_channel(SlackChannelConfig {
+        on_event: Some(on_event(|ctx, _event| async move {
+            let target: SlackReceiveTarget = serde_json::from_value(json!({
+                "channelId":"C_GENERIC_KEY", "initialMessage":{"card":{"children":[]}}
+            }))?;
+            let result = ctx
+                .send(
+                    "must not post",
+                    SlackEventSendOptions {
+                        idempotency_key: Some(String::new()),
+                        target,
+                        ..Default::default()
+                    },
+                )
+                .await;
+            assert!(result.is_err());
+            assert!(result.unwrap_err().to_string().contains("idempotencyKey"));
+            Ok(())
+        })),
+        ..config(&server)
+    });
+    let body = event_body(json!({"type":"team_join","user":"U9"}), None, "T01");
+    let fired = fire_post(&channel, signed_event_request(&body)).await;
+    assert!(fired.runtime.create_calls.lock().is_empty());
+    assert!(fired.runtime.dispatch_calls.lock().is_empty());
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .any(|request| request.url.path() == "/api/chat.postMessage")
     );
 }

@@ -296,7 +296,27 @@ session-scoped sandbox. Reset returns a status of `reset` (with the previous ses
 
 Use `on_event` for subscribed events such as `reaction_added`, `team_join`, or `channel_created`.
 It receives the raw, open-ended `SlackEventEnvelope` and owns control flow. Call
-`ctx.send(message, target, auth, title)` zero, one, or many times to start turns.
+`ctx.send(message, options)` zero, one, or many times to start turns, using
+`SlackEventSendOptions` for `target`, `auth`, `title`, `task_delivery_policy`, and
+`idempotency_key`.
+
+Use a stable `idempotency_key` for retries of the same intended send. Prefix it
+with its source so independent senders do not accidentally reuse it. A threadless
+target with no `initial_message` derives its provisional Session address from the
+validated key. Same-key sends reach that Session and remembered duplicates are
+ignored even if their message changes. Distinct keys choose distinct threadless
+Sessions; an omitted key starts fresh. An actual `thread_ts` or an
+`initial_message` post supplies its own anchor.
+
+This send key is separate from Slack's event-ID cache, which can suppress an
+already handled Events API callback before `on_event` runs. It grants no caller,
+approval, or tool authority. Existing Session caller checks still apply. Each live
+Session remembers its last 1,024 distinct delivery keys; duplicates do not refresh
+the window. An evicted key can run again, and a retry after the Session ends and
+releases its address can start another Session/thread. An unknown write outcome
+is not proof that the address is free and must not trigger a blind retry or
+replacement. Keys do not make outbound posts or other effects exactly once;
+work before the Session send, including an `initial_message`, can repeat.
 
 `on_event` covers JSON `event_callback` deliveries only. URL verification, slash commands, and
 interactive payloads do not reach it. Slash commands reach `on_slash_command`; add every desired

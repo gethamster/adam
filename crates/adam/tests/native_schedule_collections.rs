@@ -21,3 +21,13 @@ mod idempotent_sends;
 async fn native_schedule_occurrence_send_identity_survives_retry_and_cold_reopen() {
     idempotent_sends::run().await;
 }
+
+#[cfg(feature = "channel-slack")]
+#[path = "native_schedule_collections/keyed_threadless_sends.rs"]
+mod keyed_threadless_sends;
+
+#[cfg(feature = "channel-slack")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_signed_generic_and_static_keyed_slack_sends_share_native_owners() {
+    keyed_threadless_sends::run().await;
+}

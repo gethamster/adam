@@ -818,6 +818,8 @@ pub fn constrain_authorization_required(
 /// Options for one turn requested by a generic Slack event handler.
 #[derive(Clone, Debug, Default)]
 pub struct SlackEventSendOptions {
+    /// Stable send key, remembered within the destination Session's recent-key window.
+    pub idempotency_key: Option<String>,
     /// Session auth for the dispatched turn.
     pub auth: Option<SessionAuthContext>,
     /// Proactive target.
@@ -884,7 +886,7 @@ impl SlackInboundEventContext {
     ) -> Result<Session, BoxError> {
         receive_on_slack(
             ReceiveOnSlackInput {
-                idempotency_key: None,
+                idempotency_key: options.idempotency_key,
                 auth: options.auth,
                 message: message.into(),
                 target: options.target,

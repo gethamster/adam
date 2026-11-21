@@ -385,20 +385,26 @@ pub(crate) async fn admit(
                     if selected && !delivery.admitted {
                         delta.admitted.push(delivery.delivery_id.clone());
                         facts.push(admission_fact(&state, delivery).map_err(step_error)?);
-                        if input.get("ignored").and_then(JsonValue::as_bool) == Some(true) {
-                            let decision = adam_workflow::store::SessionDeliverySettlement {
-                                delivery_id: delivery.delivery_id.clone(),
-                                outcome: adam_protocol::DeliveryOutcome::Ignored,
-                                turn_id: None,
-                                reason: Some("duplicate-work-key".into()),
-                                error: None,
-                            };
-                            facts.push(settlement_fact(&decision).map_err(step_error)?);
-                            delta.settled.push(decision);
-                        }
+                    }
+                    // Initial publication can admit a racing inbox source before its reader
+                    // recognizes the duplicate. Its actual ignored verdict still needs a result.
+                    if selected
+                        && input.get("ignored").and_then(JsonValue::as_bool) == Some(true)
+                        && delivery.settlement.is_none()
+                        && delivery.consumed_turn.is_none()
+                    {
+                        let decision = adam_workflow::store::SessionDeliverySettlement {
+                            delivery_id: delivery.delivery_id.clone(),
+                            outcome: adam_protocol::DeliveryOutcome::Ignored,
+                            turn_id: None,
+                            reason: Some("duplicate-work-key".into()),
+                            error: None,
+                        };
+                        facts.push(settlement_fact(&decision).map_err(step_error)?);
+                        delta.settled.push(decision);
                     }
                 }
-                if delta.started || !delta.admitted.is_empty() {
+                if delta.started || !delta.admitted.is_empty() || !delta.settled.is_empty() {
                     publish(&step, &input, 0, delta, facts, Vec::new())
                         .await
                         .map_err(step_error)?;

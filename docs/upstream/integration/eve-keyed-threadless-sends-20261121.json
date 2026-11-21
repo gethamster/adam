@@ -1,0 +1,33 @@
+{
+  "source_commit": "03e281ddf15009070f7d0993a59a1458ab5e2722",
+  "gap_keys": [
+    "keyed-threadless-scheduled-send-identity"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/keyed-threadless-native/qualification-receipt.json",
+  "worker_receipt_sha256": "c74b9202ea2b2a92dae6794e48258881033f4ecb870b97ffbff149104484ba16",
+  "source_manifest_sha256": "de59380a2c9ec3cebbad8387789f6205e5cc1e1f8b16c22654091a06b1569a14",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/keyed-threadless-native/frozen-source-03e281dd/source.full.patch",
+  "source_patch_sha256": "00eaf380e324dc5796cd74095f0497a6a248437ecda780a61c4c0e5c5cbd52b4",
+  "artifact_manifest_sha256": "40b5d27b2b9e595a5671c0abbe58c9fe8dea8bbeeec3e46089940b11ba1d1c65",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-keyed-threadless-final-verification-03e281dd.json",
+  "root_verification_sha256": "46b94208ef6cb3533c6e9a1ecf8b9f9886d5d8e2b69abcbb9787e4f1231a0ce5",
+  "acceptance_and_limits": [
+    "Validated same-key generic/static races converge on one actual native session and handled/ignored outcomes before first reply, including early already-admitted duplicate settlement.",
+    "Distinct keys/occurrences and unkeyed sends stay separate; alias/cold retries preserve owner and actual terminal release allows a new owner.",
+    "Keys do not authorize caller/approval/execution. Existing1024 non-refreshing key/live horizon remains; arbitrary callbacks/pre-send anchors are outside dedup and no permanent/lifetime exactly-once is promised.",
+    "Only recorded5372 key closes; named scopes, P2deferred discovery, broad options and remote/v27 remain separate."
+  ],
+  "cli_component_publication": {
+    "status": "pending",
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1,011 distinct named passes across three complete targets: Slack556, Session452 with two existing skips excluded, and all three native_schedule_collections cases WITH channel-slack, unfiltered/default stack and threading in193.26 seconds. Three strict groups, formatting six Rust files, whitespace and unchanged339 lock pass. Real HMAC-signed generic callbacks use distinct actual event IDs and the same validated key, proving two handlers converge on one native owner before the first external reply independently of provider event-ID caching. Real compiled static Schedule dispatch reuses actual native receiver/address ownership; private NativeStart/NativeIngress registrations, original event/hook/payload identity and exact principals prove one handled and duplicate ignored outcomes. Alias/cold, distinct/unkeyed/invalid/initial-anchor and actual terminal-release controls pass, with unchanged creator and occurrence scenarios. The first native timeout exposed a product race: bootstrap had already admitted a concurrently registered duplicate, so its later true ignored verdict was skipped. The seventh owning Session publisher path now settles only selected unconsumed/unsettled native ignored receipts and publishes settled-only deltas, retaining admission facts, source/auth/owner fencing and the original key algorithm/horizon. No fabricated HTTP audience owner is used; actual returned IDs are read/ended through trusted native fixture control. Public import corrections and opt-in diagnostic retention are fixture-only. Initial compile0tests, failed native2passes+1fail and focused repeats do not add counts. Failed/final images and selected focused state are lossless-preserved as two executable and seven SQLite gzip files; seven known copied test originals and finished author/child worktrees were safely retired, preserving all prior protected and uncertain state. Proof104,169,227 bytes is below192MiB and same41GiB cache remains bounded. Exact seven-path Git/archive/index/fullpatch and current-main composition pass. Existing1024 non-refreshing key/live-session horizon and terminal-release behavior remain; arbitrary callbacks/pre-send anchors may repeat, with no permanent/lifetime exactly-once, named-scope/P2deferred/broadoption/remote-v27 claim. Component publication pending; no SDK consumer, System, tenant or Hamster deployment."
+}

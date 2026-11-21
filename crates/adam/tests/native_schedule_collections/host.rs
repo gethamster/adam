@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use adam_channel::RuntimeExt;
 use adam_channel::cross_channel_receive::{create_cross_channel_to_fn, to_cross_channel_targets};
 use adam_channel::resolved::ResolvedChannelDefinition;
 use adam_channel::routes::RouteDefinition;
@@ -84,20 +85,30 @@ fn routes() -> Vec<ResolvedChannelDefinition> {
 }
 impl Fixture {
     pub fn open(path: &Path, service: &Service, control: Arc<Control>) -> BoxFuture<'static, Self> {
-        Self::open_mode(path, service, control, false)
+        Self::open_mode(path, service, control, false, None)
     }
     pub fn open_observed(
         path: &Path,
         service: &Service,
         control: Arc<Control>,
     ) -> BoxFuture<'static, Self> {
-        Self::open_mode(path, service, control, true)
+        Self::open_mode(path, service, control, true, None)
+    }
+    #[cfg(feature = "channel-slack")]
+    pub fn open_keyed(
+        path: &Path,
+        service: &Service,
+        control: Arc<Control>,
+        schedule: Arc<adam_definitions::schedule::ScheduleDefinition>,
+    ) -> BoxFuture<'static, Self> {
+        Self::open_mode(path, service, control, true, Some(schedule))
     }
     fn open_mode(
         path: &Path,
         service: &Service,
         control: Arc<Control>,
         observe: bool,
+        static_schedule: Option<Arc<adam_definitions::schedule::ScheduleDefinition>>,
     ) -> BoxFuture<'static, Self> {
         let path = path.to_path_buf();
         let origin = service.origin.clone();
@@ -119,6 +130,16 @@ impl Fixture {
                 .unwrap_or_else(|| database.clone());
             let app =
                 model::app(control.clone(), Arc::new(provider.clone())).with_store(move |_| store);
+            let mount_extra = static_schedule.is_some();
+            let app = match static_schedule {
+                Some(definition) => app.with_module(
+                    adam_compiler::source_graph::ProgrammaticAgentModule::default_export(
+                        "schedules/keyed_static.rs",
+                        move || Ok(adam_definitions::Export::Schedule(definition.clone())),
+                    ),
+                ),
+                None => app,
+            };
             let runtime = TestRuntime::start(app).await;
             let mut channels = routes();
             channels.extend(
@@ -127,7 +148,10 @@ impl Fixture {
                     .await
                     .all_channels()
                     .into_iter()
-                    .filter(|channel| channel.logical_path == "channels/outbox.rs"),
+                    .filter(|channel| {
+                        channel.logical_path == "channels/outbox.rs"
+                            || (mount_extra && channel.logical_path == "channels/extra.rs")
+                    }),
             );
             assert!(
                 channels
@@ -297,6 +321,44 @@ impl Fixture {
     pub fn settled<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Vec<Value>> {
         self.settled_as(id, "alice")
     }
+    #[cfg(feature = "channel-slack")]
+    pub fn native_settled<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Vec<Value>> {
+        Box::pin(async move {
+            // Generic/static Slack sends do not create an Eve HTTP audience owner. Observe
+            // the known callback-returned ID through the trusted native runtime, without
+            // manufacturing owner metadata or relaxing the separate HTTP ownership route.
+            let mut stream = self
+                .runtime
+                .as_ref()
+                .unwrap()
+                .runtime
+                .get_event_stream(id, Default::default())
+                .await
+                .unwrap();
+            bounded(async {
+                let mut events = Vec::new();
+                while let Some(event) = stream.next().await {
+                    let event = serde_json::to_value(event.unwrap()).unwrap();
+                    let done = matches!(
+                        event["type"].as_str(),
+                        Some(
+                            "session.waiting"
+                                | "session.completed"
+                                | "session.failed"
+                                | "turn.completed"
+                                | "turn.failed"
+                        )
+                    );
+                    events.push(event);
+                    if done {
+                        break;
+                    }
+                }
+                events
+            })
+            .await
+        })
+    }
     pub fn settled_as<'a>(&'a self, id: &'a str, caller: &'a str) -> BoxFuture<'a, Vec<Value>> {
         Box::pin(async move {
             // Native stream subscription terminates at the actual waiting/completed boundary.
@@ -324,6 +386,21 @@ impl Fixture {
                 events
             })
             .await
+        })
+    }
+    #[cfg(feature = "channel-slack")]
+    pub fn native_lines<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> BoxFuture<'a, adam_channel::delivery::SessionLineStream> {
+        Box::pin(async move {
+            self.runtime
+                .as_ref()
+                .unwrap()
+                .runtime
+                .get_session_lines(id, Default::default())
+                .await
+                .unwrap()
         })
     }
     pub fn assert_unapproved_failure<'a>(
@@ -461,6 +538,30 @@ impl Fixture {
                 .attach(id, None)
                 .unwrap();
             bounded(handle.end(None)).await.unwrap();
+            self.runtime
+                .as_ref()
+                .unwrap()
+                .engine
+                .get_run(id)
+                .wait_for_terminal(Duration::from_secs(25))
+                .await
+                .unwrap();
+        })
+    }
+    #[cfg(feature = "channel-slack")]
+    pub fn native_end<'a>(&'a self, id: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // Canonical trusted-runtime control of this fixture's returned native ID;
+            // this is not an Eve HTTP audience-owner operation.
+            bounded(
+                self.runtime
+                    .as_ref()
+                    .unwrap()
+                    .runtime
+                    .reset_session(id, None),
+            )
+            .await
+            .unwrap();
             self.runtime
                 .as_ref()
                 .unwrap()
