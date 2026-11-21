@@ -28,8 +28,42 @@
     "Failed/repeated diagnostic runs, zero-match provider filter, compile-only checks and prior partial passes excluded from distinct2647."
   ],
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
-    "hamster_deployment": "excluded_by_user"
+    "status": "qualified",
+    "accepted_source_commit": "2169d32a7a92665003a84ba36ac56d98e699811e",
+    "product_commit": "6afde6ef4b8833c6f72dbc751b8b458b79cc490f",
+    "native_proof_source": "6afde6ef4b8833c6f72dbc751b8b458b79cc490f",
+    "source_tree": "c19dffd5c5c7de1b7178be66de9d1cbaebf9b204",
+    "original_build_id": "e39ecb168166cc2e57265248f71eb8cd34fec846c331ed67d0488af8fb540dd5",
+    "signed_generation": 7044,
+    "artifact": {
+      "bytes": 23212161,
+      "sha256": "de0c72479888eefb84387fc14cf0f4f8c1629d93c8efe4e13cf39dc54effcda1",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/2169d32a7a92665003a84ba36ac56d98e699811e/de0c72479888eefb84387fc14cf0f4f8c1629d93c8efe4e13cf39dc54effcda1/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_previous": true,
+    "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-21T21:51:30+00:00",
+      "queued": "2026-11-21T21:51:38+00:00",
+      "started": "2026-11-21T21:52:23+00:00",
+      "finished": "2026-11-21T22:03:00+00:00",
+      "independent_publication_observed": "2026-11-21T22:03:26.517507+00:00",
+      "fresh_cli_smoke": "2026-11-21T22:03:32.028547+00:00"
+    },
+    "queue_wait_seconds": 45,
+    "build_execution_seconds": 637,
+    "commit_to_cli_packaging_smoke_seconds": 722.028547,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-tool-channel-context/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "50308ae2cd01d2d5db3dd19dadae5bf95b1cc52e95f499d5e9635370fd491540",
+    "packet_manifest_sha256": "94547e74e8480a85ecda9a54119734b80e4c05cd6ea481d8cbae2dc1dcc39e61",
+    "root_verification_sha256": "906c2703770b487a44e6124bf61a7fd6d18b5ba564d42a76ef53205acfca5620",
+    "packet_files": 17,
+    "observer": "72165 completed exit0; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic component publication and fresh CLI packaging only. New de0c7247 archive has exact signed source/tree/recipe binding; native runtime semantics remain separately proven by2647 tests at6afde6ef. No SDK consumer, System or tenant deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
