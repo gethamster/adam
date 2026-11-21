@@ -20,7 +20,44 @@
     "limits": "Explicitly negotiated v27 delivery subset; supported default/headerless legacy protocol preserved. Broader remote protocol, unsupported controls, universal resume/cache, trace/call/task/lifecycle/pruning/budget-fact and general stack gaps stay separate. No SDK consumer, System, tenant or Hamster deployment; component publication recorded separately."
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source": "c6459944eadee48820e75c94b9812d1a552cec6a",
+    "product_source": "c6fb362dc8221f5d907ff579e55e382e1d639cd0",
+    "build_id": "4b60ea40bc09c40868f671737b5268b7115ab78773bb7b23bd64aefebb62b951",
+    "publication_generation": 6973,
+    "artifact": {
+      "bytes": 23163344,
+      "sha256": "6810641bf6cf163b7ca1bc21d2f541e5c3ab6a5a293aee834624e79d527295bb",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/c6459944eadee48820e75c94b9812d1a552cec6a/6810641bf6cf163b7ca1bc21d2f541e5c3ab6a5a293aee834624e79d527295bb/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "signed_feed": {
+      "uri": "https://dl.tryhamster.dev/channels/tracks.json",
+      "sha256": "d4d3e0c625cbc01b47cfe8be1c771074259819815157e09d94c4769c74168e50",
+      "signature_verified": true,
+      "preview_generation": 6973,
+      "target": "artifact-adam-linux-x86_64",
+      "revision": {
+        "source_commit": "c6459944eadee48820e75c94b9812d1a552cec6a",
+        "version": "c6459944eadee48820e75c94b9812d1a552cec6a"
+      },
+      "target_descriptor": {
+        "bytes": 767,
+        "sha256": "cc962ecb6d9bb5eb7cc098de76210220e94cb2c517a0bd0348ef04de5a611467",
+        "uri": "https://dl.tryhamster.dev/releases/artifact-targets/adam/c6459944eadee48820e75c94b9812d1a552cec6a/6810641bf6cf163b7ca1bc21d2f541e5c3ab6a5a293aee834624e79d527295bb.json"
+      }
+    },
+    "proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-session-delivery-outcomes/managed-adam-publication-proof.json",
+    "proof_sha256": "ee671a5d56893dad376bf27faebb6ac8666afbb07172b416fe344e423eefde09",
+    "artifact_manifest_sha256": "4c07e88fd9bd5d178d801fada70ed8b31733b0aaf3620bcdf4f013f2574e1f8b",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-delivery-outcomes-publication-verification.json",
+    "root_verification_sha256": "00405abf06b361eb12aff048863bedb5a3fa8b9f08edc51d37429ce448b82b67",
+    "fresh_packaging_smoke_completed_at": "2026-11-21T03:35:02.967347+00:00",
+    "commit_to_cli_packaging_smoke_seconds": 1477.967347,
+    "queue_wait_seconds": 1230,
+    "build_execution_seconds": 184,
+    "runtime_sdk_deployed": false,
+    "hamster_deployment": "excluded_by_user",
+    "limits": "New component archive and fresh actual Linux CLI packaging. Native behavior separately proven by3155tests; no SDKconsumer/System/tenant/Hamster deployment, broader v27 or generalstack closure."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -28,5 +65,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "3,155 distinct named passes across15 complete targets: nine owning libraries2,982, four Client integrations145, Workflow receipt3 and the unfiltered real native target25 in225.65s. Two existing Session tests ignored. Root verified95 exact Git/worktree/archive/full-index patch paths,615 artifact files and574 retained external files. Raw test sets are deduplicated; failed/partial/focused runs and internal fixture phases add no credit. Production strict covers10 affected libraries, actual integration strict and docs-snippets compile pass;92 Rust files format and diff checks pass. Exact compiled44c-to-final bridge contains two factual unit-fixture corrections plus mechanically equivalent Clippy changes, with explicit lock lifetime preservation; no executable relabelling. Actual25 covers both proxy modes and native child ownership, source/auth-bound custom reverse/drop adapters, foreign/unmapped answer rejection before policy/effect, queued aliases without duplicate effects, all known prewarm controls and end-before-first-message at actual final commit, original and generic address ownership, explicitnull cancel, real seed/consumed cancellation, genuine unconsumed withdrawal behind End in FIFO order, failed compaction with paid usage, lost ACK and terminal/admin fault rollback/commit/cold replay. Scoped owned tasks separate normalized publication/store mutation from default-stack callbacks without changing authored callback context or permissions. Atomic private publication validates native run/step/attempt/input and owner; arbitrary public facts/EOF/ACK are not settlement authority. Protected runtime128/eval12/lock/financial/xtask remain. Required failed executables and SQLite proof retained within the recorded1.75GiB output class; copied disposable originals retired only after hash/identity/quiescence verification. Component publication is pending; no Hamster deployment."
+  "verification": "3,155 distinct named passes across15 complete targets: nine owning libraries2,982, four Client integrations145, Workflow receipt3 and the unfiltered real native target25 in225.65s. Two existing Session tests ignored. Root verified95 exact Git/worktree/archive/full-index patch paths,615 artifact files and574 retained external files. Raw test sets are deduplicated; failed/partial/focused runs and internal fixture phases add no credit. Production strict covers10 affected libraries, actual integration strict and docs-snippets compile pass;92 Rust files format and diff checks pass. Exact compiled44c-to-final bridge contains two factual unit-fixture corrections plus mechanically equivalent Clippy changes, with explicit lock lifetime preservation; no executable relabelling. Actual25 covers both proxy modes and native child ownership, source/auth-bound custom reverse/drop adapters, foreign/unmapped answer rejection before policy/effect, queued aliases without duplicate effects, all known prewarm controls and end-before-first-message at actual final commit, original and generic address ownership, explicitnull cancel, real seed/consumed cancellation, genuine unconsumed withdrawal behind End in FIFO order, failed compaction with paid usage, lost ACK and terminal/admin fault rollback/commit/cold replay. Scoped owned tasks separate normalized publication/store mutation from default-stack callbacks without changing authored callback context or permissions. Atomic private publication validates native run/step/attempt/input and owner; arbitrary public facts/EOF/ACK are not settlement authority. Protected runtime128/eval12/lock/financial/xtask remain. Required failed executables and SQLite proof retained within the recorded1.75GiB output class; copied disposable originals retired only after hash/identity/quiescence verification. Original automatic build 4b60ea40 is publication-qualified through signed generation 6973. Fresh actual Linux CLI version/help passed at 2026-11-21T03:35:02.967347Z, 1477.967347 seconds after commit (1230 seconds queued, 184 seconds building). Root verified 18 sealed artifacts, both saved signatures against the established prior key, and exact source/tree/recipe/descriptor/retained-public archive binding. New archive 6810641b is verified. Native SDK behavior remains separately proven by 3155 tests; no SDK consumer, System, tenant or Hamster deployment."
 }
