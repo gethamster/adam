@@ -5542,7 +5542,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/runtime/schedules/named-scope.ts#L9",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/compiler/normalize-schedule-collection.ts#L11",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/schedule-collection-tools.ts#L169"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "7c2ff5021930dadc8eebf397cc3d48168ca77d87",
+        "verification": "1,840 distinct passes across six complete targets: Compiler47, Definitions80, Harness1323, Runtime377, compiler dynamic_schedule_collections9 and all four native_schedule_collections scenarios in331.73s. No ignored/filtered cases in qualified groups. Three strict commands and18-file formatting/diff checks pass. Native full proof at495dc545; final7c2ff502 differs only by two exact verified lint-equivalent compiler guards and one immutable fixture borrow, with final owner units/compiler integration/strict checks retained. Actual named personal/channel/inherited scope source selection, one8-tool family, all8 pre-effect guards, namespace isolation, explicit old ID, mounted callback config, original requester/creator, Bob override and null requester, cold once-consent and current configured Queue callbacks pass; existing Creator/occurrence/keyed send scenarios remain green. Real anonymous gated write was reproduced in retained SQLite and fixed at both task/local Harness admission boundaries; missing/explicit anonymous actors cannot authorize gated answers. Fixture observes actual owner refusal then a valid approver; no generic MessageResponse.result liveness claim. Root verified111 sealed artifacts, three source-bound native images and actual SQLite copies;10 verified copied closed roots and both completed author worktrees retired. Only recorded named-scope6360 P1 closes; deferred catalogs/P2, broad remote/v27, new store/protocol/deps, historical migration, SDK consumer and Hamster deployment excluded. CLI publication pending separately.",
+        "evidence": "docs/upstream/integration/eve-named-schedule-scopes-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "keyed-threadless-scheduled-send-identity",
@@ -22988,10 +22997,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "f3977439b48d0da3584133dfc2b625a18586d66f",
-    "implemented_gap_entries": 153,
-    "open_gap_entries": 495,
-    "evidence": "docs/upstream/integration/eve-owned-report-cancellation-20261121.json",
+    "source_commit": "7c2ff5021930dadc8eebf397cc3d48168ca77d87",
+    "implemented_gap_entries": 154,
+    "open_gap_entries": 494,
+    "evidence": "docs/upstream/integration/eve-named-schedule-scopes-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24055,6 +24064,14 @@
           "cancellable-relayed-answer-and-report-hooks"
         ],
         "evidence": "docs/upstream/integration/eve-owned-report-cancellation-20261121.json"
+      },
+      {
+        "source_commit": "7c2ff5021930dadc8eebf397cc3d48168ca77d87",
+        "gap_entries": 1,
+        "gap_keys": [
+          "dynamic-schedule-named-scopes"
+        ],
+        "evidence": "docs/upstream/integration/eve-named-schedule-scopes-20261121.json"
       }
     ],
     "partial_batches": [

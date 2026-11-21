@@ -50,6 +50,7 @@ pub struct SendObservation {
 #[derive(Default)]
 pub struct Control {
     pub revision: AtomicUsize,
+    pub named: Option<Arc<super::named_scopes::NamedControl>>,
     pub extra_channel: Mutex<Option<Arc<dyn adam_definitions::channel::ChannelExport>>>,
     pub send_plan: Mutex<Option<Vec<ScheduledSend>>>,
     pub foreign_receive: Mutex<Option<adam_channel::session::Session>>,
@@ -440,6 +441,9 @@ pub fn app(
             Ok(())
         })
     }));
+    if let Some(named) = &control.named {
+        super::named_scopes::configure(&mut definition, named.clone());
+    }
     let definition = Arc::new(definition);
     let declared = definition.clone();
     let probe = definition.clone();
@@ -452,10 +456,13 @@ pub fn app(
                 use adam_runtime::schedules::collection_client::{
                     ScheduleClientCreate, ScheduleClientUpdate, schedules,
                 };
-                let client = schedules(&probe_reference(
-                    &source,
-                    input["input"]["reference"].as_str(),
-                ))?;
+                let source = probe_reference(&source, input["input"]["reference"].as_str());
+                let client = match input["input"]["scope"].as_str() {
+                    Some(name) => {
+                        adam_runtime::schedules::collection_client::schedules_in(&source, name)?
+                    }
+                    None => schedules(&source)?,
+                };
                 let op: ScheduleOperation =
                     serde_json::from_value(input["operation"].clone()).map_err(tool_json_error)?;
                 let value = &input["input"];
@@ -525,6 +532,9 @@ pub fn app(
     let model = MockModel::respond(move |request| {
         models.models.lock().unwrap().push(current_identity());
         models.changed.notify_waiters();
+        if let Some(named) = &models.named {
+            return super::named_scopes::respond(request, named);
+        }
         if !request.tool_results.is_empty() {
             return MockModelResponse::from("NATIVE-SCHEDULE-DONE");
         }
@@ -584,15 +594,19 @@ pub fn app(
         ..AgentDefinition::new(adam_test_runtime::TEST_DEFAULT_MODEL_ID)
     };
     let extra = control.extra_channel.lock().unwrap().clone();
+    let collection_module = if control.named.is_some() {
+        super::named_scopes::module(declared.clone())
+    } else {
+        ProgrammaticAgentModule::default_export("schedules/reminders.rs", move || {
+            Ok(Export::DynamicSchedules(declared.clone()))
+        })
+    };
     let app = adam_test_runtime::TestApp::named("native-schedule-collections")
         .with_agent(agent)
         .with_model(Arc::new(model))
         .with_tool("scope_probe", scope_probe)
         .with_tool("effect", effect)
-        .with_module(ProgrammaticAgentModule::default_export(
-            "schedules/reminders.rs",
-            move || Ok(Export::DynamicSchedules(declared.clone())),
-        ))
+        .with_module(collection_module)
         .with_module(ProgrammaticAgentModule::default_export(
             "channels/outbox.rs",
             move || Ok(Export::Channel(receiver.clone())),

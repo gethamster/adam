@@ -31,3 +31,11 @@ mod keyed_threadless_sends;
 async fn native_signed_generic_and_static_keyed_slack_sends_share_native_owners() {
     keyed_threadless_sends::run().await;
 }
+
+#[path = "native_schedule_collections/named_scopes.rs"]
+mod named_scopes;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_named_schedule_scopes_isolate_policy_namespace_and_queue_loading() {
+    named_scopes::run().await;
+}

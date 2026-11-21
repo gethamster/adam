@@ -2,6 +2,7 @@
 
 pub mod collection_client;
 pub mod management_tools;
+mod named_scope;
 pub mod occurrence;
 pub mod payload;
 pub mod vercel;

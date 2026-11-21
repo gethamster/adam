@@ -526,7 +526,11 @@ pub(crate) fn admit_task_answer(
         return Ok((session.clone(), None));
     };
     let responder = answer.auth.clone();
-    if requires_authorization && responder.is_none() {
+    if requires_authorization
+        && responder
+            .as_ref()
+            .is_none_or(|auth| auth.principal_type == "anonymous")
+    {
         refuse(UNAUTHENTICATED_APPROVAL_FEEDBACK)?;
         return Ok((session.clone(), None));
     }
@@ -980,7 +984,7 @@ pub(crate) async fn coordinate_approval_delivery_with_preparation(
         } else {
             callback_responder()
         };
-        let Some(responder) = responder else {
+        let Some(responder) = responder.filter(|auth| auth.principal_type != "anonymous") else {
             feedback.push(UNAUTHENTICATED_APPROVAL_FEEDBACK.into());
             record(SessionDeliveryDecisionOutcome::Refused {
                 reason: UNAUTHENTICATED_APPROVAL_FEEDBACK.into(),
@@ -1943,6 +1947,60 @@ mod replay_preparation_tests {
 
     fn parked_session() -> HarnessSession {
         session_with_requests(vec![approval()], Some(vec!["approval-1".into()]))
+    }
+
+    #[test]
+    fn authenticated_task_approvals_refuse_absent_and_explicit_anonymous_actors() {
+        let session = parked_session();
+        for auth in [None, Some(anonymous_responder())] {
+            let answer = adam_protocol::AttributedInputResponse {
+                auth,
+                response: serde_json::from_value(json!({
+                    "requestId": "approval-1", "optionId": "approve"
+                }))
+                .unwrap(),
+                source_delivery_id: None,
+            };
+            let (_, candidate) = admit_task_answer(
+                100,
+                &session,
+                &approval(),
+                &answer,
+                true,
+                &step_input(json!({})),
+                None,
+            )
+            .unwrap();
+            assert!(
+                candidate.is_none(),
+                "anonymous input cannot create an authorizable candidate"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn authenticated_local_approvals_refuse_absent_and_explicit_anonymous_actors() {
+        let session = parked_session();
+        for auth in [None, Some(anonymous_responder())] {
+            let input = step_input(json!({"attributedInputResponses":[{
+                "auth": auth,
+                "response": {"requestId":"approval-1","optionId":"approve"}
+            }]}));
+            let result =
+                coordinate_approval_delivery(100, &session, Some(&input), &HarnessToolMap::new())
+                    .await
+                    .unwrap();
+            assert!(
+                result
+                    .feedback
+                    .iter()
+                    .any(|reason| reason == UNAUTHENTICATED_APPROVAL_FEEDBACK)
+            );
+            assert_eq!(
+                get_pending_input_batches(result.session.state.as_ref()).len(),
+                1
+            );
+        }
     }
 
     async fn recover_settlement(outcome: ApprovalSettlementOutcome) -> ApprovalDeliveryResult {

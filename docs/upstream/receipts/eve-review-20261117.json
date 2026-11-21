@@ -23021,9 +23021,10 @@
       "source_merge_commit": "fbb4a744f5fefe358204f4c708eae5c9df1c32fd",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "All26 paths form one named-scope contract: own declared names only, stable scoped IDs/storage, shared tool enum, scope overlays for run/preparation/approval, scopeName context and scope-isolated remembered consent/default requester response. Native static schedules have no collection scope/client/tool layer. Compiler/type/tool-stub and responder refactors support these semantics. Confirmed remaining behavior: No named-scope collection expansion, scoped client/tool binding, override behavior or consent isolation exists.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-named-schedule-scopes-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-named-schedule-scopes-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/schedule.rs:20",
           "crates/adam-definitions/src/schedule.rs:87",
@@ -23033,7 +23034,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/compiler/normalize-schedule-collection.ts#L11",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/schedule-collection-tools.ts#L169"
         ],
-        "adam_commit": null,
+        "adam_commit": "7c2ff5021930dadc8eebf397cc3d48168ca77d87",
         "release": null
       }
     },

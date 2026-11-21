@@ -70,6 +70,7 @@ pub fn resolve_agent(input: ResolveAgentInput<'_>) -> Result<ResolvedAgent, Reso
             resolve_tool_definition(tool, input.module_map, input.node_id, owner)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let mut collection_groups = std::collections::BTreeMap::<String, Vec<_>>::new();
     for collection in &manifest.schedule_collections {
         let definition = crate::schedules::collection_client::load_collection(
             collection,
@@ -83,21 +84,32 @@ pub fn resolve_agent(input: ResolveAgentInput<'_>) -> Result<ResolvedAgent, Reso
                 &collection.source_id,
             )
         })?;
-        let owner = require_binding_owner(manifest, &collection.source_id)?;
-        tools.extend(
-            crate::schedules::management_tools::create_management_tools(
-                collection,
-                &definition,
-                owner,
+        if !manifest.schedule_tool_family_overridden(collection) {
+            collection_groups
+                .entry(collection.tool_slot())
+                .or_default()
+                .push((collection.clone(), definition));
+        }
+    }
+    for members in collection_groups.into_values() {
+        let first = &members[0].0;
+        let owner = require_binding_owner(manifest, &first.source_id)?;
+        let source_id = first.source_id.clone();
+        let logical_path = first.logical_path.clone();
+        let generated = if first.named_scope.is_some() {
+            let root = crate::schedules::collection_client::load_root(
+                first,
+                input.module_map,
+                input.node_id,
             )
-            .map_err(|error| {
-                ResolveAgentError::at(
-                    error.to_string(),
-                    &collection.logical_path,
-                    &collection.source_id,
-                )
-            })?,
-        );
+            .map_err(|error| ResolveAgentError::at(error.to_string(), &logical_path, &source_id))?;
+            crate::schedules::management_tools::create_named_management_tools(members, &root, owner)
+        } else {
+            crate::schedules::management_tools::create_management_tools(first, &members[0].1, owner)
+        };
+        tools.extend(generated.map_err(|error| {
+            ResolveAgentError::at(error.to_string(), &logical_path, &source_id)
+        })?);
     }
     let dynamic_connection_resolvers = manifest
         .dynamic_connections

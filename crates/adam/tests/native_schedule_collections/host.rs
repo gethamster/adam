@@ -46,18 +46,26 @@ pub struct Fixture {
     runtime: Option<TestRuntime>,
     server: Option<tokio::task::JoinHandle<()>>,
 }
-fn routes() -> Vec<ResolvedChannelDefinition> {
+fn routes(named: bool) -> Vec<ResolvedChannelDefinition> {
     let channel = eve_channel(
-        EveChannelInput::new(vec![AuthFn::new(|request| async move {
+        EveChannelInput::new(vec![AuthFn::new(move |request| async move {
             match request.header(HEADER) {
                 Some("alice") => Ok(Some(model::actor("alice"))),
                 Some("bob") => Ok(Some(model::actor("bob"))),
+                Some("alice-subject") if named => {
+                    let mut auth = model::actor("alice");
+                    auth.subject = Some("new-current-subject".into());
+                    Ok(Some(auth))
+                }
+                _ if named => Ok(Some(
+                    adam_channel_auth::auth::anonymous_session_auth_context(),
+                )),
                 _ => Err(adam_channel_auth::AuthError::unauthenticated(
                     Default::default(),
                 )),
             }
         })])
-        .enforce_session_ownership(true),
+        .enforce_session_ownership(!named),
     );
     channel
         .routes
@@ -141,7 +149,7 @@ impl Fixture {
                 None => app,
             };
             let runtime = TestRuntime::start(app).await;
-            let mut channels = routes();
+            let mut channels = routes(control.named.is_some());
             channels.extend(
                 runtime
                     .bundle()
@@ -284,6 +292,95 @@ impl Fixture {
             );
             self.approve(&session, &result.input_requests[0].request_id)
                 .await
+        })
+    }
+    pub fn answer_as<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a str,
+        caller: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<MessageResult, adam_client::session::SessionError>> {
+        Box::pin(async move {
+            let handle = self.client(caller).sessions.attach(id, None)?;
+            let response = bounded(handle.respond(
+                vec![InputResponse {
+                    request_id: request.into(),
+                    option_id: Some("approve".into()),
+                    text: None,
+                }],
+                RespondTurnOptions::default(),
+            ))
+            .await?;
+            // Message stream decoding has a distinct error; preserve it as a fixture failure.
+            Ok(bounded(response.result::<Value>())
+                .await
+                .expect("actual named approval response stream"))
+        })
+    }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "bounded native fixture observes refusal before another real approval response"
+    )]
+    pub fn refused_answer_as<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a str,
+        caller: Option<&'a str>,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let before = self.history(id).await.len();
+            let handle = self.client(caller).sessions.attach(id, None).unwrap();
+            let _response = bounded(handle.respond(
+                vec![InputResponse {
+                    request_id: request.into(),
+                    option_id: Some("approve".into()),
+                    text: None,
+                }],
+                RespondTurnOptions::default(),
+            ))
+            .await
+            .unwrap();
+            // A refused answer leaves the original approval open. Observe the actual owner
+            // publication rather than waiting for that approval's final result.
+            bounded(async {
+                loop {
+                    let events = self.history(id).await;
+                    if events.into_iter().skip(before).any(|event| {
+                        (event["type"] == "approval.candidate"
+                            && event["data"]["requestId"] == request
+                            && event["data"]["outcome"] == "rejected")
+                            || (event["type"] == "message.completed"
+                                && event["data"]["message"]
+                                    == "Authentication is required to respond to this approval.")
+                    }) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await;
+        })
+    }
+    pub fn followup<'a>(
+        &'a self,
+        id: &'a str,
+        prefix: &'a str,
+        operation: &'a str,
+        input: Value,
+    ) -> BoxFuture<'a, MessageResult> {
+        Box::pin(async move {
+            let handle = self
+                .client(Some("alice"))
+                .sessions
+                .attach(id, None)
+                .unwrap();
+            let response = bounded(handle.send(
+                format!("{prefix} {}", json!({"operation":operation,"input":input})).into(),
+                SendTurnOptions::default(),
+            ))
+            .await
+            .unwrap();
+            bounded(response.result::<Value>()).await.unwrap()
         })
     }
     pub fn poll<'a>(

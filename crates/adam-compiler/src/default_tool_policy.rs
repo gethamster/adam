@@ -3,7 +3,7 @@
 use adam_definitions::tool::{CompiledToolHandling, DispatchAction};
 
 use crate::error::CompileResult;
-use crate::manifest::CompiledAgentDefinition;
+use crate::manifest::{CompiledAgentDefinition, CompiledScheduleCollectionDefinition};
 use crate::node_source_state::{FinalizedNodeSourceState, PhaseOneNodeSourceState};
 use crate::normalize_tool::CompiledToolEntry;
 use crate::source_graph::{
@@ -85,12 +85,16 @@ pub fn apply_agent_tool_policy(
 pub fn can_disable_tool_without_selected_source(
     state: &FinalizedNodeSourceState<'_>,
     tool_name: &str,
+    schedule_collections: &[CompiledScheduleCollectionDefinition],
 ) -> bool {
     state
         .projected
         .subagents
         .iter()
         .any(|entry| entry.source.subagent_id == tool_name)
+        || schedule_collections
+            .iter()
+            .any(|collection| collection.tool_slot() == tool_name)
 }
 
 pub fn apply_default_tool_policy(

@@ -601,6 +601,8 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
         let mut hooks: Vec<CompiledHookDefinition> = Vec::new();
         let mut schedules: Vec<CompiledScheduleDefinition> = Vec::new();
         let mut schedule_collections: Vec<CompiledScheduleCollectionDefinition> = Vec::new();
+        // Generated families may be encountered after a disabled authored tool in registry order.
+        let mut unmatched_disabled_tools: Vec<(String, String)> = Vec::new();
         let mut channels: Vec<CompiledChannelDefinition> = Vec::new();
         let mut sandbox: Option<CompiledSandboxDefinition> = None;
         let mut selected_source_ids = state.composed.selected_source_ids();
@@ -719,9 +721,9 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
                                 }
                                 schedules.push(schedule);
                             }
-                            CompiledScheduleEntry::Collection(collection) => {
+                            CompiledScheduleEntry::Collections(collections) => {
                                 state.evaluation.require_runtime_entry(&candidate.source_id);
-                                schedule_collections.push(collection);
+                                schedule_collections.extend(collections);
                             }
                         }
                     }
@@ -742,12 +744,21 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
                         assert_framework_tool_policy(candidate, &result)?;
                         match result {
                             CompiledToolEntry::Disabled { name } => {
-                                let allow_unmatched =
-                                    can_disable_tool_without_selected_source(state, &name);
+                                let allow_unmatched = can_disable_tool_without_selected_source(
+                                    state,
+                                    &name,
+                                    &schedule_collections,
+                                );
+                                let replaces_source = state.composed.composition.entries.iter().any(|entry| matches!(entry,
+                                    crate::source_graph::AgentSourceCompositionEntry::Shadowed { winner_source_id, .. } if winner_source_id == &candidate.source_id));
+                                if !allow_unmatched && !replaces_source {
+                                    unmatched_disabled_tools
+                                        .push((candidate.logical_path.clone(), name.clone()));
+                                }
                                 state.composed = disable_composed_candidate(
                                     &state.composed,
                                     candidate,
-                                    allow_unmatched,
+                                    allow_unmatched || !replaces_source,
                                 )?;
                                 state.bindings.shift_remove(&candidate.source_id);
                                 state.evaluation.remove_binding(&candidate.source_id);
@@ -839,6 +850,14 @@ impl<'a, 'e> AgentGraphCompiler<'a, 'e> {
             state
                 .evaluation
                 .require_runtime_entry(&mount.mount_source_id);
+        }
+        for (path, name) in unmatched_disabled_tools {
+            if !can_disable_tool_without_selected_source(state, &name, &schedule_collections) {
+                return Err(compile_err!(
+                    "Source \"{}\" disables a slot with no lower-precedence source.",
+                    path
+                ));
+            }
         }
         let bindings = state.evaluation.finalize_bindings()?;
         Ok(CreateCompiledAgentResourcesInput {

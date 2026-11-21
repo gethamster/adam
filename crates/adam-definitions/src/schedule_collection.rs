@@ -109,6 +109,8 @@ pub enum ScheduleScope {
 pub struct ScheduleScopeContext {
     pub application: String,
     pub collection: String,
+    /// Declared named scope selected from the current compiled root.
+    pub scope_name: Option<String>,
     pub operation: ScheduleOperation,
     pub name: Option<String>,
     pub session_id: String,
@@ -196,6 +198,31 @@ pub struct ScheduleOccurrenceEvent {
 pub type ScheduleOccurrenceEventFn =
     Arc<dyn Fn(ScheduleOccurrenceEvent) -> BoxFuture<'static, Result<(), BoxError>> + Send + Sync>;
 
+/// One declared ownership domain of a schedule collection.
+/// Provider, creator authentication, schema and events remain the root definition's.
+#[derive(Clone)]
+pub struct ScheduleNamedScope {
+    pub resolve: ScheduleScopeFn,
+    pub id: Option<String>,
+    pub description: Option<String>,
+    pub prepare_payload: Option<SchedulePreparePayloadFn>,
+    pub run: Option<DynamicSchedulesRunFn>,
+    pub approval: BTreeMap<ScheduleOperation, Approval>,
+}
+
+impl ScheduleNamedScope {
+    pub fn new(resolve: ScheduleScopeFn) -> Self {
+        Self {
+            resolve,
+            id: None,
+            description: None,
+            prepare_payload: None,
+            run: None,
+            approval: BTreeMap::new(),
+        }
+    }
+}
+
 /// Authored declaration exported from a registered schedules module.
 #[derive(Clone)]
 pub struct DynamicSchedulesDefinition {
@@ -205,6 +232,8 @@ pub struct DynamicSchedulesDefinition {
     pub input_schema: JsonObject,
     pub provider: Arc<dyn ScheduleProvider>,
     pub scope: Option<ScheduleScopeFn>,
+    /// Declared named scopes, mutually exclusive with `scope`.
+    pub scopes: Option<BTreeMap<String, ScheduleNamedScope>>,
     pub prepare_payload: Option<SchedulePreparePayloadFn>,
     pub auth: ScheduleAuthFn,
     pub run: DynamicSchedulesRunFn,
@@ -229,6 +258,7 @@ impl DynamicSchedulesDefinition {
             input_schema,
             provider,
             scope: None,
+            scopes: None,
             prepare_payload: None,
             auth,
             run,
@@ -254,23 +284,65 @@ impl DynamicSchedulesDefinition {
                 "Disabled schedule management tools cannot declare model approval policies.".into(),
             );
         }
+        if let Some(scopes) = &self.scopes {
+            if self.scope.is_some() {
+                return Err("Set schedule scope or scopes, not both.".into());
+            }
+            if scopes.is_empty() {
+                return Err("Schedule scopes must declare at least one scope.".into());
+            }
+            for (name, scope) in scopes {
+                if name.is_empty()
+                    || name.len() > 64
+                    || name == "__proto__"
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                {
+                    return Err("Invalid declared schedule scope name.".into());
+                }
+                if scope
+                    .description
+                    .as_ref()
+                    .is_some_and(|text| text.trim().is_empty())
+                {
+                    return Err("A schedule scope description must not be empty.".into());
+                }
+                if scope
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| !valid_collection_id(id))
+                {
+                    return Err("Invalid named schedule collection ID.".into());
+                }
+                if self.tool == ScheduleToolExposure::Disabled && !scope.approval.is_empty() {
+                    return Err("Disabled schedule management tools cannot declare named approval policies.".into());
+                }
+            }
+        }
         if self.provider.kind().trim().is_empty() {
             return Err("Schedule provider kind must not be empty.".into());
         }
-        if self.id.as_ref().is_some_and(|id| {
-            id.is_empty()
-                || id.len() > 64
-                || id.split('/').any(|p| {
-                    p.is_empty()
-                        || !p
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-                })
-        }) {
+        if self
+            .id
+            .as_deref()
+            .is_some_and(|id| !valid_collection_id(id))
+        {
             return Err("Invalid dynamic schedule collection ID.".into());
         }
         Ok(())
     }
+}
+
+fn valid_collection_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        })
 }
 
 /// A permanent message or creator refusal; generic callback/service errors remain retryable.

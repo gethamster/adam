@@ -68,15 +68,33 @@ pub struct ScheduleCollectionClient {
 pub fn schedules(
     definition: &Arc<DynamicSchedulesDefinition>,
 ) -> Result<ScheduleCollectionClient, BoxError> {
+    bind_selected(definition, None)
+}
+
+/// Selects one declared named scope of the actual root in the active compiled node.
+/// The returned client reloads current source and caller scope before every operation.
+pub fn schedules_in(
+    definition: &Arc<DynamicSchedulesDefinition>,
+    scope_name: &str,
+) -> Result<ScheduleCollectionClient, BoxError> {
+    bind_selected(definition, Some(scope_name))
+}
+
+fn bind_selected(
+    definition: &DynamicSchedulesDefinition,
+    scope_name: Option<&str>,
+) -> Result<ScheduleCollectionClient, BoxError> {
     let (bundle, application, entries) = current_declarations()?;
     let bindings = entries
         .into_iter()
         .map(|entry| {
-            let live = load_collection(&entry, &bundle.module_map, bundle.node_id.as_deref())?;
-            Ok((entry, live))
+            let root = load_root(&entry, &bundle.module_map, bundle.node_id.as_deref())?;
+            // Validate the actual declared child even when the reference chooses another member.
+            super::named_scope::materialize(&root, &entry)?;
+            Ok((entry, root))
         })
         .collect::<Result<Vec<_>, BoxError>>()?;
-    let compiled = select_declaration(definition, &bindings)?.clone();
+    let compiled = select_with_scope(definition, &bindings, scope_name)?.clone();
     Ok(ScheduleCollectionClient {
         application,
         node_id: bundle.node_id.clone(),
@@ -85,6 +103,7 @@ pub fn schedules(
     })
 }
 
+#[cfg(test)]
 fn select_declaration<'a>(
     reference: &DynamicSchedulesDefinition,
     bindings: &'a [(
@@ -92,18 +111,60 @@ fn select_declaration<'a>(
         Arc<DynamicSchedulesDefinition>,
     )],
 ) -> Result<&'a CompiledScheduleCollectionDefinition, BoxError> {
-    let mut matches = bindings
+    select_with_scope(reference, bindings, None)
+}
+
+fn select_with_scope<'a>(
+    reference: &DynamicSchedulesDefinition,
+    bindings: &'a [(
+        CompiledScheduleCollectionDefinition,
+        Arc<DynamicSchedulesDefinition>,
+    )],
+    scope_name: Option<&str>,
+) -> Result<&'a CompiledScheduleCollectionDefinition, BoxError> {
+    let matches = bindings
         .iter()
-        .filter(|(_, live)| live.same_declaration(reference));
-    let selected = matches.next().ok_or(
+        .filter(|(_, live)| live.same_declaration(reference))
+        .collect::<Vec<_>>();
+    let first = matches.first().ok_or(
         "schedules() requires the actual declared collection export from the active compiled node.",
     )?;
-    if matches.next().is_some() {
+    if matches.iter().any(|(entry, _)| {
+        entry.source_id != first.0.source_id
+            || entry.logical_path != first.0.logical_path
+            || entry.export_name != first.0.export_name
+    }) {
         return Err(
             "The schedule declaration has multiple bindings in the active compiled node.".into(),
         );
     }
-    Ok(&selected.0)
+    match scope_name {
+        None if first.0.named_scope.is_some() => {
+            Err("This schedule root declares scopes; use schedules_in with a declared name.".into())
+        }
+        None if matches.len() == 1 => Ok(&first.0),
+        None => Err(
+            "The schedule declaration has multiple bindings in the active compiled node.".into(),
+        ),
+        Some(_) if first.0.named_scope.is_none() => {
+            Err("This schedule root declares no named scopes.".into())
+        }
+        Some(name) => {
+            let mut selected = matches.iter().filter(|(entry, _)| {
+                entry
+                    .named_scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.name == name)
+            });
+            let result = selected
+                .next()
+                .ok_or("The requested schedule scope is not declared.")?;
+            if selected.next().is_some() {
+                return Err("The named schedule scope has multiple compiled bindings.".into());
+            }
+            Ok(&result.0)
+        }
+    }
 }
 
 pub(crate) fn client_for_source(
@@ -165,6 +226,15 @@ pub fn load_collection(
     module_map: &CompiledModuleMap,
     node_id: Option<&str>,
 ) -> Result<Arc<DynamicSchedulesDefinition>, BoxError> {
+    let root = load_root(compiled, module_map, node_id)?;
+    super::named_scope::materialize(&root, compiled)
+}
+
+pub(crate) fn load_root(
+    compiled: &CompiledScheduleCollectionDefinition,
+    module_map: &CompiledModuleMap,
+    node_id: Option<&str>,
+) -> Result<Arc<DynamicSchedulesDefinition>, BoxError> {
     let source = create_resolved_module_source_ref(
         &compiled.source_id,
         &compiled.logical_path,
@@ -181,10 +251,6 @@ pub fn load_collection(
     if definition.provider.kind() != compiled.provider_kind
         || definition.input_schema != compiled.input_schema
         || definition.tool != compiled.tool
-        || definition
-            .id
-            .as_ref()
-            .is_some_and(|id| id != &compiled.name)
     {
         return Err("The live schedule collection does not match its compiled declaration.".into());
     }
@@ -262,6 +328,11 @@ impl ScheduleCollectionClient {
             ScheduleScopeContext {
                 application: application.clone(),
                 collection: self.compiled.name.clone(),
+                scope_name: self
+                    .compiled
+                    .named_scope
+                    .as_ref()
+                    .map(|scope| scope.name.clone()),
                 operation,
                 name: name.map(str::to_string),
                 session_id: context.get(&SESSION_ID_KEY).cloned().unwrap_or_default(),
@@ -575,6 +646,7 @@ mod declaration_binding_tests {
             source_id: "source:schedules/jobs.rs".into(),
             logical_path: "schedules/jobs.rs".into(),
             export_name: None,
+            named_scope: None,
             tool: ScheduleToolExposure::Direct,
         }
     }
@@ -636,5 +708,82 @@ mod declaration_binding_tests {
                 .to_string()
                 .contains("multiple bindings")
         );
+    }
+
+    #[test]
+    fn named_selection_requires_one_actual_root_and_an_explicit_declared_child() {
+        use adam_compiler::manifest::CompiledScheduleNamedScope;
+        let original = definition();
+        let mut personal = descriptor();
+        personal.name = "jobs/personal".into();
+        personal.named_scope = Some(CompiledScheduleNamedScope {
+            definition: "jobs".into(),
+            name: "personal".into(),
+        });
+        let mut channel = personal.clone();
+        channel.name = "team-jobs".into();
+        channel.named_scope.as_mut().unwrap().name = "channel".into();
+        let bindings = vec![
+            (personal.clone(), original.clone()),
+            (channel, original.clone()),
+        ];
+        assert!(select_with_scope(&original, &bindings, None).is_err());
+        assert_eq!(
+            select_with_scope(&original, &bindings, Some("personal")).unwrap(),
+            &personal
+        );
+        assert!(select_with_scope(&original, &bindings, Some("toString")).is_err());
+        assert!(select_with_scope(&definition(), &bindings, Some("personal")).is_err());
+        let mut foreign = personal.clone();
+        foreign.source_id = "foreign".into();
+        let ambiguous = vec![(personal, original.clone()), (foreign, original.clone())];
+        assert!(select_with_scope(&original, &ambiguous, Some("personal")).is_err());
+    }
+
+    #[test]
+    fn named_overlay_preserves_provider_and_rejects_removed_or_changed_live_children() {
+        use adam_compiler::manifest::CompiledScheduleNamedScope;
+        let mut root = definition().as_ref().clone();
+        let mut child = ScheduleNamedScope::new(Arc::new(|caller| {
+            assert_eq!(caller.scope_name.as_deref(), Some("personal"));
+            Box::pin(async { Ok(Some(ScheduleScope::Key("current".into()))) })
+        }));
+        child.id = Some("old-personal-jobs".into());
+        root.scopes = Some(std::collections::BTreeMap::from([(
+            "personal".into(),
+            child,
+        )]));
+        let root = Arc::new(root);
+        let mut compiled = descriptor();
+        compiled.name = "old-personal-jobs".into();
+        compiled.named_scope = Some(CompiledScheduleNamedScope {
+            definition: "jobs".into(),
+            name: "personal".into(),
+        });
+        let live = super::super::named_scope::materialize(&root, &compiled).unwrap();
+        assert!(Arc::ptr_eq(&live.provider, &root.provider));
+        assert!(live.same_declaration(&root));
+        let caller = ScheduleScopeContext {
+            application: "app".into(),
+            collection: compiled.name.clone(),
+            scope_name: None,
+            operation: ScheduleOperation::Get,
+            name: None,
+            session_id: "session".into(),
+            auth: Default::default(),
+            channel_kind: None,
+            continuation_token: None,
+            channel_metadata: Default::default(),
+            occurrence: None,
+        };
+        assert_eq!(
+            futures::executor::block_on(live.scope.as_ref().unwrap()(caller)).unwrap(),
+            Some(ScheduleScope::Key("current".into()))
+        );
+        compiled.name = "jobs/personal".into();
+        assert!(super::super::named_scope::materialize(&root, &compiled).is_err());
+        compiled.name = "old-personal-jobs".into();
+        compiled.named_scope.as_mut().unwrap().name = "missing".into();
+        assert!(super::super::named_scope::materialize(&root, &compiled).is_err());
     }
 }

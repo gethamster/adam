@@ -416,6 +416,14 @@ impl CompiledSkillDefinition {
     }
 }
 
+/// Selects one declared scope of an actual source-bound schedule definition.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CompiledScheduleNamedScope {
+    pub definition: String,
+    pub name: String,
+}
+
 /// A source-bound dynamic collection, distinct from an authored cron registration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -430,18 +438,29 @@ pub struct CompiledScheduleCollectionDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub export_name: Option<String>,
     pub tool: ScheduleToolExposure,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_scope: Option<CompiledScheduleNamedScope>,
 }
 
 impl CompiledScheduleCollectionDefinition {
+    /// The shared root tool family, independent of a child's persisted collection ID.
+    pub fn tool_slot(&self) -> String {
+        let root = self
+            .named_scope
+            .as_ref()
+            .map_or(self.name.as_str(), |scope| scope.definition.as_str());
+        format!("schedule__{}", root.replace('/', "-"))
+    }
+
     /// The ordinary model-visible management tools declared by this collection.
     pub fn generated_tool_names(&self) -> Vec<String> {
         if self.tool != ScheduleToolExposure::Direct {
             return Vec::new();
         }
-        let name = self.name.replace('/', "-");
+        let slot = self.tool_slot();
         ScheduleOperation::ALL
             .into_iter()
-            .map(|operation| format!("schedule__{name}__{}", operation.as_str()))
+            .map(|operation| format!("{slot}__{}", operation.as_str()))
             .collect()
     }
 }
@@ -832,6 +851,28 @@ pub struct CompiledAgentResources {
     pub skills: Vec<CompiledSkillDefinition>,
     pub tools: Vec<CompiledToolDefinition>,
     pub workspace_resource_root: CompiledWorkspaceResourceRoot,
+}
+
+impl CompiledAgentResources {
+    /// A real selected root tool or disabled source replaces the whole generated family.
+    pub fn schedule_tool_family_overridden(
+        &self,
+        collection: &CompiledScheduleCollectionDefinition,
+    ) -> bool {
+        let slot = format!("tools/{}", collection.tool_slot());
+        self.bindings.values().any(|binding| {
+            crate::source_graph::canonical_source_slot(&binding.logical_path)
+                .ok()
+                .as_deref()
+                == Some(slot.as_str())
+        }) || self.source_composition.entries.iter().any(|entry| {
+            entry.is_disabled()
+                && crate::source_graph::canonical_source_slot(&entry.source().logical_path)
+                    .ok()
+                    .as_deref()
+                    == Some(slot.as_str())
+        })
+    }
 }
 
 /// One non-recursive compiled authored agent payload (resources + config).

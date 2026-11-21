@@ -73,6 +73,51 @@ The supplied handle can disable or delete only the verified delivered record,
 using its actual namespace. It does not rerun caller management scope. This lets
 the auth callback deliberately stop its own future work and then deny execution.
 
+## Named scopes
+
+Declare `DynamicSchedulesDefinition.scopes` when one kind of schedule has several
+ownership domains. It is a nonempty `BTreeMap<String, ScheduleNamedScope>`, used
+instead of `scope`. Each entry requires a current `resolve` callback. For example,
+a `personal` resolver can isolate the authenticated principal while a `channel`
+resolver authorizes members of the current channel. A denied or unavailable scope
+never falls back to another scope.
+
+`ScheduleNamedScope::new(resolve)` inherits the root's preparation, occurrence
+handler and per-operation approvals. Its optional `prepare_payload` and `run`
+replace those callbacks; its `approval` map replaces only the operations it names.
+`id` chooses a stable stored collection name instead of `<root>/<scope>`, and
+`description` explains that scope to the model. Provider, creator authentication,
+input schema, events and tool exposure remain the root's. The resolver and
+preparation context include `scope_name`. Mounted callbacks retain their mount's
+configuration and the provider keeps its actual configured binding.
+
+The root exposes one family of eight `schedule__<root>__<operation>` tools. Every
+input requires `scope`, an enum of declared names. Common instructions come from
+the root description; each scope's description appears beside its enum name. An
+authored tool at `tools/schedule__<root>` replaces or disables the whole generated
+family. Code selects a scope with
+`adam::runtime::schedules::collection_client::schedules_in(&declaration, "channel")`.
+Calling `schedules` without a selector on a named root, selecting an undeclared
+name, or supplying a selector to an unnamed root fails. Each operation still
+reloads the actual deployed root and checks current caller scope before provider
+access; the selector is not permission.
+
+Stored namespaces and `Approval::once()` consent are separate for each scope.
+When one scope supplies a response policy for an operation, the shared tool
+requires authenticated responders for that operation. A scope without its own
+response policy keeps the framework default: the requester may answer, or any
+authenticated responder when the request has no requester. Approving one scope
+does not approve another, and a response cannot select a different scope. Prepared
+writes retain their owned snapshot and recheck before mutation.
+
+An occurrence identifies the child's stored collection and loads that exact child
+from the current root export before creator revalidation. An explicit child `id`
+can preserve an existing collection's records. Removing or changing that binding
+does not redirect queued work to another child. Names must be declared, use 1–64
+ASCII letters, digits, underscores or dashes, and cannot be `__proto__`. Duplicate
+stored IDs and public tool-name collisions fail compilation. Deferred tool
+exposure remains unsupported.
+
 ## Configure authenticated occurrence intake
 
 Dynamic collections use an explicit outbound pull profile. Build

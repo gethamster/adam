@@ -432,6 +432,34 @@ pub fn scope_export(export: Export, scope: &ExtensionConfigScope) -> Export {
             result.prepare_payload = value.prepare_payload.as_ref().map(|callback| {
                 async_callback!(scope, callback, SchedulePreparePayloadFn, payload, context)
             });
+            result.scopes = value.scopes.as_ref().map(|scopes| {
+                scopes
+                    .iter()
+                    .map(|(name, entry)| {
+                        let mut entry = entry.clone();
+                        entry.resolve =
+                            async_callback!(scope, &entry.resolve, ScheduleScopeFn, context);
+                        entry.prepare_payload = entry.prepare_payload.as_ref().map(|callback| {
+                            async_callback!(
+                                scope,
+                                callback,
+                                SchedulePreparePayloadFn,
+                                payload,
+                                context
+                            )
+                        });
+                        entry.run = entry.run.as_ref().map(|callback| {
+                            async_callback!(scope, callback, DynamicSchedulesRunFn, args)
+                        });
+                        entry.approval = entry
+                            .approval
+                            .iter()
+                            .map(|(operation, policy)| (*operation, approval(policy, scope)))
+                            .collect();
+                        (name.clone(), entry)
+                    })
+                    .collect()
+            });
             result.auth = async_callback!(scope, &value.auth, ScheduleAuthFn, context);
             result.run = async_callback!(scope, &value.run, DynamicSchedulesRunFn, args);
             result.on_dispatched = value
@@ -692,6 +720,7 @@ mod native_reconstruction_tests {
                 let caller = ScheduleScopeContext {
                     application: "app".into(),
                     collection: "jobs".into(),
+                    scope_name: None,
                     operation: ScheduleOperation::Create,
                     name: None,
                     session_id: "session".into(),
@@ -729,6 +758,40 @@ mod native_reconstruction_tests {
                     .unwrap(),
                     ScheduleAuthResult::Denied
                 ));
+                let mut named = original.as_ref().clone();
+                named.scope = None;
+                let entry = ScheduleNamedScope::new(Arc::new(|_| {
+                    assert_eq!(current(), "source");
+                    Box::pin(async { Ok(Some(ScheduleScope::Key(current()))) })
+                }));
+                named.scopes = Some(std::collections::BTreeMap::from([(
+                    "personal".into(),
+                    entry,
+                )]));
+                let Export::DynamicSchedules(named) =
+                    scope_export(Export::DynamicSchedules(Arc::new(named)), &scope("source"))
+                else {
+                    panic!("named collection expected")
+                };
+                assert!(Arc::ptr_eq(&provider, &named.provider));
+                let caller = ScheduleScopeContext {
+                    application: "app".into(),
+                    collection: "jobs/personal".into(),
+                    scope_name: Some("personal".into()),
+                    operation: ScheduleOperation::Create,
+                    name: None,
+                    session_id: "session".into(),
+                    auth: Default::default(),
+                    channel_kind: None,
+                    continuation_token: None,
+                    channel_metadata: JsonObject::new(),
+                    occurrence: None,
+                };
+                let entry = &named.scopes.as_ref().unwrap()["personal"];
+                assert_eq!(
+                    (entry.resolve)(caller.clone()).await.unwrap(),
+                    Some(ScheduleScope::Key("source".into()))
+                );
                 assert_eq!(current(), "receiver");
             })
         });

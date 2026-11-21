@@ -10,7 +10,8 @@ use crate::error::CompileResult;
 use crate::host_inventory::HOST_HTTP_INVENTORY;
 use crate::manifest::{
     CompiledAgentDefinition, CompiledAgentManifest, CompiledAgentResources,
-    CompiledChannelDefinition, CompiledSubagentNode, ROOT_COMPILED_AGENT_NODE_ID,
+    CompiledChannelDefinition, CompiledScheduleCollectionDefinition, CompiledSubagentNode,
+    ROOT_COMPILED_AGENT_NODE_ID,
 };
 use crate::module_map::{CompiledModuleMap, collect_runtime_module_bindings_for_manifest};
 use crate::source_graph::{
@@ -78,12 +79,11 @@ pub fn validate_compiled_agent_manifest(manifest: &CompiledAgentManifest) -> Com
             .iter()
             .map(|tool| (tool.name.clone(), "tool"))
             .collect();
-        identities.extend(node.schedule_collections.iter().flat_map(|collection| {
-            collection
-                .generated_tool_names()
+        identities.extend(
+            schedule_tool_names(node)
                 .into_iter()
-                .map(|name| (name, "schedule management tool"))
-        }));
+                .map(|name| (name, "schedule management tool")),
+        );
         identities.extend(
             node.remote_agents
                 .iter()
@@ -419,6 +419,43 @@ fn validate_subagent_record(subagent: &CompiledSubagentNode) -> CompileResult<()
     Ok(())
 }
 
+/// Counts a coherent source/root family once, retaining cross-source name collisions.
+fn schedule_tool_names(node: &CompiledAgentResources) -> Vec<String> {
+    let mut seen = HashSet::new();
+    node.schedule_collections
+        .iter()
+        .filter(|collection| {
+            !node.schedule_tool_family_overridden(collection)
+                && seen.insert((collection.source_id.clone(), collection.tool_slot()))
+        })
+        .flat_map(CompiledScheduleCollectionDefinition::generated_tool_names)
+        .collect()
+}
+
+fn collection_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+}
+
+fn coherent_named_siblings(
+    a: &CompiledScheduleCollectionDefinition,
+    b: &CompiledScheduleCollectionDefinition,
+) -> bool {
+    matches!((&a.named_scope, &b.named_scope), (Some(left), Some(right)) if left.definition == right.definition)
+        && a.source_id == b.source_id
+        && a.logical_path == b.logical_path
+        && a.export_name == b.export_name
+        && a.provider_kind == b.provider_kind
+        && a.input_schema == b.input_schema
+        && a.tool == b.tool
+}
+
 fn validate_schedule_collections(node: &CompiledAgentResources) -> CompileResult<()> {
     validate_unique_identities(
         &node
@@ -438,17 +475,31 @@ fn validate_schedule_collections(node: &CompiledAgentResources) -> CompileResult
             .iter()
             .map(|agent| (agent.name.clone(), "remote agent")),
     );
-    let mut sources = HashSet::new();
+    let mut sources: HashMap<&str, &CompiledScheduleCollectionDefinition> = HashMap::new();
+    let mut families: HashMap<String, &CompiledScheduleCollectionDefinition> = HashMap::new();
+    let mut scopes = HashSet::new();
     for collection in &node.schedule_collections {
-        if collection.name.is_empty()
-            || collection.name.len() > 64
-            || collection.name.split('/').any(|part| {
-                part.is_empty()
-                    || !part
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-            })
-        {
+        let valid_id = if let Some(scope) = &collection.named_scope {
+            if !collection_id(&scope.definition)
+                || scope.name.is_empty()
+                || scope.name.len() > 64
+                || scope.name == "__proto__"
+                || !scope
+                    .name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            {
+                return fail("schedule named-scope selector is invalid");
+            }
+            if !scopes.insert((&collection.source_id, &scope.name)) {
+                return fail("schedule named scope is duplicated within its source");
+            }
+            collection_id(&collection.name)
+                || collection.name == format!("{}/{}", scope.definition, scope.name)
+        } else {
+            collection_id(&collection.name)
+        };
+        if !valid_id {
             return fail(format!(
                 "schedule collection ID {:?} is invalid",
                 collection.name
@@ -460,10 +511,20 @@ fn validate_schedule_collections(node: &CompiledAgentResources) -> CompileResult
         if collection.provider_kind.trim().is_empty() {
             return fail("schedule collection provider kind is empty");
         }
-        if !sources.insert(collection.source_id.as_str()) {
+        if let Some(prior) = sources.insert(&collection.source_id, collection)
+            && !coherent_named_siblings(prior, collection)
+        {
             return fail(format!(
-                "schedule collection source {:?} is duplicated",
+                "schedule collection source {:?} is duplicated or has inconsistent named siblings",
                 collection.source_id
+            ));
+        }
+        let slot = collection.tool_slot();
+        if let Some(prior) = families.insert(slot.clone(), collection)
+            && !coherent_named_siblings(prior, collection)
+        {
+            return fail(format!(
+                "schedule tool family {slot:?}, including {slot}__create, has conflicting source or root identity"
             ));
         }
         if node
@@ -493,13 +554,12 @@ fn validate_schedule_collections(node: &CompiledAgentResources) -> CompileResult
         {
             return fail("schedule collection export name is empty");
         }
-        public_names.extend(
-            collection
-                .generated_tool_names()
-                .into_iter()
-                .map(|name| (name, "schedule management tool")),
-        );
     }
+    public_names.extend(
+        schedule_tool_names(node)
+            .into_iter()
+            .map(|name| (name, "schedule management tool")),
+    );
     validate_unique_identities(&public_names, "tool and schedule management public name")
 }
 

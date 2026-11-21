@@ -33,7 +33,7 @@ pub fn compile_markdown_schedule(
 /// Either one static cron entry or one source-bound dynamic collection.
 pub enum CompiledScheduleEntry {
     Static(CompiledScheduleDefinition),
-    Collection(CompiledScheduleCollectionDefinition),
+    Collections(Vec<CompiledScheduleCollectionDefinition>),
 }
 
 /// Preserves the static-only compilation API for existing callers.
@@ -43,7 +43,7 @@ pub fn compile_module_schedule(
 ) -> CompileResult<CompiledScheduleDefinition> {
     match compile_schedule_entry(source, options)? {
         CompiledScheduleEntry::Static(schedule) => Ok(schedule),
-        CompiledScheduleEntry::Collection(_) => {
+        CompiledScheduleEntry::Collections(_) => {
             Err(compile_err!("{}", shape_message("static schedule", source)))
         }
     }
@@ -68,20 +68,43 @@ pub fn compile_schedule_entry(
             definition
                 .validate()
                 .map_err(|error| compile_err!("{}: {error}", source.logical_path))?;
-            let collection = CompiledScheduleCollectionDefinition {
-                name: definition
-                    .id
-                    .clone()
-                    .unwrap_or_else(|| derive_schedule_name(&source.logical_path)),
-                description: definition.description.clone(),
-                input_schema: definition.input_schema.clone(),
-                provider_kind: definition.provider.kind().to_string(),
-                source_id: source.source_id.clone(),
-                logical_path: source.logical_path.clone(),
-                export_name: source.export_name.clone(),
-                tool: definition.tool,
+            let root = definition
+                .id
+                .clone()
+                .unwrap_or_else(|| derive_schedule_name(&source.logical_path));
+            let compile = |name: String, description: Option<String>, named_scope| {
+                CompiledScheduleCollectionDefinition {
+                    name,
+                    description,
+                    named_scope,
+                    input_schema: definition.input_schema.clone(),
+                    provider_kind: definition.provider.kind().to_string(),
+                    source_id: source.source_id.clone(),
+                    logical_path: source.logical_path.clone(),
+                    export_name: source.export_name.clone(),
+                    tool: definition.tool,
+                }
             };
-            return Ok(CompiledScheduleEntry::Collection(collection));
+            let collections = match &definition.scopes {
+                None => vec![compile(root, definition.description.clone(), None)],
+                Some(scopes) => scopes
+                    .iter()
+                    .map(|(name, scope)| {
+                        compile(
+                            scope.id.clone().unwrap_or_else(|| format!("{root}/{name}")),
+                            scope
+                                .description
+                                .clone()
+                                .or_else(|| definition.description.clone()),
+                            Some(crate::manifest::CompiledScheduleNamedScope {
+                                definition: root.clone(),
+                                name: name.clone(),
+                            }),
+                        )
+                    })
+                    .collect(),
+            };
+            return Ok(CompiledScheduleEntry::Collections(collections));
         }
         Some(Export::Schedule(definition)) => definition,
         _ => {
