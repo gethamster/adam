@@ -67,6 +67,11 @@ Without a forwarded ceiling, an explicit authored content policy keeps its exist
 including private content opt-in. OpenTelemetry's process policy and live-delivery audience
 rules remain separate local restrictions.
 
+When a native session resumes, its accepted capture ceiling also bounds retained trace state
+and live tool spans. Declined arguments, results, and error details are removed before reuse or
+export, while operation and span identities stay stable. A later broader handoff cannot restore
+a capture direction already declined for that session. Other sessions retain their own policies.
+
 The same directional ceiling applies to default runtime-context capture without OpenTelemetry.
 Capture restrictions affect instrumentation only: actual model prompts, tool arguments/results,
 provider usage, and durable conversation history keep their normal behavior. A ceiling never

@@ -60,6 +60,9 @@ use opentelemetry_sdk::trace::{
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+#[path = "agent_otel_provider_eve_ports/reentry_capture.rs"]
+mod reentry_capture;
+
 // --- runtime --------------------------------------------------------------------------------
 
 #[derive(Debug)]

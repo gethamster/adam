@@ -9635,9 +9635,10 @@
       "source_merge_commit": "9f3a634e5b3a77cd2c18593500e8c73a4f32693a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Owned serde_json values and cloned/serialized native content already avoid the JS object-alias mutation mechanism. The remaining portable effect is narrower accepted handoff capture on an existing durable turn: prepare_turn_trace returns cached turn/session policy before intersecting new capture, and native state lacks the operation-tree narrowing API. This is a definite missing reentry contract, not an assertion of a demonstrated live disclosure. Confirmed remaining behavior: Existing native turn preparation returns persisted context/decision without applying a new handoff capture ceiling to retained operations.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-trace-reentry-capture-20261121.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-trace-reentry-capture-20261121.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tracing/src/agent_trace_context_codec.rs",
           "crates/adam-instrumentation-runtime/src/agent_otel_provider.rs",
@@ -9645,7 +9646,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/tracing/src/agent-run.ts#L225",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/tracing/src/core/scopes.ts#L480"
         ],
-        "adam_commit": null,
+        "adam_commit": "eceafc115c852cb6595366756303eb77910f64cc",
         "release": null
       }
     },

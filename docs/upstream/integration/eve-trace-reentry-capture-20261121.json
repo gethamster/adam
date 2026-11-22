@@ -1,0 +1,35 @@
+{
+  "source_commit": "eceafc115c852cb6595366756303eb77910f64cc",
+  "gap_keys": [
+    "durable-trace-reentry-capture"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/trace-reentry-native/qualification-receipt.json",
+  "worker_receipt_sha256": "799a0a372371d9f9f3440540fd7408b235b27bad06daf0ae1c9d6839371990d3",
+  "source_manifest_sha256": "24cca5ae1b4bd789de9b1be07cd316160d804741aeae0a12d088a1dd8f5ef76f",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/trace-reentry-native/frozen-source-eceafc11/source.full.patch",
+  "source_patch_sha256": "deb9b810ca31732c81c6408a96caf1bcc0c8dcf4ada449cb3b6fe97f54b80789",
+  "artifact_manifest_sha256": "efb10ffdb37ce96cf957b4f71f5726262f8ad15775327d2361a753d06c326937",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-trace-reentry-final-verification-eceafc11.json",
+  "root_verification_sha256": "2328ba6b034173fb6c586b22632f40c92d027bc1e39f76abda1d028ab6c4d2f1",
+  "acceptance_and_limits": [
+    "411 distinct passes across ten complete targets at exact final source, with one existing ignored create-session fixture. Provider68 includes one new native SDK test exercising eight logical flows: all four directional capture combinations under live and cold reconstructed ContextAgentTraceStateStore. Logical cases are not inflated into distinct test count.",
+    "Actual SDK exporter verifies every retained action/tool span omits declined arguments/results/errors while original operation/span/call/turn identities remain unchanged. A separate session sharing parent trace retains its own inputs. Later broader seed cannot restore declined capture.",
+    "Real initial narrower-seed reproduction, initial corrected fixture error expectation, and cached live tool argument reproduction are preserved. Existing raw action/tool error capture requires both input and output consent; no policy relaxation. Final complete checks supersede all intermediate partial checks.",
+    "Four production paths, two fixture paths and one existing instrumentation guide. No wire/schema/dependency/lock/provider/model change. No actual provider evaluation needed for trace capture policy. Native SDK behavior is locally qualified; no SDK consumer deployment.",
+    "Five exact compressed images and 123 native snapshot files retained with hash/decompressed readback. All25 exact emitted task-owned scratch roots retired after no-open-handle check; old uncertain Task roots and protected runtime state untouched. Packet bounded64MiB and shared one-job build cache bounded43GiB.",
+    "Whole-gap scope matches frozen Eve4720 merge and frozen current upstream source. No broad history/protocol or unrelated gap credit. CLI component publication pending canonical acceptance; no System, tenant or Hamster deployment."
+  ],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "hamster_deployment": "excluded_by_user"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "411 distinct passes across ten complete targets at exact final source (one existing ignored fixture), both strict lint groups and six-file formatting. Actual SDK exporter and durable ContextAgentTraceStateStore exercise all four directional capture choices under live and cold reentry, remove declined retained arguments/results/errors while preserving operation/span/call/turn identity, keep another session policy separate, and refuse later capture broadening. Cached live tool spans are narrowed before terminal export. Initial old-decision leak, corrected existing both-directions raw-error fixture expectation, and actual cached-tool argument leak are preserved and reconciled; final full targets reverified. Root verified sealed exact source, five compressed images,123 snapshots and25 exact native scratch root retirements. No wire/schema/lock/provider/model change, provider eval or SDK consumer/Hamster deployment; CLI component publication pending."
+}

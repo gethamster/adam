@@ -36,7 +36,8 @@ use adam_protocol::channel_audience::normalize_channel_audience;
 use adam_protocol::conversation::ConversationEnvironment;
 use adam_protocol::instrumentation::{
     InstrumentationContentContext, InstrumentationDecision, apply_live_delivery_audience_ceiling,
-    read_instrumentation_decision, resolve_forwarded_trace_seed,
+    intersect_instrumentation_decisions, read_instrumentation_decision,
+    resolve_forwarded_trace_seed,
 };
 use adam_tracing::agent_action_instrumentation::{
     AgentActionInstrumentation, AgentActionInstrumentationInput,
@@ -260,11 +261,19 @@ pub fn create_agent_otel_instrumentation(
         memory: state.memory.clone(),
         prepare_session_trace: Arc::new(move |event: InstrumentationSessionStartedEvent| {
             let state = prepare_session_state.clone();
-            Box::pin(async move { state.session_context.prepare_session_trace(&event).await })
+            Box::pin(async move {
+                let seed = state.session_context.prepare_session_trace(&event).await;
+                state.narrow_tools(&event.session_id, seed.decision);
+                seed
+            })
         }),
         prepare_turn_trace: Arc::new(move |event: InstrumentationTurnStartedEvent| {
             let state = prepare_turn_state.clone();
-            Box::pin(async move { state.session_context.prepare_turn_trace(&event).await })
+            Box::pin(async move {
+                let seed = state.session_context.prepare_turn_trace(&event).await;
+                state.narrow_tools(&event.session_id, seed.decision);
+                seed
+            })
         }),
         run_in_context: state.clone(),
         flush_settled_invocations: Arc::new(move || {
@@ -671,7 +680,15 @@ impl InstrumentationContextRunner for AgentOtelState {
             let decision = seed
                 .as_ref()
                 .and_then(|state| state.decision)
-                .or_else(|| session.and_then(|session| session.decision));
+                .or_else(|| session.as_ref().and_then(|session| session.decision));
+            let decision = decision.map(|decision| {
+                session
+                    .as_ref()
+                    .and_then(|session| session.decision)
+                    .map_or(decision, |stored| {
+                        intersect_instrumentation_decisions(decision, stored)
+                    })
+            });
             let effective = decision.map(|decision| {
                 apply_live_delivery_audience_ceiling(
                     decision,
@@ -707,6 +724,21 @@ impl InstrumentationContextRunner for AgentOtelState {
 }
 
 impl AgentOtelState {
+    fn narrow_tools(&self, session_id: &str, decision: Option<InstrumentationDecision>) {
+        let (inputs, outputs) = match decision {
+            Some(InstrumentationDecision::Record {
+                record_inputs,
+                record_outputs,
+            }) => (
+                self.input.record_inputs && record_inputs,
+                self.input.record_outputs && record_outputs,
+            ),
+            _ => (false, false),
+        };
+        self.tools
+            .narrow_session_capture(session_id, inputs, outputs);
+    }
+
     /// eve's provider-level `projectEvent`.
     async fn project_event(&self, event: InstrumentationEvent) -> InstrumentationEvent {
         let session_id = session_id_for_event(&event);
@@ -787,8 +819,15 @@ impl AgentOtelState {
                     .map(|s| decision_for_flags(s.context.trace_flags().to_u8() as u32))
             });
         let Some(decision) = decision else {
+            self.narrow_tools(&session_id, None);
             return without_instrumentation_content(event);
         };
+        let decision = session
+            .as_ref()
+            .and_then(|session| session.decision)
+            .map_or(decision, |stored| {
+                intersect_instrumentation_decisions(decision, stored)
+            });
         // eve's `normalizedEvent`: an event-carried seed travels on with its resolved decision and
         // trace flags, so a malformed or ceiling-dropped seed cannot sample the activation trace.
         let event = match &event_trace_state {
@@ -805,6 +844,7 @@ impl AgentOtelState {
                 record_outputs: self.input.record_outputs && record_outputs,
             },
         };
+        self.narrow_tools(&session_id, Some(bounded));
         instrumentation_event_for_trace_decision(
             event,
             apply_live_delivery_audience_ceiling(

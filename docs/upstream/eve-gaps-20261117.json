@@ -7323,7 +7323,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/tracing/src/agent-run.ts#L225",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/tracing/src/core/scopes.ts#L480"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "eceafc115c852cb6595366756303eb77910f64cc",
+        "verification": "411 distinct passes across ten complete targets at exact final source (one existing ignored fixture), both strict lint groups and six-file formatting. Actual SDK exporter and durable ContextAgentTraceStateStore exercise all four directional capture choices under live and cold reentry, remove declined retained arguments/results/errors while preserving operation/span/call/turn identity, keep another session policy separate, and refuse later capture broadening. Cached live tool spans are narrowed before terminal export. Initial old-decision leak, corrected existing both-directions raw-error fixture expectation, and actual cached-tool argument leak are preserved and reconciled; final full targets reverified. Root verified sealed exact source, five compressed images,123 snapshots and25 exact native scratch root retirements. No wire/schema/lock/provider/model change, provider eval or SDK consumer/Hamster deployment; CLI component publication pending.",
+        "evidence": "docs/upstream/integration/eve-trace-reentry-capture-20261121.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "input-redaction-scrubs-error-content",
@@ -23024,10 +23033,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "ddfbc8be45adc935d0172ff3c209a8a6c10a28a3",
-    "implemented_gap_entries": 157,
-    "open_gap_entries": 491,
-    "evidence": "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json",
+    "source_commit": "eceafc115c852cb6595366756303eb77910f64cc",
+    "implemented_gap_entries": 158,
+    "open_gap_entries": 490,
+    "evidence": "docs/upstream/integration/eve-trace-reentry-capture-20261121.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24123,6 +24132,14 @@
           "withdraw-ended-run-interactions"
         ],
         "evidence": "docs/upstream/integration/eve-withdraw-ended-interactions-20261121.json"
+      },
+      {
+        "source_commit": "eceafc115c852cb6595366756303eb77910f64cc",
+        "gap_entries": 1,
+        "gap_keys": [
+          "durable-trace-reentry-capture"
+        ],
+        "evidence": "docs/upstream/integration/eve-trace-reentry-capture-20261121.json"
       }
     ],
     "partial_batches": [

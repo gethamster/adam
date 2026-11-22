@@ -32,6 +32,8 @@ use adam_tracing::agent_trace_state::{
 };
 use opentelemetry::trace::{SpanContext, SpanId, TraceFlags, TraceId, TraceState};
 
+mod capture;
+
 struct AgentTraceContextCodec;
 
 impl ContextKeyCodec<AgentTraceContextState> for AgentTraceContextCodec {
@@ -411,10 +413,15 @@ impl ContextAgentTraceStateStore {
 fn read_state() -> AgentTraceContextState {
     current_context()
         .map(|ctx| {
-            ctx.lock()
+            let mut guard = ctx.lock();
+            let mut state = guard
                 .get(&AGENT_TRACE_CONTEXT_STATE_KEY)
                 .cloned()
-                .unwrap_or_default()
+                .unwrap_or_default();
+            if capture::narrow_accepted_capture(&guard, &mut state) {
+                guard.set(&AGENT_TRACE_CONTEXT_STATE_KEY, state.clone());
+            }
+            state
         })
         .unwrap_or_default()
 }
@@ -431,6 +438,7 @@ fn update_state(update: impl FnOnce(&mut AgentTraceContextState)) {
         .cloned()
         .unwrap_or_default();
     update(&mut state);
+    capture::narrow_accepted_capture(&guard, &mut state);
     guard.set(&AGENT_TRACE_CONTEXT_STATE_KEY, state);
 }
 

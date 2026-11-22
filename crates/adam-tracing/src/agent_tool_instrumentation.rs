@@ -64,6 +64,8 @@ struct ToolSpanState {
     span_id: opentelemetry::trace::SpanId,
     start_time: std::time::SystemTime,
     finished: bool,
+    record_inputs: bool,
+    record_outputs: bool,
     span: Option<opentelemetry_sdk::trace::Span>,
     terminal: Option<ToolTerminal>,
 }
@@ -154,6 +156,8 @@ impl AgentToolInstrumentation {
             span_id,
             start_time: std::time::SystemTime::now(),
             finished: false,
+            record_inputs: self.input.record_inputs,
+            record_outputs: self.input.record_outputs,
             span: None,
             terminal: None,
             event,
@@ -182,12 +186,6 @@ impl AgentToolInstrumentation {
             .with_start_time(tool_state.start_time)
             .with_span_id(tool_state.span_id)
             .start_with_context(&self.input.tracer, parent);
-        let mut span = span;
-        if self.input.record_inputs
-            && let Some(args) = tool_state.event.input.as_ref().and_then(content_attribute)
-        {
-            span.set_attribute(KeyValue::new("gen_ai.tool.call.arguments", args));
-        }
         tool_state.span = Some(span);
     }
 
@@ -199,21 +197,41 @@ impl AgentToolInstrumentation {
             return;
         }
         tool_state.finished = true;
-        if let Some(error) = failure {
-            record_output_error(span, Some(error));
+        // Content is attached at the final capture boundary. A span reserved before a durable
+        // wait must not keep arguments that a later accepted handoff has declined.
+        if tool_state.record_inputs
+            && let Some(args) = tool_state.event.input.as_ref().and_then(content_attribute)
+        {
+            span.set_attribute(KeyValue::new("gen_ai.tool.call.arguments", args));
+        }
+        if failure.is_some() {
+            record_output_error(
+                span,
+                failure.filter(|_| tool_state.record_inputs && tool_state.record_outputs),
+            );
         } else {
             match &tool_state.terminal {
-                Some(ToolTerminal::Failed(e)) => record_output_error(span, e.error.as_ref()),
+                Some(ToolTerminal::Failed(e)) => record_output_error(
+                    span,
+                    e.error
+                        .as_ref()
+                        .filter(|_| tool_state.record_inputs && tool_state.record_outputs),
+                ),
                 Some(ToolTerminal::Completed(e)) => match &e.output {
                     adam_instrumentation::lifecycle::InstrumentationActionOutput::Error {
                         error,
                     } => {
-                        record_output_error(span, error.as_ref());
+                        record_output_error(
+                            span,
+                            error
+                                .as_ref()
+                                .filter(|_| tool_state.record_inputs && tool_state.record_outputs),
+                        );
                     }
                     adam_instrumentation::lifecycle::InstrumentationActionOutput::Result {
                         output,
                     } => {
-                        if self.input.record_outputs
+                        if tool_state.record_outputs
                             && let Some(result) = output.as_ref().and_then(content_attribute)
                         {
                             span.set_attribute(KeyValue::new("gen_ai.tool.call.result", result));
@@ -224,6 +242,42 @@ impl AgentToolInstrumentation {
             }
         }
         opentelemetry::trace::Span::end(span);
+    }
+
+    /// Narrows cached operations for this native session without changing their identities.
+    pub fn narrow_session_capture(&self, session_id: &str, inputs: bool, outputs: bool) {
+        let mut state = self.state.lock().expect("not poisoned");
+        for tool in state
+            .by_attempt
+            .values_mut()
+            .flat_map(|attempt| attempt.values_mut())
+        {
+            if tool.event.scope.session_id != session_id {
+                continue;
+            }
+            tool.record_inputs &= inputs;
+            tool.record_outputs &= outputs;
+            if !tool.record_inputs {
+                tool.event.input = None;
+            }
+            match &mut tool.terminal {
+                Some(ToolTerminal::Failed(event))
+                    if !(tool.record_inputs && tool.record_outputs) =>
+                {
+                    event.error = None
+                }
+                Some(ToolTerminal::Completed(event)) => match &mut event.output {
+                    adam_instrumentation::lifecycle::InstrumentationActionOutput::Error {
+                        error,
+                    } if !(tool.record_inputs && tool.record_outputs) => *error = None,
+                    adam_instrumentation::lifecycle::InstrumentationActionOutput::Result {
+                        output,
+                    } if !tool.record_outputs => *output = None,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
     }
 
     /// Starts a real standalone tool execution under its native caller context, without
