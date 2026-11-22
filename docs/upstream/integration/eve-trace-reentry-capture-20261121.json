@@ -22,8 +22,42 @@
     "Whole-gap scope matches frozen Eve4720 merge and frozen current upstream source. No broad history/protocol or unrelated gap credit. CLI component publication pending canonical acceptance; no System, tenant or Hamster deployment."
   ],
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
-    "hamster_deployment": "excluded_by_user"
+    "status": "qualified",
+    "accepted_source_commit": "2fe8e19ad0fdc2fe03edd4a310841a1dedff804f",
+    "product_commit": "eceafc115c852cb6595366756303eb77910f64cc",
+    "native_proof_source": "eceafc115c852cb6595366756303eb77910f64cc",
+    "source_tree": "9b74808df4ae0d89f5072e3336612f2712546879",
+    "original_build_id": "ad81558d86632d123097a9f16dec05a8968b7903c494aec1050416e4379cd48a",
+    "signed_generation": 7070,
+    "artifact": {
+      "bytes": 23215456,
+      "sha256": "de1045321bb82ae42f6da5f6fe9c674588d9b21e8a6551104d3e0b21b186a585",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/2fe8e19ad0fdc2fe03edd4a310841a1dedff804f/de1045321bb82ae42f6da5f6fe9c674588d9b21e8a6551104d3e0b21b186a585/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_previous": true,
+    "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-22T00:30:06+00:00",
+      "queued": "2026-11-22T00:30:13+00:00",
+      "started": "2026-11-22T00:33:54+00:00",
+      "finished": "2026-11-22T00:50:41+00:00",
+      "independent_publication_observed": "2026-11-22T00:51:04.917167+00:00",
+      "fresh_cli_smoke": "2026-11-22T00:51:11.540897+00:00"
+    },
+    "queue_wait_seconds": 221,
+    "build_execution_seconds": 1007,
+    "commit_to_cli_packaging_smoke_seconds": 1265.540897,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-trace-reentry-capture/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "a503f2dc47bd6440cbfdafe92a8c4636147c62be00b8eba98eec308f8c77e963",
+    "packet_manifest_sha256": "b3335dd9e309a448b6710bdcb7ef0c2edc829752af7a434d9469126eb17ca33a",
+    "root_verification_sha256": "92ff7b3786103f853fd59a750b57418de41c7de09faafcd0d8740e62194556d6",
+    "packet_files": 18,
+    "observer": "90010 completed exit0; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic component publication and fresh CLI packaging only. New archive de104532 differs from prior7050. Signed accepted-source/tree/recipe/archive bindings qualify this original build. Native SDK411 tests at eceafc11 remain separate proof; no SDK consumer, System or tenant deployment."
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -31,5 +65,5 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "411 distinct passes across ten complete targets at exact final source (one existing ignored fixture), both strict lint groups and six-file formatting. Actual SDK exporter and durable ContextAgentTraceStateStore exercise all four directional capture choices under live and cold reentry, remove declined retained arguments/results/errors while preserving operation/span/call/turn identity, keep another session policy separate, and refuse later capture broadening. Cached live tool spans are narrowed before terminal export. Initial old-decision leak, corrected existing both-directions raw-error fixture expectation, and actual cached-tool argument leak are preserved and reconciled; final full targets reverified. Root verified sealed exact source, five compressed images,123 snapshots and25 exact native scratch root retirements. No wire/schema/lock/provider/model change, provider eval or SDK consumer/Hamster deployment; CLI component publication pending."
+  "verification": "411 distinct passes across ten complete targets at exact final source (one existing ignored fixture), both strict lint groups and six-file formatting. Actual SDK exporter and durable ContextAgentTraceStateStore exercise all four directional capture choices under live and cold reentry, remove declined retained arguments/results/errors while preserving operation/span/call/turn identity, keep another session policy separate, and refuse later capture broadening. Cached live tool spans are narrowed before terminal export. Initial old-decision leak, corrected existing both-directions raw-error fixture expectation, and actual cached-tool argument leak are preserved and reconciled; final full targets reverified. Root verified sealed exact source, five compressed images,123 snapshots and25 exact native scratch root retirements. No wire/schema/lock/provider/model change, provider eval or SDK consumer/Hamster deployment; Signed CLI component publication7070 is qualified from original automatic build ad81558d with new archive de104532, both saved signatures, exact source/tree/recipe binding and fresh Linux CLI at00:51:11.540897UTC in1265.540897s (221s queued,1007s building). No SDK consumer or Hamster deployment."
 }
