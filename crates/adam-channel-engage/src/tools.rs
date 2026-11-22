@@ -228,6 +228,24 @@ impl EngageTools {
                 Err(error)
             }
             Ok(result) => {
+                if action == "renew" {
+                    let until = result["until"]
+                        .as_str()
+                        .or_else(|| result["claim"]["until"].as_str())
+                        .or_else(|| result["task"]["task"]["claim"]["until"].as_str())
+                        .ok_or_else(|| EngageError::Response("renewal has no deadline".into()))?;
+                    self.ledger
+                        .save_claim(
+                            task,
+                            &ctx.session().id,
+                            &TaskClaim {
+                                until: until.into(),
+                                ..capability
+                            },
+                        )
+                        .await?;
+                }
+                let result = crate::ledger::public_operation(result);
                 self.ledger.save_operation(&operation, &result).await?;
                 if action != "renew" {
                     self.ledger.drop_claim(task, &ctx.session().id).await?;
@@ -278,6 +296,10 @@ impl EngageTools {
         let before = self
             .read_step("engage.before-wait", thread, ctx, &client)
             .await?;
+        let root = before["message"]["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| ToolError::message("wait thread has no root"))?;
         let callback = ctx.create_webhook(WebhookOptions::default())?;
         if callback.get_conflict().await?.is_some() {
             callback.dispose();
@@ -286,7 +308,7 @@ impl EngageTools {
             ));
         }
         let key = call_key(ctx, "wait", thread);
-        let target = operation_key(&[client.url(), thread]);
+        let target = operation_key(&[client.url(), root]);
         let ledger = self.ledger.clone();
         let registration = json!({"id":key,"target":target,"callback":callback.url()});
         let registered = ctx

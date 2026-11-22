@@ -383,6 +383,207 @@ impl adam_definitions::tool::ToolContext for ToolCtx {
     }
 }
 
+struct ReadyWebhook;
+impl adam_definitions::tool::WorkflowWebhook for ReadyWebhook {
+    fn token(&self) -> &str {
+        "test-callback"
+    }
+    fn url(&self) -> &str {
+        "https://adam.example/workflow/test-callback"
+    }
+    fn get_conflict(
+        &self,
+    ) -> adam_definitions::BoxFuture<'_, Result<Option<String>, adam_definitions::tool::ToolError>>
+    {
+        Box::pin(async { Ok(None) })
+    }
+    fn next(
+        &self,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<adam_definitions::tool::WebhookRequest, adam_definitions::tool::ToolError>,
+    > {
+        Box::pin(async {
+            Ok(adam_definitions::tool::WebhookRequest {
+                method: "POST".into(),
+                url: self.url().into(),
+                headers: Default::default(),
+                body: String::new(),
+            })
+        })
+    }
+    fn dispose(&self) {}
+}
+
+impl adam_definitions::tool::WorkflowToolContext for ToolCtx {
+    fn agent(
+        &self,
+        _target: &str,
+        _input: adam_definitions::tool::AgentInput,
+    ) -> adam_definitions::BoxFuture<'_, Result<serde_json::Value, adam_definitions::tool::ToolError>>
+    {
+        Box::pin(async {
+            Err(adam_definitions::tool::ToolError::message(
+                "no agent in fixture",
+            ))
+        })
+    }
+    fn agents(
+        &self,
+    ) -> std::collections::BTreeMap<String, adam_definitions::tool::WorkflowAgentMetadata> {
+        Default::default()
+    }
+    fn ask(
+        &self,
+        _request: adam_definitions::tool::ToolInputRequest,
+    ) -> adam_definitions::BoxFuture<
+        '_,
+        Result<adam_definitions::tool::ToolInputResponse, adam_definitions::tool::ToolError>,
+    > {
+        Box::pin(async {
+            Err(adam_definitions::tool::ToolError::message(
+                "no question in fixture",
+            ))
+        })
+    }
+    fn sleep(
+        &self,
+        _ms: u64,
+    ) -> adam_definitions::BoxFuture<'_, Result<(), adam_definitions::tool::ToolError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn create_webhook(
+        &self,
+        _options: adam_definitions::tool::WebhookOptions,
+    ) -> Result<Box<dyn adam_definitions::tool::WorkflowWebhook>, adam_definitions::tool::ToolError>
+    {
+        Ok(Box::new(ReadyWebhook))
+    }
+    fn step(
+        &self,
+        _name: &str,
+        input: serde_json::Value,
+        body: adam_definitions::tool::WorkflowStepFn,
+    ) -> adam_definitions::BoxFuture<'_, Result<serde_json::Value, adam_definitions::tool::ToolError>>
+    {
+        body(input)
+    }
+}
+
+#[tokio::test]
+async fn waiting_on_a_reply_registers_the_canonical_root_for_channel_wakes() {
+    use adam_channel_engage::tools::EngageTools;
+    use sha2::{Digest, Sha256};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/messages/2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"message":{"id":"1","channel":"work"},"replies":[{"id":"2","re":"1"}]}),
+        ))
+        .mount(&server)
+        .await;
+    let directory = tempfile::tempdir().unwrap();
+    let ledger_url = format!("sqlite://{}", directory.path().join("ledger.db").display());
+    let ledger = DeliveryLedger::open(&ledger_url).await.unwrap();
+    let client = BoardClient::new(
+        &server.uri(),
+        Arc::new(|| Box::pin(async { Ok("board-token".into()) })),
+    )
+    .unwrap();
+    let root_key = format!(
+        "adam:{}",
+        hex::encode(Sha256::digest(
+            serde_json::to_vec(&[client.url(), "1"]).unwrap()
+        ))
+    );
+    let tools = EngageTools::new(client, ledger, BTreeSet::from(["work".into()])).unwrap();
+    let result = tools.wait("2", &ToolCtx::new("wait")).await.unwrap();
+    assert_eq!(result["message"]["id"], "1");
+    let pool = sqlx::SqlitePool::connect(&ledger_url).await.unwrap();
+    let registered: String = sqlx::query_scalar("SELECT thread FROM engage_waiters")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        registered, root_key,
+        "channel notifications always use the root, even when wait receives a reply ID"
+    );
+}
+
+#[tokio::test]
+async fn renew_keeps_capability_private_and_updates_its_deadline_on_live_and_cached_calls() {
+    use adam_channel_engage::tools::EngageTools;
+    use wiremock::matchers::body_json;
+    for include_claim in [true, false] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/messages/1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"message":{"id":"1","channel":"work"}})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST")).and(path("/tasks/1/claim"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"task":{"id":"1"},"claim":{"epoch":1,"token":"private-task-token","until":"2026-11-21T20:00:00Z"}})))
+        .mount(&server).await;
+        let mut renewal = json!({"task":{"id":"1"},"until":"2026-11-21T20:15:00Z"});
+        if include_claim {
+            renewal["claim"] =
+                json!({"epoch":1,"token":"private-task-token","until":"2026-11-21T20:15:00Z"});
+        }
+        Mock::given(method("POST"))
+            .and(path("/tasks/1/renew"))
+            .and(body_json(
+                json!({"epoch":1,"token":"private-task-token","lease":900}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(renewal))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let directory = tempfile::tempdir().unwrap();
+        let ledger_url = format!("sqlite://{}", directory.path().join("ledger.db").display());
+        let ledger = DeliveryLedger::open(&ledger_url).await.unwrap();
+        let client = BoardClient::new(
+            &server.uri(),
+            Arc::new(|| Box::pin(async { Ok("board-token".into()) })),
+        )
+        .unwrap();
+        let tools = EngageTools::new(client, ledger, BTreeSet::from(["work".into()])).unwrap();
+        let claim = tools.claim("1", 900, &ToolCtx::new("claim")).await.unwrap();
+        assert!(claim.get("claim").is_none());
+        for _ in 0..2 {
+            let renew = tools
+                .task_action("1", "renew", None, Some(900), &ToolCtx::new("renew"))
+                .await
+                .unwrap();
+            assert!(
+                renew.get("claim").is_none(),
+                "renew result must not disclose task capability"
+            );
+            assert!(!renew.to_string().contains("private-task-token"));
+        }
+        let pool = sqlx::SqlitePool::connect(&ledger_url).await.unwrap();
+        let stored: String =
+            sqlx::query_scalar("SELECT capability FROM engage_claims WHERE id='1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&stored).unwrap()["until"],
+            "2026-11-21T20:15:00Z"
+        );
+        let cached: String = sqlx::query_scalar("SELECT result FROM engage_operations")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            !cached.contains("private-task-token"),
+            "operation history must stay public"
+        );
+    }
+}
+
 /// Uses the real Engage HTTP service and native channel/tool code, with a deterministic Adam
 /// runtime boundary in place of a paid model call. Run only against a disposable Board.
 #[tokio::test]

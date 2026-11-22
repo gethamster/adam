@@ -134,30 +134,51 @@ impl DeliveryLedger {
         Ok(())
     }
 
-    /// Retries pending replies. Engage's post IDs close the ambiguous-response retry window.
+    /// Retries up to 100 pending replies in rounds across independent threads.
+    /// Engage's post IDs close the ambiguous-response retry window. A failed thread stays
+    /// pending without blocking other conversations or allowing its later replies to overtake it.
     pub async fn flush(&self, client: &crate::BoardClient) -> Result<usize, EngageError> {
         self.initialize().await?;
-        let rows = sqlx::query(
-            "SELECT id,thread,text FROM engage_outbox WHERE done=0 ORDER BY rowid LIMIT 100",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let count = rows.len();
-        for row in rows {
-            let id: String = row.get("id");
-            client
-                .reply(
-                    &row.get::<String, _>("thread"),
-                    &row.get::<String, _>("text"),
-                    &id,
-                )
-                .await?;
-            sqlx::query("UPDATE engage_outbox SET done=1 WHERE id=?")
-                .bind(id)
-                .execute(&self.pool)
-                .await?;
+        let mut count = 0;
+        let mut attempts = 0;
+        let mut failed_threads = std::collections::BTreeSet::new();
+        let mut first_error = None;
+        while attempts < 100 {
+            let rows = sqlx::query(
+                "SELECT item.id,item.thread,item.text FROM engage_outbox AS item WHERE item.done=0 AND NOT EXISTS (SELECT 1 FROM engage_outbox AS prior WHERE prior.done=0 AND prior.thread=item.thread AND prior.rowid<item.rowid) ORDER BY item.rowid LIMIT 100",
+            )
+            .fetch_all(&self.pool)
+            .await?;
+            let previous_attempts = attempts;
+            for row in rows {
+                let thread: String = row.get("thread");
+                if attempts == 100 || failed_threads.contains(&thread) {
+                    continue;
+                }
+                attempts += 1;
+                let id: String = row.get("id");
+                if let Err(error) = client
+                    .reply(&thread, &row.get::<String, _>("text"), &id)
+                    .await
+                {
+                    failed_threads.insert(thread);
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+                sqlx::query("UPDATE engage_outbox SET done=1 WHERE id=?")
+                    .bind(id)
+                    .execute(&self.pool)
+                    .await?;
+                count += 1;
+            }
+            if attempts == previous_attempts {
+                break;
+            }
         }
-        Ok(count)
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(count),
+        }
     }
 
     pub(crate) async fn prepare_claim(
@@ -276,8 +297,19 @@ impl DeliveryLedger {
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?;
-        row.map(|value| serde_json::from_str(&value).map_err(Into::into))
-            .transpose()
+        let Some(encoded) = row else {
+            return Ok(None);
+        };
+        let original: Value = serde_json::from_str(&encoded)?;
+        let public = public_operation(original.clone());
+        if public != original {
+            sqlx::query("UPDATE engage_operations SET result=? WHERE id=?")
+                .bind(serde_json::to_string(&public)?)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(Some(public))
     }
 
     pub(crate) async fn save_operation(&self, id: &str, result: &Value) -> Result<(), EngageError> {
@@ -286,7 +318,7 @@ impl DeliveryLedger {
             "INSERT INTO engage_operations(id,result) VALUES (?,?) ON CONFLICT(id) DO NOTHING",
         )
         .bind(id)
-        .bind(serde_json::to_string(result)?)
+        .bind(serde_json::to_string(&public_operation(result.clone()))?)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -301,6 +333,14 @@ impl DeliveryLedger {
             .await?;
         Ok(row.map(|row| serde_json::json!({"status":row.get::<String,_>("status"),"session":row.get::<Option<String>,_>("session")})))
     }
+}
+
+/// Claim responses are transport capabilities, never model-facing operation receipts.
+pub(crate) fn public_operation(mut result: Value) -> Value {
+    if let Some(object) = result.as_object_mut() {
+        object.remove("claim");
+    }
+    result
 }
 
 #[cfg(unix)]
@@ -447,6 +487,118 @@ mod tests {
             .unwrap();
         ledger.finish_wait("wait-2").await.unwrap();
         ledger.wake_waiters("thread").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_reply_preserves_thread_order_without_blocking_other_threads() {
+        use wiremock::{
+            Mock, MockServer, ResponseTemplate,
+            matchers::{body_json, method, path},
+        };
+        let server = MockServer::start().await;
+        let client = crate::BoardClient::new(
+            &server.uri(),
+            std::sync::Arc::new(|| Box::pin(async { Ok("test".into()) })),
+        )
+        .unwrap();
+        let ledger = DeliveryLedger::open("sqlite::memory:").await.unwrap();
+        ledger
+            .enqueue_reply("first", "blocked", "first reply")
+            .await
+            .unwrap();
+        ledger
+            .enqueue_reply("second", "blocked", "second reply")
+            .await
+            .unwrap();
+        ledger
+            .enqueue_reply("independent", "healthy", "independent reply")
+            .await
+            .unwrap();
+        ledger
+            .enqueue_reply("healthy-next", "healthy", "next reply")
+            .await
+            .unwrap();
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .and(body_json(
+                serde_json::json!({"re":"blocked","text":"first reply","id":"first"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(serde_json::json!({"error":{"code":"forbidden"}})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .and(body_json(
+                serde_json::json!({"re":"blocked","text":"second reply","id":"second"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":"2"})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .and(body_json(
+                serde_json::json!({"re":"healthy","text":"independent reply","id":"independent"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":"3"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .and(body_json(
+                serde_json::json!({"re":"healthy","text":"next reply","id":"healthy-next"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id":"4"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert!(
+            ledger.flush(&client).await.is_err(),
+            "failed reply stays reportable"
+        );
+        let pending: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM engage_outbox WHERE done=0 ORDER BY rowid")
+                .fetch_all(&ledger.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            pending,
+            ["first", "second"],
+            "independent thread must progress"
+        );
+    }
+
+    #[tokio::test]
+    async fn historical_cached_operations_are_scrubbed_on_replay() {
+        let ledger = DeliveryLedger::open("sqlite::memory:").await.unwrap();
+        ledger.initialize().await.unwrap();
+        sqlx::query("INSERT INTO engage_operations(id,result) VALUES (?,?)")
+            .bind("old-renew")
+            .bind(
+                serde_json::json!({"until":"future","claim":{"token":"legacy-secret","epoch":1}})
+                    .to_string(),
+            )
+            .execute(&ledger.pool)
+            .await
+            .unwrap();
+        let replay = ledger.operation("old-renew").await.unwrap().unwrap();
+        assert!(
+            replay.get("claim").is_none(),
+            "cached task capabilities must not reach model history"
+        );
+        let stored: String =
+            sqlx::query_scalar("SELECT result FROM engage_operations WHERE id='old-renew'")
+                .fetch_one(&ledger.pool)
+                .await
+                .unwrap();
+        assert!(
+            !stored.contains("legacy-secret"),
+            "scrub historical storage as it is replayed"
+        );
     }
 
     #[tokio::test]
