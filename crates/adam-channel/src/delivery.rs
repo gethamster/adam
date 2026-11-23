@@ -72,11 +72,7 @@ pub enum DeliveryRuntimeError {
     UnsupportedSession,
 }
 
-/// Options for one independent read; aborting it never cancels accepted work.
-#[derive(Clone, Default)]
-pub struct DeliveryReadOptions {
-    pub signal: Option<adam_definitions::CancelToken>,
-}
+pub use adam_definitions::delivery::{Delivery, DeliveryReadOptions};
 
 /// Optional native caller identity and stable key for a control command.
 #[derive(Clone, Debug, Default)]
@@ -92,22 +88,12 @@ pub struct DeliveryObservationAborted;
 
 /// Accepted in-process work with reusable, independent receipt-bound readers.
 #[derive(Clone)]
-pub struct Delivery {
+struct RuntimeDelivery {
     accepted: AcceptedCommand,
     runtime: crate::runtime::SharedRuntime,
 }
 
-impl Delivery {
-    pub fn new(
-        accepted: AcceptedCommand,
-        runtime: crate::runtime::SharedRuntime,
-    ) -> Result<Self, BoxError> {
-        if !accepted.receipt.is_valid() {
-            return Err(adam_protocol::DeliveryReadError::ReceiptMismatch.into());
-        }
-        Ok(Self { accepted, runtime })
-    }
-
+impl RuntimeDelivery {
     pub fn receipt(&self) -> &DeliveryReceipt {
         &self.accepted.receipt
     }
@@ -246,5 +232,39 @@ impl Delivery {
         }
         segment.finish()?;
         Err(adam_protocol::DeliveryReadError::Incomplete.into())
+    }
+}
+
+/// Builds the native handle after the runtime has accepted the command and issued its receipt.
+pub fn create_delivery(
+    accepted: AcceptedCommand,
+    runtime: crate::runtime::SharedRuntime,
+) -> Result<Delivery, BoxError> {
+    Delivery::from_backend(std::sync::Arc::new(RuntimeDelivery { accepted, runtime }))
+}
+
+impl adam_definitions::delivery::DeliveryBackend for RuntimeDelivery {
+    fn receipt(&self) -> &DeliveryReceipt {
+        RuntimeDelivery::receipt(self)
+    }
+    fn acknowledgement(&self) -> Option<&AcceptedDeliveryReceipt> {
+        RuntimeDelivery::acknowledgement(self)
+    }
+    fn stream(
+        &self,
+        options: DeliveryReadOptions,
+    ) -> BoxStream<'static, Result<adam_protocol::SessionStreamFact, BoxError>> {
+        RuntimeDelivery::stream(self, options)
+    }
+    fn result(
+        &self,
+        options: DeliveryReadOptions,
+    ) -> crate::BoxFuture<
+        '_,
+        Result<adam_protocol::DeliveryResult<adam_protocol::JsonValue>, BoxError>,
+    > {
+        Box::pin(RuntimeDelivery::result::<adam_protocol::JsonValue>(
+            self, options,
+        ))
     }
 }

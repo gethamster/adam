@@ -981,7 +981,7 @@ mod delivery_alias {
             "only the canonical queued model call runs after A is released"
         );
         for alias in aliases {
-            let followed = adam_channel::delivery::Delivery::new(
+            let followed = adam_channel::delivery::create_delivery(
                 alias,
                 fixture.runtime.as_ref().unwrap().runtime.clone(),
             )
@@ -1072,7 +1072,7 @@ mod delivery_alias {
                     "logical delivery identity is not a native resume ID"
                 );
             }
-            let followed = adam_channel::delivery::Delivery::new(
+            let followed = adam_channel::delivery::create_delivery(
                 alias,
                 fixture.runtime.as_ref().unwrap().runtime.clone(),
             )

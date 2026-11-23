@@ -144,7 +144,7 @@ impl ChannelAddress {
             .runtime
             .dispatch_delivery_continuation(&self.namespaced_token, command)
             .await?;
-        crate::delivery::Delivery::new(accepted, self.runtime.clone())
+        crate::delivery::create_delivery(accepted, self.runtime.clone())
     }
 
     pub fn namespaced_token(&self) -> &str {
@@ -338,13 +338,13 @@ impl ChannelAddress {
                     crate::delivery::DeliveryCommand::Send(prepared.command),
                 )
                 .await?;
-            return crate::delivery::Delivery::new(accepted, self.runtime.clone());
+            return crate::delivery::create_delivery(accepted, self.runtime.clone());
         }
         let accepted = self
             .runtime
             .create_delivery(self.address_run_input(prepared))
             .await?;
-        crate::delivery::Delivery::new(accepted, self.runtime.clone())
+        crate::delivery::create_delivery(accepted, self.runtime.clone())
     }
 
     async fn delivery_session(&self) -> Result<Session, BoxError> {
@@ -430,7 +430,7 @@ impl ChannelAddress {
         &self,
         receipt: adam_protocol::DeliveryReceipt,
     ) -> Result<crate::delivery::Delivery, BoxError> {
-        crate::delivery::Delivery::new(
+        crate::delivery::create_delivery(
             crate::delivery::AcceptedCommand {
                 receipt,
                 acknowledgement: None,

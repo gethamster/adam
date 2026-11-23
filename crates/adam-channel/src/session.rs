@@ -318,7 +318,7 @@ impl Session {
         if !accepted.receipt.belongs_to(&self.id) {
             return Err(adam_protocol::DeliveryReadError::ReceiptMismatch.into());
         }
-        crate::delivery::Delivery::new(accepted, self.runtime.clone())
+        crate::delivery::create_delivery(accepted, self.runtime.clone())
     }
 
     /// Observes a retained receipt on this exact session without submitting more work.
