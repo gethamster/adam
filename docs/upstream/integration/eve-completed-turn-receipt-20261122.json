@@ -24,7 +24,7 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "484 passes: Session library454 (two existing fresh-process-only probes ignored) plus full turn owner30. Strict owning library and owner target, four-file formatting and diff checks pass. Actual native completion pre-commit interruption re-enters attempt2 while completed body runs once; post-commit ACK loss remains attempt1/body once. Exact receipt after-commit reconciliation and unknown-receipt fatal refusal pass. No full exhaustion, next-message, stop-during-retry or partial-progress acceptance is claimed. Original automatic build916dd9d1 failed in Dagger health/query transport (2751-byte log SHA256bf0a4cdc392bd678f5c9b08822eb11cf019aa018cf3fb6fbf4cc6dd4a8f966a1); no compiler diagnostic, artifact or qualified publication. Exact ten-file failure packet is sealed and root verified. No manual rebuild.",
+  "verification": "484 passes: Session library454 (two existing fresh-process-only probes ignored) plus full turn owner30. Strict owning library and owner target, four-file formatting and diff checks pass. Actual native completion pre-commit interruption re-enters attempt2 while completed body runs once; post-commit ACK loss remains attempt1/body once. Exact receipt after-commit reconciliation and unknown-receipt fatal refusal pass. No full exhaustion, next-message, stop-during-retry or partial-progress acceptance is claimed. Original automatic build916dd9d1 failed in Dagger health/query transport (2751-byte log SHA256bf0a4cdc392bd678f5c9b08822eb11cf019aa018cf3fb6fbf4cc6dd4a8f966a1); no compiler diagnostic, artifact or qualified publication. Exact ten-file failure packet is sealed and root verified. No manual rebuild. Qualified through descendant eeac138b/signed7432/originala9662556. Completed-body checkpoint and30-case owner fixture sources are byte-identical; extended owner loop is reverified by current Native551. Original916dd9d1 failure remains retained. Fresh CLI packaging verifies the new source binding with unchanged archive bytes; no SDK consumer deployment.",
   "cli_component_publication": {
     "source_commit": "252922941f1cf129cd217aef190f462d8a0b1c20",
     "original_build_id": "916dd9d187737d1f46b88f1a0a000dd4ccd5d3acff1e37863859e3e9467265dc",
@@ -37,5 +37,42 @@
     "whole_gap_credit": 0,
     "cause": "Dagger health/query unexpected EOF; no compiler diagnostic or artifact",
     "at": "2026-11-23T05:57:55.856557+00:00"
+  },
+  "carried_forward_publication": {
+    "status": "qualified",
+    "accepted_source_commit": "eeac138b2799bfc866a9020d8213feef1251bc66",
+    "original_build_id": "a96625568933fb5b8948ada0667221f6daf02723e7018dd9b64498f28dd5866f",
+    "signed_generation": 7432,
+    "artifact": {
+      "bytes": 23104986,
+      "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/eeac138b2799bfc866a9020d8213feef1251bc66/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7382": false,
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T06:18:06+00:00",
+      "queued": "2026-11-23T06:18:12+00:00",
+      "started": "2026-11-23T06:18:33+00:00",
+      "finished": "2026-11-23T06:23:54+00:00",
+      "independent_publication_observed": "2026-11-23T06:24:04.744905+00:00",
+      "fresh_cli_smoke": "2026-11-23T06:24:10.235815+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 364.235815,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-exhausted-turn-settlement/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "f98f13cd75c0220043f985d5972b5355f44ce86b7d1a9c877979b3150ff192ca",
+    "packet_manifest_sha256": "753a835bfb3f4b7d5abd1f95915c805e043c79ef93e3f4fc695ab66eaa1c043c",
+    "packet_files": 18,
+    "observer": "30876 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Partial recovery component publication and fresh CLI packaging. Archive bytes equal prior7382; source binding advances. Native551 source behavior proof is separate; no SDK consumer or tenant deployment.",
+    "completed_body_checkpoint_and_owner_fixture_byte_identical": [
+      "crates/adam-session/src/session/turn_step_checkpoint.rs",
+      "crates/adam-session/tests/session_turn.rs"
+    ],
+    "extended_owner_loop_reverified": "Current Native551 includes all30 owner cases, including before/after native completion faults. Session module and turn owner extend the prior source for progress recovery; no all-four-path byte-equality claim."
   }
 }

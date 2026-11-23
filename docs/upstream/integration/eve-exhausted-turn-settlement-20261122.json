@@ -27,5 +27,37 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "551 native passes: Session454 (two existing fresh-process probes ignored), full owner30 and step67. Actual eligible Conversation owner retains adapted input and a completed phase across retries; four secret-bearing failures emit one fixed TURN_FAILED with a log-correlated ID and next message succeeds; stop on final retry retains input/cancels without failure. Full P1 remains partial: Task-mode lifetime, controls, already-published terminal outcome recovery and open consent/runtime retirement are excluded. Strict owning library/two targets and final nine-file formatting/diff pass with exact module-declaration-order-only bridge. No dependency/model/provider choice/consumer/tenant changes. Completed-body252 prerequisite carries forward, but its original build failed without artifact."
+  "verification": "551 native passes: Session454 (two existing fresh-process probes ignored), full owner30 and step67. Actual eligible Conversation owner retains adapted input and a completed phase across retries; four secret-bearing failures emit one fixed TURN_FAILED with a log-correlated ID and next message succeeds; stop on final retry retains input/cancels without failure. Full P1 remains partial: Task-mode lifetime, controls, already-published terminal outcome recovery and open consent/runtime retirement are excluded. Strict owning library/two targets and final nine-file formatting/diff pass with exact module-declaration-order-only bridge. No dependency/model/provider choice/consumer/tenant changes. Completed-body252 prerequisite carries forward, but its original build failed without artifact. Original automatica9662556 publication is qualified by signed7432 with remote and saved-local signatures, source/tree/recipe/archive binding and fresh Linux CLI at06:24:10.235815UTC in364.235815s (21s queued,321s building). Eighteen sealed publication files root verified. Archive bytes equal prior7382; SDK behavior remains established by Native551, no consumer/tenant deployment or extra whole credit.",
+  "cli_component_publication": {
+    "status": "qualified",
+    "accepted_source_commit": "eeac138b2799bfc866a9020d8213feef1251bc66",
+    "original_build_id": "a96625568933fb5b8948ada0667221f6daf02723e7018dd9b64498f28dd5866f",
+    "signed_generation": 7432,
+    "artifact": {
+      "bytes": 23104986,
+      "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/eeac138b2799bfc866a9020d8213feef1251bc66/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7382": false,
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T06:18:06+00:00",
+      "queued": "2026-11-23T06:18:12+00:00",
+      "started": "2026-11-23T06:18:33+00:00",
+      "finished": "2026-11-23T06:23:54+00:00",
+      "independent_publication_observed": "2026-11-23T06:24:04.744905+00:00",
+      "fresh_cli_smoke": "2026-11-23T06:24:10.235815+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 364.235815,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-exhausted-turn-settlement/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "f98f13cd75c0220043f985d5972b5355f44ce86b7d1a9c877979b3150ff192ca",
+    "packet_manifest_sha256": "753a835bfb3f4b7d5abd1f95915c805e043c79ef93e3f4fc695ab66eaa1c043c",
+    "packet_files": 18,
+    "observer": "30876 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Partial recovery component publication and fresh CLI packaging. Archive bytes equal prior7382; source binding advances. Native551 source behavior proof is separate; no SDK consumer or tenant deployment."
+  }
 }
