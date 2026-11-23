@@ -7,7 +7,7 @@
   ],
   "whole_gap_credit": 0,
   "scope_complete": false,
-  "verification": "546 distinct checks pass:85 Docker and452 Session active library cases, seven terminal Session integrations, one actual Native terminal regression and one independent-SDK/no-parent-checkpoint terminal journey. The native workflow explicitly parks after cleanup/checkpoint/ACK and replays against retired physical/private resources. Strict libraries and final Native fixture plus11-file formatting pass; owning-library evidence at318ff937 is reused after only scoped fixture lint annotations changed. Foreign owners/provider/key, corrupt or missing private identity and borrowed/default/factory providers never grant deletion. Root verified110 sealed artifacts, five exact images and four preserved/retired diagnostic roots. Partial only: initialized shared Docker with retained Value authority; runtime key rotation and unsupported provider lifecycle cases remain open. Whole-gap credit0; no wire/private Record schema/dependency/lock/model change, SDK consumer or Hamster deployment. Component publication pending canonical acceptance.",
+  "verification": "546 distinct checks pass:85 Docker and452 Session active library cases, seven terminal Session integrations, one actual Native terminal regression and one independent-SDK/no-parent-checkpoint terminal journey. The native workflow explicitly parks after cleanup/checkpoint/ACK and replays against retired physical/private resources. Strict libraries and final Native fixture plus11-file formatting pass; owning-library evidence at318ff937 is reused after only scoped fixture lint annotations changed. Foreign owners/provider/key, corrupt or missing private identity and borrowed/default/factory providers never grant deletion. Root verified110 sealed artifacts, five exact images and four preserved/retired diagnostic roots. Partial only: initialized shared Docker with retained Value authority; runtime key rotation and unsupported provider lifecycle cases remain open. Whole-gap credit0; no wire/private Record schema/dependency/lock/model change, SDK consumer or Hamster deployment. Accepted source911ccdc7; original automatic build23bb45db failed in Dagger transport, with no artifact or publication. Exact log and failure receipt retained; component publication remains unqualified.",
   "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-key-lookup-native/qualification-receipt.json",
   "worker_receipt_sha256": "83d5159d019f5e7c5cc1a766f7ac5306bed629f17f098bfeb12a645e38eb58dd",
   "source_manifest_sha256": "6bc4adb8790f12861189a037d68ff5ef403e0dda0f6dea7a1f1aa50939814bdf",
@@ -27,6 +27,23 @@
     "runtime_sdk_deployed": false
   },
   "cli_component_publication": {
-    "status": "pending_canonical_acceptance"
+    "status": "failed",
+    "accepted_source_commit": "911ccdc7bfdff073224247c80cd90c1f8722c4c7",
+    "qualified_native_source": "15023cce436db769b29f78c2402f20289ae026dd",
+    "original_build_id": "23bb45db05bed366f3d568e12de89a0327d53800b77b46fbe1022a80246fe7b4",
+    "cause": "Original automatic build failed in Dagger session transport (health query and unexpected EOF while cargo updated crates.io index); no compiler diagnostic or publishable artifact recorded. Retained exact31019-byte build log matches managed receipt SHA256. No manual retry or Hamster deployment; carry the accepted fix through the next independently qualified source publication.",
+    "build_log": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-sandbox-key-lookup/original-build.log",
+    "build_log_sha256": "8a072d7de0a58e52260aeb29e514bcd5c72e7213a1d2651f9a1dba33d079c8d0",
+    "timeline_utc": {
+      "queued_at": "2026-11-23T01:11:59+00:00",
+      "started_at": "2026-11-23T01:12:12+00:00",
+      "finished_at": "2026-11-23T01:13:46+00:00"
+    },
+    "own_artifact": false,
+    "publication_verified": false,
+    "observer": "5234 completed exit1; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "failure_packet_manifest_sha256": "eb273364242d40241026ba376809472823eea560c0349fd92421dc5b8fe07b20",
+    "root_failure_verification_sha256": "f8a6ea81f9cdbaac7bea9a08dfbb7d96beae2fc85d865d7188fc826ae970527a"
   }
 }
