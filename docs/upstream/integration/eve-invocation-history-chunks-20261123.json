@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "source_commit": "ce3fb3bcc7e21765e3700079567aa38848d7037e",
+  "gap_keys": [
+    "persistent-session-turn-contract"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/invocation-history-chunks-native/qualification-receipt.json",
+  "worker_receipt_sha256": "617849c0d88028129e4f369a09b6b8662bd13ae164d3e16cad75880ef3da925e",
+  "artifact_manifest_sha256": "b930be31e7c04d0fe879cf9370a16c52cf732e3af0a4653a02ac63d0f621378d",
+  "source_manifest_sha256": "98baa3c6b6261b9f3d011ff5e775e7cc3b07c849d507940d02004e8be63c2c6a",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/invocation-history-chunks-native/source/source.patch",
+  "source_patch_sha256": "cd3782a6d725b91aa80967653f9cb6e2903405b498efc097bf796b9e52c0a181",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-invocation-history-chunks-verification.json",
+  "root_verification_sha256": "09d5b5074354b68edaed5258b79f3c0845ff018987a59049d04a45404c4bb05d",
+  "acceptance_and_limits": [
+    "Partial persistent-session-turn-contract P1 prerequisite; zero whole credit. This repairs existing native invocation-history reading, not the full current fact protocol. Pinned current Eve6fcd4658 invocation eeef13e0 primary is retained for owning scope; native EngineInvocationRuns and RunReadable source establish physical chunk/tail units. No v26/v27 renderer or saved-array migration is claimed.",
+    "Valid native Channel RED packed turn.started and input.requested into one recorded chunk; the old reader stopped after the first decoded event and falsely reported working. GREEN decodes every event in the captured physical prefix, including split Unicode and a final unterminated saved record without polling a live follower past the tail. A later chunk outside the captured tail is not consumed. Short-prefix EOF, invalid negative tails and overflow refuse projection instead of inventing absence.",
+    "The actual Host/Engine/MemoryStore/RunReadable RED captures tail79 then appends a late chunk; deferred relative resolution incorrectly begins at17 rather than16. GREEN resolves the negative offset against the captured tail before constructing the readable, yielding exactly16..79. A separate actual native packed-stream projection retains its question for Alice and returns opaque not-found for Bob. The fixture uses an unexecuted native run and trusted store writes; no model/provider or running service is exercised.",
+    "369 distinct final cases: full Channel library322 plus full Host library47, no ignored cases. Existing invocation ownership, batch-scoped answer/replay, cancellation, failure and route cases remain passing. Strict owning Channel/Host library lint and format pass; two final executable images are retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source. Earlier packed/native-host REDs and focused passes are preserved and excluded.",
+    "Initial Host compilation was stopped by the shared target size guard with exit77 before a test ran; it is not a test failure or pass. Two exact inactive derived executables totaling451834816 raw bytes were compressed and byte-verified before retirement, with both lsof checks empty. Target45614212 to45172964KiB and actual filesystem free delta125489152B were measured. Those cache images are explicitly unqualified and are not release/test evidence. The resumed bounded Host RED then demonstrated the actual cursor race.",
+    "Current stored-line fact rendering, full legacy-source/lifecycle projection and first-turn/caller-scoped persistent invocation settlement remain open. Existing unreadable-event-shape policy is preserved; this increment does not claim strict validation of all historical shapes. No new public wire/Core/private authority schema, Rust signature, dependency/lock, model/provider choice, SDK consumer, System, tenant or Hamster deployment. CLI packaging remains separate from these native source checks."
+  ],
+  "unresolved": [
+    "first-turn and caller-scoped persistent invocation settlement",
+    "full mode-independent session lifetime",
+    "current v26/v27 fact rendering and legacy lifecycle/source projection",
+    "unattended input capability and Task recovery migration"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Partial persistent-session-turn-contract P1 prerequisite; zero whole credit. This repairs existing native invocation-history reading, not the full current fact protocol. Pinned current Eve6fcd4658 invocation eeef13e0 primary is retained for owning scope; native EngineInvocationRuns and RunReadable source establish physical chunk/tail units. No v26/v27 renderer or saved-array migration is claimed. Valid native Channel RED packed turn.started and input.requested into one recorded chunk; the old reader stopped after the first decoded event and falsely reported working. GREEN decodes every event in the captured physical prefix, including split Unicode and a final unterminated saved record without polling a live follower past the tail. A later chunk outside the captured tail is not consumed. Short-prefix EOF, invalid negative tails and overflow refuse projection instead of inventing absence. The actual Host/Engine/MemoryStore/RunReadable RED captures tail79 then appends a late chunk; deferred relative resolution incorrectly begins at17 rather than16. GREEN resolves the negative offset against the captured tail before constructing the readable, yielding exactly16..79. A separate actual native packed-stream projection retains its question for Alice and returns opaque not-found for Bob. The fixture uses an unexecuted native run and trusted store writes; no model/provider or running service is exercised. 369 distinct final cases: full Channel library322 plus full Host library47, no ignored cases. Existing invocation ownership, batch-scoped answer/replay, cancellation, failure and route cases remain passing. Strict owning Channel/Host library lint and format pass; two final executable images are retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source. Earlier packed/native-host REDs and focused passes are preserved and excluded. Initial Host compilation was stopped by the shared target size guard with exit77 before a test ran; it is not a test failure or pass. Two exact inactive derived executables totaling451834816 raw bytes were compressed and byte-verified before retirement, with both lsof checks empty. Target45614212 to45172964KiB and actual filesystem free delta125489152B were measured. Those cache images are explicitly unqualified and are not release/test evidence. The resumed bounded Host RED then demonstrated the actual cursor race. Current stored-line fact rendering, full legacy-source/lifecycle projection and first-turn/caller-scoped persistent invocation settlement remain open. Existing unreadable-event-shape policy is preserved; this increment does not claim strict validation of all historical shapes. No new public wire/Core/private authority schema, Rust signature, dependency/lock, model/provider choice, SDK consumer, System, tenant or Hamster deployment. CLI packaging remains separate from these native source checks.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

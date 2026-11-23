@@ -3,7 +3,7 @@
 //! [`WorkflowAgentInvocationExecution`] starts one task-mode session per invocation through the
 //! route's [`RouteSessionCreator`], binds it to the caller with the reserved
 //! [`INVOCATION_OWNER_ATTRIBUTE`]/[`INVOCATION_TOKEN_ATTRIBUTE`] workflow attributes, and reads
-//! it back by folding the last [`INVOCATION_EVENT_WINDOW_SIZE`] persisted events of the run's
+//! it back by folding the last [`INVOCATION_EVENT_WINDOW_SIZE`] persisted chunks of the run's
 //! stream. Terminal runs report the workflow's return value (or a sanitized failure); pending
 //! input is re-keyed with batch-scoped ids so a delayed retry can never answer a later batch.
 //!
@@ -46,7 +46,7 @@ use crate::route_context::{RouteSessionCreator, RouteSessionInput};
 use crate::runtime::RunInputMessage;
 use crate::send_input::SendPayload;
 
-/// How many trailing persisted events a read folds (`INVOCATION_EVENT_WINDOW_SIZE`).
+/// How many trailing stored chunks a read folds (`INVOCATION_EVENT_WINDOW_SIZE`).
 pub const INVOCATION_EVENT_WINDOW_SIZE: i64 = 64;
 
 /// Suggested client poll interval for non-terminal states.
@@ -96,7 +96,7 @@ pub struct InvocationReadable {
     /// Zero-based index of the last persisted chunk, or `-1` for an empty stream.
     pub tail_index: i64,
     /// Raw NDJSON chunks from the requested start index. May stay open after the tail (a live
-    /// stream); readers stop after the number of events the tail index promises.
+    /// stream); readers stop after the number of stored chunks the tail index promises.
     pub chunks: BoxStream<'static, Result<Bytes, BoxError>>,
 }
 
@@ -408,41 +408,38 @@ impl WorkflowAgentInvocationExecution {
             .runs
             .readable(invocation_id, -INVOCATION_EVENT_WINDOW_SIZE)
             .await?;
-        if readable.tail_index < 0 {
+        if readable.tail_index == -1 {
             return Ok(Vec::new());
         }
-        let expected = (readable.tail_index + 1).min(INVOCATION_EVENT_WINDOW_SIZE) as usize;
+        let expected = readable
+            .tail_index
+            .checked_add(1)
+            .filter(|count| *count > 0)
+            .ok_or("Invocation history has an invalid recorded tail.")?
+            .min(INVOCATION_EVENT_WINDOW_SIZE) as usize;
 
         let mut chunks = readable.chunks;
         let mut decoder = NdjsonDecoder::new();
         let mut events = Vec::new();
-        let mut decoded = 0usize;
-        while decoded < expected {
-            let (lines, finished) = match chunks.next().await {
-                Some(chunk) => (decoder.push(&chunk?), false),
-                None => (decoder.finish().into_iter().collect::<Vec<_>>(), true),
-            };
-            for line in lines {
-                if decoded >= expected {
-                    break;
-                }
-                decoded += 1;
-                // eve's NDJSON reader does not validate event shapes; an event this build
-                // cannot parse is counted toward the window and otherwise ignored.
-                match line.map_err(|error| error.to_string()).and_then(|value| {
-                    normalize_persisted_message_stream_event(value)
-                        .map_err(|error| error.to_string())
-                }) {
-                    Ok(event) => events.push(event),
-                    Err(error) => {
-                        tracing::debug!(%error, invocation_id, "skipping unreadable invocation event");
-                    }
-                }
-            }
-            if finished {
-                break;
-            }
+        for _ in 0..expected {
+            let chunk = chunks
+                .next()
+                .await
+                .ok_or("Invocation history ended before its recorded tail.")??;
+            events.extend(
+                decoder
+                    .push(&chunk)
+                    .into_iter()
+                    .filter_map(|line| parse_invocation_history_event(line, invocation_id)),
+            );
         }
+        // The captured physical tail, rather than EOF on a live follower, ends this prefix.
+        // A final saved record need not include a newline.
+        events.extend(
+            decoder
+                .finish()
+                .and_then(|line| parse_invocation_history_event(line, invocation_id)),
+        );
         Ok(events)
     }
 
@@ -682,6 +679,22 @@ fn replays_resolved_batch(events: &[StreamEvent], responses: &[InputResponse]) -
         }
     }
     true
+}
+
+fn parse_invocation_history_event(
+    line: Result<JsonValue, serde_json::Error>,
+    invocation_id: &str,
+) -> Option<StreamEvent> {
+    // Preserve this reader's legacy event-shape policy; framing/counting grants no authority.
+    match line.map_err(|error| error.to_string()).and_then(|value| {
+        normalize_persisted_message_stream_event(value).map_err(|error| error.to_string())
+    }) {
+        Ok(event) => Some(event),
+        Err(error) => {
+            tracing::debug!(%error, invocation_id, "skipping unreadable invocation event");
+            None
+        }
+    }
 }
 
 fn project_nonterminal(

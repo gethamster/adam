@@ -35,6 +35,34 @@
   },
   "verification": "Partial persistent-session-turn-contract P1 increment; zero whole credit. Pinned current Eve6fcd4658 turn-step ede0b996 applies only resolved turn input outputSchema. Program4196adad, turn dacfcad4, invocation eeef13e0 and channel types a45863cf primary blobs are also Git-SHA1 verified and retained; their SHA256 digests are in the packet manifest. Native Task/Conversation modes no longer impose the agent default schema. Only explicit StepInput.output_schema installs or replaces the schema; a continuation or schema-free input preserves the already-admitted turn schema. The public helper signature, wire input shape, agent definition schema and Task-driven session lifetime are retained. No mode is inferred as output-schema authority. Two real compiled Workflow/Session turn-step cases cover Task/Conversation with configured agent defaults and with/without explicit requested schemas, then retain the requested schema across a second durable step with no new input. Harness model calls in these native step cases are scripted through the existing seam. Existing harness output tests run the actual tool loop using MockModel; no external model/provider call or eval is qualified. 588 distinct final cases: Session library459 with two existing fresh-process probes ignored, actual turn-step73 and existing Harness output56. The output checks include structured final output when a schema is in effect, omission of final_output when none is in effect and invalid structured-output rejection. Strict owning Session library/integration lint and format pass; three final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source. Valid native RED at663deee9 showed Task/no-request acquiring the configured agent-default schema, while its corrected continuation positive already passed. GREEN covers all native matrix/continuation cases. The initial test adapter dropped outputSchema and an assertion inside its workflow callback stranded the fixture; exact owned test process82428 was terminated, its unqualified image/log retained, the fixture forwards the explicit field, and all observations now assert after the actual workflow returns. Earlier RED/focused passes are excluded from final counts. Full mode-independent persistent sessions, delegated/scheduled/MCP turn lifetime, caller result/usage migration, unattended input capability policy and Task failure/recovery remain open. No new wire/Core/private authority schema, public Rust signature, dependency/lock, product model/provider choice, SDK consumer, System, tenant or Hamster deployment.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "1294aae3151c6cd2f30d74bd8db5fdf759946cfe",
+    "original_build_id": "49c51cd8d9af00e148c171fa72f02651b9a106e0281101f8d0a6f53fe79007d5",
+    "signed_generation": 7636,
+    "artifact": {
+      "bytes": 23166169,
+      "sha256": "5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1294aae3151c6cd2f30d74bd8db5fdf759946cfe/5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T16:34:02+00:00",
+      "queued": "2026-11-23T16:34:07+00:00",
+      "started": "2026-11-23T16:34:14+00:00",
+      "finished": "2026-11-23T16:37:29+00:00",
+      "independent_publication_observed": "2026-11-23T16:37:55.136107+00:00",
+      "fresh_cli_smoke": "2026-11-23T16:38:02.530503+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 240.530503,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-explicit-turn-schema/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "b21efb3942647d18a4e41cb9e3d6f343a0695ce77bcf33dc657f600262af4f21",
+    "packet_manifest_sha256": "9bf126b2a9f22428c3c07d6656f6b1f2a1cabc7f7020066c958ff54dd02525e5",
+    "packet_files": 19,
+    "observer": "52259 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "588 native source cases and unchanged recovery paths qualify scoped source behavior. CLI packaging does not establish a deployed SDK consumer; batch counts overlap."
   }
 }

@@ -94,6 +94,17 @@ impl InvocationRuns for EngineInvocationRuns {
             .stream_info(run_id, &adam_workflow::stream_name(None))
             .await?
             .tail_index;
+        // Resolve relative positions against the same tail returned to the invocation reader.
+        // RunReadable otherwise resolves a negative offset lazily against a later append.
+        let start_index = if start_index < 0 {
+            tail_index
+                .checked_add(1)
+                .and_then(|count| count.checked_add(start_index))
+                .map(|index| index.max(0))
+                .ok_or("Invocation history has an invalid recorded tail.")?
+        } else {
+            start_index
+        };
         let readable = self.engine.readable(
             run_id,
             RunReadableOptions {
@@ -118,5 +129,134 @@ impl InvocationRuns for EngineInvocationRuns {
             .cancel_run(run_id, None)
             .await
             .map_err(lookup_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use adam_channel::invocation::metadata::{
+        INVOCATION_OWNER_ATTRIBUTE, INVOCATION_TOKEN_ATTRIBUTE, invocation_owner_key,
+    };
+    use adam_protocol::SessionAuthContext;
+    use adam_workflow::{EngineConfig, MemoryStore, RunWritable, StartOptions, WorkflowRegistry};
+    use bytes::Bytes;
+    use serde_json::json;
+
+    fn caller() -> SessionAuthContext {
+        SessionAuthContext {
+            attributes: Default::default(),
+            authenticator: "test".into(),
+            issuer: None,
+            principal_id: "alice".into(),
+            principal_type: "user".into(),
+            subject: None,
+        }
+    }
+
+    async fn native_history() -> (Arc<Engine>, RunWritable, String) {
+        let registry = WorkflowRegistry::new();
+        registry.register_fn("invocation-history", |_, _| {
+            Box::pin(async { Ok(JsonValue::Null) })
+        });
+        let engine = Engine::new(
+            Arc::new(MemoryStore::new()),
+            registry,
+            EngineConfig::for_deployment("history-test"),
+        );
+        let run = engine
+            .start(
+                "invocation-history",
+                JsonValue::Null,
+                StartOptions {
+                    allow_reserved_attributes: true,
+                    attributes: [
+                        (
+                            INVOCATION_OWNER_ATTRIBUTE.into(),
+                            invocation_owner_key(Some(&caller())),
+                        ),
+                        (
+                            INVOCATION_TOKEN_ATTRIBUTE.into(),
+                            "opaque-invocation".into(),
+                        ),
+                    ]
+                    .into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let run_id = run.run_id().to_string();
+        let writer = RunWritable::new(engine.store().clone(), run_id.clone(), None);
+        (engine, writer, run_id)
+    }
+
+    #[tokio::test]
+    async fn invocation_history_anchors_the_negative_start_to_its_captured_physical_tail() {
+        let (engine, writer, run_id) = native_history().await;
+        for index in 0..80 {
+            writer.write(index.to_string()).await.unwrap();
+        }
+        let runs = EngineInvocationRuns::new(engine);
+        let readable = runs.readable(&run_id, -64).await.unwrap();
+        assert_eq!(readable.tail_index, 79);
+        writer.write("late").await.unwrap();
+        let chunks = readable.chunks.take(64).collect::<Vec<_>>().await;
+        assert_eq!(
+            chunks.first().unwrap().as_ref().unwrap(),
+            &Bytes::from_static(b"16")
+        );
+        assert_eq!(
+            chunks.last().unwrap().as_ref().unwrap(),
+            &Bytes::from_static(b"79")
+        );
+    }
+
+    #[tokio::test]
+    async fn invocation_history_projects_packed_native_chunks_only_for_the_original_caller() {
+        use adam_channel::invocation::{
+            AgentInvocationState, WorkflowAgentInvocationExecution,
+            WorkflowAgentInvocationExecutionInput,
+        };
+        use adam_channel::route_context::RouteSessionCreator;
+        let (engine, writer, run_id) = native_history().await;
+        let started = json!({"type":"turn.started","data":{"turnId":"turn-native","sequence":0}});
+        let request = json!({"type":"input.requested","data":{"turnId":"turn-native","sequence":0,"stepIndex":0,"requests":[{
+            "action":{"kind":"tool-call","callId":"call-native","toolName":"ask_question","input":{}},
+            "kind":"question","requestId":"question-native","prompt":"Proceed?"
+        }]},"meta":{"at":"t","id":"request-source"}});
+        writer
+            .write(format!("{started}\n{request}\n"))
+            .await
+            .unwrap();
+        let execution =
+            WorkflowAgentInvocationExecution::new(WorkflowAgentInvocationExecutionInput {
+                create_session: Arc::new(RouteSessionCreator::new(|_| async {
+                    Err("unexpected create".into())
+                })),
+                from: Arc::new(|_| Err("unexpected dispatch".into())),
+                runs: Arc::new(EngineInvocationRuns::new(engine)),
+            });
+        let invocation = execution
+            .read(Some(&caller()), &run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let AgentInvocationState::InputRequired { input_requests, .. } = invocation.state else {
+            panic!("packed native input was lost: {invocation:?}")
+        };
+        assert_eq!(input_requests.len(), 1);
+        assert_eq!(input_requests.values().next().unwrap().prompt, "Proceed?");
+        let other = SessionAuthContext {
+            principal_id: "bob".into(),
+            ..caller()
+        };
+        assert!(
+            execution
+                .read(Some(&other), &run_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

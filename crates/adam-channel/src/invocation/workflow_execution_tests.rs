@@ -56,6 +56,7 @@ struct FakeRuns {
     events: Mutex<Vec<JsonValue>>,
     trailing_newline: Mutex<bool>,
     readable_calls: Mutex<Vec<i64>>,
+    raw_history: Mutex<Option<(i64, Vec<Bytes>, bool)>>,
     return_value: Mutex<Option<JsonValue>>,
     cancels: Mutex<usize>,
 }
@@ -100,6 +101,17 @@ impl InvocationRuns for FakeRuns {
         start_index: i64,
     ) -> Result<InvocationReadable, BoxError> {
         self.readable_calls.lock().push(start_index);
+        if let Some((tail_index, chunks, held)) = self.raw_history.lock().clone() {
+            let chunks = futures::stream::iter(chunks.into_iter().map(Ok)).boxed();
+            return Ok(InvocationReadable {
+                tail_index,
+                chunks: if held {
+                    chunks.chain(futures::stream::pending()).boxed()
+                } else {
+                    chunks
+                },
+            });
+        }
         let events = self.events.lock().clone();
         let trailing_newline = *self.trailing_newline.lock();
         let count = events.len();
@@ -1166,6 +1178,154 @@ async fn external_agent_owner_is_scoped_to_project_but_survives_reconnection() {
             )
             .unwrap()
             .continuation_token
+        );
+    }
+}
+
+#[tokio::test]
+async fn physical_history_decodes_every_event_packed_into_the_recorded_chunk() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let events = [
+        turn_started("started", 0, "turn_1"),
+        question_requested_with_options("question-source", "2026-07-20T00:00:01.000Z"),
+    ];
+    let chunk = events
+        .iter()
+        .map(|event| format!("{event}\n"))
+        .collect::<String>();
+    *harness.runs.raw_history.lock() = Some((0, vec![Bytes::from(chunk)], true));
+    let invocation = harness
+        .execution()
+        .read(Some(&auth()), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+    let AgentInvocationState::InputRequired { input_requests, .. } = invocation.state else {
+        panic!("a packed current request must remain visible: {invocation:?}")
+    };
+    let id = invocation_input_request_id("question-source", "question");
+    assert_eq!(input_requests[&id].prompt, "Proceed?");
+    assert!(harness.delivered().is_empty());
+}
+
+#[tokio::test]
+async fn physical_history_stops_at_a_split_unicode_record_tail_without_waiting_for_live_eof() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let mut event = question_requested_with_options("question-source", "2026-07-20T00:00:01.000Z");
+    event["data"]["requests"][0]["prompt"] = json!("Proceed with 秘密?");
+    let raw = format!("{event}\n").into_bytes();
+    let split = raw
+        .windows("秘密".len())
+        .position(|part| part == "秘密".as_bytes())
+        .unwrap()
+        + 1;
+    *harness.runs.raw_history.lock() = Some((
+        2,
+        vec![
+            Bytes::copy_from_slice(&raw[..split]),
+            Bytes::copy_from_slice(&raw[split..split + 1]),
+            Bytes::copy_from_slice(&raw[split + 1..]),
+        ],
+        true,
+    ));
+    let execution = harness.execution();
+    let invocation = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        execution.read(Some(&auth()), "wrun_invocation"),
+    )
+    .await
+    .expect("recorded tail ends the read")
+    .unwrap()
+    .unwrap();
+    let AgentInvocationState::InputRequired { input_requests, .. } = invocation.state else {
+        panic!("split record lost: {invocation:?}")
+    };
+    assert_eq!(
+        input_requests.values().next().unwrap().prompt,
+        "Proceed with 秘密?"
+    );
+}
+
+#[tokio::test]
+async fn physical_history_flushes_a_saved_unterminated_record_without_following_the_live_stream() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let event = question_requested_with_options("question-source", "2026-07-20T00:00:01.000Z");
+    *harness.runs.raw_history.lock() = Some((0, vec![Bytes::from(event.to_string())], true));
+    let execution = harness.execution();
+    let invocation = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        execution.read(Some(&auth()), "wrun_invocation"),
+    )
+    .await
+    .expect("unterminated recorded tail ends the read")
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        invocation.state,
+        AgentInvocationState::InputRequired { .. }
+    ));
+}
+
+#[tokio::test]
+async fn physical_history_never_consumes_a_later_chunk_beyond_the_captured_tail() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    let question = question_requested_with_options("question-source", "2026-07-20T00:00:01.000Z");
+    let later = turn_started("later", 1, "turn_2");
+    *harness.runs.raw_history.lock() = Some((
+        0,
+        vec![
+            Bytes::from(format!("{question}\n")),
+            Bytes::from(format!("{later}\n")),
+        ],
+        true,
+    ));
+    let invocation = harness
+        .execution()
+        .read(Some(&auth()), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        invocation.state,
+        AgentInvocationState::InputRequired { .. }
+    ));
+}
+
+#[tokio::test]
+async fn physical_history_refuses_a_short_prefix_instead_of_projecting_false_absence() {
+    let harness = Harness::new();
+    harness.runs.resolve_run(run(InvocationRunStatus::Running));
+    *harness.runs.raw_history.lock() = Some((1, vec![Bytes::from_static(b"\n")], false));
+    let error = harness
+        .execution()
+        .read(Some(&auth()), "wrun_invocation")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Invocation history ended before its recorded tail."
+    );
+    assert!(harness.delivered().is_empty());
+}
+
+#[tokio::test]
+async fn physical_history_validates_its_tail_before_polling_a_live_source() {
+    for tail in [-2, i64::MAX] {
+        let harness = Harness::new();
+        harness.runs.resolve_run(run(InvocationRunStatus::Running));
+        *harness.runs.raw_history.lock() = Some((tail, Vec::new(), true));
+        let error = harness
+            .execution()
+            .read(Some(&auth()), "wrun_invocation")
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Invocation history has an invalid recorded tail."
         );
     }
 }

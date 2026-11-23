@@ -35,7 +35,57 @@
   },
   "verification": "Partial exhausted-turn-step-recovery P1 increment; zero whole credit. A real native Workflow/Session owner RED published turn.completed then exhausted four generic harness failures; recovery incorrectly appended step.failed and turn.failed TURN_FAILED for the exact same turn. The original exact native RED and image are retained. No provider/model call or caller authorization is faked to qualify this boundary. The native owner reads only its own default Session stream to a captured physical end, in finite128-chunk pages. Each complete/trailing NDJSON line is parsed from strict UTF8 bytes and normalized through the existing persisted-event protocol. Malformed/unknown history, inconsistent/empty pages, read errors and an invalid namespace/owner cannot establish absence of a terminal outcome. There is no new history quota, live following read or public terminal/recovery authority. Already-published turn.completed, turn.failed or turn.cancelled must match both retained turn ID and sequence. Session completion or the exact owning session failure also refuses settlement. A private retained failed-attempt result is checked before another harness/model admission, and exhaustion checks again before emitting replacement failure. Native write ownership is reconfirmed after the finite read; a stop observed before emission returns retained state. Foreign turn/sequence terminal controls preserve normal recovery and cannot borrow this refusal. Actual compiled native tests cover all five owned terminal dispositions with one harness invocation and no contradictory failure, plus foreign ID/sequence controls with normal four-attempt recoverable failure. Existing history retention, no adapted-input replay, first-call recovery, stop, malformed pending-owner and next-message cases pass. Two pure parsing/identity cases cover wrong source/sequence, missing/malformed history and invalid UTF8. 559 distinct final cases: Session library457 with two existing fresh-process probes ignored, actual turn-step71, owner31. Strict owning library/integration lint and format pass; three final executable images retained and byte-verified before raw retirement under44GiB. Earlier focused and prior-settlement-only passes are retained and excluded from final counts. One inactive derived old cache image was byte-preserved before bounded cache reuse and is explicitly unqualified. This guard refuses contradiction/replay; it does not reconstruct or acknowledge an already-published terminal outcome. Open consent/runtime retirement, Task/control recovery, global owner availability and safe successor/address replacement remain open. No new public wire/Core/private authority schema, dependency/lock, product model/provider selection, SDK consumer, System, tenant or Hamster deployment. Provider evals do not qualify this store/retry boundary and were not added.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "original_built_and_retained; own_independent_preview_not_observed",
+    "accepted_source_commit": "bb97302dde77e3ffd7717292a3b08941951a86fb",
+    "original_build_id": "0360a77cada9a46f3665f198ed7fcaf9b468b84309854a2b86ed59243f0b43b7",
+    "own_fresh_cli_smoke": false,
+    "artifact": {
+      "name": "adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz",
+      "sha256": "5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7",
+      "size": 23166169
+    },
+    "retained_publication_status": "succeeded",
+    "timeline_epoch": {
+      "queued_at": 1795450573,
+      "started_at": 1795450911,
+      "finished_at": 1795452171
+    },
+    "descendant_publication": "qualified_1294aae3_signed7636",
+    "observer_disposition": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-exhausted-terminal-history/observer-disposition.json",
+    "observer_disposition_sha256": "2b53ee82516e5002235f36052edcfa9aa904ad28e05d54ffd0103c7a67769bbd",
+    "packet_manifest_sha256": "d3db821749101d987236389e1163008f5a81c628f6346e5e36c1c2c7866385ad",
+    "hamster_deployment": "excluded_by_user"
   },
-  "verification_scope": "Native owner, Workflow retry, private checkpoint and Session stream paths are actual compiled code. Harness model calls are scripted through the existing harness_step seam; no live model/provider call or provider eval is qualified."
+  "verification_scope": "Native owner, Workflow retry, private checkpoint and Session stream paths are actual compiled code. Harness model calls are scripted through the existing harness_step seam; no live model/provider call or provider eval is qualified.",
+  "carried_forward_publication": {
+    "status": "qualified",
+    "accepted_source_commit": "1294aae3151c6cd2f30d74bd8db5fdf759946cfe",
+    "original_build_id": "49c51cd8d9af00e148c171fa72f02651b9a106e0281101f8d0a6f53fe79007d5",
+    "signed_generation": 7636,
+    "artifact": {
+      "bytes": 23166169,
+      "sha256": "5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1294aae3151c6cd2f30d74bd8db5fdf759946cfe/5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T16:34:02+00:00",
+      "queued": "2026-11-23T16:34:07+00:00",
+      "started": "2026-11-23T16:34:14+00:00",
+      "finished": "2026-11-23T16:37:29+00:00",
+      "independent_publication_observed": "2026-11-23T16:37:55.136107+00:00",
+      "fresh_cli_smoke": "2026-11-23T16:38:02.530503+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 240.530503,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-explicit-turn-schema/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "b21efb3942647d18a4e41cb9e3d6f343a0695ce77bcf33dc657f600262af4f21",
+    "packet_manifest_sha256": "9bf126b2a9f22428c3c07d6656f6b1f2a1cabc7f7020066c958ff54dd02525e5",
+    "packet_files": 19,
+    "observer": "52259 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "588 native source cases and unchanged recovery paths qualify scoped source behavior. CLI packaging does not establish a deployed SDK consumer; batch counts overlap."
+  }
 }
