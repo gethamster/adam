@@ -292,6 +292,14 @@ fn build_ensure_input(
         },
     );
 
+    let session_key = retained_owner_session_key(
+        backend.name(),
+        &keys.session_key,
+        session_id,
+        &session_info,
+        session,
+    )?;
+
     let app_root = bundle
         .compiled_artifacts_source
         .sandbox_app_root()
@@ -324,7 +332,7 @@ fn build_ensure_input(
     Ok(Some(EnsureSandboxAccessInput {
         backend,
         template_key: keys.template_key,
-        session_key: keys.session_key,
+        session_key,
         app_root,
         owns_sandbox,
         tags: Some(tags),
@@ -338,6 +346,28 @@ fn build_ensure_input(
         before_templated_create,
         run_on_session_step: None,
     }))
+}
+
+/// Preserve the existing physical resource identifier across a derivation upgrade.
+/// A checkpoint from another owner is never authority to pin that resource.
+fn retained_owner_session_key(
+    backend_name: &str,
+    derived: &str,
+    owner: &str,
+    info: &SessionInfo,
+    session: &HarnessSession,
+) -> Result<String, BoxError> {
+    let Some(state) = session
+        .sandbox_state
+        .as_ref()
+        .filter(|s| s.backend_name == backend_name)
+    else {
+        return Ok(derived.into());
+    };
+    if session.session_id != owner || info.id != owner || state.session_key.is_empty() {
+        return Err("Sandbox checkpoint has no matching owning session identity.".into());
+    }
+    Ok(state.session_key.clone())
 }
 
 /// Whether the active node owns its sandbox, as opposed to sharing a parent's
@@ -1146,6 +1176,111 @@ mod tests {
             parent_backend.seen_existing_metadata.lock().len(),
             1,
             "the inherited (parent) backend must open exactly one sandbox"
+        );
+    }
+    #[tokio::test]
+    async fn derivation_upgrade_preserves_checkpointed_key_and_physical_metadata() {
+        let backend = Arc::new(RecordingFakeBackend {
+            seen_existing_metadata: Arc::new(parking_lot::Mutex::new(Vec::new())),
+        });
+        let mut definition = sandbox_definition(false);
+        definition.backend = Some(SandboxBackendSource::Value(backend.clone()));
+        let bundle = minimal_bundle(RuntimeSandboxRegistry {
+            sandbox: RuntimeRegisteredSandbox {
+                definition,
+                workspace_resource_root: workspace_resource_root(),
+                inheritance: None,
+            },
+        });
+        let metadata = serde_json::json!({"container":"existing-before-derivation-upgrade"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let session = HarnessSession {
+            session_id: "sess-1".into(),
+            sandbox_state: Some(SandboxBackendSessionState {
+                backend_name: backend.name().into(),
+                session_key: "previous-version-live-key".into(),
+                metadata: metadata.clone(),
+            }),
+            ..Default::default()
+        };
+        let input = build_ensure_input(&bundle, "sess-1", sandbox_session_info(), None, &session)
+            .unwrap()
+            .unwrap();
+        assert_eq!(input.session_key, "previous-version-live-key");
+        let access = ensure_sandbox_access(input);
+        access.get().await.unwrap();
+        assert_eq!(*backend.seen_existing_metadata.lock(), vec![Some(metadata)]);
+        assert_eq!(
+            access
+                .capture_state_for_commit()
+                .await
+                .unwrap()
+                .unwrap()
+                .session_key,
+            "previous-version-live-key"
+        );
+    }
+
+    #[test]
+    fn checkpoint_key_pinning_requires_matching_owner_and_nonempty_identity() {
+        let state = SandboxBackendSessionState {
+            backend_name: "docker".into(),
+            session_key: "retained".into(),
+            metadata: Default::default(),
+        };
+        let session = HarnessSession {
+            session_id: "sess-1".into(),
+            sandbox_state: Some(state.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            retained_owner_session_key(
+                "docker",
+                "new",
+                "sess-1",
+                &sandbox_session_info(),
+                &session
+            )
+            .unwrap(),
+            "retained"
+        );
+        assert!(
+            retained_owner_session_key(
+                "docker",
+                "new",
+                "another-owner",
+                &sandbox_session_info(),
+                &session
+            )
+            .is_err()
+        );
+        let wrong_info = sandbox_session_info_for("another-owner");
+        assert!(
+            retained_owner_session_key("docker", "new", "sess-1", &wrong_info, &session).is_err()
+        );
+        let empty = HarnessSession {
+            sandbox_state: Some(SandboxBackendSessionState {
+                session_key: String::new(),
+                ..state
+            }),
+            ..session.clone()
+        };
+        assert!(
+            retained_owner_session_key("docker", "new", "sess-1", &sandbox_session_info(), &empty)
+                .is_err()
+        );
+        assert_eq!(
+            retained_owner_session_key(
+                "process",
+                "new",
+                "sess-1",
+                &sandbox_session_info(),
+                &session
+            )
+            .unwrap(),
+            "new"
         );
     }
 }

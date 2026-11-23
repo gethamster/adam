@@ -11719,8 +11719,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Verified partial increments: same-host independent Docker opens serialize through initialization, and retained shared Docker private authority can now resolve initialized resources by current session key without a parent checkpoint, journal the immutable target and complete cleanup/checkpoint/ACK with explicit park/replay.546 distinct relevant checks pass. Runtime key derivation still rotates with template/source; nonshared/default/factory lifecycle and provider API requirements remain open. Blocked disposition retained; no whole-gap credit or Hamster deployment.",
+        "reason": "Verified partial Native increments now cover concurrent same-host Docker opens, live key derivation from namespace/full owner independently of template/node/source/build, retention of existing checkpointed keys/physical metadata with owner checks, and checkpoint-free initialized shared Docker cleanup with journaled target and explicit park/replay.840 distinct relevant checks pass. Nonshared/default/factory terminal lifecycle, historical uncheckpointed resources and remaining provider API requirements remain open. Blocked disposition retained; no whole-gap credit or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-sandbox-owner-identity-20261122.json",
           "docs/upstream/integration/eve-sandbox-key-lookup-20261122.json",
           "docs/upstream/integration/eve-sandbox-concurrent-opens-20261122.json",
           "docs/upstream/eve-review-20261117.json",

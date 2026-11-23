@@ -293,7 +293,15 @@ uses the original immutable target. Native qualification covers an independent S
 process initializing the resource before any parent checkpoint, followed by real
 terminal finalization and post-ACK workflow park/replay. The workflow store in that
 check is in memory; operating-system restart of the workflow is not established.
-Runtime session keys still rotate with template/source changes.
+Live runtime keys hash the full owner session ID within the provider application
+namespace, independently of template content, node/source identity and generator
+version. Prepared template keys still change with their content. Checkpointed
+resource keys from previous derivation remain pinned to the same matching owner
+and backend, preserving the existing physical resource and initialization state.
+Changing the backend selects its new namespace; a foreign or empty checkpoint
+identity does not authorize reattachment. Historical resources created before
+this derivation change without any checkpoint are not discovered by guessing old
+keys.
 
 Nonshared restart cleanup, legacy resources without creation generations,
 already-missing resources without private cleanup proof, and stale checkpoints

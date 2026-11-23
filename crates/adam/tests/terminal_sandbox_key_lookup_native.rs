@@ -38,16 +38,21 @@ use serde_json::json;
     clippy::disallowed_methods,
     reason = "Native fixture configuration is read outside workflow bodies."
 )]
-fn configured_backend(root: &std::path::Path) -> DockerBackend {
+fn configured_backend(root: &std::path::Path, phase: &str) -> DockerBackend {
     DockerBackend::with_options(DockerSandboxCreateOptions {
-        image: Some(
-            std::env::var("ADAM_ISOLATION_TEST_IMAGE").expect("retained immutable native image"),
-        ),
+        image: Some(if phase == "second" {
+            "adam-native-identity-missing:never".into()
+        } else {
+            std::env::var("ADAM_ISOLATION_TEST_IMAGE").expect("retained immutable native image")
+        }),
+        env: Some(std::collections::BTreeMap::from([(
+            "ADAM_NATIVE_IDENTITY_PHASE".into(),
+            phase.into(),
+        )])),
         workspace_volume: true,
         shared_state_directory: Some(root.join("authority").canonicalize().unwrap()),
         network_policy: Some(SandboxNetworkPolicy::DENY_ALL),
         pull_policy: Some(DockerSandboxPullPolicy::Never),
-        ..Default::default()
     })
     .unwrap()
 }
@@ -61,11 +66,37 @@ async fn independent_initializer() {
         serde_json::from_slice(&std::fs::read(root.join("input.json")).unwrap()).unwrap();
     let key = input["key"].as_str().unwrap();
     let owner = input["owner"].as_str().unwrap();
-    let backend = configured_backend(&root);
+    let phase = input["phase"].as_str().unwrap();
+    bundle::install_bundle().await;
+    let bundle = adam_runtime::compiled_agent_cache::get_compiled_runtime_agent_bundle(
+        &RuntimeCompiledArtifactsSource::bundled(),
+        None,
+    )
+    .await
+    .unwrap();
+    let plan = adam_runtime::sandbox_keys::RuntimeSandboxTemplatePlan::WorkspaceContent {
+        content_hash: Some(phase.into()),
+    };
+    let keys = create_runtime_sandbox_keys(
+        &adam_runtime::runtime_session::get_active_runtime_session(),
+        CreateRuntimeSandboxKeysInput {
+            backend_name: "docker",
+            compiled_artifacts_source: &bundle.compiled_artifacts_source,
+            node_id: phase,
+            session_id: owner,
+            source_id: phase,
+            template_plan: &plan,
+        },
+    );
+    assert_eq!(
+        keys.session_key, key,
+        "independent runtime derivation must agree despite changed template/node/source"
+    );
+    let backend = configured_backend(&root, phase);
     let handle = backend
         .create(SandboxBackendCreateInput {
-            template_key: None,
-            session_key: key.into(),
+            template_key: (phase == "second").then_some(keys.template_key.clone().unwrap()),
+            session_key: keys.session_key.clone(),
             existing_metadata: None,
             tags: Some(std::collections::BTreeMap::from([(
                 "sessionId".into(),
@@ -77,14 +108,28 @@ async fn independent_initializer() {
         })
         .await
         .unwrap();
-    handle
+    if phase == "first" {
+        handle
+            .session()
+            .write_text_file(
+                "no-checkpoint.txt",
+                "initialized-without-parent-checkpoint".into(),
+            )
+            .await
+            .unwrap();
+    }
+    let retained = handle
         .session()
-        .write_text_file(
-            "no-checkpoint.txt",
-            "initialized-without-parent-checkpoint".into(),
-        )
+        .run(adam_definitions::sandbox::SandboxRunOptions::shell(
+            "cat /workspace/no-checkpoint.txt; printf '\n%s' \"$ADAM_NATIVE_IDENTITY_PHASE\"",
+        ))
         .await
         .unwrap();
+    assert_eq!(retained.exit_code, 0);
+    assert_eq!(
+        retained.stdout,
+        "initialized-without-parent-checkpoint\nfirst"
+    );
     // Diagnostics are not supplied to finalization. Never call capture_state or checkpoint.
     let info = backend
         .client()
@@ -92,8 +137,8 @@ async fn independent_initializer() {
         .await
         .unwrap();
     std::fs::write(
-        root.join("initializer.json"),
-        serde_json::to_vec_pretty(&json!({"id":info.id})).unwrap(),
+        root.join(format!("initializer-{phase}.json")),
+        serde_json::to_vec_pretty(&json!({"id":info.id,"sessionKey":keys.session_key,"templateKey":keys.template_key,"retained":retained.stdout,"image":info.config.and_then(|c|c.image)})).unwrap(),
     )
     .unwrap();
 }
@@ -121,7 +166,7 @@ async fn uncheckpointed_initialized_resource_is_released_by_real_terminal_workfl
     )
     .unwrap();
     let owner = format!("p1-keyless-{}", std::process::id());
-    let backend = Arc::new(configured_backend(root.path()));
+    let backend = Arc::new(configured_backend(root.path(), "first"));
     backend
         .client()
         .ping()
@@ -164,7 +209,8 @@ async fn uncheckpointed_initialized_resource_is_released_by_real_terminal_workfl
     );
     std::fs::write(
         root.path().join("input.json"),
-        serde_json::to_vec_pretty(&json!({"owner":owner,"key":keys.session_key})).unwrap(),
+        serde_json::to_vec_pretty(&json!({"owner":owner,"key":keys.session_key,"phase":"first"}))
+            .unwrap(),
     )
     .unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -184,7 +230,7 @@ async fn uncheckpointed_initialized_resource_is_released_by_real_terminal_workfl
         "native initializer failed; retained diagnostics"
     );
     let diagnostic: JsonValue =
-        serde_json::from_slice(&std::fs::read(root.path().join("initializer.json")).unwrap())
+        serde_json::from_slice(&std::fs::read(root.path().join("initializer-first.json")).unwrap())
             .unwrap();
     let container = diagnostic["id"].as_str().unwrap().to_owned();
     assert!(
@@ -194,6 +240,41 @@ async fn uncheckpointed_initialized_resource_is_released_by_real_terminal_workfl
             .await
             .is_ok()
     );
+    backend
+        .client()
+        .stop_container(&container, None)
+        .await
+        .unwrap();
+    std::fs::write(
+        root.path().join("input.json"),
+        serde_json::to_vec_pretty(&json!({"owner":owner,"key":keys.session_key,"phase":"second"}))
+            .unwrap(),
+    )
+    .unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "independent_initializer",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("ADAM_TERMINAL_LOOKUP_ROOT", root.path())
+        .output()
+        .unwrap();
+    std::fs::write(root.path().join("reopen.stdout"), output.stdout).unwrap();
+    std::fs::write(root.path().join("reopen.stderr"), output.stderr).unwrap();
+    assert!(
+        output.status.success(),
+        "changed-template SDK reopen failed; diagnostics retained"
+    );
+    let reopened: JsonValue = serde_json::from_slice(
+        &std::fs::read(root.path().join("initializer-second.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(reopened["id"], diagnostic["id"]);
+    assert_eq!(reopened["sessionKey"], diagnostic["sessionKey"]);
+    assert_ne!(reopened["templateKey"], diagnostic["templateKey"]);
+    assert_eq!(reopened["image"], diagnostic["image"]);
     let checkpoint = create_durable_session_state(&HarnessSession {
         session_id: owner.clone(),
         ..Default::default()

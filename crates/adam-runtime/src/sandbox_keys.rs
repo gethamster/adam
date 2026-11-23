@@ -72,7 +72,7 @@ pub struct CreateRuntimeSandboxKeysInput<'a> {
     pub template_plan: &'a RuntimeSandboxTemplatePlan,
 }
 
-/// Derived keys: the session key rotates exactly when the template content rotates.
+/// Templates follow prepared content; live session identity follows namespace and full owner ID.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeSandboxKeys {
     pub session_key: String,
@@ -102,7 +102,7 @@ pub fn create_runtime_sandbox_keys(
         input.template_plan,
     );
     RuntimeSandboxKeys {
-        session_key: build_session_key(input.backend_name, input.node_id, input.session_id, &parts),
+        session_key: build_session_key(input.backend_name, input.session_id, &parts),
         template_key: build_template_key(input.backend_name, &parts),
     }
 }
@@ -232,27 +232,20 @@ fn build_template_key(backend_name: &str, parts: &KeyParts) -> Option<String> {
     )))
 }
 
-/// Session keys are pinned per durable session and fold in the sandbox definition's version
-/// hash, never the adam version.
-fn build_session_key(
-    backend_name: &str,
-    node_id: &str,
-    session_id: &str,
-    parts: &KeyParts,
-) -> String {
-    let version = stable_hash(&format!(
-        "{RUNTIME_SANDBOX_CONTRACT_VERSION}:{}",
-        parts
-            .version_hash
-            .clone()
-            .unwrap_or_else(|| "none".to_string())
-    ))[..12]
-        .to_string();
-    let node_scope = sanitize_key(node_id);
-    sanitize_key(&format!(
-        "eve-sbx-ses-{backend_name}-{}-{version}-{session_id}-{node_scope}",
-        parts.session_scope
-    ))
+/// Live resource identity excludes template content, source/node and generator versions.
+/// Hash framed, unsanitized inputs so long or punctuation-rich owner IDs remain distinct.
+fn build_session_key(backend_name: &str, session_id: &str, parts: &KeyParts) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"adam-sandbox-owner-session-v1");
+    for component in [backend_name, parts.session_scope.as_str(), session_id] {
+        digest.update((component.len() as u64).to_be_bytes());
+        digest.update(component.as_bytes());
+    }
+    let backend_label: String = sanitize_key(backend_name).chars().take(16).collect();
+    format!(
+        "eve-sbx-ses-{backend_label}-{}",
+        hex::encode(digest.finalize())
+    )
 }
 
 /// The stable per-application identity of a bundled source: the root agent's name plus a hash of
@@ -264,8 +257,8 @@ fn build_session_key(
 /// this, two apps on one host whose session ids coincide (channel-derived ids, say) with the same
 /// node would share one session container. Only session keys take this scope. Template keys keep
 /// eve's: they are content-addressed, and eve's prewarm scenario requires identical content to
-/// map to one template across deploy roots. Sessions keyed under the old shared scope start in a
-/// new container once, as they do when content changes.
+/// map to one template across deploy roots. Existing checkpointed resource keys are retained by the owning session provider;
+/// new live identities do not change with template content.
 pub fn resolve_bundled_sandbox_app_identity(
     session: &RuntimeSession,
     source: &RuntimeCompiledArtifactsSource,
@@ -387,11 +380,9 @@ mod tests {
         assert_eq!(none, None);
     }
 
-    /// eve `keys.test.ts`: "rotates the session key when the sandbox content changes". The
-    /// template key rotates with it: the content hash is the hash of the compiled workspace and
-    /// skills tree the prewarm seed files are materialized from.
+    /// Template changes affect future creation, while the same owner keeps its live resource.
     #[test]
-    fn rotates_the_template_and_session_keys_when_the_seeded_content_changes() {
+    fn rotates_only_the_template_key_when_the_seeded_content_changes() {
         let session = RuntimeSession::new("test");
         let source = RuntimeCompiledArtifactsSource::Bundled;
         let keys = |plan: RuntimeSandboxTemplatePlan| {
@@ -431,7 +422,7 @@ mod tests {
         ] {
             let (before, after) = (keys(before), keys(after));
             assert_ne!(before.template_key, after.template_key);
-            assert_ne!(before.session_key, after.session_key);
+            assert_eq!(before.session_key, after.session_key);
         }
     }
 
@@ -586,7 +577,7 @@ mod tests {
             template_plan,
         );
         RuntimeSandboxKeys {
-            session_key: build_session_key(backend_name, "__root__", "session_1", &parts),
+            session_key: build_session_key(backend_name, "session_1", &parts),
             template_key: build_template_key(backend_name, &parts),
         }
     }
@@ -712,10 +703,10 @@ mod tests {
     }
 
     #[test]
-    fn rotates_the_session_key_when_the_sandbox_content_changes() {
+    fn retains_the_session_key_when_the_sandbox_content_changes() {
         let first = derive_session_key(Some(metadata_fixture("1.0.0")), CONTENT_HASH);
         let second = derive_session_key(Some(metadata_fixture("1.0.0")), &"b".repeat(64));
-        assert_ne!(first, second);
+        assert_eq!(first, second);
     }
 
     #[test]
@@ -740,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn rotates_both_bootstrap_keys_when_sandbox_inputs_change() {
+    fn rotates_only_bootstrap_template_key_when_sandbox_inputs_change() {
         let first = derive_bootstrap_keys(
             Some(metadata_fixture("1.0.0")),
             &bootstrap_plan("sandbox-source-v1", None, None),
@@ -752,7 +743,7 @@ mod tests {
         ] {
             let second = derive_bootstrap_keys(Some(metadata_fixture("1.0.0")), &change);
             assert_ne!(second.template_key, first.template_key, "{change:?}");
-            assert_ne!(second.session_key, first.session_key, "{change:?}");
+            assert_eq!(second.session_key, first.session_key, "{change:?}");
         }
     }
 
@@ -783,6 +774,73 @@ mod tests {
         assert_eq!(
             derive_template_key(None).as_deref(),
             Some(expected_template_key("bundled", GENERATOR_VERSION).as_str())
+        );
+    }
+    #[test]
+    fn live_identity_uses_full_owner_and_provider_namespace_only() {
+        let derive = |backend: &str,
+                      namespace: &str,
+                      owner: &str,
+                      node: &str,
+                      source: &str,
+                      plan: &RuntimeSandboxTemplatePlan| {
+            let parts = derive_key_parts_with(
+                None,
+                Some(namespace),
+                &|_| None,
+                backend,
+                &RuntimeCompiledArtifactsSource::Bundled,
+                node,
+                source,
+                plan,
+            );
+            build_session_key(backend, owner, &parts)
+        };
+        let none = RuntimeSandboxTemplatePlan::None;
+        let content = workspace_plan("changed-content");
+        let original = derive("docker", "app-a", "owner", "node-a", "source-a", &none);
+        assert_eq!(
+            original,
+            derive("docker", "app-a", "owner", "node-b", "source-b", &content)
+        );
+        assert_ne!(
+            original,
+            derive("docker", "app-b", "owner", "node-a", "source-a", &none)
+        );
+        assert_ne!(
+            original,
+            derive("process", "app-a", "owner", "node-a", "source-a", &none)
+        );
+        for (left, right) in [
+            ("owner/a".into(), "owner?a".into()),
+            (
+                format!("{}-one", "x".repeat(200)),
+                format!("{}-two", "x".repeat(200)),
+            ),
+            ("é".into(), "ø".into()),
+        ] {
+            let first = derive("docker", "app-a", &left, "node-a", "source-a", &none);
+            let second = derive("docker", "app-a", &right, "node-a", "source-a", &none);
+            assert_ne!(first, second);
+            assert!(first.len() <= 120 && second.len() <= 120);
+        }
+        assert_ne!(
+            derive(
+                "same-prefix-backend-one",
+                "app-a",
+                "owner",
+                "node-a",
+                "source-a",
+                &none
+            ),
+            derive(
+                "same-prefix-backend-two",
+                "app-a",
+                "owner",
+                "node-a",
+                "source-a",
+                &none
+            )
         );
     }
 }
