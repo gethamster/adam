@@ -21,7 +21,41 @@
     "Component publication is pending. No SDK consumer, System, tenant or Hamster deployment. Existing signature/build publication is separate from SDK semantic proof."
   ],
   "cli_component_publication": {
-    "status": "pending"
+    "status": "qualified",
+    "accepted_source_commit": "d3e59254306ecc8b1dda6a6c5361e6b720e5f8bc",
+    "qualified_native_source": "520179cbe1b7224c4ee61727ab4743109eece4e1",
+    "source_tree": "0b72e7eeb47faaddc5dd63d0ce8c253f590b5b12",
+    "original_build_id": "79146c0949e7938bb7034e683c56a9b0ad98caad8c1e90b19efabc743f8c8a02",
+    "signed_generation": 7292,
+    "artifact": {
+      "bytes": 23098067,
+      "sha256": "c9a10dc77911117bb228cfde23a6a18e0f923eabbb9ebbce0f886003bbdbe795",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/d3e59254306ecc8b1dda6a6c5361e6b720e5f8bc/c9a10dc77911117bb228cfde23a6a18e0f923eabbb9ebbce0f886003bbdbe795/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7289": true,
+    "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T02:42:04+00:00",
+      "queued": "2026-11-23T02:42:10+00:00",
+      "started": "2026-11-23T02:43:43+00:00",
+      "finished": "2026-11-23T02:47:03+00:00",
+      "independent_publication_observed": "2026-11-23T02:47:16.801694+00:00",
+      "fresh_cli_smoke": "2026-11-23T02:47:22.373720+00:00"
+    },
+    "queue_wait_seconds": 93,
+    "build_execution_seconds": 200,
+    "commit_to_cli_packaging_smoke_seconds": 318.37372,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-mounted-channel-scope/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "ab26f7e587cf81132ee39c8da9aa434e500906425dc40eacc95b0c12551bd9b0",
+    "packet_manifest_sha256": "ddf8cd74fded7b2f19550806064338aa8a71e50de7f0c083ea90ec5aa04a6d66",
+    "root_verification_sha256": "9ee11de58226381081a9a4935ce51b0abcf7acf8c351fb0907e067c1378318f0",
+    "packet_files": 18,
+    "observer": "2457 completed exit0; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Native SDK778 proofs and fresh CLI component publication are separate. Zero whole-gap credit; no SDK consumer, System or tenant deployment."
   },
   "requested_scope": {
     "hamster_deployment": "excluded_by_user",

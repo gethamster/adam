@@ -24661,9 +24661,11 @@
       "candidate": "02c75bdb7fd36cac4e06128686bd6ac0a2e10475",
       "evidence": "docs/upstream/integration/eve-extension-distribution-20261122.json",
       "finding": "The broader installed-package Runtime test calls resolved channel fetch and loses retained mount config ancestry. Same panic on canonical main and manifest candidate; direct raw schedule callback in this old fixture also needs the supported scoped loader path. No distribution regression or extra gap credit.",
-      "verification": "778 distinct passes:316 Channel +80 Definitions +378 Runtime libraries and four complete mounted Runtime scenarios. Interleaved mounts, deferred route work, later WebSocket and adapter callbacks retain owner scope and restore caller; delivery source coordinates preserved. Two strict groups/eight-file formatting pass. Root verified69 sealed artifacts/six images; zero whole-gap credit, durable mount state remains open. Component publication pending.",
+      "verification": "778 distinct passes:316 Channel +80 Definitions +378 Runtime libraries and four complete mounted Runtime scenarios. Interleaved mounts, deferred route work, later WebSocket and adapter callbacks retain owner scope and restore caller; delivery source coordinates preserved. Two strict groups/eight-file formatting pass. Root verified69 sealed artifacts/six images; zero whole-gap credit, durable mount state remains open. Component publication pending. Signed7292 component publication qualified via original79146c09, archivec9a10dc7 and actual fresh Linux CLI at02:47:22.373720UTC in318.373720s (93s queued/200s building). Both saved signatures and source/tree/recipe/archive binding pass; Root verified18 publication artifacts. No deployment.",
       "qualified_native_source": "520179cbe1b7224c4ee61727ab4743109eece4e1",
-      "fix_evidence": "docs/upstream/integration/eve-mounted-channel-config-scope-20261122.json"
+      "fix_evidence": "docs/upstream/integration/eve-mounted-channel-config-scope-20261122.json",
+      "publication_generation": 7292,
+      "publication_source_commit": "d3e59254306ecc8b1dda6a6c5361e6b720e5f8bc"
     }
   }
 }
