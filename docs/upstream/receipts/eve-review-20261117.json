@@ -11719,8 +11719,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Native providers reopen resources by derived keys and owner hooks are lazy, but keys rotate with prepared template/source and concurrent Docker creation has an inspect/create race. The current upsert contract requires stable owner identity across processes and deployments and cleanup by key with null recorded state. Removed generation fields, Vercel/microsandbox lock changes and tool-session markers implement this same contract; Node-specific mechanics are inapplicable. Confirmed remaining behavior: Derive live sandbox identity solely from provider namespace and owner session id, independent of template/source/build options, and atomically handle concurrent creators. Native RuntimeSandboxKeys explicitly rotates session_key with the template and Docker create has an inspect-then-start path without conflict recovery. Expose provider-owned prepare/start/resume/onSessionEnd with serializable artifact/state, stateProtocolVersion, minimal byte connection primitives, optional extensions and framework-owned derived session methods. Native requires implementing the older full SandboxBackend/handle interface and has no environment identity or typed capability check.",
+        "reason": "Verified partial increment: independent same-user/same-host Docker opens now serialize through initialization, preserving one workspace and first options.93 distinct checks and Native/private credential boundaries pass; see docs/upstream/integration/eve-sandbox-concurrent-opens-20261122.json. Runtime keys still rotate with template/source and cleanup without a recorded checkpoint remains open. Provider lifecycle/distribution API requirements from this source also remain open. Retained blocked disposition; no whole-gap credit or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-sandbox-concurrent-opens-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/sandbox.rs:217",
           "crates/adam-sandbox/src/ensure.rs:166",

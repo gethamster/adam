@@ -192,7 +192,7 @@ Successful shell commands retain cwd, variables, aliases and functions in the wo
 
 On the process backend, command execution runs via `tokio::process` with the child's environment scrubbed to an explicit allow-list plus your overrides. Network policies are enforced per command with the host's own sandboxing; see [Network policy on the process backend](#network-policy-on-the-process-backend).
 
-On Docker, containers run over the Docker daemon from the `adam-sandbox-base` image (build it with `docker build -t adam-sandbox-base:latest sandbox/`) unless you pick another one. Select the Docker backend with options from `agent/sandbox.rs` through `adam_sandbox_docker::docker(...)`, the counterpart of eve's `docker(opts)`:
+On Docker, containers run over the Docker daemon from the `adam-sandbox-base` image (build it with `docker build -t adam-sandbox-base:latest sandbox/`) unless you pick another one. SDK processes running as the same host user serialize opens for the same daemon and session key through initialization. They reuse the existing workspace and its original image and environment; changing the requested template does not replace a container already found by that key. Existing credential ownership and restore checks still apply. Select the Docker backend with options from `agent/sandbox.rs` through `adam_sandbox_docker::docker(...)`, the counterpart of eve's `docker(opts)`:
 
 ```rust
 backend: Some(adam::SandboxBackendSource::Value(adam_sandbox_docker::docker(

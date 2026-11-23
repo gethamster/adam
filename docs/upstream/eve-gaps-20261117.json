@@ -4088,6 +4088,15 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/sandbox/provider.ts#L20",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/sandbox/ensure.ts#L84",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/sandbox/session.ts#L36"
+      ],
+      "implementation_progress": [
+        {
+          "source_commit": "acefe71d791cd37cf30fea031336f58bfff37489",
+          "evidence": "docs/upstream/integration/eve-sandbox-concurrent-opens-20261122.json",
+          "status": "partial_native_verified_publication_pending",
+          "whole_gap_credit": 0,
+          "note": "93 distinct checks at exact final source:81 active Docker library tests and12 explicitly enabled Native tests; isolated child helper excluded, strict owning library/fixtures and six-file formatting pass. Actual four-process baseline one success/three409 conflicts is preserved. Final independent SDKs share one initialized container/workspace and first options, and preserve identity/files after stop and reopen with nonexistent current image/template.11 existing Native credential/workspace/terminal cases pass using retained immutable images; missing hostile-image fixture configuration and unrelated snapshot404 were reconciled. Only positively absent immutable non-owner entries are skipped; active/unknown writers and other failures still refuse. Root verified206 sealed artifacts, three images,127 snapshots and six exact diagnostic-root retirements. Whole-gap credit0: runtime key rotation and no-checkpoint cleanup remain open. No wire/lock/dependency/model change or SDK consumer/Hamster deployment; CLI component publication pending."
+        }
       ]
     },
     {
@@ -23043,7 +23052,8 @@
     "hamster_deployment": "excluded_by_user",
     "in_progress_gap_entries": [
       "brokered-github-shell",
-      "eve-4511-80"
+      "eve-4511-80",
+      "sandbox-session-key-stable-upsert"
     ],
     "batches": [
       {

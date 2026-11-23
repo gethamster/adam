@@ -26,6 +26,7 @@ pub mod multiplexed_command;
 pub mod network;
 pub mod options;
 pub mod registration;
+mod session_create_lock;
 mod shared_authority;
 pub mod templates;
 

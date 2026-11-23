@@ -585,16 +585,24 @@ impl DockerBackend {
         input: SandboxBackendCreateInput,
         requested_requirement: Option<SandboxCredentialRestoreRequirement>,
     ) -> Result<Box<dyn SandboxBackendHandle>, BoxError> {
-        self.egress.with_authority(async {
-            let requested_requirement = if self.options.shared_state_directory.is_some() {
-                if !self.options.workspace_volume { return Err("Shared Docker credential authority requires workspace_volume.".into()); }
-                SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms.ensure_policy(&self.options.network_policy)?;
-                Some(SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms)
-            } else { requested_requirement };
-            if let Some(requirement) = requested_requirement {
-                self.validate_restore_candidates(&input, requirement)?;
+        // Validate before probing Docker or acquiring any host resources.
+        let requested_requirement = if self.options.shared_state_directory.is_some() {
+            if !self.options.workspace_volume {
+                return Err("Shared Docker credential authority requires workspace_volume.".into());
             }
-            Box::pin(self.ensure_linux_daemon()).await?;
+            SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms
+                .ensure_policy(&self.options.network_policy)?;
+            Some(SandboxCredentialRestoreRequirement::NoBaseHeaderTransforms)
+        } else {
+            requested_requirement
+        };
+        if let Some(requirement) = requested_requirement {
+            self.validate_restore_candidates(&input, requirement)?;
+        }
+        self.ensure_linux_daemon().await?;
+        let _creation =
+            crate::session_create_lock::acquire(&self.docker, &input.session_key).await?;
+        self.egress.with_authority(async {
             let docker = self.docker.clone();
             let container_name = Self::container_name(&input.session_key);
             let _workspace_admission = self.egress.workspace_mutations.admission.lock().await;
@@ -1466,6 +1474,10 @@ fn parent_dir(path: &str) -> String {
 #[cfg(test)]
 #[path = "workspace_mutation_tests.rs"]
 mod workspace_mutation_tests;
+
+#[cfg(all(test, unix))]
+#[path = "session_upsert_tests.rs"]
+mod session_upsert_tests;
 
 #[cfg(test)]
 mod tests {

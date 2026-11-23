@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "source_commit": "acefe71d791cd37cf30fea031336f58bfff37489",
+  "gap_keys": [
+    "sandbox-session-key-stable-upsert"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "verification": "93 distinct checks at exact final source:81 active Docker library tests and12 explicitly enabled Native tests; isolated child helper excluded, strict owning library/fixtures and six-file formatting pass. Actual four-process baseline one success/three409 conflicts is preserved. Final independent SDKs share one initialized container/workspace and first options, and preserve identity/files after stop and reopen with nonexistent current image/template.11 existing Native credential/workspace/terminal cases pass using retained immutable images; missing hostile-image fixture configuration and unrelated snapshot404 were reconciled. Only positively absent immutable non-owner entries are skipped; active/unknown writers and other failures still refuse. Root verified206 sealed artifacts, three images,127 snapshots and six exact diagnostic-root retirements. Whole-gap credit0: runtime key rotation and no-checkpoint cleanup remain open. No wire/lock/dependency/model change or SDK consumer/Hamster deployment; CLI component publication pending.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-upsert-native/qualification-receipt.json",
+  "worker_receipt_sha256": "d97f695a0333aaf08f0c8a7d805dbbb5d99341efc427541c30f48b166b27321a",
+  "source_manifest_sha256": "a917fb07c96aa2c89507324207274453f55960b92a628bc7219405740281d15e",
+  "source_patch_sha256": "2b348d7456e31342ec33f927d3d8ef0799779ef5b3a96253e5f5001fd23028eb",
+  "artifact_manifest_sha256": "e160fe74d99ffcc897293b15133c401f3ae1cca9ee577349cdf7465f8fd8f04f",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-sandbox-concurrent-opens-final-verification-acefe71d.json",
+  "root_verification_sha256": "a56448184520f16986915411c9b8fdb1f98d3e1b1a079ea5435add1d066259ed",
+  "acceptance_and_limits": [
+    "Partial Native increment only: same-user same-host Docker opens are serialized through complete initialization. Stable runtime session-key derivation across template/source changes and terminal cleanup without checkpoint remain open; whole-gap credit0.",
+    "93 distinct checks at exact final source:81 active library tests and12 explicitly enabled native tests. The isolated helper is excluded. Four child processes inside one outer Native test are not four extra tests; five snapshot-response flows are one unit test.",
+    "Actual baseline one initializer succeeds and three independent SDK processes fail409. Final Native four-process check shares one immutable container/workspace, retains first env, and preserves identity/files after stop and reopen with nonexistent current image/template. No image is built or pulled.",
+    "11 existing real credential/workspace/terminal tests pass with retained immutable nonroot and hostile-bootstrap images. First optional group failed one missing environment fixture and a real unrelated-ID snapshot404; both reconciled.404 handling skips only positively absent non-parent/non-worker IDs. Unknown mounts, active writers and other inspection failures still refuse.",
+    "Native cancellation keeps the initializer lock owned; locks release on future cancellation/process exit. Private/foreign/symlink lock file validation passes. Host lock stripes are bounded256 and confer no resource or credential authority. Existing restore requirements remain enforced before Docker probes and lock acquisition.",
+    "Initial test compile used an incorrect shell option field; corrected before baseline runtime proof. Intermediate tests are superseded, not double counted. All exact emitted diagnostic files are preserved before their owned scratch roots retire; older uncertain Task resources and unrelated Docker resources remain untouched.",
+    "No wire/schema/dependency/lock/model/provider choice change; no provider eval needed for host creation scheduling. Native runtime checks are separate from CLI component packaging. Component publication pending canonical acceptance. No SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "hamster_deployment": "excluded_by_user"
+  }
+}

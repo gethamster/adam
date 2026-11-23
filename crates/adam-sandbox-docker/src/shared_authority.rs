@@ -398,7 +398,7 @@ fn host_identity() -> Result<String, BoxError> {
 }
 
 #[cfg(unix)]
-fn validate_directory(path: &Path) -> Result<(), BoxError> {
+pub(crate) fn validate_directory(path: &Path) -> Result<(), BoxError> {
     use std::os::unix::fs::MetadataExt;
     if !path.is_absolute() || std::fs::canonicalize(path)? != path {
         return Err(
@@ -433,12 +433,12 @@ fn validate_directory(path: &Path) -> Result<(), BoxError> {
 }
 
 #[cfg(not(unix))]
-fn validate_directory(_: &Path) -> Result<(), BoxError> {
+pub(crate) fn validate_directory(_: &Path) -> Result<(), BoxError> {
     Err("Shared Docker credential authority currently requires a Unix host.".into())
 }
 
 #[cfg(unix)]
-fn open_private(path: &Path, create: bool) -> Result<File, BoxError> {
+pub(crate) fn open_private(path: &Path, create: bool) -> Result<File, BoxError> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let file = OpenOptions::new()
         .read(true)
@@ -461,7 +461,7 @@ fn open_private(path: &Path, create: bool) -> Result<File, BoxError> {
 }
 
 #[cfg(not(unix))]
-fn open_private(_: &Path, _: bool) -> Result<File, BoxError> {
+pub(crate) fn open_private(_: &Path, _: bool) -> Result<File, BoxError> {
     Err("Shared Docker credential authority currently requires a Unix host.".into())
 }
 

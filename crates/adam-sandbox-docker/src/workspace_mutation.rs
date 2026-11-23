@@ -325,7 +325,16 @@ async fn refuse_other_writers(
         if id == parent || id == worker {
             continue;
         }
-        let info = docker.inspect_container(&id, None).await?;
+        let info = match docker.inspect_container(&id, None).await {
+            Ok(info) => info,
+            // The daemon-wide listing is a snapshot. A different sandbox may finish while
+            // it is inspected; an absent immutable ID cannot still write this workspace.
+            // Parent/worker existence is checked separately before this scan.
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => continue,
+            Err(error) => return Err(error.into()),
+        };
         if info.mounts.as_ref().is_none_or(|mounts| {
             mounts.iter().any(|m| {
                 let shared_path = m.source.as_deref().is_some_and(|path| {
@@ -461,6 +470,75 @@ impl Drop for MutationLease {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn disappeared_snapshot_entries_are_safe_but_unknown_writers_are_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        for (status, inspected, allowed) in [
+            (
+                404,
+                serde_json::json!({"message":"removed after listing"}),
+                true,
+            ),
+            (200, serde_json::json!({"Mounts":[]}), true),
+            (
+                500,
+                serde_json::json!({"message":"inspection failed"}),
+                false,
+            ),
+            (200, serde_json::json!({}), false),
+            (
+                200,
+                serde_json::json!({"Mounts":[{"Name":"workspace","RW":true}]}),
+                false,
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let mut request = Vec::new();
+                    while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                        let mut bytes = [0; 4096];
+                        let n = socket.read(&mut bytes).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&bytes[..n]);
+                    }
+                    let request = String::from_utf8_lossy(&request);
+                    assert!(request.starts_with("GET "), "inspection must be read-only");
+                    let (code, body) = if request.contains("/volumes/workspace ") {
+                        (
+                            200,
+                            serde_json::json!({"Name":"workspace","Driver":"local","Mountpoint":"/native/workspace","Labels":{},"Options":{},"Scope":"local"}),
+                        )
+                    } else if request.contains("/containers/json") {
+                        (
+                            200,
+                            serde_json::json!([{"Id":"parent"},{"Id":"worker"},{"Id":"other"}]),
+                        )
+                    } else {
+                        assert!(request.contains("/containers/other/json"));
+                        (status, inspected.clone())
+                    };
+                    let body = body.to_string();
+                    socket.write_all(format!("HTTP/1.1 {code} Result\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                }
+            });
+            let docker = bollard::Docker::connect_with_http(
+                &format!("http://{address}"),
+                3,
+                bollard::API_DEFAULT_VERSION,
+            )
+            .unwrap();
+            let result =
+                super::refuse_other_writers(&docker, "workspace", "parent", "worker").await;
+            server.abort();
+            assert_eq!(result.is_ok(), allowed, "status={status}");
+        }
+    }
+
     use super::*;
 
     #[test]
