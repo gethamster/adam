@@ -24952,7 +24952,39 @@
         "evidence": "docs/upstream/integration/eve-workflow-human-wait-20261123.json",
         "status": "verified_receiving_call_lifecycle_prerequisite",
         "closed_gap_entries": 0,
-        "note": "869 distinct passes: Session454 (two existing ignored), Subagents404 and full actual child-session/channel11. Compiled WorkflowTool/Session/Delegate/Engine/channel, purpose-checked authorization callbacks and authenticated answers keep two sign-ins and two partially answered questions inside one receiving call/turn. No model continuation before actual completion; original coordinates and public settlement facts retained, private callback/token absent. Exact native coordination selects current receiving call; partial answers keep current delivery facts without premature session.waiting. Strict owning libraries/integration target and five-path format/diff pass. The pure provider stub re-enters completion20 times for two callbacks on workflow replay; this existing limitation is recorded, not fixed or counted as once-only exchange proof. Nested-child sign-in and client response/work projection remain open. Partial P1, zero whole credit. No SDK consumer or Hamster deployment."
+        "note": "869 distinct passes: Session454 (two existing ignored), Subagents404 and full actual child-session/channel11. Compiled WorkflowTool/Session/Delegate/Engine/channel, purpose-checked authorization callbacks and authenticated answers keep two sign-ins and two partially answered questions inside one receiving call/turn. No model continuation before actual completion; original coordinates and public settlement facts retained, private callback/token absent. Exact native coordination selects current receiving call; partial answers keep current delivery facts without premature session.waiting. Strict owning libraries/integration target and five-path format/diff pass. The pure provider stub re-enters completion20 times for two callbacks on workflow replay; this existing limitation is recorded, not fixed or counted as once-only exchange proof. Nested-child sign-in and client response/work projection remain open. Partial P1, zero whole credit. No SDK consumer or Hamster deployment.",
+        "cli_component_publication": {
+          "status": "qualified",
+          "accepted_source_commit": "42e51687d64a604e1b3375a52af77020ddb88a19",
+          "original_build_id": "2fffe5da600e3e43b9ac51e5d1de834d6bbdb5369ccace44cd6549d03775ed8b",
+          "signed_generation": 7600,
+          "artifact": {
+            "bytes": 23105368,
+            "sha256": "bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/42e51687d64a604e1b3375a52af77020ddb88a19/bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T11:24:37+00:00",
+            "queued": "2026-11-23T11:24:42+00:00",
+            "started": "2026-11-23T11:24:54+00:00",
+            "finished": "2026-11-23T11:43:45+00:00",
+            "independent_publication_observed": "2026-11-23T11:44:19.006445+00:00",
+            "fresh_cli_smoke": "2026-11-23T11:44:24.450348+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 1187.450348,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-workflow-human-wait/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "645df66827a9b6bf6d44b4182de27c2709c9bd1c1c5fbba786fd96609571ec37",
+          "packet_manifest_sha256": "bcb6cb103ca8fe1bee5e09427315e6892c5f118e59f057d192ade43cde4205f6",
+          "packet_files": 17,
+          "observer": "98076 completed0; never poll",
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Partial workflow receiving-call lifecycle Source publication and fresh CLI packaging. Native869 SDK behavior separately qualified; provider completion re-entry, nested child sign-in and client response remain open. No consumer or tenant deployment.",
+          "archive_differs_from_last_verified_7597": false
+        }
       }
     ],
     "git_working_directory_in_progress": {
