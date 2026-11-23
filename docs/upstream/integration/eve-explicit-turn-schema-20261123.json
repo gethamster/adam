@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "source_commit": "72d5f6907ccbf41dae47c52b73b58591d79f2852",
+  "gap_keys": [
+    "persistent-session-turn-contract"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/explicit-turn-schema-native/qualification-receipt.json",
+  "worker_receipt_sha256": "c262571951a8d26ad1c5378dd0c8ac4d5181bbbe8378791fe15da077564ac1b2",
+  "artifact_manifest_sha256": "c1be685a6aafd88de1eb403619dc30005da06456aaa0d188f2be5b3d58520914",
+  "source_manifest_sha256": "8945d734af4fc7a2678582ffcc321c51cb40da1fb676872f4a5bb6b0f3cc858d",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/explicit-turn-schema-native/source/source.patch",
+  "source_patch_sha256": "ea0f3114f35ecbe8c551540c2341c628ed0f93bc5f848d1aff650a6f2e45e081",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-explicit-turn-schema-verification.json",
+  "root_verification_sha256": "12407ae7494efe8ce820400de4b7eaf0b350c6777fcbbad5d8fc3488b3887b41",
+  "acceptance_and_limits": [
+    "Partial persistent-session-turn-contract P1 increment; zero whole credit. Pinned current Eve6fcd4658 turn-step ede0b996 applies only resolved turn input outputSchema. Program4196adad, turn dacfcad4, invocation eeef13e0 and channel types a45863cf primary blobs are also Git-SHA1 verified and retained; their SHA256 digests are in the packet manifest.",
+    "Native Task/Conversation modes no longer impose the agent default schema. Only explicit StepInput.output_schema installs or replaces the schema; a continuation or schema-free input preserves the already-admitted turn schema. The public helper signature, wire input shape, agent definition schema and Task-driven session lifetime are retained. No mode is inferred as output-schema authority.",
+    "Two real compiled Workflow/Session turn-step cases cover Task/Conversation with configured agent defaults and with/without explicit requested schemas, then retain the requested schema across a second durable step with no new input. Harness model calls in these native step cases are scripted through the existing seam. Existing harness output tests run the actual tool loop using MockModel; no external model/provider call or eval is qualified.",
+    "588 distinct final cases: Session library459 with two existing fresh-process probes ignored, actual turn-step73 and existing Harness output56. The output checks include structured final output when a schema is in effect, omission of final_output when none is in effect and invalid structured-output rejection. Strict owning Session library/integration lint and format pass; three final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source.",
+    "Valid native RED at663deee9 showed Task/no-request acquiring the configured agent-default schema, while its corrected continuation positive already passed. GREEN covers all native matrix/continuation cases. The initial test adapter dropped outputSchema and an assertion inside its workflow callback stranded the fixture; exact owned test process82428 was terminated, its unqualified image/log retained, the fixture forwards the explicit field, and all observations now assert after the actual workflow returns. Earlier RED/focused passes are excluded from final counts.",
+    "Full mode-independent persistent sessions, delegated/scheduled/MCP turn lifetime, caller result/usage migration, unattended input capability policy and Task failure/recovery remain open. No new wire/Core/private authority schema, public Rust signature, dependency/lock, product model/provider choice, SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "unresolved": [
+    "mode-independent persistent session lifetime across current consumers",
+    "delegated/scheduled/MCP caller result and usage migration",
+    "unattended input capability policy",
+    "Task failure and recovery migration"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Partial persistent-session-turn-contract P1 increment; zero whole credit. Pinned current Eve6fcd4658 turn-step ede0b996 applies only resolved turn input outputSchema. Program4196adad, turn dacfcad4, invocation eeef13e0 and channel types a45863cf primary blobs are also Git-SHA1 verified and retained; their SHA256 digests are in the packet manifest. Native Task/Conversation modes no longer impose the agent default schema. Only explicit StepInput.output_schema installs or replaces the schema; a continuation or schema-free input preserves the already-admitted turn schema. The public helper signature, wire input shape, agent definition schema and Task-driven session lifetime are retained. No mode is inferred as output-schema authority. Two real compiled Workflow/Session turn-step cases cover Task/Conversation with configured agent defaults and with/without explicit requested schemas, then retain the requested schema across a second durable step with no new input. Harness model calls in these native step cases are scripted through the existing seam. Existing harness output tests run the actual tool loop using MockModel; no external model/provider call or eval is qualified. 588 distinct final cases: Session library459 with two existing fresh-process probes ignored, actual turn-step73 and existing Harness output56. The output checks include structured final output when a schema is in effect, omission of final_output when none is in effect and invalid structured-output rejection. Strict owning Session library/integration lint and format pass; three final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source. Valid native RED at663deee9 showed Task/no-request acquiring the configured agent-default schema, while its corrected continuation positive already passed. GREEN covers all native matrix/continuation cases. The initial test adapter dropped outputSchema and an assertion inside its workflow callback stranded the fixture; exact owned test process82428 was terminated, its unqualified image/log retained, the fixture forwards the explicit field, and all observations now assert after the actual workflow returns. Earlier RED/focused passes are excluded from final counts. Full mode-independent persistent sessions, delegated/scheduled/MCP turn lifetime, caller result/usage migration, unattended input capability policy and Task failure/recovery remain open. No new wire/Core/private authority schema, public Rust signature, dependency/lock, product model/provider choice, SDK consumer, System, tenant or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

@@ -6,25 +6,15 @@ use adam_protocol::{JsonObject, RunMode, StepInput};
 /// Resolves the output schema in effect, decoupling schema enforcement from [`RunMode`]:
 /// downstream the harness reads `session.output_schema` unconditionally.
 ///
-/// A run-scoped (client-supplied) schema always wins. With none, a task run adopts the agent's
-/// declared return schema. A conversation run enforces nothing, and a continuation step (no new
-/// input) preserves whatever is already in effect.
+/// Only an explicit turn input installs a schema. Agent defaults and lifetime mode do not
+/// impose structured output. A continuation preserves the schema already admitted for its turn.
 pub fn resolve_effective_output_schema(
-    agent_output_schema: Option<&JsonObject>,
+    _agent_output_schema: Option<&JsonObject>,
     input: Option<&StepInput>,
-    mode: RunMode,
+    _mode: RunMode,
     session: &HarnessSession,
 ) -> HarnessSession {
     if let Some(schema) = input.and_then(|input| input.output_schema.as_ref()) {
-        return HarnessSession {
-            output_schema: Some(schema.clone()),
-            ..session.clone()
-        };
-    }
-    if mode == RunMode::Task
-        && session.output_schema.is_none()
-        && let Some(schema) = agent_output_schema
-    {
         return HarnessSession {
             output_schema: Some(schema.clone()),
             ..session.clone()
@@ -65,14 +55,14 @@ mod tests {
     }
 
     #[test]
-    fn a_task_run_adopts_the_agents_declared_schema() {
+    fn a_task_run_does_not_install_the_agents_default_schema() {
         let resolved = resolve_effective_output_schema(
             Some(&schema("agent")),
             None,
             RunMode::Task,
             &HarnessSession::default(),
         );
-        assert_eq!(resolved.output_schema, Some(schema("agent")));
+        assert_eq!(resolved.output_schema, None);
     }
 
     #[test]
@@ -84,5 +74,36 @@ mod tests {
             &HarnessSession::default(),
         );
         assert_eq!(resolved.output_schema, None);
+    }
+
+    #[test]
+    fn a_continuation_keeps_the_explicit_schema_in_either_mode() {
+        let session = HarnessSession {
+            output_schema: Some(schema("accepted-turn")),
+            ..Default::default()
+        };
+        for mode in [RunMode::Task, RunMode::Conversation] {
+            let result =
+                resolve_effective_output_schema(Some(&schema("agent")), None, mode, &session);
+            assert_eq!(result.output_schema, session.output_schema);
+        }
+    }
+
+    #[test]
+    fn input_without_a_new_schema_does_not_erase_the_current_turn_schema() {
+        let session = HarnessSession {
+            output_schema: Some(schema("accepted-turn")),
+            ..Default::default()
+        };
+        let input = StepInput::default();
+        for mode in [RunMode::Task, RunMode::Conversation] {
+            let result = resolve_effective_output_schema(
+                Some(&schema("agent")),
+                Some(&input),
+                mode,
+                &session,
+            );
+            assert_eq!(result.output_schema, session.output_schema);
+        }
     }
 }

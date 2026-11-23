@@ -1518,8 +1518,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Entire run-mode removal and its authoring, callback, scheduler, MCP, protocol, fixture and documentation effects are resolved. Native already implements persistent conversation sessions and explicit turn schemas, but retains a separate terminal Task path and agent-default schema contract that current consumers removed. Confirmed remaining behavior: Native still branches on Task/Conversation mode for session termination, input deferral, recovery and agent-default output schemas. Invocation creation selects Task mode and terminal workflow results rather than current turn settlement.",
+        "reason": "Additional scoped native boundary verified in docs/upstream/integration/eve-explicit-turn-schema-20261123.json. Full owning P1 acceptance remains open; zero whole-gap credit. Entire run-mode removal and its authoring, callback, scheduler, MCP, protocol, fixture and documentation effects are resolved. Native already implements persistent conversation sessions and explicit turn schemas, but retains a separate terminal Task path and agent-default schema contract that current consumers removed. Confirmed remaining behavior: Native still branches on Task/Conversation mode for session termination, input deferral, recovery and agent-default output schemas. Invocation creation selects Task mode and terminal workflow results rather than current turn settlement.",
         "evidence": [
+          "docs/upstream/integration/eve-explicit-turn-schema-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-protocol/src/run_mode.rs:1",
           "crates/adam-session/src/session/entry.rs:74",

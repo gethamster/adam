@@ -542,6 +542,12 @@ curl -i "http://127.0.0.1:3000/eve/v1/session/<sessionId>/stream?startIndex=<cou
 The lookup is opt-in; requests without the parameter get no header. `adam-client` wraps this into
 its non-following stream mode.
 
+## Request structured output
+
+Pass `outputSchema` on the turn's create/send input when you need a structured result. An
+agent's declared schema or Task mode alone does not activate structured output. The accepted
+schema stays in effect across continuations of that turn, including a later durable step.
+
 ## Use the client from Rust
 
 For scripts, server-to-server calls, tests, evals, and custom UIs, `adam-client` wraps these

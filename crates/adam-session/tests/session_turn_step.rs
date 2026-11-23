@@ -14,6 +14,8 @@
 mod connection_recovery;
 #[path = "session_turn_step/interrupted_retry.rs"]
 mod interrupted_retry;
+#[path = "session_turn_step/output_schema.rs"]
+mod output_schema;
 #[path = "session_turn_step/signin_requester.rs"]
 mod signin_requester;
 #[path = "session_turn_step/signin_resume.rs"]
@@ -108,7 +110,7 @@ impl AdapterBehavior for ThreadContext {
                 }))?));
             }
             Ok(Some(serde_json::from_value(
-                json!({ "message": format!("thread={thread}; user={message}") }),
+                json!({ "message": format!("thread={thread}; user={message}"), "outputSchema": payload.output_schema }),
             )?))
         })
     }
