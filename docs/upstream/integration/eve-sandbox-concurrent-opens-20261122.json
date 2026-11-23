@@ -6,7 +6,7 @@
   ],
   "whole_gap_credit": 0,
   "scope_complete": false,
-  "verification": "93 distinct checks at exact final source:81 active Docker library tests and12 explicitly enabled Native tests; isolated child helper excluded, strict owning library/fixtures and six-file formatting pass. Actual four-process baseline one success/three409 conflicts is preserved. Final independent SDKs share one initialized container/workspace and first options, and preserve identity/files after stop and reopen with nonexistent current image/template.11 existing Native credential/workspace/terminal cases pass using retained immutable images; missing hostile-image fixture configuration and unrelated snapshot404 were reconciled. Only positively absent immutable non-owner entries are skipped; active/unknown writers and other failures still refuse. Root verified206 sealed artifacts, three images,127 snapshots and six exact diagnostic-root retirements. Whole-gap credit0: runtime key rotation and no-checkpoint cleanup remain open. No wire/lock/dependency/model change or SDK consumer/Hamster deployment; CLI component publication pending.",
+  "verification": "93 distinct checks at exact final source:81 active Docker library tests and12 explicitly enabled Native tests; isolated child helper excluded, strict owning library/fixtures and six-file formatting pass. Actual four-process baseline one success/three409 conflicts is preserved. Final independent SDKs share one initialized container/workspace and first options, and preserve identity/files after stop and reopen with nonexistent current image/template.11 existing Native credential/workspace/terminal cases pass using retained immutable images; missing hostile-image fixture configuration and unrelated snapshot404 were reconciled. Only positively absent immutable non-owner entries are skipped; active/unknown writers and other failures still refuse. Root verified206 sealed artifacts, three images,127 snapshots and six exact diagnostic-root retirements. Whole-gap credit0: runtime key rotation and no-checkpoint cleanup remain open. No wire/lock/dependency/model change or SDK consumer/Hamster deployment; Signed CLI component publication7250 qualified from original e121a98b with archiveaab3f470, both saved signatures, exact source/tree/recipe binding and fresh Linux CLI at00:21:54.780873UTC in720.780873s (469s queued,223s building). No whole-gap credit, SDK consumer or Hamster deployment.",
   "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-upsert-native/qualification-receipt.json",
   "worker_receipt_sha256": "d97f695a0333aaf08f0c8a7d805dbbb5d99341efc427541c30f48b166b27321a",
   "source_manifest_sha256": "a917fb07c96aa2c89507324207274453f55960b92a628bc7219405740281d15e",
@@ -28,7 +28,41 @@
     "runtime_sdk_deployed": false
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build",
-    "hamster_deployment": "excluded_by_user"
+    "status": "qualified",
+    "accepted_source_commit": "847195384bbb6807f5b2d87e999140140f067d55",
+    "product_commit": "acefe71d791cd37cf30fea031336f58bfff37489",
+    "source_tree": "bf998d9a93e975161ff7bf7aa7806faf6238b9c9",
+    "original_build_id": "e121a98baae75149736d724b1124125135d97cfd0f866ce23505bb1ccbaec3e7",
+    "signed_generation": 7250,
+    "artifact": {
+      "bytes": 23188429,
+      "sha256": "aab3f4706e7421083f7797660b4c5af15816dcb13f3840aec92d7a6c8ef66ba6",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/847195384bbb6807f5b2d87e999140140f067d55/aab3f4706e7421083f7797660b4c5af15816dcb13f3840aec92d7a6c8ef66ba6/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7070": true,
+    "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T00:09:54+00:00",
+      "queued": "2026-11-23T00:10:00+00:00",
+      "started": "2026-11-23T00:17:49+00:00",
+      "finished": "2026-11-23T00:21:32+00:00",
+      "independent_publication_observed": "2026-11-23T00:21:48.227715+00:00",
+      "fresh_cli_smoke": "2026-11-23T00:21:54.780873+00:00"
+    },
+    "queue_wait_seconds": 469,
+    "build_execution_seconds": 223,
+    "commit_to_cli_packaging_smoke_seconds": 720.780873,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-sandbox-concurrent-opens/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "ce69d9307e65876d57524f70e3568d5a15c2994e9087b4b0c436c963154e83ed",
+    "packet_manifest_sha256": "62380e121ba1699b6ccc405b6d31c1ba70045bd8687c7d26fa73e09f930163cf",
+    "root_verification_sha256": "698e2e475302402c69346657fea9e08bb03773f9e465e77c1aaba0fd04ef0ab5",
+    "packet_files": 18,
+    "observer": "2627 completed exit0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Partial Native concurrency increment; runtime key rotation and no-checkpoint cleanup remain open. Native93 checks and CLI publication are separate. No SDK consumer, System or tenant deployment."
   }
 }
