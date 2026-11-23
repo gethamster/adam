@@ -32,7 +32,7 @@ impl AuthorizationIdentity {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PendingAuthorizations {
     attempts: BTreeSet<AuthorizationIdentity>,
 }

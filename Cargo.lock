@@ -1779,6 +1779,7 @@ name = "adam-subagents"
 version = "0.1.30"
 dependencies = [
  "adam-channel",
+ "adam-client",
  "adam-compiler",
  "adam-context",
  "adam-definitions",

@@ -3088,3 +3088,86 @@ async fn current_authorization_store_follows_independent_attempts_until_actual_s
     );
     assert_eq!(mock.count(), 2);
 }
+
+#[tokio::test]
+async fn current_work_snapshot_hydrates_exact_typed_work_without_optimistic_ownership() {
+    use adam_client::session_utils::WaitingOn;
+    let events = stamp_test_events(vec![
+        turn_started(0, "owner"),
+        body(
+            "actions.requested",
+            json!({"actions":[{"kind":"tool-call","callId":"current-call","toolName":"work","input":{}}],"sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+        body(
+            "step.completed",
+            json!({"finishReason":"tool-calls","sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+    ]);
+    let mock = MockFetch::new();
+    let mut init = attached("session_1", events.len() as i64);
+    init.initial_events = events;
+    let store = create_store(&mock, init);
+    let snapshot = store.snapshot();
+    assert_eq!(snapshot.work.waiting, Some(WaitingOn::Work));
+    assert_eq!(snapshot.work.runtime_calls[0].call_id, "current-call");
+    assert_eq!(mock.count(), 0);
+    store.reset();
+    assert!(store.snapshot().work.runtime_calls.is_empty());
+    assert_eq!(store.snapshot().work.turn_id, None);
+}
+
+#[tokio::test]
+async fn current_work_store_keeps_live_runtime_wait_until_exact_result() {
+    use adam_client::session_utils::WaitingOn;
+    let events = stamp_test_events(vec![
+        received("Run work", 0, "owner"),
+        turn_started(0, "owner"),
+        body(
+            "actions.requested",
+            json!({"actions":[{"kind":"tool-call","callId":"current-call","toolName":"work","input":{}}],"sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+        body(
+            "step.completed",
+            json!({"finishReason":"tool-calls","sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+        waiting(),
+        body(
+            "action.result",
+            json!({"result":{"kind":"tool-result","callId":"current-call","toolName":"work","output":"done"},"status":"completed","sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+        completed("Done", 0, 1, "owner"),
+        body("turn.completed", json!({"sequence":0,"turnId":"owner"})),
+        waiting(),
+    ]);
+    let mock = MockFetch::new();
+    let (live, response) = Controlled::new(None);
+    mock.resolve(Method::Get, bounded(&events[..4], None));
+    mock.resolve(Method::Get, response);
+    let store = create_store(&mock, attached("session_1", 0));
+    let mut resuming = store.resume();
+    wait_for("runtime work hydrated", || {
+        store.snapshot().events.len() == 4
+    })
+    .await;
+    assert_eq!(store.snapshot().work.waiting, Some(WaitingOn::Work));
+    live.emit(&events[4]);
+    wait_for("intermediate transport boundary", || {
+        store.snapshot().events.len() == 5
+    })
+    .await;
+    assert_eq!(store.snapshot().status, EveAgentStoreStatus::Streaming);
+    assert_eq!(
+        store.snapshot().work.runtime_calls[0].call_id,
+        "current-call"
+    );
+    assert!(futures::poll!(resuming.as_mut()).is_pending());
+    for event in &events[5..] {
+        live.emit(event);
+    }
+    live.close();
+    within(resuming).await.unwrap();
+    assert!(store.snapshot().work.runtime_calls.is_empty());
+    assert_eq!(store.snapshot().work.waiting, None);
+    assert_eq!(store.snapshot().status, EveAgentStoreStatus::Ready);
+    assert_eq!(store.snapshot().events, events);
+}

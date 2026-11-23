@@ -273,6 +273,14 @@ async fn events(runtime: &Arc<SessionRuntime>, session: &str) -> Vec<JsonValue> 
     .await
     .unwrap()
 }
+fn client_summary(events: &[JsonValue]) -> adam_client::session_utils::TurnEventSummary {
+    let events: Vec<adam_protocol::StreamEvent> = events
+        .iter()
+        .cloned()
+        .map(|event| serde_json::from_value(event).unwrap())
+        .collect();
+    adam_client::session_utils::summarize_turn_events(&events)
+}
 async fn answer(runtime: &Arc<SessionRuntime>, session: &str, request: &str, text: &str) {
     let result = runtime
         .dispatch_session(
@@ -435,6 +443,13 @@ async fn race(answer_first: bool) {
         1,
         "a genuine/late question answer cannot steer generation"
     );
+    let remaining = client_summary(&events(&runtime, &session).await);
+    assert_eq!(
+        remaining.work.waiting,
+        Some(adam_client::session_utils::WaitingOn::Interaction)
+    );
+    assert_eq!(remaining.input_requests.len(), 1);
+    assert_eq!(remaining.input_requests[0].request_id, second);
     answer(&runtime, &session, &second, "second answer").await;
     quiesce(&engine).await;
     {
@@ -456,6 +471,23 @@ async fn race(answer_first: bool) {
         }
     }
     let final_events = events(&runtime, &session).await;
+    // Read the committed stream up to the last human settlement before its receiving
+    // call returns. No synthetic waiting boundary is needed to retain that call.
+    let last_answer = final_events
+        .iter()
+        .rposition(|event| event["type"] == "input.resolved")
+        .unwrap();
+    let receiving = client_summary(&final_events[..=last_answer]);
+    assert!(receiving.input_requests.is_empty());
+    assert_eq!(
+        receiving.work.waiting,
+        Some(adam_client::session_utils::WaitingOn::Work)
+    );
+    assert_eq!(receiving.work.runtime_calls.len(), 1);
+    let settled = client_summary(&final_events);
+    assert!(settled.work.runtime_calls.is_empty());
+    assert_eq!(settled.work.waiting, None);
+
     for id in [&first, &second] {
         let resolutions: Vec<_> = final_events
             .iter()

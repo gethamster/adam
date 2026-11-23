@@ -81,6 +81,7 @@ fn placeholder_snapshot(
     session: Option<ClientSessionState>,
 ) -> EveAgentStoreSnapshot<EveMessageData> {
     EveAgentStoreSnapshot {
+        work: adam_client::session_utils::CurrentWork::default(),
         data: EveMessageData::default(),
         error: None,
         events: Vec::new(),
@@ -191,6 +192,11 @@ impl UseAgentHelpers {
     /// The reducer-projected UI message tree (`snapshot.data` in every framework binding).
     pub fn data(&self) -> EveMessageData {
         self.snapshot.get().data
+    }
+
+    /// Current typed server work, independent of transport readiness or optimistic messages.
+    pub fn work(&self) -> adam_client::session_utils::CurrentWork {
+        self.snapshot.get().work
     }
 
     pub fn status(&self) -> EveAgentStoreStatus {

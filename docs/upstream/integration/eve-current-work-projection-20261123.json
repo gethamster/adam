@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "source_commit": "e74e5a37a41fa94549ff5556b59af34d5db4aefd",
+  "gap_keys": [
+    "current-session-work-wait-projection"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/current-work-projection-native/qualification-receipt.json",
+  "worker_receipt_sha256": "dcb44e40358b6513958a3b5fd4163c76ed2edf2dfd6761912c67b5f33c478c00",
+  "artifact_manifest_sha256": "ed079ebddeaed3a2f038c431ef68734dc1655d33f945df7f1f4e3277605be42d",
+  "source_manifest_sha256": "6ab465156393973edada1b5990c69f87e9d4518feab1577011547157c557ede6",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/current-work-projection-native/source/source.patch",
+  "source_patch_sha256": "90a086e321d1d906ac957fb090659593c242eebb8ba0b18da2fffe98206e8d6b",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-current-work-projection-verification.json",
+  "root_verification_sha256": "792186271ccc5adea701514df2d30a786a30f365fc4ca2288458e1bd304521ca",
+  "composed_backend": {
+    "packet": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/task-wait-native",
+    "manifest_sha256": "591abf8ca82e315f6e0e37d3b6d7f2562d2894a5479141f12d69628b719a2631",
+    "qualification_sha256": "be64105c5924dd89670ca0f7ea613302abff2d8d2655ced4fdecf7db07c3637d",
+    "reused_distinct_passed": 2398,
+    "retained_matching_paths": [
+      "crates/adam-compiler/src/default_tool_policy.rs",
+      "crates/adam-compiler/src/framework_sources.rs",
+      "crates/adam-compiler/src/testing.rs",
+      "crates/adam-compiler/tests/normalize_manifest.rs",
+      "crates/adam-compiler/tests/snapshots/compile_from_memory__compiled_manifest_golden.snap",
+      "crates/adam-definitions/src/tool.rs",
+      "crates/adam-harness/src/emission.rs",
+      "crates/adam-harness/src/emission/task_wait_tests.rs",
+      "crates/adam-harness/src/execute_tool.rs",
+      "crates/adam-harness/src/tool_loop/tests/ported/audit.rs",
+      "crates/adam-runtime/src/tool_registry.rs",
+      "crates/adam-session/src/coordination_dispatch_step.rs",
+      "crates/adam-session/src/node_step.rs",
+      "crates/adam-session/src/session/input_queue.rs",
+      "crates/adam-session/src/session/turn.rs",
+      "crates/adam-session/src/session/turn/task_wait.rs",
+      "crates/adam-tasks/src/delivery_context.rs",
+      "crates/adam-tools/src/framework.rs",
+      "crates/adam-tools/src/tools/mod.rs",
+      "crates/adam-tools/src/tools/task_cancel.rs",
+      "crates/adam-tools/src/tools/task_wait.rs",
+      "docs/PLAN.md"
+    ],
+    "actual_child16_replaced_by_current16": true,
+    "old_client266_or395_not_added": true
+  },
+  "acceptance_and_limits": [
+    "Portable native current-session-work-wait-projection is complete. Current durable original turn/sequence/step/call sources determine open owner runtime work and distinguish Session, Interaction and Work. Descendant observations and stale or foreign result coordinates cannot settle owner calls; opaque task-looking output never creates task authority. Model processing has precedence; typed original results retire receiving work; closed turns are not resurrected by late events. No obsolete turn.waiting event is emitted.",
+    "One incremental summary is shared by full-stream summaries and accepted-answer prefix restoration. Compact source state is restored only before the first accepted-delivery record; later prefix tails cannot erase earlier response waits. Cancellation verification continues to inspect the full bounded prefix independently. Partial answers return their remaining sibling question and stop at their delivery rest; the last answer follows its original call result and reports Completed after actual owner completion. Saved Store hydration, actual controlled live Store updates and reset use the work fold; Native Web bridge snapshots and the owning Leptos helper expose it.",
+    "Final431 distinct passes: Client279 library, public Session62, Store66, actual compiled child/session16 and native Web bridge8. Strict owning libraries/integration and20-path format/diff pass. Five final images are compressed and byte-verified before raw retirement under the shared44GiB bound. Earlier failed/focused probes and superseded checks are retained and excluded. Initial resumed-prefix probes stamped original history with the accepted delivery ID and are invalid negative evidence; the final fixture explicitly preserves original delivery lineage and proves both partial and last answers.",
+    "Compose unchanged sealed2398 backend task-wait passes from the prior2414 backend proof, replacing its16-case actual child target with this batch final16; do not add prior266 or395 Client proofs to the new407 Client cases. Existing canonical task_wait, default30-minute and explicit24-hour timeout, nonpolling first result/message/timeout, continued task lifetime, automatic later delivery and root reply-before-wait remain qualified. All retained backend source/test paths match; dev-only Subagents dependency on existing adam-client adds one Cargo.lock edge and no external package/version change.",
+    "Rust SDK CurrentWork/RuntimeCallWork/WaitingOn are public; TurnEventSummary and EveAgentStoreSnapshot literals need work. Three existing completed-turn result fixtures now expect Completed from authoritative turn completion rather than an older session.waiting boundary. Wire event types, status strings, Core operations, product model/provider and production dependencies do not change. Existing bridge end fixture is aligned with the already-current /end route. The optional Leptos accessor/placeholder migration is source inspected; no WASM build, browser rendering, deployed SDK consumer or tenant is qualified.",
+    "Current protocol27 call/task/run tables, protocol negotiation and complete saved-history translation remain separately open P1s. Nested-child sign-in and workflow provider completion replay remain open in their owning gap. No SDK consumer, System, tenant, Hamster deployment or release promotion. Current task/call data retains native supported21-25 semantics; this is not a protocol27 port."
+  ],
+  "unresolved": [],
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "431 distinct final passes: Client279, public Session62, Store66, actual compiled Session/worker16 and native Web bridge8; strict owning libraries/integration and20-path format/diff pass. Source-bound open owner runtime calls, model/session processing and human waits remain distinct; foreign/stale/descendant results and opaque task-looking output cannot own or retire calls. Full-stream summaries and bounded pre-accepted-delivery projection share one reducer; partial responses retain their sibling and the last answer follows its receiving result through actual completion. Hydrated/live Store and reset expose current work. Compose unchanged2398 prior backend wait checks, replacing its16 child cases with these16 and superseding old client proof; no duplicate266/395 credit. Canonical task_wait/default30-minute/explicit24-hour timeout, result/message/timeout wake, automatic results and root reply-before-wait remain verified. Native portable P1 complete; current protocol27/history remain separate gaps. Rust summary/snapshot literals need work; authoritative completed turn results now return Completed. Dev-only existing Client edge in Subagents; no external package/version, wire, model/provider or deployed SDK consumer change. No browser/WASM or Hamster deployment claim."
+}

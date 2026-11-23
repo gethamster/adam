@@ -2306,8 +2306,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial implementation update: current-session-work-wait-projection shipped at e74e5a37a41fa94549ff5556b59af34d5db4aefd, with focused behavior verification in docs/upstream/integration/eve-current-work-projection-20261123.json. This source still contributes open gaps: v27-delivery-line-facts, principal-stable-delivery-coalescing, durable-task-wait-deadline, reusable-workflow-agent-sessions, workflow-serve-lifecycle, task-wait-and-model-guidance, tui-task-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-projection-20261123.json",
           "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/integration/eve-session-question-routing-20261123.json",
@@ -2894,8 +2895,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial implementation update: current-session-work-wait-projection shipped at e74e5a37a41fa94549ff5556b59af34d5db4aefd, with focused behavior verification in docs/upstream/integration/eve-current-work-projection-20261123.json. This source still contributes open gaps: implicit-init-high-reasoning, compact-model-speed-summary. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-projection-20261123.json",
           "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
@@ -4977,9 +4979,10 @@
       "source_merge_commit": "cc1faf8cb82aaaac71a6336682705da277462244",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-current-work-projection-20261123.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-projection-20261123.json",
           "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
@@ -4990,7 +4993,7 @@
           "crates/adam-client/src/session_utils.rs:77",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/waiting.ts#L11"
         ],
-        "adam_commit": null,
+        "adam_commit": "e74e5a37a41fa94549ff5556b59af34d5db4aefd",
         "release": null
       }
     },
@@ -8820,9 +8823,10 @@
       "source_merge_commit": "3e7bbb2b2ccc1f587069a2e5739e03e8156e4408",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-current-work-projection-20261123.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-projection-20261123.json",
           "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
@@ -8834,7 +8838,7 @@
           "crates/adam-session/src/session/turn.rs:473",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/waiting.ts#L11"
         ],
-        "adam_commit": null,
+        "adam_commit": "e74e5a37a41fa94549ff5556b59af34d5db4aefd",
         "release": null
       }
     },
@@ -13615,9 +13619,10 @@
       "source_merge_commit": "7cf27bb14e42697caeadd4bc31abbca0becc869c",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-current-work-projection-20261123.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-projection-20261123.json",
           "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
@@ -13626,7 +13631,7 @@
           "crates/adam-harness/src/coordination.rs:1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/emission.ts#L97"
         ],
-        "adam_commit": null,
+        "adam_commit": "e74e5a37a41fa94549ff5556b59af34d5db4aefd",
         "release": null
       }
     },
@@ -20644,9 +20649,10 @@
       "source_merge_commit": "5a90a3ed8fcd1fdd7ef3a2a190cd22cc35b7d07a",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-current-work-projection-20261123.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-projection-20261123.json",
           "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
@@ -20654,7 +20660,7 @@
           "crates/adam-session/src/session/turn.rs:183",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tasks/calls.ts#L7"
         ],
-        "adam_commit": null,
+        "adam_commit": "e74e5a37a41fa94549ff5556b59af34d5db4aefd",
         "release": null
       }
     },

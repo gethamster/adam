@@ -29,7 +29,7 @@ use adam_protocol::command_results::{
     CancelTurnResult, EndSessionResult, SessionMaintenanceResult,
 };
 use adam_protocol::input::InputResponse;
-use adam_protocol::message::StreamEvent;
+use adam_protocol::message::{StreamEvent, StreamEventBody};
 use adam_protocol::user_content::UserContent;
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
@@ -48,7 +48,7 @@ use crate::session_event_stream::{
     Latch, SessionEventReader, SessionEventStream, SessionEventStreamOptions, SharedStreamError,
     StreamTransportOptions, reader_as_event_stream,
 };
-use crate::session_utils::PendingAuthorizations;
+use crate::session_utils::{CurrentWork, PendingAuthorizations, WaitingOn, WorkProjection};
 use crate::transport::TransportError;
 use crate::types::{
     ClientSessionState, CreateSessionOptions, RespondTurnOptions, SendTurnOptions, SendTurnPayload,
@@ -71,6 +71,8 @@ pub enum EveAgentStoreStatus {
 /// Immutable projected state of an eve frontend session store.
 #[derive(Clone)]
 pub struct EveAgentStoreSnapshot<TData> {
+    /// Typed native work, independent of transport readiness and optimistic submissions.
+    pub work: CurrentWork,
     pub data: TData,
     /// The latest session creation, stream, resume, or turn failure's message.
     pub error: Option<String>,
@@ -470,6 +472,7 @@ struct Core<TData> {
     attached: bool,
     stream: Option<SessionEventStream>,
     pending_authorizations: PendingAuthorizations,
+    work: WorkProjection,
     projection: EveAgentProjection<TData, BoxedReducer<TData>>,
     submissions: OptimisticMessageSubmissions,
     seen_event_ids: HashSet<String>,
@@ -494,6 +497,7 @@ struct Core<TData> {
 impl<TData: Clone> Core<TData> {
     fn create_snapshot(&self) -> EveAgentStoreSnapshot<TData> {
         EveAgentStoreSnapshot {
+            work: self.work.snapshot(),
             data: self.projection.data().clone(),
             error: self.error.as_ref().map(ToString::to_string),
             events: self.events.clone(),
@@ -589,12 +593,14 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         // does not double-apply it.
         let mut seen_event_ids = HashSet::new();
         let mut pending_authorizations = PendingAuthorizations::default();
+        let mut work = WorkProjection::default();
         let mut initial_events = Vec::new();
         for event in init.initial_events {
             if admit_event(&mut seen_event_ids, &event) {
+                pending_authorizations.update(&event);
+                work.observe(&event.body);
                 initial_events.push(event.clone());
             }
-            pending_authorizations.update(&event);
         }
         let projection = EveAgentProjection::new(
             boxed,
@@ -610,6 +616,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
                 .map(|state| ClientSession::from_state(context.clone(), state))
         });
         let snapshot = EveAgentStoreSnapshot {
+            work: work.snapshot(),
             data: projection.data().clone(),
             error: None,
             events: initial_events.clone(),
@@ -621,6 +628,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             attached: false,
             stream: None,
             pending_authorizations,
+            work,
             projection,
             submissions: OptimisticMessageSubmissions::new(init.optimistic),
             seen_event_ids,
@@ -1178,9 +1186,14 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
                     return Ok(());
                 }
                 turn.receive(&event);
-                if event.is_current_turn_boundary_event()
-                    && self.lock().pending_authorizations.is_empty()
-                {
+                let settled = {
+                    let core = self.lock();
+                    event.is_current_turn_boundary_event()
+                        && core.pending_authorizations.is_empty()
+                        && (!matches!(event.body, StreamEventBody::SessionWaiting(_))
+                            || core.work.waiting() != Some(WaitingOn::Work))
+                };
+                if settled {
                     break;
                 }
             }
@@ -1422,6 +1435,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             let mut core = self.lock();
             let stream = core.stream.take();
             core.pending_authorizations.clear();
+            core.work = WorkProjection::default();
             let turn = core.active_turn.take();
             core.reset_prewarm();
             core.resume = None;
@@ -1787,6 +1801,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
             }
             let was_streaming = core.status == EveAgentStoreStatus::Streaming;
             core.pending_authorizations.update(&event);
+            core.work.observe(&event.body);
             core.events.push(event.clone());
             let Core {
                 submissions,
@@ -1803,8 +1818,10 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         self.apply_terminal_stream_failure(&event);
         let (idle, settled) = {
             let mut core = self.lock();
-            let settled =
-                event.is_current_turn_boundary_event() && core.pending_authorizations.is_empty();
+            let settled = event.is_current_turn_boundary_event()
+                && core.pending_authorizations.is_empty()
+                && (!matches!(event.body, StreamEventBody::SessionWaiting(_))
+                    || core.work.waiting() != Some(WaitingOn::Work));
             if core.status != EveAgentStoreStatus::Resuming && core.error.is_none() {
                 if has_turn_id(&event) {
                     core.status = EveAgentStoreStatus::Streaming;

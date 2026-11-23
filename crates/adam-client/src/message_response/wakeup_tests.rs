@@ -85,7 +85,7 @@ async fn cancellation_at_guard_release(started: bool, resumed: bool) {
         resumed.then(|| {
             let candidate = Arc::new(ResumedTurn::default());
             *candidate.turn.lock().unwrap() = Some("turn-race".into());
-            candidate.initialized.set(()).unwrap();
+            assert!(candidate.initialized.set(Default::default()).is_ok());
             candidate
         }),
     );

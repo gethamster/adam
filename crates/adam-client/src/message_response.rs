@@ -13,7 +13,7 @@ use tokio::sync::Notify;
 
 use crate::open_stream::OpenStreamError;
 use crate::output_schema::extract_completed_result;
-use crate::session_utils::{TurnStatus, summarize_turn_events};
+use crate::session_utils::{TurnEventProjection, TurnStatus};
 use crate::types::MessageResult;
 
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<StreamEvent, OpenStreamError>> + Send>>;
@@ -73,7 +73,10 @@ impl TurnIdCell {
 /// Native turn lifecycle used only to verify an accepted answer's resumed turn.
 #[derive(Default)]
 pub(crate) struct ResumedTurn {
-    initialized: tokio::sync::OnceCell<()>,
+    initialized: tokio::sync::OnceCell<(
+        TurnEventProjection,
+        crate::session_utils::PendingAuthorizations,
+    )>,
     turn: std::sync::Mutex<Option<String>>,
 }
 
@@ -84,12 +87,39 @@ impl ResumedTurn {
         })
     }
 
-    pub(crate) async fn initialize(&self, mut prefix: EventStream) -> Result<(), OpenStreamError> {
-        self.initialized
+    pub(crate) async fn initialize(
+        &self,
+        mut prefix: EventStream,
+        delivery_id: Option<&str>,
+    ) -> Result<
+        (
+            TurnEventProjection,
+            crate::session_utils::PendingAuthorizations,
+        ),
+        OpenStreamError,
+    > {
+        let projection = self
+            .initialized
             .get_or_try_init(|| async {
                 let mut active = None;
+                let mut work = TurnEventProjection::default();
+                let mut authorizations = crate::session_utils::PendingAuthorizations::default();
+                let mut response_started = false;
                 while let Some(event) = prefix.next().await {
                     let event = event?;
+                    response_started |= delivery_id.is_some_and(|id| {
+                        event
+                            .meta
+                            .as_ref()
+                            .and_then(|meta| meta.delivery_ids.as_ref())
+                            .is_some_and(|ids| ids.iter().any(|value| value == id))
+                    });
+                    // Restore the owner's earlier work without applying the accepted
+                    // response twice or letting a later prefix tail erase its earlier wait.
+                    if !response_started {
+                        work.observe(&event);
+                        authorizations.update(&event);
+                    }
                     match &event.body {
                         StreamEventBody::TurnStarted(data) => active = Some(data.turn_id.clone()),
                         StreamEventBody::TurnCompleted(data)
@@ -114,10 +144,10 @@ impl ResumedTurn {
                     }
                 }
                 *self.lock()? = active;
-                Ok::<(), OpenStreamError>(())
+                Ok::<_, OpenStreamError>((work, authorizations))
             })
             .await?;
-        Ok(())
+        Ok(projection.clone())
     }
 
     pub(crate) fn retire(&self, event: &StreamEvent) -> Result<(), OpenStreamError> {
@@ -254,7 +284,16 @@ impl MessageResponse {
         while let Some(event) = stream.next().await {
             events.push(event?);
         }
-        let summary = summarize_turn_events(&events);
+        let mut projection = self
+            .resumed_turn
+            .as_ref()
+            .and_then(|resumed| resumed.initialized.get())
+            .map(|(projection, _)| projection.clone())
+            .unwrap_or_default();
+        for event in &events {
+            projection.observe(event);
+        }
+        let summary = projection.summary();
         Ok(MessageResult {
             data: extract_completed_result(&events),
             message: summary.message,

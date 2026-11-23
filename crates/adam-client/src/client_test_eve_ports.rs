@@ -429,7 +429,7 @@ async fn sends_the_first_message_and_returns_the_result() {
     let result = res.result::<Value>().await.unwrap();
     assert_eq!(result.message.as_deref(), Some("Reply: Hello"));
     assert_eq!(result.session_id, "session_001");
-    assert_eq!(result.status, TurnStatus::Waiting);
+    assert_eq!(result.status, TurnStatus::Completed);
     assert_eq!(bodies(&result.events), events);
 }
 
@@ -462,7 +462,7 @@ async fn sends_follow_up_messages_through_the_fixed_session_id() {
         .await
         .unwrap();
     assert_eq!(result.message.as_deref(), Some("Reply: Follow up"));
-    assert_eq!(result.status, TurnStatus::Waiting);
+    assert_eq!(result.status, TurnStatus::Completed);
     let post = fetch.call(2);
     assert_eq!(body_json(&post)["message"], "Follow up");
     assert_eq!(path(&post), "/eve/v1/session/session_001");
@@ -710,7 +710,7 @@ async fn reconnects_when_the_stream_disconnects_mid_turn() {
     first.error("terminated");
     let result = res.result::<Value>().await.unwrap();
     assert_eq!(result.message.as_deref(), Some("Reply"));
-    assert_eq!(result.status, TurnStatus::Waiting);
+    assert_eq!(result.status, TurnStatus::Completed);
     assert_eq!(result.events.len(), 5);
     assert_eq!(fetch.calls().len(), 3);
     assert!(fetch.call(2).url.contains("startIndex=1"));

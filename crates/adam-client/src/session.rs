@@ -470,15 +470,16 @@ impl ClientSession {
             })),
         };
         Box::pin(async_stream::try_stream! {
-            if let Some(prefix) = prefix {
+            let (mut work, mut pending_authorizations) = if let Some(prefix) = prefix {
                 resumed_turn.as_ref().expect("answer prefix has its turn verifier")
-                    .initialize(prefix).await?;
-            }
+                    .initialize(prefix, delivery_id.as_deref()).await?
+            } else {
+                (crate::session_utils::TurnEventProjection::default(), crate::session_utils::PendingAuthorizations::default())
+            };
             futures::pin_mut!(inner);
             let mut event_count: i64 = 0;
             let mut started = delivery_id.is_none();
             let mut reached_boundary = false;
-            let mut pending_authorizations = crate::session_utils::PendingAuthorizations::default();
             while let Some(event) = inner.next().await {
                 let event = event?;
                 event_count += 1;
@@ -503,8 +504,9 @@ impl ClientSession {
                     started = true;
                 }
                 pending_authorizations.update(&event);
+                work.observe(&event);
                 reached_boundary = event.is_current_turn_boundary_event()
-                    && (!matches!(event.body, StreamEventBody::SessionWaiting(_)) || pending_authorizations.is_empty());
+                    && (!matches!(event.body, StreamEventBody::SessionWaiting(_)) || (pending_authorizations.is_empty() && work.work.waiting()!=Some(crate::session_utils::WaitingOn::Work)));
                 yield event;
                 if reached_boundary {
                     break;

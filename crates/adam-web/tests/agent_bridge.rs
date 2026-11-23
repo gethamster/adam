@@ -180,7 +180,7 @@ async fn remote_controls_keep_the_bridge_session_and_local_reset_stays_local() {
                 202,
                 serde_json::json!({"ok":true,"status":"accepted","sessionId":"s1"}),
             )
-        } else if request.url.ends_with("/reset") {
+        } else if request.url.ends_with("/end") {
             ScriptedResponse::json(
                 200,
                 serde_json::json!({"ok":true,"status":"reset","previousSessionId":"s1"}),
@@ -236,7 +236,7 @@ async fn remote_controls_keep_the_bridge_session_and_local_reset_stays_local() {
         [
             "https://agent.example.com/eve/v1/session/s1/clear",
             "https://agent.example.com/eve/v1/session/s1/compact",
-            "https://agent.example.com/eve/v1/session/s1/reset"
+            "https://agent.example.com/eve/v1/session/s1/end"
         ]
     );
     bridge.reset().await;
@@ -311,4 +311,27 @@ async fn bridge_remote_controls_preserve_server_identity_errors() {
     );
     assert_eq!(bridge.snapshot().await.session.unwrap().session_id, "s1");
     bridge.reset().await;
+}
+
+#[tokio::test]
+async fn snapshot_exposes_source_bound_current_work_and_reset_retires_it() {
+    use adam_client::session_utils::WaitingOn;
+    let events = vec![
+        serde_json::json!({"type":"turn.started","data":{"sequence":0,"turnId":"owner"}}),
+        serde_json::json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","callId":"pending-call","toolName":"work","input":{}}],"sequence":0,"stepIndex":0,"turnId":"owner"}}),
+        serde_json::json!({"type":"step.completed","data":{"finishReason":"tool-calls","sequence":0,"stepIndex":0,"turnId":"owner"}}),
+    ].into_iter().map(|event| serde_json::from_value(event).unwrap()).collect();
+    let bridge = AgentBridge::new(
+        &client(ScriptedTransport::empty()),
+        AgentBridgeOptions {
+            initial_events: events,
+            ..AgentBridgeOptions::new()
+        },
+    )
+    .unwrap();
+    let snapshot = bridge.snapshot().await;
+    assert_eq!(snapshot.work.waiting, Some(WaitingOn::Work));
+    assert_eq!(snapshot.work.runtime_calls[0].call_id, "pending-call");
+    bridge.reset().await;
+    assert_eq!(bridge.snapshot().await.work.turn_id, None);
 }

@@ -1857,3 +1857,40 @@ mod delivery_commands {
         }
     }
 }
+
+#[tokio::test]
+async fn current_work_response_reads_past_runtime_parking_until_original_result() {
+    let transport = TestTransport::new(|request, _| {
+        if is_post(request) {
+            return accepted();
+        }
+        stream_response(&[
+            json!({"type":"turn.started","data":{"sequence":0,"turnId":"owner"}}),
+            json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","callId":"current-call","toolName":"work","input":{}}],"sequence":0,"stepIndex":0,"turnId":"owner"}}),
+            json!({"type":"step.completed","data":{"finishReason":"tool-calls","sequence":0,"stepIndex":0,"turnId":"owner"}}),
+            waiting(),
+            json!({"type":"action.result","data":{"result":{"kind":"tool-result","callId":"current-call","toolName":"work","output":"done"},"status":"completed","sequence":0,"stepIndex":0,"turnId":"owner"}}),
+            json!({"type":"turn.completed","data":{"sequence":0,"turnId":"owner"}}),
+            waiting(),
+        ])
+    });
+    let session = create_session(transport, 0);
+    let response = session
+        .send("Work".into(), SendTurnOptions::default())
+        .await
+        .unwrap();
+    let (types, error) = event_types(response.events()).await;
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(
+        types,
+        [
+            "turn.started",
+            "actions.requested",
+            "step.completed",
+            "session.waiting",
+            "action.result",
+            "turn.completed",
+            "session.waiting"
+        ]
+    );
+}

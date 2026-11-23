@@ -242,6 +242,14 @@ async fn native_task_wait_first_result_resumes_same_turn_and_keeps_other_work_al
     assert_eq!(prompts.lock().unwrap().len(), 2);
     assert_deadline(&engine, &session, 1_800_000).await;
     let before = events(&runtime, &session).await;
+    let waiting = client_summary(&before);
+    assert_eq!(
+        waiting.work.waiting,
+        Some(adam_client::session_utils::WaitingOn::Work)
+    );
+    assert_eq!(waiting.work.runtime_calls.len(), 1);
+    assert_eq!(waiting.work.runtime_calls[0].call_id, "wait-original");
+
     assert!(
         !before.iter().any(|e| e["type"] == "turn.completed"),
         "{before:?}"
@@ -268,6 +276,10 @@ async fn native_task_wait_first_result_resumes_same_turn_and_keeps_other_work_al
     );
     assert_eq!(prompts.lock().unwrap().len(), 3);
     let after = events(&runtime, &session).await;
+    let settled = client_summary(&after);
+    assert!(settled.work.runtime_calls.is_empty());
+    assert_eq!(settled.work.waiting, None);
+
     assert_eq!(
         after
             .iter()

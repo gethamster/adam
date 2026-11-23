@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use adam_protocol::message::StreamEvent;
 use adam_protocol::user_content::{UserContent, UserContentPart};
 
-use crate::session_utils::PendingAuthorizations;
+use crate::session_utils::{PendingAuthorizations, WaitingOn, WorkProjection};
 
 pub fn is_settled_session_tail(events: &[StreamEvent]) -> bool {
     let Some(tail) = events.last() else {
@@ -14,10 +14,17 @@ pub fn is_settled_session_tail(events: &[StreamEvent]) -> bool {
     if !tail.is_current_turn_boundary_event() {
         return false;
     }
-    !matches!(
+    if !matches!(
         tail.body,
         adam_protocol::message::StreamEventBody::SessionWaiting(_)
-    ) || collect_pending_authorizations(events).is_empty()
+    ) {
+        return true;
+    }
+    let mut work = WorkProjection::default();
+    for event in events {
+        work.observe(&event.body);
+    }
+    collect_pending_authorizations(events).is_empty() && work.waiting() != Some(WaitingOn::Work)
 }
 
 pub fn collect_pending_authorizations(

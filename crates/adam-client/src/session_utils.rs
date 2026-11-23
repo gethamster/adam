@@ -4,6 +4,10 @@ use adam_protocol::connection::ConnectionAuthorizationChallenge;
 use adam_protocol::input::InputRequest;
 use adam_protocol::message::{AuthorizationOutcome, StreamEvent, StreamEventBody};
 
+mod current_work;
+pub(crate) use current_work::WorkProjection;
+pub use current_work::{CurrentWork, RuntimeCallWork, WaitingOn};
+
 mod pending_authorizations;
 use pending_authorizations::AuthorizationIdentity;
 pub(crate) use pending_authorizations::PendingAuthorizations;
@@ -47,6 +51,7 @@ impl std::fmt::Display for TurnStatus {
 /// Canonical projection of the lifecycle state represented by one turn's events.
 #[derive(Clone, Debug, Default)]
 pub struct TurnEventSummary {
+    pub work: CurrentWork,
     pub boundary: Option<StreamEventBody>,
     pub failure: Option<StreamEventBody>,
     pub input_requests: Vec<InputRequest>,
@@ -55,6 +60,7 @@ pub struct TurnEventSummary {
     pub status: Option<TurnStatus>,
 }
 
+#[derive(Clone)]
 struct PendingInput {
     request: InputRequest,
     sequence: u64,
@@ -66,6 +72,7 @@ impl PendingInput {
         self.sequence == sequence && self.step_index == step_index && self.turn_id == turn_id
     }
 }
+#[derive(Clone)]
 struct PendingSignIn {
     identity: AuthorizationIdentity,
     pending: PendingAuthorization,
@@ -76,27 +83,38 @@ impl PendingSignIn {
     }
 }
 
-/// Reduces one turn's protocol events into their client-facing lifecycle state.
-pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
-    let mut boundary: Option<StreamEventBody> = None;
-    let mut failure: Option<StreamEventBody> = None;
-    let mut message: Option<String> = None;
-    let mut input_requests: Vec<PendingInput> = Vec::new();
-    // Keep publication order while retaining independent attempts to the same provider.
-    let mut pending_authorizations: Vec<PendingSignIn> = Vec::new();
-
-    for event in events {
+/// Incremental summary of admitted native events, reusable when an answer resumes prior work.
+#[derive(Clone, Default)]
+pub(crate) struct TurnEventProjection {
+    pub(crate) work: WorkProjection,
+    boundary: Option<StreamEventBody>,
+    failure: Option<StreamEventBody>,
+    message: Option<String>,
+    input_requests: Vec<PendingInput>,
+    pending_authorizations: Vec<PendingSignIn>,
+}
+impl TurnEventProjection {
+    pub(crate) fn observe(&mut self, event: &StreamEvent) {
+        let Self {
+            work,
+            boundary,
+            failure,
+            message,
+            input_requests,
+            pending_authorizations,
+        } = self;
+        work.observe(&event.body);
         if event.is_current_turn_boundary_event() {
-            boundary = Some(event.body.clone());
+            *boundary = Some(event.body.clone());
         }
         if event.is_turn_failure_event() {
-            failure = Some(event.body.clone());
+            *failure = Some(event.body.clone());
         }
         if let StreamEventBody::MessageCompleted(data) = &event.body {
             let is_final =
                 data.finish_reason != adam_protocol::message::AssistantStepFinishReason::ToolCalls;
             if is_final {
-                message = data.message.clone();
+                *message = data.message.clone();
             }
         }
         match &event.body {
@@ -172,33 +190,59 @@ pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
             _ => {}
         }
     }
+    pub(crate) fn summary(self) -> TurnEventSummary {
+        let Self {
+            work,
+            boundary,
+            failure,
+            message,
+            input_requests,
+            pending_authorizations,
+        } = self;
 
-    let status = boundary
-        .as_ref()
-        .map(|b| match b {
-            StreamEventBody::SessionWaiting(_) => TurnStatus::Waiting,
-            StreamEventBody::SessionFailed(_) => TurnStatus::Failed,
-            _ => TurnStatus::Completed,
-        })
-        .or_else(|| {
-            (!input_requests.is_empty() || !pending_authorizations.is_empty())
-                .then_some(TurnStatus::Waiting)
+        let current_status = work.observed().then(|| work.status());
+        let work = work.snapshot();
+        let status = current_status.unwrap_or_else(|| {
+            boundary
+                .as_ref()
+                .map(|b| match b {
+                    StreamEventBody::SessionWaiting(_) => TurnStatus::Waiting,
+                    StreamEventBody::SessionFailed(_) => TurnStatus::Failed,
+                    _ => TurnStatus::Completed,
+                })
+                .or_else(|| {
+                    (!input_requests.is_empty()
+                        || !pending_authorizations.is_empty()
+                        || work.waiting == Some(WaitingOn::Work))
+                    .then_some(TurnStatus::Waiting)
+                })
         });
 
-    TurnEventSummary {
-        boundary,
-        failure,
-        input_requests: input_requests
-            .into_iter()
-            .map(|entry| entry.request)
-            .collect(),
-        message,
-        pending_authorizations: pending_authorizations
-            .into_iter()
-            .map(|entry| entry.pending)
-            .collect(),
-        status,
+        TurnEventSummary {
+            work,
+            boundary,
+            failure,
+            input_requests: input_requests
+                .into_iter()
+                .map(|entry| entry.request)
+                .collect(),
+            message,
+            pending_authorizations: pending_authorizations
+                .into_iter()
+                .map(|entry| entry.pending)
+                .collect(),
+            status,
+        }
     }
+}
+
+/// Reduces one turn's protocol events into their client-facing lifecycle state.
+pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
+    let mut projection = TurnEventProjection::default();
+    for event in events {
+        projection.observe(event);
+    }
+    projection.summary()
 }
 
 /// Collects one segment of an event stream through its current-turn boundary.
@@ -406,3 +450,7 @@ mod eve_ports {
 
 #[cfg(test)]
 mod held_interactions;
+
+#[cfg(test)]
+#[path = "session_utils/current_work_tests.rs"]
+mod current_work_tests;
