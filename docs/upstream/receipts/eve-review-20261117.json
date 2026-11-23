@@ -10567,9 +10567,10 @@
       "source_merge_commit": "6210b1d7a829a0ade0223e8d47d425b0cb8407ea",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native completes a consumed authorization callback through scoped authorization, but ordinary inline sign-in interruption removes the stopped call from history and returns to the model after callback. It does not retain the exact stopped call/entry in a suspended step, report shared sign-in completion only from that call outcome, or selectively rerun ready stopped calls without another model call. Confirmed remaining behavior: Retain stopped call identity, arguments and its required sign-ins; run it directly once its own callbacks complete, report shared completion once with its real outcome and fail/cancel it on steering/cancellation.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-stopped-signin-decline-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-stopped-signin-decline-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:3342",
           "crates/adam-harness/src/inline_tool_authorization.rs:1",
@@ -10578,7 +10579,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approved-calls.ts#L1",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L1"
         ],
-        "adam_commit": null,
+        "adam_commit": "884f467d84e040a125ad348d4ccf127124a95a73",
         "release": null
       }
     },
@@ -13924,8 +13925,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: extension-distribution-version-contract implemented at qualified source 02c75bdb7fd36cac4e06128686bd6ac0a2e10475, with focused behavior verification in docs/upstream/integration/eve-extension-distribution-20261122.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: sign-in-stopped-call-resume shipped at 884f467d84e040a125ad348d4ccf127124a95a73, with focused behavior verification in docs/upstream/integration/eve-stopped-signin-decline-20261122.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, legacy-history-current-origin-and-descendant-read, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-stopped-signin-decline-20261122.json",
           "docs/upstream/integration/eve-extension-distribution-20261122.json",
           "docs/upstream/integration/eve-session-delivery-outcomes-20261120.json",
           "docs/upstream/integration/eve-budget-held-turn-20261120.json",

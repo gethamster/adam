@@ -25,6 +25,7 @@ struct SignInAudit {
     steering: AtomicBool,
     retry_after_refusal: AtomicBool,
     refusal_retryable: AtomicBool,
+    refusal_reason: Mutex<Option<String>>,
     retry_result: Mutex<Option<String>>,
     authored_turns: Mutex<Vec<String>>,
     hold_completion: AtomicBool,
@@ -97,7 +98,7 @@ fn provider(audit: Arc<SignInAudit>, refused: bool) -> Arc<dyn Authorization> {
                         adam_protocol::ConnectionAuthorizationFailedError::new(
                             "weather_shared",
                             Some("private-provider-cause: callback private-signin-code, private-signin-bearer; https://private-idp.example/callback?verifier=private-signin-verifier".into()),
-                            Some("invalid_grant".into()),
+                            Some(completing.refusal_reason.lock().clone().unwrap_or_else(|| "invalid_grant".into())),
                             Some(completing.refusal_retryable.load(Ordering::SeqCst)),
                         ),
                     ))
@@ -763,4 +764,25 @@ async fn signin_challenge_only_legacy_callback_cannot_choose_or_execute_a_call()
             .any(|event| event["type"] == "actions.requested")
     );
     assert_private(&events, &result);
+}
+
+#[tokio::test]
+async fn shared_signin_access_denied_declines_once_without_executing_either_stopped_call() {
+    let audit = Arc::new(SignInAudit::default());
+    *audit.refusal_reason.lock() = Some("access_denied".into());
+    let (first, _, runner) = first_step(audit.clone(), true, true).await;
+    assert_eq!(audit.model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(audit.sibling_effects.load(Ordering::SeqCst), 1);
+    let (step, attempt) = callback(cold_checkpoint(first.fields).await, runner);
+    let (resumed, events) = run(step).await;
+    let completed = sign_in_events(&events, &attempt);
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0]["data"]["outcome"], "declined");
+    assert_eq!(completed[0]["data"]["reason"], "access_denied");
+    assert_eq!(audit.starts.load(Ordering::SeqCst), 1);
+    assert_eq!(audit.completions.load(Ordering::SeqCst), 1);
+    assert!(audit.executions.lock().is_empty());
+    assert_eq!(audit.sibling_effects.load(Ordering::SeqCst), 1);
+    assert_eq!(audit.model_calls.load(Ordering::SeqCst), 2);
+    assert_private(&events, &resumed);
 }

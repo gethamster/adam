@@ -382,16 +382,8 @@ impl WorkflowBodyAuthorization {
                 })
             };
             if let Some(challenge) = challenge {
-                let (outcome, reason) = match outcome {
-                    Ok(()) => (AuthorizationOutcome::Authorized, None),
-                    Err(ConnectionAuthError::Failed(error)) => {
-                        (AuthorizationOutcome::Failed, error.reason)
-                    }
-                    Err(_) => (
-                        AuthorizationOutcome::Failed,
-                        Some("Authorization could not be completed.".into()),
-                    ),
-                };
+                let (outcome, reason) =
+                    crate::authorization_callback_match::authorization_completion_outcome(outcome);
                 self.report_with_reason(&challenge, Some(outcome), reason)
                     .await;
             }

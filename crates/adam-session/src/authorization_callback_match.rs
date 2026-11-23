@@ -20,6 +20,30 @@ use adam_protocol::{
 use crate::durable_session_store::DurableSession;
 use crate::error::SessionResult;
 
+/// Preserve the strategy's actual verdict. OAuth access denial is a declined sign-in;
+/// receiving a callback by itself never proves that authorization succeeded.
+pub(crate) fn authorization_completion_outcome(
+    result: Result<(), adam_definitions::connection::ConnectionAuthError>,
+) -> (adam_protocol::AuthorizationOutcome, Option<String>) {
+    use adam_definitions::connection::ConnectionAuthError;
+    use adam_protocol::AuthorizationOutcome;
+    match result {
+        Ok(()) => (AuthorizationOutcome::Authorized, None),
+        Err(ConnectionAuthError::Failed(error)) => {
+            let outcome = if error.reason.as_deref() == Some("access_denied") {
+                AuthorizationOutcome::Declined
+            } else {
+                AuthorizationOutcome::Failed
+            };
+            (outcome, error.reason)
+        }
+        Err(_) => (
+            AuthorizationOutcome::Failed,
+            Some("Authorization could not be completed.".into()),
+        ),
+    }
+}
+
 /// One callback matched to exactly one pending attempt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MatchedAuthorizationCallback {
@@ -242,16 +266,7 @@ pub(crate) fn install_authorization_completions(
                 if reported.contains(&matched.attempt_id) {
                     return Ok(());
                 }
-                let (outcome, reason) = match outcome {
-                    Ok(()) => (adam_protocol::AuthorizationOutcome::Authorized, None),
-                    Err(adam_definitions::connection::ConnectionAuthError::Failed(error)) => {
-                        (adam_protocol::AuthorizationOutcome::Failed, error.reason)
-                    }
-                    Err(_) => (
-                        adam_protocol::AuthorizationOutcome::Failed,
-                        Some("Authorization could not be completed.".into()),
-                    ),
-                };
+                let (outcome, reason) = authorization_completion_outcome(outcome);
                 let event = AuthorizationCompletedData {
                     attempt_id: Some(matched.attempt_id.clone()),
                     authorization: Some(matched.challenge.challenge.clone()),

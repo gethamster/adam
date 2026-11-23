@@ -3773,7 +3773,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/hitl/approved-calls.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L1"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "884f467d84e040a125ad348d4ccf127124a95a73",
+        "verification": "564 distinct native passes: Session454 plus complete step68 (including nine actual sign-in cases) and scoped provider42; two existing fresh-process-only probes ignored,404 unrelated provider cases filtered. Baseline reproduced access_denied reported failed. Shared actual denial now reports one declined/access_denied completion with two stopped executors never called and completed sibling retained once. Original call/input/requester/source coordinates resume before next model request; shared and duplicate callbacks execute once; steering/cancel/unknown private handler ACK and late token/callback guards pass with secret-free events/history. Both Session and workflow completion producers share the canonical classifier. Strict owning library/step target and format3/diff pass at exact884f467d. Existing captured-call machinery is verified against current frozen Eve; no duplicate credit for the earlier session-signin-callback-settlement-and-call-resume key. No schema, dependency/lock/model/provider choice or deployment change. Whole stopped-call P1 complete; persistent same-turn and remote protocol gaps remain separate. CLI component publication follows canonical acceptance.",
+        "evidence": "docs/upstream/integration/eve-stopped-signin-decline-20261122.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "stranded-session-client-recovery",
@@ -23346,10 +23355,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
-    "implemented_gap_entries": 164,
-    "open_gap_entries": 484,
-    "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
+    "source_commit": "884f467d84e040a125ad348d4ccf127124a95a73",
+    "implemented_gap_entries": 165,
+    "open_gap_entries": 483,
+    "evidence": "docs/upstream/integration/eve-stopped-signin-decline-20261122.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24489,6 +24498,14 @@
           "legacy-context-layout-admission"
         ],
         "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json"
+      },
+      {
+        "source_commit": "884f467d84e040a125ad348d4ccf127124a95a73",
+        "gap_entries": 1,
+        "gap_keys": [
+          "sign-in-stopped-call-resume"
+        ],
+        "evidence": "docs/upstream/integration/eve-stopped-signin-decline-20261122.json"
       }
     ],
     "partial_batches": [
