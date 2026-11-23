@@ -138,6 +138,8 @@ async fn authored_schedule_schema_turns() {
                     .send_delivery(
                         input.message,
                         ChannelSendOptions {
+                            context: input.context,
+                            title: input.title,
                             auth: input.auth,
                             idempotency_key: input.idempotency_key,
                             output_schema: input.output_schema,
@@ -172,6 +174,8 @@ async fn authored_schedule_schema_turns() {
         Box::pin(async move {
             args.to(&*channel, json!({})).send(UserContent::text("report"), ProactiveSendOptions {
                         auth: Some(args.app_auth()),
+                context: Some(vec!["scheduled caller context".into()]),
+                title: Some("Caller-owned report".into()),
                 idempotency_key: Some("report-1".into()),
                 output_schema: Some(json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
                 ..Default::default()
@@ -195,6 +199,15 @@ async fn authored_schedule_schema_turns() {
         h.runtime.clone(),
         Default::default(),
     );
+    let stored = h.engine.store().get_run(&session.id).await.unwrap();
+    assert_eq!(
+        stored.input["input"]["context"],
+        json!(["scheduled caller context"])
+    );
+    assert_eq!(
+        stored.input["serializedContext"][adam_context::keys::SESSION_TITLE_KEY.name()],
+        "Caller-owned report"
+    );
     drive(&h.engine, &session.id).await;
     let metadata = h
         .engine
@@ -217,7 +230,7 @@ async fn authored_schedule_schema_turns() {
     assert_eq!(results.len(), 1, "{events:?}");
     assert_eq!(
         results[0]["data"]["result"],
-        json!({"count":1,"title":"structured-output"})
+        json!({"count":1,"title":"context-verified-output"})
     );
     assert!(
         !h.engine
@@ -237,7 +250,7 @@ async fn authored_schedule_schema_turns() {
     .unwrap();
     assert_eq!(
         original.data,
-        adam_protocol::OutputPresence::Value(json!({"count":1,"title":"structured-output"}))
+        adam_protocol::OutputPresence::Value(json!({"count":1,"title":"context-verified-output"}))
     );
     session
         .send_delivery(

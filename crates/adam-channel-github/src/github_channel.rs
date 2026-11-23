@@ -529,6 +529,8 @@ async fn handle_receive(
         .send_delivery(
             input.message,
             ChannelSendOptions {
+                context: input.context,
+                title: input.title,
                 auth: input.auth,
                 idempotency_key: input.idempotency_key,
                 output_schema: input.output_schema,

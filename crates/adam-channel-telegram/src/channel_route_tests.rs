@@ -1059,6 +1059,12 @@ async fn fire_receive_with_schema(
     let receive = channel.receive.clone().expect("telegram defines receive");
     receive(
         adam_channel::compiled_channel::ReceiveInput {
+            context: output_schema
+                .as_ref()
+                .map(|_| vec!["receiver caller context".into()]),
+            title: output_schema
+                .as_ref()
+                .map(|_| "Receiver caller title".into()),
             output_schema,
             idempotency_key: None,
             message: serde_json::from_value(json!("run")).unwrap(),
@@ -1239,6 +1245,16 @@ async fn proactive_receive_preserves_an_explicit_turn_schema() {
         )
         .await
         .unwrap();
+        assert_eq!(
+            sends[0].input.context,
+            expected
+                .as_object()
+                .map(|_| vec!["receiver caller context".into()])
+        );
+        assert_eq!(
+            sends[0].title,
+            expected.as_object().map(|_| "Receiver caller title".into())
+        );
         assert_eq!(sends[0].input.output_schema, expected.as_object().cloned());
     }
 }

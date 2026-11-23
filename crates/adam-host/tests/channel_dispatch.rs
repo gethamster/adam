@@ -113,6 +113,8 @@ async fn hands_the_route_handler_a_ctx_to_that_hits_another_channel_s_receive() 
                 .send(
                     "handoff",
                     CrossChannelSendOptions {
+                        context: None,
+                        title: None,
                         output_schema: None,
                         idempotency_key: None,
                         task_delivery_policy: None,

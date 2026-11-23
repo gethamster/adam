@@ -83,6 +83,8 @@ async fn delegates_to_the_target_channel_s_receive_with_a_per_target_send() {
         .send(
             "hello",
             CrossChannelSendOptions {
+                context: None,
+                title: None,
                 output_schema: None,
                 idempotency_key: Some("outer-key".into()),
                 task_delivery_policy: None,
@@ -224,6 +226,8 @@ async fn forwards_auth_to_the_target_receive_verbatim() {
         .send(
             "go",
             CrossChannelSendOptions {
+                context: None,
+                title: None,
                 output_schema: None,
                 idempotency_key: None,
                 task_delivery_policy: None,
@@ -250,6 +254,9 @@ fn forwarding_channel(name: &str) -> (CrossChannelTarget, Channel) {
                 .send_delivery(
                     input.message,
                     crate::channel_operations::ChannelSendOptions {
+                        context: input.context,
+                        title: input.title,
+                        idempotency_key: input.idempotency_key,
                         auth: input.auth,
                         output_schema: input.output_schema,
                         ..Default::default()
@@ -300,6 +307,8 @@ async fn carries_a_cross_channel_send_policy_through_the_receivers_local_send() 
         .send(
             "Prepare reports",
             CrossChannelSendOptions {
+                context: None,
+                title: None,
                 idempotency_key: None,
                 task_delivery_policy: Some(adam_protocol::TaskDeliveryPolicy::Cohort),
                 ..Default::default()
@@ -330,6 +339,8 @@ async fn rejects_invalid_proactive_keys_before_entering_the_authored_receiver() 
             .send(
                 "work",
                 CrossChannelSendOptions {
+                    context: None,
+                    title: None,
                     idempotency_key: Some(key),
                     ..Default::default()
                 },
@@ -345,6 +356,8 @@ async fn rejects_invalid_proactive_keys_before_entering_the_authored_receiver() 
         .send(
             "work",
             CrossChannelSendOptions {
+                context: None,
+                title: None,
                 idempotency_key: Some(key.clone()),
                 ..Default::default()
             },
@@ -362,6 +375,8 @@ async fn layer_neutral_send_options_use_the_same_registered_receiver_and_key_val
     let registered = make_channel("native-options");
     let to = to_fn(vec![registered.target.clone()]);
     let options = adam_definitions::channel::CrossChannelSendOptions {
+        context: None,
+        title: None,
         output_schema: None,
         idempotency_key: Some("session-a:call-a:handoff".into()),
         auth: Some(auth("recipient")),
@@ -400,6 +415,8 @@ async fn forwards_only_the_requested_turn_schema_through_the_authored_receiver()
             .send(
                 "work",
                 CrossChannelSendOptions {
+                    context: None,
+                    title: None,
                     output_schema: expected.as_object().cloned(),
                     auth: Some(auth("alice")),
                     ..Default::default()
@@ -440,6 +457,8 @@ async fn unsupported_profile_rejects_before_authored_receive_effects() {
     let ctx = crate::testing::receive_context(&channel.definition, "target", runtime);
     let hook = channel.definition.receive.as_ref().unwrap();
     let input = ReceiveInput {
+        context: None,
+        title: None,
         target: json!({}),
         message: "work".into(),
         auth: None,
@@ -448,4 +467,40 @@ async fn unsupported_profile_rejects_before_authored_receive_effects() {
     };
     assert!(hook(input, ctx).await.is_err());
     assert!(channel.calls.lock().is_empty());
+}
+
+#[tokio::test]
+async fn preserves_missing_empty_and_populated_caller_context_and_explicit_title() {
+    for (context, title) in [
+        (None, None),
+        (Some(Vec::new()), Some("Empty context".to_string())),
+        (
+            Some(vec![
+                "caller context".to_string(),
+                "second context".to_string(),
+            ]),
+            Some("Caller title".to_string()),
+        ),
+    ] {
+        let runtime = Arc::new(RecordingRuntime::default());
+        let (target, definition) = forwarding_channel("reports");
+        let to = create_cross_channel_to_fn(runtime.clone(), vec![target]);
+        let work = to(&*definition, json!({}))
+            .unwrap()
+            .send(
+                "work",
+                CrossChannelSendOptions {
+                    context: context.clone(),
+                    title: title.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(work.receipt().session_id, "session-1");
+        let created = runtime.created.lock();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].input.context, context);
+        assert_eq!(created[0].title, title);
+    }
 }

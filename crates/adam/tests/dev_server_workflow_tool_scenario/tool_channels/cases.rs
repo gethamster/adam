@@ -154,6 +154,25 @@ async fn authored_inline_and_workflow_tools_reach_a_fresh_native_recipient_with_
             target[0]["metadata"]["metadata"]["channelId"],
             "recipient-channel"
         );
+        let admission = runtime.engine.store().get_run(&recipient).await.unwrap();
+        assert_eq!(
+            admission.input["input"]["context"],
+            json!(["tool caller context"]),
+            "{command}: actual admitted context"
+        );
+        assert_eq!(target[0]["title"], "Caller-owned recipient");
+        assert!(
+            target[0]["modelContext"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|text| text
+                    .as_str()
+                    .is_some_and(|value| value.contains("tool caller context"))),
+            "{command}: actual model context {:?}; receives {:?}",
+            target[0]["modelContext"],
+            observed.receives.lock().unwrap()
+        );
         assert!(target[0]["parent"].is_null());
         assert!(target[0]["schedule"].is_null());
         assert_eq!(target[0]["approved"], false);

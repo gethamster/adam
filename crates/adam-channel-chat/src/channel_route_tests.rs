@@ -365,6 +365,8 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
         &bridge.channel,
         "chat",
         ReceiveInput {
+            context: Some(vec!["receiver caller context".into()]),
+            title: Some("Receiver caller title".into()),
             output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
             idempotency_key: None,
             message: UserContent::text("proactive"),
@@ -379,6 +381,11 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
     let created = runtime.created.lock();
     assert_eq!(created.len(), 1);
     let input = &created[0];
+    assert_eq!(
+        input.input.context,
+        Some(vec!["receiver caller context".into()])
+    );
+    assert_eq!(input.title.as_deref(), Some("Receiver caller title"));
     assert_eq!(input.input.output_schema, serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().cloned());
     assert_eq!(
         input.continuation_token.as_deref(),

@@ -20,7 +20,14 @@ adam::export!(
             ctx.from(&target.id)?
                 .send_delivery(
                     input.message,
-                    adam::channel::ChannelSendOptions::with_auth(input.auth),
+                    adam::channel::ChannelSendOptions {
+                        auth: input.auth,
+                        context: input.context,
+                        title: input.title,
+                        output_schema: input.output_schema,
+                        idempotency_key: input.idempotency_key,
+                        ..Default::default()
+                    },
                 )
                 .await
         })

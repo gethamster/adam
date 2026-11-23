@@ -444,6 +444,8 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
 
     let session = receive(
         ReceiveInput {
+            context: Some(vec!["receiver caller context".into()]),
+            title: Some("Receiver caller title".into()),
             output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
             idempotency_key: None,
             message: UserContent::text("start"),
@@ -457,6 +459,11 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
     assert_eq!(session.receipt().session_id, "session_1");
 
     let runs = runtime.runs.lock();
+    assert_eq!(
+        runs[0].context,
+        Some(vec!["receiver caller context".into()])
+    );
+    assert_eq!(runs[0].title.as_deref(), Some("Receiver caller title"));
     assert_eq!(runs[0].output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
     assert_eq!(runs.len(), 1);
     assert_eq!(
@@ -520,6 +527,8 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
 
     let session = receive(
         ReceiveInput {
+            context: Some(vec!["receiver caller context".into()]),
+            title: Some("Receiver caller title".into()),
             output_schema: None,
             idempotency_key: None,
             message: UserContent::text("start"),
@@ -540,6 +549,11 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
     );
 
     let runs = runtime.runs.lock();
+    assert_eq!(
+        runs[0].context,
+        Some(vec!["receiver caller context".into()])
+    );
+    assert_eq!(runs[0].title.as_deref(), Some("Receiver caller title"));
     let state = runs[0].state.as_ref().unwrap();
     assert_eq!(
         state["agentSessionId"],

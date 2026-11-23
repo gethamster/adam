@@ -28,6 +28,11 @@ pub fn channel() -> Channel {
                 .send_delivery(
                     input.message.clone(),
                     ChannelSendOptions {
+                        context: input.context,
+                        title: input.title,
+                        output_schema: input.output_schema,
+                        idempotency_key: input.idempotency_key,
+
                         auth: input.auth.clone(),
                         ..Default::default()
                     },

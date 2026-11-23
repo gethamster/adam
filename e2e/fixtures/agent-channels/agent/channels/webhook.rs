@@ -55,6 +55,8 @@ adam::export!(
             .send(
                 message,
                 CrossChannelSendOptions {
+                    context: None,
+                    title: None,
                     task_delivery_policy: None,
                     auth: Some(smoke_test_auth()),
                     turn_policy: body.turn_policy,

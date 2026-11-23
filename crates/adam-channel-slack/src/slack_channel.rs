@@ -818,6 +818,8 @@ pub fn constrain_authorization_required(
 /// Options for one turn requested by a generic Slack event handler.
 #[derive(Clone, Debug, Default)]
 pub struct SlackEventSendOptions {
+    /// Durable caller context inserted before this delivery message.
+    pub context: Option<Vec<String>>,
     /// Stable send key, remembered within the destination Session's recent-key window.
     pub idempotency_key: Option<String>,
     /// Session auth for the dispatched turn.
@@ -886,6 +888,7 @@ impl SlackInboundEventContext {
     ) -> Result<adam_channel::Delivery, BoxError> {
         receive_on_slack(
             ReceiveOnSlackInput {
+                context: options.context,
                 idempotency_key: options.idempotency_key,
                 auth: options.auth,
                 message: message.into(),
@@ -1164,6 +1167,8 @@ pub fn default_on_input_response(ctx: &SlackInputResponseContext) -> SlackInputR
 /// Arguments for [`receive_on_slack`].
 #[derive(Clone, Debug)]
 pub struct ReceiveOnSlackInput {
+    /// Durable caller context inserted before this delivery message.
+    pub context: Option<Vec<String>>,
     /// Optional validated recent-window delivery key forwarded to the native Session.
     pub idempotency_key: Option<String>,
     /// Session auth for the dispatched turn.
@@ -1305,6 +1310,7 @@ async fn receive_on_slack_with_schema(
     .send_delivery(
         input.message,
         adam_channel::channel_operations::ChannelSendOptions {
+            context: input.context,
             idempotency_key: input.idempotency_key,
             auth: input.auth,
             output_schema,
@@ -1525,12 +1531,13 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                 let target: SlackReceiveTarget = input.target_as()?;
                 receive_on_slack_with_schema(
                     ReceiveOnSlackInput {
+                        context: input.context,
                         idempotency_key: input.idempotency_key,
                         task_delivery_policy: None,
                         auth: input.auth,
                         message: input.message,
                         target,
-                        title: None,
+                        title: input.title,
                     },
                     ReceiveOnSlackDeps {
                         credentials,

@@ -25,6 +25,10 @@ use crate::routes::RouteDefinition;
 /// routes a message to it (`GenericReceiveInput`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiveInput {
+    /// Durable caller context forwarded into the receiving native delivery.
+    pub context: Option<Vec<String>>,
+    /// Explicit workflow title for a newly started session.
+    pub title: Option<String>,
     /// Explicit output contract for this delivery; omission does not select an agent default.
     pub output_schema: Option<adam_protocol::JsonObject>,
     /// Forward unchanged into the receiving session send to deduplicate retries.

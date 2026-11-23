@@ -1250,6 +1250,7 @@ async fn can_start_multiple_turns_through_ctx_send() {
                 ctx.send(
                     format!("turn {index}"),
                     SlackEventSendOptions {
+                        context: None,
                         idempotency_key: None,
                         task_delivery_policy: None,
                         auth: None,
@@ -1296,6 +1297,7 @@ async fn keeps_detached_send_calls_alive_through_the_handler_wait_until() {
                     .send(
                         "detached",
                         SlackEventSendOptions {
+                            context: None,
                             idempotency_key: None,
                             task_delivery_policy: None,
                             auth: None,
@@ -1574,6 +1576,12 @@ async fn receive_with_schema(
     let receive = channel.receive.clone().expect("slack declares receive()");
     let outcome = receive(
         adam_channel::compiled_channel::ReceiveInput {
+            context: output_schema
+                .as_ref()
+                .map(|_| vec!["receiver caller context".into()]),
+            title: output_schema
+                .as_ref()
+                .map(|_| "Receiver caller title".into()),
             output_schema,
             idempotency_key: idempotency_key.map(str::to_string),
             message: UserContent::text(message),
@@ -2306,13 +2314,14 @@ async fn cancels_a_targeted_slack_thread_from_on_event() {
 }
 
 #[tokio::test]
-async fn binds_slack_state_title_and_task_policy_on_a_generic_event_send() {
+async fn forwards_generic_event_context_title_state_and_policy_through_receive() {
     let server = slack_server().await;
     let channel = slack_channel(SlackChannelConfig {
         on_event: Some(on_event(|ctx, _event| async move {
             ctx.send(
                 "follow up",
                 SlackEventSendOptions {
+                    context: Some(vec!["event caller context".into()]),
                     idempotency_key: None,
                     auth: None,
                     target: SlackReceiveTarget {
@@ -2339,6 +2348,10 @@ async fn binds_slack_state_title_and_task_policy_on_a_generic_event_send() {
 
     let created = fired.runtime.create_calls.lock();
     assert_eq!(created.len(), 1);
+    assert_eq!(
+        created[0].input.context,
+        Some(vec!["event caller context".into()])
+    );
     assert_eq!(
         created[0].continuation_token.as_deref(),
         Some("slack:C01:1700000000.000001")
@@ -2642,6 +2655,7 @@ async fn generic_event_sends_and_responses_map_only_a_present_signed_platform_us
                 ctx.send(
                     "generic",
                     SlackEventSendOptions {
+                        context: None,
                         idempotency_key: None,
                         auth: Some(auth.clone()),
                         target,
@@ -2831,6 +2845,7 @@ async fn generic_event_send_keys_reach_the_existing_threadless_receiver_unchange
                 ctx.send(
                     format!("message {index}"),
                     SlackEventSendOptions {
+                        context: None,
                         idempotency_key: key.map(str::to_owned),
                         target: SlackReceiveTarget {
                             channel_id: "C_GENERIC_KEY".into(),
@@ -2872,6 +2887,7 @@ async fn invalid_generic_event_key_refuses_before_initial_post_or_native_dispatc
                 .send(
                     "must not post",
                     SlackEventSendOptions {
+                        context: None,
                         idempotency_key: Some(String::new()),
                         target,
                         ..Default::default()
@@ -2913,6 +2929,16 @@ async fn proactive_receive_preserves_an_explicit_turn_schema() {
         )
         .await;
         outcome.unwrap();
+        assert_eq!(
+            runtime.create_calls.lock()[0].input.context,
+            expected
+                .as_object()
+                .map(|_| vec!["receiver caller context".into()])
+        );
+        assert_eq!(
+            runtime.create_calls.lock()[0].title,
+            expected.as_object().map(|_| "Receiver caller title".into())
+        );
         assert_eq!(
             runtime.create_calls.lock()[0].input.output_schema,
             expected.as_object().cloned()

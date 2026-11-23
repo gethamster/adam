@@ -125,6 +125,7 @@ fn channel(
                     .send(
                         spec.text,
                         SlackEventSendOptions {
+                            context: None,
                             idempotency_key: spec.key,
                             auth: Some(actor(&spec.principal)),
                             target: target(spec.initial),

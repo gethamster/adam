@@ -529,6 +529,8 @@ fn advertises_typed_cross_channel_receive_targets_from_raw_definechannel() {
         thread_ts: Option<String>,
     }
     let input = crate::compiled_channel::ReceiveInput {
+        context: None,
+        title: None,
         output_schema: None,
         idempotency_key: None,
         message: adam_protocol::UserContent::text("hi"),

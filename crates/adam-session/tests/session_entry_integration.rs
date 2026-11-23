@@ -51,6 +51,14 @@ use serde_json::{Value, json};
 /// eve's `createTestRuntime` model.
 fn test_model() -> MockModel {
     MockModel::respond(|request: MockModelRequest| {
+        // The mock's authored-user view filters ContextInstruction; inspect the full provider prompt.
+        let has_report_context = request
+            .messages
+            .iter()
+            .any(|message| message.role == "user" && message.text == "report")
+            && request.messages.iter().any(|message| {
+                message.role == "user" && message.text.contains("scheduled caller context")
+            });
         if request.last_user_message.as_deref() == Some("__native_missing_output__") {
             return MockModelResponse::from("A plain reply cannot fulfill the requested schema.");
         }
@@ -59,7 +67,9 @@ fn test_model() -> MockModel {
                 text: None,
                 tool_calls: vec![MockModelToolCall {
                     name: "final_output".into(),
-                    input: Some(json!({"count":1,"title":"structured-output"})),
+                    input: Some(
+                        json!({"count":1,"title":if has_report_context {"context-verified-output"} else {"structured-output"}}),
+                    ),
                     id: None,
                 }],
                 usage: None,

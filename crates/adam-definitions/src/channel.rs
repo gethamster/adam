@@ -433,6 +433,10 @@ impl Default for ToolChannelInfo {
 /// Existing native cross-channel options, shared by routes and authored tools.
 #[derive(Clone, Debug, Default)]
 pub struct CrossChannelSendOptions {
+    /// Durable caller context inserted before this delivery message.
+    pub context: Option<Vec<String>>,
+    /// Workflow title for work started by this send.
+    pub title: Option<String>,
     /// Explicit turn output contract forwarded unchanged to the receiving channel.
     pub output_schema: Option<adam_protocol::JsonObject>,
     pub idempotency_key: Option<String>,

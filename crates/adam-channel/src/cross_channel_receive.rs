@@ -54,6 +54,8 @@ impl CrossChannelTargetHandle {
             runtime: self.runtime.clone(),
             target: self.target.clone(),
             input: ReceiveInput {
+                context: options.context,
+                title: options.title,
                 output_schema: options.output_schema,
                 idempotency_key: options.idempotency_key,
                 message: message.into(),

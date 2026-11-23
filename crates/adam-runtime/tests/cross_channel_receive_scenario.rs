@@ -52,6 +52,11 @@ fn target_channel() -> Channel {
                 .send_delivery(
                     input.message,
                     ChannelSendOptions {
+                        context: input.context,
+                        title: input.title,
+                        output_schema: input.output_schema,
+                        idempotency_key: input.idempotency_key,
+
                         auth: input.auth,
                         ..Default::default()
                     },
@@ -77,6 +82,8 @@ fn webhook_channel(target: Channel) -> Channel {
                         .send(
                             body["message"].as_str().unwrap_or_default().to_string(),
                             CrossChannelSendOptions {
+                                context: None,
+                                title: None,
                                 output_schema: None,
                                 idempotency_key: None,
                                 auth,
@@ -153,6 +160,8 @@ async fn dispatches_to_the_target_via_the_resolved_bundle_and_namespaces_the_con
         .send(
             "incident triggered",
             CrossChannelSendOptions {
+                context: None,
+                title: None,
                 output_schema: None,
                 idempotency_key: None,
                 auth: Some(incident_auth()),

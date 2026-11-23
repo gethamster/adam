@@ -292,6 +292,10 @@ pub fn app(
                     .send_delivery(
                         input.message,
                         ChannelSendOptions {
+                            context: input.context,
+                            title: input.title,
+                            output_schema: input.output_schema,
+
                             auth: input.auth,
                             idempotency_key: input.idempotency_key,
                             ..Default::default()

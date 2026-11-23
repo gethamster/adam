@@ -552,6 +552,8 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         &channel,
         "teams",
         ReceiveInput {
+            context: Some(vec!["receiver caller context".into()]),
+            title: Some("Receiver caller title".into()),
             output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
             idempotency_key: None,
             message: adam_protocol::UserContent::text("Begin"),
@@ -575,6 +577,11 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         "/teams/v3/conversations/CONV/activities"
     );
     let created = runtime.created.lock();
+    assert_eq!(
+        created[0].input.context,
+        Some(vec!["receiver caller context".into()])
+    );
+    assert_eq!(created[0].title.as_deref(), Some("Receiver caller title"));
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].input.output_schema, serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().cloned());
     assert_eq!(
