@@ -56,10 +56,29 @@ pub struct ToolInputRequest {
     pub prompt: String,
 }
 
-/// The human's answer to a [`ToolInputRequest`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// The outcome of asking for input; cancellation and unavailable input carry no answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolInputResponseStatus {
+    #[default]
+    Answered,
+    Cancelled,
+    Unavailable,
+}
+
+impl ToolInputResponseStatus {
+    fn is_answered(&self) -> bool {
+        *self == Self::Answered
+    }
+}
+
+/// The human's answer to a [`ToolInputRequest`], or its non-answer outcome.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", try_from = "ToolInputResponseWire")]
 pub struct ToolInputResponse {
+    /// Answered remains implicit in the supported earlier wire form.
+    #[serde(default, skip_serializing_if = "ToolInputResponseStatus::is_answered")]
+    pub status: ToolInputResponseStatus,
     /// Accepted answerer, independent of the workflow run's requester authentication.
     #[serde(
         default,
@@ -71,6 +90,53 @@ pub struct ToolInputResponse {
     pub option_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+}
+
+impl ToolInputResponse {
+    pub fn cancelled() -> Self {
+        Self {
+            status: ToolInputResponseStatus::Cancelled,
+            ..Self::default()
+        }
+    }
+
+    pub fn unavailable() -> Self {
+        Self {
+            status: ToolInputResponseStatus::Unavailable,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolInputResponseWire {
+    #[serde(default)]
+    status: ToolInputResponseStatus,
+    #[serde(default, deserialize_with = "deserialize_responder")]
+    responder: Option<ResponderIdentity>,
+    #[serde(default)]
+    option_id: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+impl TryFrom<ToolInputResponseWire> for ToolInputResponse {
+    type Error = &'static str;
+
+    fn try_from(value: ToolInputResponseWire) -> Result<Self, Self::Error> {
+        if value.status != ToolInputResponseStatus::Answered
+            && (value.responder.is_some() || value.option_id.is_some() || value.text.is_some())
+        {
+            return Err("A non-answer cannot contain answer content or a responder.");
+        }
+        Ok(Self {
+            status: value.status,
+            responder: value.responder,
+            option_id: value.option_id,
+            text: value.text,
+        })
+    }
 }
 
 fn deserialize_responder<'de, D: serde::Deserializer<'de>>(
@@ -341,9 +407,36 @@ mod responder_tests {
     use serde_json::json;
 
     #[test]
+    fn non_answer_outcomes_carry_no_answer_or_identity() {
+        for response in [
+            ToolInputResponse::cancelled(),
+            ToolInputResponse::unavailable(),
+        ] {
+            let value = serde_json::to_value(&response).unwrap();
+            assert_eq!(value.as_object().unwrap().len(), 1);
+            assert_eq!(
+                serde_json::from_value::<ToolInputResponse>(value).unwrap(),
+                response
+            );
+        }
+        for status in ["cancelled", "unavailable"] {
+            for extra in [
+                json!({"text":"answer"}),
+                json!({"optionId":"yes"}),
+                json!({"responder":{"authenticator":"test","principalId":"human","principalType":"user"}}),
+            ] {
+                let mut value = extra;
+                value["status"] = json!(status);
+                assert!(serde_json::from_value::<ToolInputResponse>(value).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn answers_preserve_old_wire_defaults_and_project_only_public_identity() {
         let legacy = json!({"optionId":"yes", "text":"accepted"});
         let answer: ToolInputResponse = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(answer.status, ToolInputResponseStatus::Answered);
         assert!(answer.responder.is_none());
         assert_eq!(serde_json::to_value(answer).unwrap(), legacy);
         let old_target = json!({"name":"remote","url":"https://remote.test","resolverId":"remote"});

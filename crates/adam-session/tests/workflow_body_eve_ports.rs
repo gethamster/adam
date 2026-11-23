@@ -289,7 +289,7 @@ async fn historical_body_keeps_json_steps_but_cannot_invent_a_channel_sender() {
 
 #[tokio::test]
 async fn an_already_cancelled_body_ask_does_not_publish_a_question() {
-    use adam_definitions::tool::{ToolError, ToolInputRequest};
+    use adam_definitions::tool::{ToolInputRequest, ToolInputResponseStatus};
 
     let workflow_id = "workflow//adam-session-tests//cancelled-ask";
     register_workflow(
@@ -304,7 +304,10 @@ async fn an_already_cancelled_body_ask_does_not_publish_a_question() {
                     prompt: "Should never be published".into(),
                 });
                 ctx.abort().cancel();
-                assert!(matches!(pending.await, Err(ToolError::Cancelled)));
+                assert_eq!(
+                    pending.await.unwrap().status,
+                    ToolInputResponseStatus::Cancelled
+                );
                 Ok(ToolOutcome::Value(json!({"cancelled": true})))
             })
         }),
@@ -332,6 +335,161 @@ async fn an_already_cancelled_body_ask_does_not_publish_a_question() {
             .unwrap()
             .contains("resumeOwnerHook")
     }));
+}
+
+#[tokio::test]
+async fn an_individual_ask_signal_does_not_cancel_its_workflow() {
+    use adam_definitions::tool::{ToolInputRequest, ToolInputResponseStatus, WorkflowAskOptions};
+    let workflow_id = "workflow//adam-session-tests//individual-ask-signal";
+    register_workflow(
+        workflow_id,
+        Arc::new(|_, ctx| {
+            Box::pin(async move {
+                let signal = CancelToken::new();
+                let pending = ctx.ask_with_options(
+                    ToolInputRequest {
+                        allow_freeform: Some(true),
+                        display: None,
+                        options: None,
+                        prompt: "Continue?".into(),
+                    },
+                    WorkflowAskOptions {
+                        signal: Some(signal.clone()),
+                    },
+                );
+                signal.cancel();
+                assert_eq!(pending.await?.status, ToolInputResponseStatus::Cancelled);
+                assert!(!ctx.abort().is_cancelled());
+                Ok(ToolOutcome::Value(
+                    json!({"question":"cancelled","workflow":"active"}),
+                ))
+            })
+        }),
+    );
+    let world = World::new();
+    let run = "individual-ask-signal-run";
+    assert_eq!(
+        run_body(&world, run, workflow_id).await,
+        json!({"question":"cancelled","workflow":"active"})
+    );
+    assert!(
+        world
+            .engine
+            .store()
+            .list_hooks(run)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let events = adam_workflow::store::load_all_events(world.engine.store().as_ref(), run)
+        .await
+        .unwrap();
+    assert!(events.iter().all(|event| !matches!(&event.data,
+        adam_workflow::model::EventData::StepCreated { step_name,.. } if step_name=="resumeOwnerHook"
+    )));
+}
+
+#[tokio::test]
+async fn unavailable_ask_capabilities_and_missing_proxy_publish_nothing() {
+    use adam_definitions::{
+        BoxFuture,
+        tool::{
+            AgentInput, ToolError, ToolInputRequest, ToolInputResponse, ToolInputResponseStatus,
+        },
+    };
+    use adam_session::tools::workflow::agent_delegate::{
+        WorkflowAgentDelegate, WorkflowDelegateCall, clear_workflow_agent_delegate,
+        set_workflow_agent_delegate,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Delegate(Arc<AtomicUsize>);
+    impl WorkflowAgentDelegate for Delegate {
+        fn agent<'a>(
+            &'a self,
+            _call: WorkflowDelegateCall<'a>,
+            _target: &'a str,
+            _input: AgentInput,
+        ) -> BoxFuture<'a, Result<Value, ToolError>> {
+            Box::pin(async { Err(ToolError::message("unused")) })
+        }
+        fn ask<'a>(
+            &'a self,
+            call: WorkflowDelegateCall<'a>,
+            _request: ToolInputRequest,
+        ) -> BoxFuture<'a, Result<ToolInputResponse, ToolError>> {
+            Box::pin(async move {
+                if call.abort.is_cancelled() {
+                    return Ok(ToolInputResponse::cancelled());
+                }
+                if call.from.run_id.starts_with("ask-capabilities-") {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(serde_json::from_value(json!({"text":"answer"})).unwrap())
+            })
+        }
+    }
+    let workflow_id = "workflow//adam-session-tests//ask-capabilities";
+    register_workflow(
+        workflow_id,
+        Arc::new(|_, ctx| {
+            Box::pin(async move {
+                let response = ctx
+                    .ask(ToolInputRequest {
+                        allow_freeform: Some(true),
+                        display: None,
+                        options: None,
+                        prompt: "Continue?".into(),
+                    })
+                    .await?;
+                Ok(ToolOutcome::Value(json!({"status":response.status})))
+            })
+        }),
+    );
+    let count = Arc::new(AtomicUsize::new(0));
+    set_workflow_agent_delegate(Arc::new(Delegate(count.clone())));
+    for (index, request_input) in [None, Some(false), Some(true)].into_iter().enumerate() {
+        let world = World::new();
+        let run = format!("ask-capabilities-{index}");
+        let mut input = base_input(workflow_id);
+        let mut snapshot = invalid_channel_snapshot();
+        snapshot["capabilities"] = json!({"requestInput":request_input});
+        input.channel_context = Some(Box::new(serde_json::from_value(snapshot).unwrap()));
+        let expected = if request_input == Some(true) {
+            ToolInputResponseStatus::Answered
+        } else {
+            ToolInputResponseStatus::Unavailable
+        };
+        assert_eq!(
+            run_body_input(&world, &run, input).await,
+            json!({"status":expected})
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            usize::from(request_input == Some(true))
+        );
+        assert!(
+            world
+                .engine
+                .store()
+                .list_hooks(&run)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    clear_workflow_agent_delegate();
+    let world = World::new();
+    let run = "missing-input-proxy-run";
+    assert_eq!(
+        run_body(&world, run, workflow_id).await,
+        json!({"status":"unavailable"})
+    );
+    let events = adam_workflow::store::load_all_events(world.engine.store().as_ref(), run)
+        .await
+        .unwrap();
+    assert!(events.iter().all(|event| !matches!(&event.data,
+        adam_workflow::model::EventData::StepCreated { step_name,.. } if step_name=="resumeOwnerHook"
+    )));
 }
 
 // Deliberately invalid snapshots prove refusal only; none manufactures a valid sender.

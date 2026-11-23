@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "source_commit": "a4e9993f6ee27cfe3197f34db89563617ab84375",
+  "gap_keys": [
+    "workflow-ordered-ask-withdrawal-and-steering"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/workflow-ask-options-native/qualification-receipt.json",
+  "worker_receipt_sha256": "087299d82579678904983a47a9865e8598296a34961f8ff710aa0597d77d3aa1",
+  "artifact_manifest_sha256": "97d10c3c476f7808ad5aaff4af307b7bc99513d67f2c5338738d16704d8ada11",
+  "source_manifest_sha256": "b712d4d3dcc4a619ef9b2f9f957678f29a344597ebaf7a9ba53b09957a03e4c8",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/workflow-ask-options-native/source/source.patch",
+  "source_patch_sha256": "618f78fca858f01bf45d2d7c19387c2d186865ad7fa27141719459cd84aef7de",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-workflow-ask-options-verification.json",
+  "root_verification_sha256": "e76f63784c1de8d7627ca6a5963c668f14a9dc233c6b302b322bdff1be3dd33f",
+  "acceptance_and_limits": [
+    "Partial ordered-ask P1 API increment; zero whole credit. Adds typed answered/cancelled/unavailable outcomes, optional per-question signal composed with execution abort, captured native requestInput availability, and unavailable refusal without the proxy. No-answer decode refuses answer content/responder. Legacy successful wire encoding remains exact; additive status/private snapshot fields are new. Genuine runtime errors remain errors.",
+    "Actual WorkflowBodyContext ask_with_options drives the actual SubagentWorkflowDelegate and real journaled owner projection/publication on one Native Engine, in blocking and background classes. Cancel A keeps execution and sibling B alive; delayed owner ACK holds A unresolved, B answers and A returns Cancelled only after ACK. Separate admitted Task owner tests freshly pass both answer/withdraw orders, stale/foreign refusal, retained-hook drain and replay. These are component proofs, not a full public Session/channel/provider journey or binary-upgrade restart.",
+    "Availability fixture proves captured None/false requestInput yields unavailable without delegate call, true permits the delegate, and no proxy returns unavailable without owner-send. Pre-aborted optional signal creates no hook/publication and leaves execution un-aborted. Initial successful response and responder wire cases pass unchanged. Umbrella SDK exports new options/status through prelude; existing custom contexts retain ask and safely refuse unsupported individual signals.",
+    "1162 distinct passes: Protocol174, Session454 (two existing ignored probes), body9, Definitions80, Subagents404, Task/owner20, Tools21. Focused actual-options1 is included in404, not additional credit. Initial637-case proof at e9cf is reused for exact unchanged owning source/body paths; only a Subagent fixture, umbrella reexports and prose changed afterward, with fresh404/check/clippy. Five production libraries strict, nine Rust files formatted and diff checked. Size-aborted attempt excluded; sole cache below44GiB.",
+    "No Core journal/event/slot/snapshot inspection API or operation order change; no dependency/lock or product model/provider changes. Full Session/channel answer admission/settlement and leftover-message steering still remain, including independent Task cancellation. Zero whole closure, no v27 protocol claim, no SDK consumer/System/tenant/Hamster deployment."
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1162 distinct passes: Protocol174, Session454 (two existing ignored), body9, Definitions80, Subagents404, owner20 and Tools21. Typed answered/cancelled/unavailable outcomes, actual per-question optional signal, native requestInput capability snapshot and no-proxy unavailable refusal. Non-answer decode rejects answer content/responder; legacy answered wire encoding stays exact. Real Body API/Delegate/owner projection in blocking/background classes preserves sibling and execution, and waits for owner ACK. Actual Task order/stale/foreign/replay tests pass. Umbrella SDK check, strict five production libraries and nine-file format/diff pass. Initial637 proof reused for exact unchanged owning source; later fixture/prelude changes freshly verified. Root verified69 artifacts/ten images. Partial only: full Session/channel and leftover-message steering remain open. No SDK consumer or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

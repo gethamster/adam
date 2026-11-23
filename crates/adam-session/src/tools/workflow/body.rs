@@ -18,10 +18,7 @@ use adam_definitions::tool::{
     WorkflowWebhook,
 };
 use adam_definitions::{BoxError, BoxFuture};
-use adam_protocol::{
-    JsonValue, WorkflowToolRequest, WorkflowToolRunOutcome, WorkflowToolRunRef,
-    WorkflowToolRunRequestMessage,
-};
+use adam_protocol::{JsonValue, WorkflowToolRunOutcome, WorkflowToolRunRef};
 use adam_workflow::{HookHandle, HookOptions, WorkflowCtx};
 use futures::StreamExt;
 
@@ -316,41 +313,42 @@ impl WorkflowToolContext for WorkflowBodyContext {
         &self,
         request: ToolInputRequest,
     ) -> BoxFuture<'_, Result<ToolInputResponse, ToolError>> {
+        self.ask_with_options(
+            request,
+            adam_definitions::tool::WorkflowAskOptions::default(),
+        )
+    }
+    fn ask_with_options(
+        &self,
+        request: ToolInputRequest,
+        options: adam_definitions::tool::WorkflowAskOptions,
+    ) -> BoxFuture<'_, Result<ToolInputResponse, ToolError>> {
         Box::pin(async move {
+            if self
+                .channel_context
+                .as_ref()
+                .and_then(|context| context.capabilities)
+                .is_some_and(|capabilities| !capabilities.can_request_input())
+            {
+                return Ok(ToolInputResponse::unavailable());
+            }
+            let abort = match options.signal {
+                Some(signal) => CancelToken::any([self.abort.clone(), signal]),
+                None => self.abort.clone(),
+            };
             if let Some(delegate) =
                 crate::tools::workflow::agent_delegate::workflow_agent_delegate()
             {
-                return delegate.ask(self.delegate_call(), request).await;
+                let call = crate::tools::workflow::agent_delegate::WorkflowDelegateCall {
+                    abort: &abort,
+                    ..self.delegate_call()
+                };
+                return delegate.ask(call, request).await;
             }
-            if self.abort.is_cancelled() {
-                return Err(ToolError::Cancelled);
+            if abort.is_cancelled() {
+                return Ok(ToolInputResponse::cancelled());
             }
-            // No `requestCoordinates`: its absence marks this a bare `ctx.ask()` hook rather than
-            // a routed descendant session's own request (`ask.ts`'s `ask()` never sets it).
-            let message = WorkflowToolRunRequestMessage {
-                input_source: None,
-                request_owner: None,
-                from: self.from.clone(),
-                reply_to: self.reply_to.clone(),
-                request: WorkflowToolRequest::Ask { request },
-                request_coordinates: None,
-            };
-            let payload = serde_json::json!({
-                "kind": "request",
-                "from": message.from,
-                "replyTo": message.reply_to,
-                "request": message.request,
-            });
-            crate::tools::workflow::workflow::send_owner_message(
-                &self.ctx,
-                &self.owner_inbox,
-                payload,
-            )
-            .await
-            .map_err(|error| ToolError::message(error.to_string()))?;
-            Err(ToolError::message(
-                "Awaiting a human answer inside a workflow tool requires the input-proxy runtime (adam-subagents).",
-            ))
+            Ok(ToolInputResponse::unavailable())
         })
     }
     fn sleep(&self, ms: u64) -> BoxFuture<'_, Result<(), ToolError>> {

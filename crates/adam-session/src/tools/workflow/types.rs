@@ -76,6 +76,9 @@ pub struct WorkflowToolRunAddress {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WorkflowToolChannelContext {
+    /// Original native availability snapshot; absent only in prior retained snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) capabilities: Option<adam_protocol::SessionCapabilities>,
     pub(crate) session_id: String,
     pub(crate) turn_id: String,
     pub(crate) call_id: String,

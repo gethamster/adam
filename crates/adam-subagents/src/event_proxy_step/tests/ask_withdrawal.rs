@@ -1,7 +1,8 @@
 use super::*;
 use adam_definitions::context::CancelToken;
-use adam_definitions::tool::{ToolError, ToolInputRequest};
-use adam_session::tools::workflow::agent_delegate::{WorkflowAgentDelegate, WorkflowDelegateCall};
+use adam_definitions::tool::{
+    ToolInputRequest, ToolInputResponseStatus, ToolOutcome, WorkflowAskOptions,
+};
 use adam_session::tools::workflow::owner_inbox::{
     workflow_tool_run_authorization_payload, workflow_tool_run_request_to_input_request_payload,
 };
@@ -104,43 +105,58 @@ async fn cancellation_case(execution: &'static str) {
             }
         })
     });
+    crate::workflow_delegate::install_workflow_agent_delegate();
+    let body_id = "workflow//tests//twoAsksBody";
+    adam_session::tools::registry::register_workflow(
+        body_id,
+        Arc::new(move |_, ctx| {
+            let abort = abort.clone();
+            let first_completed = observed_first.clone();
+            Box::pin(async move {
+                let request = || ToolInputRequest {
+                    allow_freeform: Some(true),
+                    display: None,
+                    options: None,
+                    prompt: "Continue?".into(),
+                };
+                let first = async {
+                    let result = ctx
+                        .ask_with_options(
+                            request(),
+                            WorkflowAskOptions {
+                                signal: Some(abort),
+                            },
+                        )
+                        .await;
+                    first_completed.store(true, std::sync::atomic::Ordering::Release);
+                    result
+                };
+                let (first, second) = futures::join!(first, ctx.ask(request()));
+                assert_eq!(first.unwrap().status, ToolInputResponseStatus::Cancelled);
+                assert_eq!(second.unwrap().text.as_deref(), Some("second answer"));
+                assert!(
+                    !ctx.abort().is_cancelled(),
+                    "individual cancellation leaves execution active"
+                );
+                Ok(ToolOutcome::Value(
+                    json!({"first":"cancelled","second":"second answer"}),
+                ))
+            })
+        }),
+    );
     registry.register_fn("workflow//tests//twoAsks", move |ctx, _| {
-        let abort = abort.clone();
-        let first_completed = observed_first.clone();
         Box::pin(async move {
-            let from = serde_json::from_value(json!({
-                "callId":"call-1","execution":execution,"input":{},
-                "runId":ctx.run_id(),"sequence":0,"stepIndex":0,
-                "toolName":"linear","turnId":"child-turn"
-            }))
-            .unwrap();
-            let other = CancelToken::new();
-            let ask = |abort| {
-                crate::workflow_delegate::SubagentWorkflowDelegate.ask(
-                    WorkflowDelegateCall {
-                        ctx: &ctx,
-                        from: &from,
-                        owner_inbox: "ask-owner",
-                        reply_to: "unused",
-                        abort,
-                    },
-                    ToolInputRequest {
-                        allow_freeform: Some(true),
-                        display: None,
-                        options: None,
-                        prompt: "Continue?".into(),
-                    },
-                )
-            };
-            let first = async {
-                let result = ask(&abort).await;
-                first_completed.store(true, std::sync::atomic::Ordering::Release);
-                result
-            };
-            let (first, second) = futures::join!(first, ask(&other));
-            assert!(matches!(first, Err(ToolError::Cancelled)));
-            assert_eq!(second.unwrap().text.as_deref(), Some("second answer"));
-            Ok(json!({"first":"cancelled","second":"second answer"}))
+            let input = serde_json::from_value(json!({
+                "callId":"call-1","execution":execution,"input":{},"hookToken":"unused",
+                "owner":{"inbox":"ask-owner"},"workflowId":body_id,"stepIndex":0,"toolName":"linear",
+                "session":{"id":"parent-session","auth":{"current":null,"initiator":null},
+                    "turn":{"id":"child-turn","sequence":0}}
+            })).unwrap();
+            let result = adam_session::tools::workflow::body::execute_workflow_body(&ctx, &input, CancelToken::new()).await;
+            match result.outcome {
+                adam_protocol::WorkflowToolRunOutcome::Completed { output } => Ok(output),
+                other => Err(adam_workflow::WorkflowError::failed(format!("unexpected body outcome: {other:?}"))),
+            }
         })
     });
     let engine = Engine::new(

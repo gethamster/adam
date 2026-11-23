@@ -38,6 +38,11 @@ pub(crate) fn capture(
     let serialized = serialize_context(ctx)?;
     let projection = ctx.get(&adam_context::keys::CHANNEL_INSTRUMENTATION_KEY);
     Ok(WorkflowToolChannelContext {
+        capabilities: Some(
+            ctx.get(&adam_context::keys::CAPABILITIES_KEY)
+                .copied()
+                .unwrap_or_default(),
+        ),
         session_id: session_id.into(),
         turn_id: turn_id.into(),
         call_id: call_id.into(),

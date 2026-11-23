@@ -33,6 +33,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+pub use adam_protocol::workflow_tool::ToolInputResponseStatus;
 use adam_protocol::{JsonObject, JsonValue, UserContent};
 pub use adam_protocol::{ToolInputRequest, ToolInputResponse};
 use serde::{Deserialize, Serialize};
@@ -318,6 +319,12 @@ pub struct AgentInput {
     pub output_schema: Option<JsonObject>,
 }
 
+/// An additional cancellation signal for one question, independent of its workflow execution.
+#[derive(Clone, Debug, Default)]
+pub struct WorkflowAskOptions {
+    pub signal: Option<CancelToken>,
+}
+
 /// Context supplied to a workflow tool body.
 pub trait WorkflowToolContext: ToolContext {
     /// Invokes an agent by its invocation name.
@@ -345,6 +352,18 @@ pub trait WorkflowToolContext: ToolContext {
     /// Asks the human on the session's channel; awaiting the answer suspends the run.
     fn ask(&self, request: ToolInputRequest)
     -> BoxFuture<'_, Result<ToolInputResponse, ToolError>>;
+    /// Asks with a signal for this question. Its owner orders cancellation with accepted answers.
+    /// A context without individual-signal support returns unavailable without publishing input.
+    fn ask_with_options(
+        &self,
+        request: ToolInputRequest,
+        options: WorkflowAskOptions,
+    ) -> BoxFuture<'_, Result<ToolInputResponse, ToolError>> {
+        if options.signal.is_none() {
+            return self.ask(request);
+        }
+        Box::pin(async { Ok(ToolInputResponse::unavailable()) })
+    }
     /// Waits durably for `ms` milliseconds without holding a runtime open.
     fn sleep(&self, ms: u64) -> BoxFuture<'_, Result<(), ToolError>>;
     /// Opens a public webhook (`createWebhook` from `workflow`): a durable hook whose minted

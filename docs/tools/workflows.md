@@ -20,7 +20,8 @@ ordinary [`ToolContext`](./overview#the-ctx-parameter) it provides:
 
 | Method | eve equivalent | What it does |
 | --- | --- | --- |
-| `ctx.ask(request)` | `ctx.ask` | Asks the human on the session's channel; awaiting the answer suspends the run. |
+| `ctx.ask(request)` | `ctx.ask` | Returns an answered, cancelled, or unavailable outcome; an active question suspends the run. |
+| `ctx.ask_with_options(request, options)` | `ctx.ask(request, { signal })` | Adds a signal for this question while preserving the execution's own cancellation signal. |
 | `ctx.agents()` | `ctx.agents` | Replay-stable metadata for every agent this workflow can call, including hidden ones. |
 | `ctx.agent(name, input)` | `ctx.agent` | Starts or continues an agent and waits for its result. |
 | `ctx.sleep(ms)` | `sleep` from `workflow` | Waits durably without holding a runtime open. |
@@ -90,6 +91,17 @@ are withdrawn, including questions relayed from its owned child sessions. Each s
 receives one `input.resolved` event with outcome `ignored`, no answer, and its original display
 coordinates. Late answers cannot restart ended work. Already accepted answers keep their
 outcome, and questions belonging to other live workflows remain answerable.
+
+The answer's `status` is `ToolInputResponseStatus::Answered`, `Cancelled`, or `Unavailable`.
+Cancelled and unavailable outcomes contain no answer content or responder. Runtime failures
+remain errors. New workflow dispatches capture the session's input capability; when input is
+unavailable, or its runtime proxy is missing, asking returns unavailable without publishing a
+question. Retained answers without a status decode as answered and keep their earlier encoding.
+
+Pass `WorkflowAskOptions { signal: Some(token) }` to cancel one question without cancelling its
+workflow or sibling questions. Its owner orders withdrawal with accepted answers, so cancellation
+waits for that decision. Derive the signal from durable workflow control, timers, or hooks so
+replay recreates the same decisions.
 
 ### Rules
 

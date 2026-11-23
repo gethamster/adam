@@ -87,13 +87,12 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
             // hook rather than a routed descendant session's own request (`ask.ts`'s `ask()`
             // never sets it; `session-workflow-tool-run.ts` keys the `answerHook` branch off its
             // absence).
-            let replies = call
-                .ctx
-                .create_hook_unless_cancelled(
-                    adam_workflow::HookOptions::default(),
-                    call.abort.is_cancelled(),
-                )
-                .ok_or(ToolError::Cancelled)?;
+            let Some(replies) = call.ctx.create_hook_unless_cancelled(
+                adam_workflow::HookOptions::default(),
+                call.abort.is_cancelled(),
+            ) else {
+                return Ok(ToolInputResponse::cancelled());
+            };
             let message = serde_json::json!({
                 "kind": "request",
                 "from": call.from,
@@ -149,7 +148,7 @@ async fn read_ask_answer(
     }
     .map_err(|error| ToolError::message(error.to_string()))?;
     if answer.is_null() {
-        return Err(ToolError::Cancelled);
+        return Ok(ToolInputResponse::cancelled());
     }
     serde_json::from_value(answer)
         .map_err(|_| ToolError::message("Invalid workflow answer response."))
@@ -234,7 +233,10 @@ mod ask_tests {
                     },
                 );
                 parent.cancel();
-                assert!(matches!(pending.await, Err(ToolError::Cancelled)));
+                assert_eq!(
+                    pending.await.unwrap().status,
+                    adam_definitions::tool::ToolInputResponseStatus::Cancelled
+                );
                 Ok(json!({"cancelled": true}))
             })
         });

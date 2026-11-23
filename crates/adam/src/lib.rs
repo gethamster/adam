@@ -45,7 +45,7 @@ pub mod prelude {
     pub use crate::{
         AgentDefinition, AgentModel, Approval, Export, InstructionsDefinition, JsonObject,
         JsonValue, Reasoning, ScheduleDefinition, SkillDefinition, ToolContext, ToolDefinition,
-        ToolError, WorkflowToolContext,
+        ToolError, ToolInputResponseStatus, WorkflowAskOptions, WorkflowToolContext,
     };
     pub use adam_macros::*;
     pub use schemars::JsonSchema;
