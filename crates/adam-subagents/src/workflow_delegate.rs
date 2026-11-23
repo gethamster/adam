@@ -111,18 +111,86 @@ impl WorkflowAgentDelegate for SubagentWorkflowDelegate {
                 send_owner_message(call.ctx, call.owner_inbox, message)
                     .await
                     .map_err(|error| ToolError::message(error.to_string()))?;
-                let answer = replies
-                    .next()
-                    .await
-                    .map_err(|error| ToolError::message(error.to_string()))?;
-                serde_json::from_value::<ToolInputResponse>(answer)
-                    .map_err(|_| ToolError::message("Invalid workflow answer response."))
+                read_ask_answer(&call, &replies).await
             }
             .await;
             replies.dispose();
             result
         })
     }
+}
+
+async fn read_ask_answer(
+    call: &WorkflowDelegateCall<'_>,
+    replies: &adam_workflow::HookHandle,
+) -> Result<ToolInputResponse, ToolError> {
+    use futures::FutureExt as _;
+
+    let answer = if call.from.execution == adam_protocol::WorkflowToolExecution::Blocking {
+        let received = {
+            let answer = replies.next().fuse();
+            let cancelled = call.abort.cancelled().fuse();
+            futures::pin_mut!(answer, cancelled);
+            futures::select_biased! {
+                answer = answer => Some(answer),
+                () = cancelled => None,
+            }
+        };
+        match received {
+            Some(answer) => answer,
+            None => {
+                // The owning inbox orders this withdrawal with answers already admitted there.
+                // Keep waiting for its answer or its existing null acknowledgement; the signal
+                // alone cannot decide which won or dispose the answer hook.
+                withdraw_ask(call, replies.token()).await?;
+                replies.next().await
+            }
+        }
+    } else {
+        // Background tasks retain their independent owner and cancellation lifecycle.
+        replies.next().await
+    }
+    .map_err(|error| ToolError::message(error.to_string()))?;
+    if answer.is_null() && call.from.execution == adam_protocol::WorkflowToolExecution::Blocking {
+        return Err(ToolError::Cancelled);
+    }
+    serde_json::from_value(answer)
+        .map_err(|_| ToolError::message("Invalid workflow answer response."))
+}
+
+async fn withdraw_ask(call: &WorkflowDelegateCall<'_>, reply_to: &str) -> Result<(), ToolError> {
+    use adam_protocol::{
+        InputRequestKind, InputResolution, InputResolutionOutcome, InputResolvedData,
+    };
+
+    let event = adam_protocol::SubagentAuthorizationEventHookPayload {
+        input_source: None,
+        call_id: call.from.call_id.clone(),
+        child_session_id: call.from.run_id.clone(),
+        event: adam_protocol::SubagentAuthorizationEvent::InputResolved(InputResolvedData {
+            resolutions: vec![InputResolution {
+                kind: InputRequestKind::Question,
+                outcome: InputResolutionOutcome::Ignored,
+                request_id: reply_to.into(),
+                response: None,
+            }],
+            sequence: call.from.sequence,
+            step_index: call.from.step_index,
+            turn_id: call.from.turn_id.clone(),
+        }),
+        kind: Default::default(),
+        subagent_name: call.from.tool_name.clone(),
+    };
+    send_owner_message(
+        call.ctx,
+        call.owner_inbox,
+        serde_json::json!({
+            "kind":"request", "from":call.from, "replyTo":reply_to,
+            "request":WorkflowToolRequest::Authorization { event }
+        }),
+    )
+    .await
+    .map_err(|error| ToolError::message(error.to_string()))
 }
 
 /// Installs the delegate process-wide. Called by [`crate::runtime::install_subagent_runtime`].
@@ -303,8 +371,11 @@ mod ask_tests {
         let events = adam_workflow::store::load_all_events(engine.store().as_ref(), run.run_id())
             .await
             .unwrap();
+        // A late cancellation may request withdrawal while the accepted answer is replaying.
+        // It must preserve that answer and never publish the original question again.
         assert_eq!(events.iter().filter(|event| matches!(&event.data,
-            adam_workflow::model::EventData::StepCreated { step_name, .. } if step_name == "resumeOwnerHook"
+            adam_workflow::model::EventData::StepCreated { step_name, input }
+                if step_name == "resumeOwnerHook" && input["message"]["request"]["kind"] == "ask"
         )).count(), 1);
     }
 }

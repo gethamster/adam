@@ -21,6 +21,8 @@
 //! and routes each response back to the matching child" lands.
 
 use super::*;
+
+mod ask_withdrawal;
 use adam_channel::adapter::{AdapterBehavior, ChannelAdapter};
 use adam_channel::adapter_context::AdapterContext;
 use adam_channel::{BoxError, BoxFuture};

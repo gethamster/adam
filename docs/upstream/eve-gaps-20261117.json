@@ -24730,6 +24730,16 @@
         "status": "verified_new_ask_cancellation_and_retained_answer_prerequisite",
         "closed_gap_entries": 0,
         "note": "453 distinct passes: Subagents403, Workflow43 and full Session workflow-body7; zero ignored. Actual native pre-cancel/linked-cancel asks create no reply hook or owner-send step. Pre-fix published hook/send order replays through current cancellation guard: accepted text/responder survives a later abort and owner publication remains once. Four exact source paths, strict three libraries plus owning body target and formatting/diff pass. No new event/schema or journal-position shift. Root verified79 sealed artifacts/three executable images. Owner-ordered withdrawal/statuses/optional signal/steering remain open; zero whole credit; no SDK consumer or Hamster deployment."
+      },
+      {
+        "source_commit": "15b30cb57866ffb27c8aee49966084663e7864f7",
+        "gap_keys": [
+          "workflow-ordered-ask-withdrawal-and-steering"
+        ],
+        "evidence": "docs/upstream/integration/eve-workflow-ask-withdrawal-20261122.json",
+        "status": "verified_blocking_owner_withdrawal_prerequisite",
+        "closed_gap_entries": 0,
+        "note": "404 distinct Subagents library passes, zero ignored. Actual Native Engine two-question producer and journaled real owner event projection/publication/retained-route mutation prove cancelling A emits one ignored fact, removes only A, preserves B and cannot settle A until owner ACK; B then returns its own answer. Accepted pre-fix answer/responder survives late cancellation/replay with one original Ask publication. Withdrawal requests are separately ordered, not extra question publications. Activation-snapshot shortcut failed pending replay and was removed; Workflow core remains exact accepted bytes. Three source paths, scoped strict production library and format/diff pass. Root verified40 sealed artifacts/one image. Blocking-only partial; Task owner order, public statuses/optional signals/full Session and steering remain open. Zero whole credit; no SDK consumer or Hamster deployment."
       }
     ],
     "git_working_directory_in_progress": {
