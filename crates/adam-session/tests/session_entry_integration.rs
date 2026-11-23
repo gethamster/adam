@@ -17,6 +17,9 @@ mod invocations;
 #[path = "session_entry_integration/schedules.rs"]
 mod schedules;
 
+#[path = "session_entry_integration/failures.rs"]
+mod failures;
+
 use std::sync::Arc;
 
 use adam_channel::adapter::ChannelAdapter;
@@ -48,12 +51,15 @@ use serde_json::{Value, json};
 /// eve's `createTestRuntime` model.
 fn test_model() -> MockModel {
     MockModel::respond(|request: MockModelRequest| {
+        if request.last_user_message.as_deref() == Some("__native_missing_output__") {
+            return MockModelResponse::from("A plain reply cannot fulfill the requested schema.");
+        }
         if request.tools.iter().any(|tool| tool.name == "final_output") {
             return MockModelResponse {
                 text: None,
                 tool_calls: vec![MockModelToolCall {
                     name: "final_output".into(),
-                    input: Some(json!({ "count": 1, "title": "structured-output" })),
+                    input: Some(json!({"count":1,"title":"structured-output"})),
                     id: None,
                 }],
                 usage: None,
@@ -66,6 +72,44 @@ fn test_model() -> MockModel {
     })
 }
 
+/// Preserve typed errors at the real provider boundary instead of MockModel's opaque responder-error boundary.
+struct FixtureModel(MockModel);
+impl adam_model::LanguageModel for FixtureModel {
+    fn provider(&self) -> &str {
+        adam_model::LanguageModel::provider(&self.0)
+    }
+    fn model_id(&self) -> &str {
+        adam_model::LanguageModel::model_id(&self.0)
+    }
+    fn is_mock(&self) -> bool {
+        true
+    }
+    fn stream(
+        &self,
+        request: adam_model::ModelRequest,
+    ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::ModelStream>> {
+        Box::pin(async move {
+            let mock = adam_model::mock::create_mock_request(&request);
+            if mock
+                .user_messages
+                .iter()
+                .any(|message| message == "__native_model_failure__")
+                && mock.last_user_message.as_deref() != Some("healthy after failed turn")
+            {
+                return Err(adam_model::ModelError::ApiCall {
+                    retryable: Some(false),
+                    provider: "mock".into(),
+                    status: 400,
+                    message: "Deterministic native contract failure".into(),
+                    body: String::new(),
+                    data: None,
+                });
+            }
+            adam_model::LanguageModel::stream(&self.0, request).await
+        })
+    }
+}
+
 struct MockResolver(MockModel);
 
 impl ModelResolver for MockResolver {
@@ -75,14 +119,14 @@ impl ModelResolver for MockResolver {
         _instance: Option<&ModelInstance>,
     ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
         let model = self.0.clone();
-        Box::pin(async move { Ok(Arc::new(model) as adam_model::SharedModel) })
+        Box::pin(async move { Ok(Arc::new(FixtureModel(model)) as adam_model::SharedModel) })
     }
     fn resolve_id(
         &self,
         _id: &str,
     ) -> adam_definitions::BoxFuture<'_, adam_model::ModelResult<adam_model::SharedModel>> {
         let model = self.0.clone();
-        Box::pin(async move { Ok(Arc::new(model) as adam_model::SharedModel) })
+        Box::pin(async move { Ok(Arc::new(FixtureModel(model)) as adam_model::SharedModel) })
     }
 }
 
