@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "source_commit": "160707f4ee5e19f0d50ae157614a4e9d59d5b351",
+  "gap_keys": [
+    "sandbox-session-key-stable-upsert",
+    "eve-4511-80"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-terminal-key-native/qualification-receipt.json",
+  "worker_receipt_sha256": "82fb6ef0a93d3d735d43088799a3fa74675f918bd20b44f84815a491b55da79c",
+  "artifact_manifest_sha256": "1395bcf5785bcfbdb6368de5d44d8460810b32058be4cf61acd557ba75460a00",
+  "source_manifest_sha256": "611e1170d16486f78b87666c1a5ff21c360e7d02133b96a2a60bf181818e8a4c",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-terminal-key-native/source/source.patch",
+  "source_patch_sha256": "16c063133f039de8dc4c0336c609b2de327f413aea0ae09ccee3e806901470b9",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-sandbox-terminal-key-verification.json",
+  "root_verification_sha256": "ddd393f78c8cc9babbdad9c97a53867db108b1993ebf1f4420b9181b6abcea0e",
+  "acceptance_and_limits": [
+    "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved.",
+    "Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories.",
+    "462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code.",
+    "No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof.",
+    "Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source."
+  ],
+  "unresolved": [
+    "default/factory/nonshared terminal lifecycle",
+    "historical uncheckpointed resource discovery"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved. Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories. 462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code. No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof. Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

@@ -527,6 +527,7 @@ async fn create_session_route(
                 response
             })
         );
+    try_response!(validate_native_remote_create_contract(&payload).map_err(no_store));
     try_response!(
         reject_session_continuation_token(&payload).map_err(|response| if modern {
             delivery_rejection(response, "DELIVERY_INVALID_INPUT")

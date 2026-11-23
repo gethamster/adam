@@ -62,10 +62,9 @@ pub(crate) async fn lookup_terminal_session_state(
             .get(&BUNDLE_KEY)
             .ok_or("Terminal sandbox lookup lost its compiled bundle.")?;
         let registry = bundle.node.sandbox_registry();
-        let plan = create_runtime_sandbox_template_plan(
-            &registry.sandbox.definition,
-            &registry.sandbox.workspace_resource_root,
-        )?;
+        // Cleanup discovers an existing owner resource. It must not prepare or validate
+        // a deployment's replacement template to derive the template-independent live key.
+        let plan = adam_runtime::sandbox_keys::RuntimeSandboxTemplatePlan::None;
         let keys = create_runtime_sandbox_keys(
             &get_active_runtime_session(),
             CreateRuntimeSandboxKeysInput {

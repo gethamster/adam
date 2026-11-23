@@ -1691,7 +1691,24 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/remote-agent-protocol.ts#L26",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/eve-channel/request.ts#L485",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/agent-sessions/remote.test.ts#L309"
-      ]
+      ],
+      "implementation_progress": [
+        {
+          "source_commit": "27d1efc76cf3458f0287751359c8fb8b163c9e46",
+          "evidence": "docs/upstream/integration/eve-remote-create-preflight-20261123.json",
+          "status": "verified_native_scoped_partial_publication_pending",
+          "whole_gap_credit": 0,
+          "note": "Partial remote-protocol pre-admission safety increment; zero whole credit. The native receiver cannot honor declared2/3 remote contracts. Delegated creates with a supplied numeric protocolVersion or an eveRemoteProtocol callback marker receive409 with existing REMOTE_AGENT_PROTOCOL_MISMATCH, no sessionId property and no advertised receiver protocolVersion. No automatic downgrade authority is supplied. Malformed supplied version types return400. Refusal occurs after route authentication and pure payload/callback validation, before authored trusted-forwarder/onMessage callbacks, operation/session resolution or create. Original unversioned native delegated callbacks and ordinary nondelegated creates retain their current path. This increment does not claim the full protocol floor or remove supported native clients. Valid RED used a corrected current forwardedPrincipal shape and demonstrated HTTP202 for declared1 instead of refusal. The initial malformed forwardedPrincipal fixture returned400 and is invalid negative evidence. GREEN verifies seven numeric declarations including2/3 and floating representations, five malformed types, callback-marker-only refusal, and zero authored forwarding/message/resolution/create effects. Existing owning route tests exercise native delegated callbacks, cold authenticated answers and retained remote credentials. 200 distinct final passes: Channel library30 and owning Eve route170. Two child-process inspection helper runs repeat an already counted case; they are excluded from the distinct count. Strict owning library/integration and four-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source; prior sandbox terminal-key source remains unchanged. No new public API/error code, wire event/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment. Full2/3 callback/interaction/answer interoperability, negotiated receiving identity and complete owning-consumer migration remain open. This is safe refusal of an unimplemented contract, not implementation of that contract."
+        }
+      ],
+      "declared_remote_contract_refusal": {
+        "source_commit": "27d1efc76cf3458f0287751359c8fb8b163c9e46",
+        "evidence": "docs/upstream/integration/eve-remote-create-preflight-20261123.json",
+        "verification": "Partial remote-protocol pre-admission safety increment; zero whole credit. The native receiver cannot honor declared2/3 remote contracts. Delegated creates with a supplied numeric protocolVersion or an eveRemoteProtocol callback marker receive409 with existing REMOTE_AGENT_PROTOCOL_MISMATCH, no sessionId property and no advertised receiver protocolVersion. No automatic downgrade authority is supplied. Malformed supplied version types return400. Refusal occurs after route authentication and pure payload/callback validation, before authored trusted-forwarder/onMessage callbacks, operation/session resolution or create. Original unversioned native delegated callbacks and ordinary nondelegated creates retain their current path. This increment does not claim the full protocol floor or remove supported native clients. Valid RED used a corrected current forwardedPrincipal shape and demonstrated HTTP202 for declared1 instead of refusal. The initial malformed forwardedPrincipal fixture returned400 and is invalid negative evidence. GREEN verifies seven numeric declarations including2/3 and floating representations, five malformed types, callback-marker-only refusal, and zero authored forwarding/message/resolution/create effects. Existing owning route tests exercise native delegated callbacks, cold authenticated answers and retained remote credentials. 200 distinct final passes: Channel library30 and owning Eve route170. Two child-process inspection helper runs repeat an already counted case; they are excluded from the distinct count. Strict owning library/integration and four-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source; prior sandbox terminal-key source remains unchanged. No new public API/error code, wire event/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment. Full2/3 callback/interaction/answer interoperability, negotiated receiving identity and complete owning-consumer migration remain open. This is safe refusal of an unimplemented contract, not implementation of that contract.",
+        "whole_gap_credit": 0,
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4463-86",
@@ -1947,7 +1964,24 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/protocol/remote-agent-protocol.ts#L1"
       ],
-      "scope_correction": "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json"
+      "scope_correction": "docs/upstream/integration/eve-remote-protocol-scope-correction-20261119.json",
+      "implementation_progress": [
+        {
+          "source_commit": "27d1efc76cf3458f0287751359c8fb8b163c9e46",
+          "evidence": "docs/upstream/integration/eve-remote-create-preflight-20261123.json",
+          "status": "verified_native_scoped_partial_publication_pending",
+          "whole_gap_credit": 0,
+          "note": "Partial remote-protocol pre-admission safety increment; zero whole credit. The native receiver cannot honor declared2/3 remote contracts. Delegated creates with a supplied numeric protocolVersion or an eveRemoteProtocol callback marker receive409 with existing REMOTE_AGENT_PROTOCOL_MISMATCH, no sessionId property and no advertised receiver protocolVersion. No automatic downgrade authority is supplied. Malformed supplied version types return400. Refusal occurs after route authentication and pure payload/callback validation, before authored trusted-forwarder/onMessage callbacks, operation/session resolution or create. Original unversioned native delegated callbacks and ordinary nondelegated creates retain their current path. This increment does not claim the full protocol floor or remove supported native clients. Valid RED used a corrected current forwardedPrincipal shape and demonstrated HTTP202 for declared1 instead of refusal. The initial malformed forwardedPrincipal fixture returned400 and is invalid negative evidence. GREEN verifies seven numeric declarations including2/3 and floating representations, five malformed types, callback-marker-only refusal, and zero authored forwarding/message/resolution/create effects. Existing owning route tests exercise native delegated callbacks, cold authenticated answers and retained remote credentials. 200 distinct final passes: Channel library30 and owning Eve route170. Two child-process inspection helper runs repeat an already counted case; they are excluded from the distinct count. Strict owning library/integration and four-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source; prior sandbox terminal-key source remains unchanged. No new public API/error code, wire event/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment. Full2/3 callback/interaction/answer interoperability, negotiated receiving identity and complete owning-consumer migration remain open. This is safe refusal of an unimplemented contract, not implementation of that contract."
+        }
+      ],
+      "declared_remote_contract_refusal": {
+        "source_commit": "27d1efc76cf3458f0287751359c8fb8b163c9e46",
+        "evidence": "docs/upstream/integration/eve-remote-create-preflight-20261123.json",
+        "verification": "Partial remote-protocol pre-admission safety increment; zero whole credit. The native receiver cannot honor declared2/3 remote contracts. Delegated creates with a supplied numeric protocolVersion or an eveRemoteProtocol callback marker receive409 with existing REMOTE_AGENT_PROTOCOL_MISMATCH, no sessionId property and no advertised receiver protocolVersion. No automatic downgrade authority is supplied. Malformed supplied version types return400. Refusal occurs after route authentication and pure payload/callback validation, before authored trusted-forwarder/onMessage callbacks, operation/session resolution or create. Original unversioned native delegated callbacks and ordinary nondelegated creates retain their current path. This increment does not claim the full protocol floor or remove supported native clients. Valid RED used a corrected current forwardedPrincipal shape and demonstrated HTTP202 for declared1 instead of refusal. The initial malformed forwardedPrincipal fixture returned400 and is invalid negative evidence. GREEN verifies seven numeric declarations including2/3 and floating representations, five malformed types, callback-marker-only refusal, and zero authored forwarding/message/resolution/create effects. Existing owning route tests exercise native delegated callbacks, cold authenticated answers and retained remote credentials. 200 distinct final passes: Channel library30 and owning Eve route170. Two child-process inspection helper runs repeat an already counted case; they are excluded from the distinct count. Strict owning library/integration and four-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source; prior sandbox terminal-key source remains unchanged. No new public API/error code, wire event/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment. Full2/3 callback/interaction/answer interoperability, negotiated receiving identity and complete owning-consumer migration remain open. This is safe refusal of an unimplemented contract, not implementation of that contract.",
+        "whole_gap_credit": 0,
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "remote-delivery-receipt-compatibility",
@@ -3657,7 +3691,38 @@
         "evidence": "docs/upstream/integration/eve-nested-child-signin-20261123.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified",
+          "accepted_source_commit": "90e10307ec7772d0f730d76cb674be5df03b302e",
+          "original_build_id": "4b06848b00e7506177da46ba26112111a5995a17907bb9b86cf1f66eded650dc",
+          "signed_generation": 7615,
+          "artifact": {
+            "bytes": 23160906,
+            "sha256": "fb2d2dc75ff89202ecf5f6158d6fe2a76ea6d913a5863efa8019eba511b28134",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/90e10307ec7772d0f730d76cb674be5df03b302e/fb2d2dc75ff89202ecf5f6158d6fe2a76ea6d913a5863efa8019eba511b28134/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T14:45:56+00:00",
+            "queued": "2026-11-23T14:46:10+00:00",
+            "started": "2026-11-23T14:46:22+00:00",
+            "finished": "2026-11-23T15:06:37+00:00",
+            "independent_publication_observed": "2026-11-23T15:06:59.580323+00:00",
+            "fresh_cli_smoke": "2026-11-23T15:07:05.913387+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 1269.913387,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-nested-child-signin/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "19355f4a8868b18c6ca40a666289d4693365bc92d10a87162e0f0cf0050da7cc",
+          "packet_manifest_sha256": "4faa353bfcbbd09cf0c424065cbd81b1ce96d0ad15ebf4a80495d9d4924a0fcd",
+          "packet_files": 18,
+          "observer": "9497 completed0; never poll",
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "2624 source tests independently qualify native nested workflow and SDK pause behavior. Component publication and fresh CLI packaging do not establish a deployed SDK consumer."
+        }
       }
     },
     {
@@ -4394,8 +4459,23 @@
           "status": "partial_native_verified_publication_qualified",
           "whole_gap_credit": 0,
           "note": "535 distinct cases pass: fullSandbox119, fullSession415 (2ignored excluded), and actual SessionRuntime/SQLite/Worker outer1 overDone/Reset/TaskError subjourneys (unadded). Lifecycle7 is a subset. StrictContext/Sandbox/Session production and actualfixture -Dwarnings, rustfmt7 and diff checks pass. Root verified68 artifacts,15 external preserved outputs,7 exactGit/file/tar paths,full-index patch,compiled one-line fixture-style bridge and535 rawnamed PASS cases. A real earlier open persistsSome, later successful owning delete commitsNone and freshpool/runtimeSQLite reopen retainsNone withzero stale-target backend/cleanup effects. TaskError is explicitly RunCompleted with typed is_error true/exact error; no newRunFailed/fail_session/OSrestart/compute/deployment claim. No whole4511credit; preACK/uncertain deletion, default/nonshared creation authority and legacy unknown targets remainopen. Original automatic component publication is qualified through signed6810 and freshLinuxCLI in228.192147s (queue4s/build185s); Root verified18 artifacts and bothsaved signatures/trustedkey/source-tree-recipe/newarchive. NativeSDK535 and CLIpackaging remain separate; no SDKconsumer/Hamster deployment."
+        },
+        {
+          "source_commit": "160707f4ee5e19f0d50ae157614a4e9d59d5b351",
+          "evidence": "docs/upstream/integration/eve-sandbox-terminal-key-20261123.json",
+          "status": "verified_native_scoped_partial_publication_pending",
+          "whole_gap_credit": 0,
+          "note": "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved. Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories. 462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code. No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof. Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source."
         }
-      ]
+      ],
+      "terminal_owner_key_resolution": {
+        "source_commit": "160707f4ee5e19f0d50ae157614a4e9d59d5b351",
+        "evidence": "docs/upstream/integration/eve-sandbox-terminal-key-20261123.json",
+        "verification": "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved. Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories. 462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code. No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof. Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source.",
+        "whole_gap_credit": 0,
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "sandbox-session-key-stable-upsert",
@@ -4451,8 +4531,23 @@
           "status": "partial_native_verified_publication_qualified_via_descendant",
           "whole_gap_credit": 0,
           "note": "840 distinct checks pass:378 Runtime and454 Session library cases, seven terminal Session integrations and one Native outer with two independent SDK processes. Runtime owner identity hashes full IDs within current provider application namespace; templates/node/source/generator changes no longer rotate live key. Long/punctuation/Unicode identities and provider/namespace separation pass. Existing same-backend checkpoint keys and exact physical metadata remain pinned only to matching owner/nonempty identity; backend changes select new namespace. Native stop/reopen with changed derived template/node/source and nonexistent new image/template retains one immutable container, workspace file and original environment/image, then real terminal no-parent-checkpoint cleanup/checkpoint/ACK and asserted park/replay pass. Strict libraries and final Native fixture plus three-file formatting pass; unchanged owning input evidence atb5c7dbec reused after only redundant fixture Default removal. Root verified80 sealed artifacts/four images and preserved/retired two exact diagnostic roots. Partial only: nonshared/default/factory terminal lifecycle and historical uncheckpointed resources remain unsupported. Whole-gap credit0; no wire/private authority schema/dependency/lock/model change or SDK consumer/Hamster deployment. Accepted83635dfc carries cleanup911ccdc7, but originald4937432 also failed in Dagger health/session transport; no artifact/publication. Exact31067-byte log and provider observations retained; Root diagnosing transport. Signed CLI component publication7289 qualified at accepted sourcec3d379a5 via original74b76e02, new archivebe836afd (23097806B), both saved signatures/source/tree/recipe/archive binding and fresh actual Linux CLI at02:16:28.843595UTC in264.843595s (29s queued,196s building). Root verified18 sealed publication artifacts. Carries sandbox cleanup911ccdc7 and identity83635dfc; original failures retained. No SDK consumer or Hamster deployment."
+        },
+        {
+          "source_commit": "160707f4ee5e19f0d50ae157614a4e9d59d5b351",
+          "evidence": "docs/upstream/integration/eve-sandbox-terminal-key-20261123.json",
+          "status": "verified_native_scoped_partial_publication_pending",
+          "whole_gap_credit": 0,
+          "note": "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved. Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories. 462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code. No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof. Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source."
         }
-      ]
+      ],
+      "terminal_owner_key_resolution": {
+        "source_commit": "160707f4ee5e19f0d50ae157614a4e9d59d5b351",
+        "evidence": "docs/upstream/integration/eve-sandbox-terminal-key-20261123.json",
+        "verification": "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved. Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories. 462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code. No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof. Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source.",
+        "whole_gap_credit": 0,
+        "runtime_sdk_deployed": false,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "github-sandbox-credential-serialization",
@@ -25296,7 +25391,60 @@
         "evidence": "docs/upstream/integration/eve-nested-child-signin-20261123.json",
         "status": "verified_nested_child_signin_and_native_human_pause",
         "closed_gap_entries": 0,
-        "note": "Partial same-turn-workflow-human-wait P1; zero whole credit. The actual compiled nested workflow/child journey completes two sign-ins and two questions, keeping one original parent runtime call open during sign-in and a partial answer. No synthetic turn completion or session-waiting boundary is required to publish the human pause. A shared private receiving-call selector follows exact current turn/sequence, a claimed native AgentHandle owner and blocking WorkflowToolRun back to its pending original call and step. It never infers ownership from ID prefixes. Foreign turns, sequence, steps, calls and owner states do not retain the call; malformed private stores fail safely. This selector grants no credential, callback or answer authority. Client live Store, resumed responses and bounded accepted-delivery prefixes settle current native input requests and partial resolutions using exact source-bound metadata. Remaining sibling questions are returned without consuming their later answers or completion. Last-answer resolution leaves runtime work active until actual result. No token or tool input is copied into pause metadata. 2624 distinct final tests: Harness1331, Session454, Subagents404, Client410 (280 library,67 Store,63 Session), actual compiled child17, native Web bridge8. Two existing Session fresh-process probes remain ignored. Eight final executable images retained and byte-verified before raw retirement under44GiB. Initial lint invocation duplicated --lib; corrected command exposed only a collapsible-if expression. Its syntax-only let-chain simplification preserves the tested predicate and is explicitly composed with the prior tests; final strict lint passes on that exact code. Only docs follow strict lint. No new wire/Core/private authority schema, dependency/lock, product model/provider, SDK consumer, System, tenant or Hamster deployment. Native Web bridge checks do not establish browser/WASM deployment. Earlier failed probes and development images are sealed separately and excluded from final counts. Provider-completion replay and already-journaled swallowed owner delivery remain open. This batch does not establish once-only external provider exchange. Existing owner-ACK-before-bearer behavior is preserved."
+        "note": "Partial same-turn-workflow-human-wait P1; zero whole credit. The actual compiled nested workflow/child journey completes two sign-ins and two questions, keeping one original parent runtime call open during sign-in and a partial answer. No synthetic turn completion or session-waiting boundary is required to publish the human pause. A shared private receiving-call selector follows exact current turn/sequence, a claimed native AgentHandle owner and blocking WorkflowToolRun back to its pending original call and step. It never infers ownership from ID prefixes. Foreign turns, sequence, steps, calls and owner states do not retain the call; malformed private stores fail safely. This selector grants no credential, callback or answer authority. Client live Store, resumed responses and bounded accepted-delivery prefixes settle current native input requests and partial resolutions using exact source-bound metadata. Remaining sibling questions are returned without consuming their later answers or completion. Last-answer resolution leaves runtime work active until actual result. No token or tool input is copied into pause metadata. 2624 distinct final tests: Harness1331, Session454, Subagents404, Client410 (280 library,67 Store,63 Session), actual compiled child17, native Web bridge8. Two existing Session fresh-process probes remain ignored. Eight final executable images retained and byte-verified before raw retirement under44GiB. Initial lint invocation duplicated --lib; corrected command exposed only a collapsible-if expression. Its syntax-only let-chain simplification preserves the tested predicate and is explicitly composed with the prior tests; final strict lint passes on that exact code. Only docs follow strict lint. No new wire/Core/private authority schema, dependency/lock, product model/provider, SDK consumer, System, tenant or Hamster deployment. Native Web bridge checks do not establish browser/WASM deployment. Earlier failed probes and development images are sealed separately and excluded from final counts. Provider-completion replay and already-journaled swallowed owner delivery remain open. This batch does not establish once-only external provider exchange. Existing owner-ACK-before-bearer behavior is preserved.",
+        "cli_component_publication": {
+          "status": "qualified",
+          "accepted_source_commit": "90e10307ec7772d0f730d76cb674be5df03b302e",
+          "original_build_id": "4b06848b00e7506177da46ba26112111a5995a17907bb9b86cf1f66eded650dc",
+          "signed_generation": 7615,
+          "artifact": {
+            "bytes": 23160906,
+            "sha256": "fb2d2dc75ff89202ecf5f6158d6fe2a76ea6d913a5863efa8019eba511b28134",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/90e10307ec7772d0f730d76cb674be5df03b302e/fb2d2dc75ff89202ecf5f6158d6fe2a76ea6d913a5863efa8019eba511b28134/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T14:45:56+00:00",
+            "queued": "2026-11-23T14:46:10+00:00",
+            "started": "2026-11-23T14:46:22+00:00",
+            "finished": "2026-11-23T15:06:37+00:00",
+            "independent_publication_observed": "2026-11-23T15:06:59.580323+00:00",
+            "fresh_cli_smoke": "2026-11-23T15:07:05.913387+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 1269.913387,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-nested-child-signin/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "19355f4a8868b18c6ca40a666289d4693365bc92d10a87162e0f0cf0050da7cc",
+          "packet_manifest_sha256": "4faa353bfcbbd09cf0c424065cbd81b1ce96d0ad15ebf4a80495d9d4924a0fcd",
+          "packet_files": 18,
+          "observer": "9497 completed0; never poll",
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "2624 source tests independently qualify native nested workflow and SDK pause behavior. Component publication and fresh CLI packaging do not establish a deployed SDK consumer."
+        }
+      },
+      {
+        "source_commit": "160707f4ee5e19f0d50ae157614a4e9d59d5b351",
+        "gap_keys": [
+          "sandbox-session-key-stable-upsert",
+          "eve-4511-80"
+        ],
+        "evidence": "docs/upstream/integration/eve-sandbox-terminal-key-20261123.json",
+        "status": "verified_native_terminal_owner_key_resolution",
+        "closed_gap_entries": 0,
+        "note": "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved. Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories. 462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code. No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof. Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source."
+      },
+      {
+        "source_commit": "27d1efc76cf3458f0287751359c8fb8b163c9e46",
+        "gap_keys": [
+          "remote-agent-protocol-negotiation-and-legacy-caller",
+          "current-remote-agent-protocol"
+        ],
+        "evidence": "docs/upstream/integration/eve-remote-create-preflight-20261123.json",
+        "status": "verified_native_declared_remote_contract_refusal",
+        "closed_gap_entries": 0,
+        "note": "Partial remote-protocol pre-admission safety increment; zero whole credit. The native receiver cannot honor declared2/3 remote contracts. Delegated creates with a supplied numeric protocolVersion or an eveRemoteProtocol callback marker receive409 with existing REMOTE_AGENT_PROTOCOL_MISMATCH, no sessionId property and no advertised receiver protocolVersion. No automatic downgrade authority is supplied. Malformed supplied version types return400. Refusal occurs after route authentication and pure payload/callback validation, before authored trusted-forwarder/onMessage callbacks, operation/session resolution or create. Original unversioned native delegated callbacks and ordinary nondelegated creates retain their current path. This increment does not claim the full protocol floor or remove supported native clients. Valid RED used a corrected current forwardedPrincipal shape and demonstrated HTTP202 for declared1 instead of refusal. The initial malformed forwardedPrincipal fixture returned400 and is invalid negative evidence. GREEN verifies seven numeric declarations including2/3 and floating representations, five malformed types, callback-marker-only refusal, and zero authored forwarding/message/resolution/create effects. Existing owning route tests exercise native delegated callbacks, cold authenticated answers and retained remote credentials. 200 distinct final passes: Channel library30 and owning Eve route170. Two child-process inspection helper runs repeat an already counted case; they are excluded from the distinct count. Strict owning library/integration and four-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source; prior sandbox terminal-key source remains unchanged. No new public API/error code, wire event/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment. Full2/3 callback/interaction/answer interoperability, negotiated receiving identity and complete owning-consumer migration remain open. This is safe refusal of an unimplemented contract, not implementation of that contract."
       }
     ],
     "git_working_directory_in_progress": {

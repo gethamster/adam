@@ -734,3 +734,70 @@ async fn propagates_the_resolved_auth_context_onto_send_for_the_continue_route()
     );
     assert_eq!(harness.runtime.commands()[0].0, SESSION_ID);
 }
+
+#[tokio::test]
+async fn declared_remote_protocol_refuses_before_any_native_create_side_effect() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for version in [
+        json!(1),
+        json!(2),
+        json!(3),
+        json!(3.0),
+        json!(4),
+        json!(-1),
+        json!(2.5),
+    ] {
+        let messages = Arc::new(AtomicUsize::new(0));
+        let observed = messages.clone();
+        let forwarders = Arc::new(AtomicUsize::new(0));
+        let trusted = forwarders.clone();
+        let mut input =
+            EveChannelInput::new(vec![returning(accepted_auth())]).on_message(move |_, _| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                async { Ok(Default::default()) }
+            });
+        input.trusted_forwarders = Some(Arc::new(move |_, _| {
+            trusted.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(true) })
+        }));
+        let harness = Harness::new(input);
+        let response=harness.create(json!({"message":"hi","operationId":"same-operation","protocolVersion":version,"forwardedPrincipal":{"current":accepted_auth()},"callback":{"callId":"call-1","subagentName":"remote","token":"private-callback","url":"https://parent.example/eve/v1/callback/private-callback"}})).await;
+        assert_eq!(response.status, StatusCode::CONFLICT, "declared {version}");
+        let body = body_json(&response);
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["code"], "REMOTE_AGENT_PROTOCOL_MISMATCH");
+        assert!(body.get("sessionId").is_none());
+        assert!(
+            body.get("protocolVersion").is_none(),
+            "do not advertise an unimplemented supported receiver version"
+        );
+        assert_eq!(messages.load(Ordering::SeqCst), 0);
+        assert_eq!(forwarders.load(Ordering::SeqCst), 0);
+        assert!(harness.created().is_empty());
+        assert!(harness.runtime.resolved.lock().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn malformed_declared_remote_protocol_refuses_without_admission() {
+    for version in [json!(null), json!("3"), json!(true), json!({}), json!([])] {
+        let harness = Harness::new(EveChannelInput::new(vec![returning(accepted_auth())]));
+        let response=harness.create(json!({"message":"hi","protocolVersion":version,"callback":{"callId":"call-1","subagentName":"remote","token":"private-callback","url":"https://parent.example/eve/v1/callback/private-callback"}})).await;
+        assert_eq!(response.status, StatusCode::BAD_REQUEST, "{version}");
+        assert!(harness.created().is_empty());
+        assert!(harness.runtime.resolved.lock().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_versioned_callback_marker_cannot_enter_the_unversioned_native_create_path() {
+    let harness = Harness::new(none_input());
+    let response=harness.create(json!({"message":"hi","callback":{"callId":"call-1","subagentName":"remote","token":"private-callback","url":"https://parent.example/eve/v1/callback/private-callback?eveRemoteProtocol=3"}})).await;
+    assert_eq!(response.status, StatusCode::CONFLICT);
+    assert_eq!(
+        body_json(&response)["code"],
+        "REMOTE_AGENT_PROTOCOL_MISMATCH"
+    );
+    assert!(harness.created().is_empty());
+    assert!(harness.runtime.resolved.lock().is_empty());
+}

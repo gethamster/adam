@@ -41,6 +41,7 @@ struct Calls {
     fail_callback: bool,
     fail_children: bool,
     lookup: Option<&'static str>,
+    unavailable_template: bool,
 }
 
 impl Calls {
@@ -131,7 +132,18 @@ impl SandboxBackend for Backend {
     ) -> BoxFuture<'_, Result<(), BoxError>> {
         self.0.record("ack");
         assert_eq!(receipt, json!({"nativeProof":"exact-resource-generation"}));
-        assert_eq!(target.state.session_key, "opaque-original-key");
+        assert_eq!(
+            serde_json::to_value(&target).unwrap(),
+            serde_json::to_value(
+                self.0
+                    .targets
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .expect("ACK follows exact cleanup")
+            )
+            .unwrap()
+        );
         Box::pin(async { Ok(()) })
     }
 }
@@ -208,6 +220,21 @@ async fn context(id: &str, calls: &Arc<Calls>, borrowed: bool) -> JsonObject {
     registry.sandbox.definition.backend = Some(SandboxBackendSource::Value(Arc::new(Backend(
         calls.clone(),
     ))));
+    if calls.unavailable_template {
+        registry.sandbox.definition.bootstrap = Some(Arc::new(|_| {
+            Box::pin(async { panic!("terminal lookup must never bootstrap") })
+        }));
+        registry.sandbox.definition.source_hash = None;
+        assert!(
+            adam_runtime::sandbox_keys::create_runtime_sandbox_template_plan(
+                &registry.sandbox.definition,
+                &registry.sandbox.workspace_resource_root
+            )
+            .is_err()
+        );
+    } else {
+        registry.sandbox.definition.bootstrap = None;
+    }
     registry.sandbox.inheritance = borrowed.then(|| RuntimeSandboxInheritance {
         definition: registry.sandbox.definition.clone(),
         node_id: "parent-owner".into(),
@@ -676,4 +703,85 @@ async fn terminal_lookup_absence_foreign_results_and_borrowed_providers_never_de
                     || name == "acknowledgeSessionSandboxCleanup")
         );
     }
+}
+
+#[tokio::test]
+async fn terminal_lookup_uses_the_owner_key_without_preparing_the_current_template() {
+    let _guard = BUNDLE_LOCK.lock().await;
+    let calls = Arc::new(Calls {
+        lookup: Some("present"),
+        unavailable_template: true,
+        ..Default::default()
+    });
+    let (engine, result) = run_case(
+        "lookup-without-template",
+        calls.clone(),
+        done(),
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(result["result"]["output"], "original-output");
+    assert_eq!(
+        calls
+            .events()
+            .iter()
+            .filter(|event| event.as_str() == "lookup")
+            .count(),
+        1,
+        "current template errors must not prevent exact provider discovery"
+    );
+    assert_eq!(
+        calls
+            .events()
+            .iter()
+            .filter(|event| event.as_str() == "cleanup")
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .events()
+            .iter()
+            .filter(|event| event.as_str() == "ack")
+            .count(),
+        1
+    );
+    assert!(
+        !calls
+            .events()
+            .iter()
+            .any(|event| event.starts_with("FORBIDDEN"))
+    );
+    {
+        let targets = calls.targets.lock().unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].session_id, "lookup-without-template");
+        assert_eq!(targets[0].state.backend_name, "terminal-fixture");
+        assert!(!targets[0].state.session_key.is_empty());
+    }
+    let steps = created_steps(&engine, "lookup-without-template").await;
+    for name in [
+        "resolveTerminalSessionSandbox",
+        "endSessionSandbox",
+        "checkpointTerminalSessionSandbox",
+        "acknowledgeSessionSandboxCleanup",
+    ] {
+        assert_eq!(
+            steps.iter().filter(|(_, step, _)| step == name).count(),
+            1,
+            "{name}"
+        );
+    }
+    let saved = engine
+        .store()
+        .list_steps("lookup-without-template")
+        .await
+        .unwrap();
+    assert!(
+        saved
+            .iter()
+            .any(|step| step.step_name == "checkpointTerminalSessionSandbox"
+                && step.status == adam_workflow::StepStatus::Completed)
+    );
 }

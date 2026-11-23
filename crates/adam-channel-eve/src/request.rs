@@ -70,6 +70,36 @@ fn bad_request(message: &str) -> ChannelResponse {
     json_error(StatusCode::BAD_REQUEST, message)
 }
 
+/// Declared versioned remote creates cannot fall through to the unversioned native receiver.
+/// Refuse before authored hooks or admission; no supported receiver version is advertised.
+pub(crate) fn validate_native_remote_create_contract(
+    payload: &JsonObject,
+) -> Result<(), ChannelResponse> {
+    if !payload.contains_key("callback") {
+        return Ok(());
+    }
+    let Some(callback) = parse_callback_field(payload.get("callback"))? else {
+        return Ok(());
+    };
+    let marked = url::Url::parse(&callback.url)
+        .ok()
+        .is_some_and(|url| url.query_pairs().any(|(key, _)| key == "eveRemoteProtocol"));
+    match payload.get("protocolVersion") {
+        None if !marked => return Ok(()),
+        Some(version) if !version.is_number() => {
+            return Err(bad_request("Expected 'protocolVersion' to be a number."));
+        }
+        _ => {}
+    }
+    Err(ChannelResponse::json(
+        StatusCode::CONFLICT,
+        &serde_json::json!({
+            "ok":false,"code":"REMOTE_AGENT_PROTOCOL_MISMATCH",
+            "error":"This deployment cannot accept the requested remote-agent protocol."
+        }),
+    ))
+}
+
 /// Parses `POST /eve/v1/session` bodies.
 pub fn parse_create_body(payload: &JsonObject) -> Result<ParsedCreateBody, ChannelResponse> {
     if payload.contains_key("inputResponses") {
