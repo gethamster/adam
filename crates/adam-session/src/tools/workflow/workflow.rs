@@ -6,7 +6,8 @@
 //!
 //! A *background* run (`workflow-owner-background.ts`) is the session-owned task form: its hook
 //! is the task inbox, it waits for the parent's `ready` command before running the body, the
-//! body's owner messages land on a run-private owner channel, and everything the parent must see
+//! new body messages share its task inbox with answers and control; the existing private hook
+//! drains already-journaled body messages. Everything the parent must see
 //! (agent requests, input requests, authorization events, updates, the terminal task view) is
 //! delivered through the parent's session inbox as a task envelope (`tasks/child/notify.ts`), so
 //! it queues behind the parent's turns instead of racing them.
@@ -240,7 +241,7 @@ pub async fn resume_hook_step(
     Ok(())
 }
 
-/// The owner-channel hook token a background run's body reaches its owner through.
+/// The existing private owner hook retained for already-journaled background body messages.
 pub fn background_owner_channel_token(task_inbox_token: &str) -> String {
     format!("{task_inbox_token}:owner")
 }
@@ -266,6 +267,7 @@ async fn run_background_owner(
     let from = create_workflow_body_ref(&input, &ctx.run_id());
     let mut owner = BackgroundOwner {
         ctx: ctx.clone(),
+        from: from.clone(),
         parent_session_id: input.session.id.clone(),
         pending_inputs: Vec::new(),
         answer_receipts: Vec::new(),
@@ -319,7 +321,9 @@ async fn run_background_owner(
 
     let mut body_input = input.clone();
     body_input.owner = WorkflowToolRunOwner {
-        inbox: owner_channel_token,
+        // Answers and new body decisions share this hook's committed delivery order.
+        // Keep reading the existing private hook for messages already in retained journals.
+        inbox: input.hook_token.clone(),
     };
     let body = execute_workflow_body(&ctx, &body_input, abort.clone()).fuse();
     let mut body = std::pin::pin!(body);
@@ -395,6 +399,7 @@ enum CommandDisposition {
 
 struct BackgroundOwner {
     ctx: WorkflowCtx,
+    from: adam_protocol::WorkflowToolRunRef,
     /// The owning session's id; resolved into a logical `sessionCommandHookToken` on every
     /// notify, exactly as eve's `parentContinuationToken` is derived in `tool-execution.ts`
     /// (`sessionCommandHookToken(this.initialSession.sessionId)`).
@@ -425,6 +430,34 @@ impl OwnedTaskInputBatch {
             && self.message.reply_to == message.reply_to
             && self.message.request_owner == message.request_owner
             && self.message.input_source == message.input_source
+    }
+
+    fn matches_resolution_owner(
+        &self,
+        event: &adam_protocol::SubagentAuthorizationEventHookPayload,
+        resolved: &adam_protocol::InputResolvedData,
+    ) -> bool {
+        match (
+            &self.message.request_owner,
+            &self.message.request_coordinates,
+        ) {
+            (Some(owner), Some(coordinates)) => {
+                owner.call_id == event.call_id
+                    && owner.child_session_id == event.child_session_id
+                    && owner.turn_id == resolved.turn_id
+                    && coordinates.sequence == resolved.sequence
+                    && coordinates.step_index == resolved.step_index
+                    && coordinates.turn_id == resolved.turn_id
+            }
+            (None, None) if matches!(self.message.request, WorkflowToolRequest::Ask { .. }) => {
+                event.call_id == self.message.from.call_id
+                    && event.child_session_id == self.message.from.run_id
+                    && resolved.turn_id == self.message.from.turn_id
+                    && resolved.sequence == self.message.from.sequence
+                    && resolved.step_index == self.message.from.step_index
+            }
+            _ => false,
+        }
     }
 }
 
@@ -513,7 +546,7 @@ impl BackgroundOwner {
         }
     }
 
-    /// One task inbox payload: the owner's control cancel, a task command, or an answer.
+    /// One task inbox payload: an admitted body message, control cancel, command, or answer.
     /// `admitted` is whether the parent already acknowledged dispatch: a later duplicate `ready`
     /// or `reject-dispatch` is ignored.
     async fn handle_command(
@@ -522,6 +555,12 @@ impl BackgroundOwner {
         abort: &CancelToken,
         admitted: bool,
     ) -> Result<CommandDisposition, WorkflowError> {
+        if admitted
+            && let Ok(message) = serde_json::from_value::<WorkflowToolRunMessage>(payload.clone())
+        {
+            self.handle_message(message).await?;
+            return Ok(CommandDisposition::Continue);
+        }
         if is_workflow_tool_run_control_message(payload) {
             self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Cancel {
                 usage: None,
@@ -728,6 +767,15 @@ impl BackgroundOwner {
         &mut self,
         message: WorkflowToolRunMessage,
     ) -> Result<(), WorkflowError> {
+        let from = match &message {
+            WorkflowToolRunMessage::Report(message) => &message.from,
+            WorkflowToolRunMessage::Request(message) => &message.from,
+            WorkflowToolRunMessage::Outcome(message) => &message.from,
+        };
+        if from != &self.from {
+            tracing::warn!(run_id = %self.ctx.run_id(), "dropping a foreign workflow owner message");
+            return Ok(());
+        }
         match message {
             WorkflowToolRunMessage::Report(report) => self.handle_report(report).await,
             WorkflowToolRunMessage::Outcome(_) => {
@@ -780,6 +828,25 @@ impl BackgroundOwner {
                 .await
             }
             WorkflowToolRequest::Authorization { event } => {
+                if event.child_session_id == message.from.run_id
+                    && let adam_protocol::SubagentAuthorizationEvent::InputResolved(resolved) =
+                        &event.event
+                    && (event.call_id != message.from.call_id
+                        || event.input_source != message.input_source
+                        || resolved.turn_id != message.from.turn_id
+                        || resolved.sequence != message.from.sequence
+                        || resolved.step_index != message.from.step_index
+                        || resolved.resolutions.len() != 1
+                        || resolved.resolutions.iter().any(|resolution| {
+                            resolution.request_id != message.reply_to
+                                || resolution.kind != adam_protocol::InputRequestKind::Question
+                                || resolution.outcome
+                                    != adam_protocol::InputResolutionOutcome::Ignored
+                                || resolution.response.is_some()
+                        }))
+                {
+                    return Ok(());
+                }
                 if let adam_protocol::SubagentAuthorizationEvent::ApprovalSettled(settled) =
                     &event.event
                     && self.pending_inputs.iter().any(|batch| {
@@ -808,12 +875,7 @@ impl BackgroundOwner {
                     let request_ids = resolved.resolutions.iter().filter(|resolution| {
                         self.pending_inputs.iter().any(|batch| {
                             batch.outstanding.contains(&resolution.request_id)
-                                && batch.message.request_owner.as_ref().is_some_and(|owner| {
-                                    owner.call_id == event.call_id && owner.child_session_id == event.child_session_id && owner.turn_id == resolved.turn_id
-                                })
-                                && batch.message.request_coordinates.as_ref().is_some_and(|coordinates| {
-                                    coordinates.sequence == resolved.sequence && coordinates.step_index == resolved.step_index && coordinates.turn_id == resolved.turn_id
-                                })
+                                && batch.matches_resolution_owner(event, resolved)
                                 && event.input_source == batch.message.input_source
                                 && workflow_tool_run_input_requests(&batch.message).is_ok_and(|requests| requests.iter().any(|request| {
                                     request.request_id == resolution.request_id && request.kind == resolution.kind
@@ -835,7 +897,8 @@ impl BackgroundOwner {
                 // is not an event acknowledgement.
                 let own_event = event.child_session_id == message.from.run_id;
                 // A cancelled workflow may still need to close its own displayed prompt.
-                let closes_prompt = own_event && event_type == "authorization.completed";
+                let closes_prompt =
+                    own_event && matches!(event_type, "authorization.completed" | "input.resolved");
                 let reply_to = message.reply_to.clone();
                 if !self.view.status().is_terminal() || closes_prompt {
                     let answer_receipts = self

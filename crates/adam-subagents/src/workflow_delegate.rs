@@ -126,7 +126,7 @@ async fn read_ask_answer(
 ) -> Result<ToolInputResponse, ToolError> {
     use futures::FutureExt as _;
 
-    let answer = if call.from.execution == adam_protocol::WorkflowToolExecution::Blocking {
+    let answer = {
         let received = {
             let answer = replies.next().fuse();
             let cancelled = call.abort.cancelled().fuse();
@@ -146,12 +146,9 @@ async fn read_ask_answer(
                 replies.next().await
             }
         }
-    } else {
-        // Background tasks retain their independent owner and cancellation lifecycle.
-        replies.next().await
     }
     .map_err(|error| ToolError::message(error.to_string()))?;
-    if answer.is_null() && call.from.execution == adam_protocol::WorkflowToolExecution::Blocking {
+    if answer.is_null() {
         return Err(ToolError::Cancelled);
     }
     serde_json::from_value(answer)

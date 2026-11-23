@@ -24744,6 +24744,16 @@
         "note": "404 distinct Subagents library passes, zero ignored. Actual Native Engine two-question producer and journaled real owner event projection/publication/retained-route mutation prove cancelling A emits one ignored fact, removes only A, preserves B and cannot settle A until owner ACK; B then returns its own answer. Accepted pre-fix answer/responder survives late cancellation/replay with one original Ask publication. Withdrawal requests are separately ordered, not extra question publications. Activation-snapshot shortcut failed pending replay and was removed; Workflow core remains exact accepted bytes. Three source paths, scoped strict production library and format/diff pass. Root verified40 sealed artifacts/one image. Blocking-only partial; Task owner order, public statuses/optional signals/full Session and steering remain open. Zero whole credit; no SDK consumer or Hamster deployment. Component qualified via original da03e5ba signed7484 and actual fresh Linux CLI in870.552219s; earlier165ab EOF failure retained. SDK source tests and packaging remain separate, no deployment.",
         "publication_generation": 7484,
         "publication_source_commit": "6668d899cb91878debc5bcb5088987b4de7ab53e"
+      },
+      {
+        "source_commit": "28de83aecea41367f218d53af70c3ea481b7c498",
+        "gap_keys": [
+          "workflow-ordered-ask-withdrawal-and-steering"
+        ],
+        "evidence": "docs/upstream/integration/eve-task-ask-order-20261122.json",
+        "status": "verified_task_owner_input_order_prerequisite",
+        "closed_gap_entries": 0,
+        "note": "878 distinct passes: Session454 (two existing ignored probes), Subagents404 and full owner targets20 (18 workflow run, actual activity1, new Task-order1). Actual admitted Task owner/body report/parent command ingress proves both answer/withdraw orders, zero-or-one forwarded answer with responder, stale request/source/coordinate and foreign-call refusal, retained private-hook question drain and replay without duplicate delivery. Bare Ask ownership now retires the exact pending view before ACK; Task own close can notify while terminal. Real Delegate cancellation handshake freshly covers blocking and background modes, with delayed owner ACK and sibling preservation. Strict two production libraries/three targets, format4/diff and ledger integrity pass; Root verified53 artifacts/five images. Native Core/ops/wire/dependencies/model unchanged. Partial only; public status/optional signals and full Session/channel/steering work remain. No consumer or Hamster deployment."
       }
     ],
     "git_working_directory_in_progress": {

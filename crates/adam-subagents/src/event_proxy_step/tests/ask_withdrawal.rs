@@ -10,6 +10,12 @@ use adam_workflow::{Engine, EngineConfig, HookOptions, RunStatus, StartOptions, 
 
 #[tokio::test]
 async fn cancelling_one_published_ask_withdraws_only_that_question_before_owner_ack() {
+    for execution in ["blocking", "background"] {
+        cancellation_case(execution).await;
+    }
+}
+
+async fn cancellation_case(execution: &'static str) {
     let registry = WorkflowRegistry::new();
     let abort = CancelToken::new();
     let first_completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -103,7 +109,7 @@ async fn cancelling_one_published_ask_withdraws_only_that_question_before_owner_
         let first_completed = observed_first.clone();
         Box::pin(async move {
             let from = serde_json::from_value(json!({
-                "callId":"call-1","execution":"blocking","input":{},
+                "callId":"call-1","execution":execution,"input":{},
                 "runId":ctx.run_id(),"sequence":0,"stepIndex":0,
                 "toolName":"linear","turnId":"child-turn"
             }))
