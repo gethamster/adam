@@ -853,7 +853,7 @@ fn complete_authorization(
     data: EveMessageData,
     event: &AuthorizationCompletedData,
 ) -> EveMessageData {
-    let existing = find_latest_pending_authorization_part(&data, &event.name).cloned();
+    let existing = find_pending_authorization_part(&data, event).cloned();
     let next = crate::authorization_message_parts::create_authorization_completed_part(
         event,
         existing.as_ref(),
@@ -878,7 +878,9 @@ fn update_authorization_part(
         .iter()
         .find(|m| {
             m.role == MessageRole::Assistant
-                && m.parts.iter().any(|p| matches!(p, EveMessagePart::Authorization(a) if a.turn_id == existing.turn_id && a.step_index == existing.step_index && a.name == existing.name))
+                && m.parts
+                    .iter()
+                    .any(|p| matches!(p, EveMessagePart::Authorization(a) if a == existing))
         })
         .cloned()
     else {
@@ -931,9 +933,9 @@ fn find_tool_part_by_approval_id<'a>(
         })
 }
 
-fn find_latest_pending_authorization_part<'a>(
+fn find_pending_authorization_part<'a>(
     data: &'a EveMessageData,
-    name: &str,
+    event: &AuthorizationCompletedData,
 ) -> Option<&'a EveAuthorizationPart> {
     for message in data.messages.iter().rev() {
         if message.role != MessageRole::Assistant {
@@ -942,7 +944,10 @@ fn find_latest_pending_authorization_part<'a>(
         for part in message.parts.iter().rev() {
             if let EveMessagePart::Authorization(a) = part
                 && matches!(a.state, AuthorizationPartState::Required)
-                && a.name == name
+                && a.name == event.name
+                && a.attempt_id == event.attempt_id
+                && a.sequence == event.sequence
+                && a.turn_id == event.turn_id
             {
                 return Some(a);
             }
@@ -954,6 +959,7 @@ fn find_latest_pending_authorization_part<'a>(
 #[cfg(test)]
 mod tests {
     mod abandoned_calls;
+    mod authorization_attempts;
     use super::*;
     use adam_protocol::message::{
         MessageAppendedData, MessageCompletedData, StreamEvent, TurnStartedData,

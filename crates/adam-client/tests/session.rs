@@ -1311,6 +1311,7 @@ async fn keeps_following_an_active_turn_across_an_authorization_parking_boundary
                     "data": {
                         "description": "Authorization required for linear",
                         "name": "linear",
+                        "attemptId": "linear-attempt",
                         "sequence": 0, "stepIndex": 0, "turnId": "turn_1",
                         "webhookUrl": "https://agent.example.com/auth/linear",
                     },
@@ -1324,7 +1325,7 @@ async fn keeps_following_an_active_turn_across_an_authorization_parking_boundary
         stream_response(&[
             json!({
                 "type": "authorization.completed",
-                "data": { "name": "linear", "outcome": "authorized", "sequence": 1, "stepIndex": 0, "turnId": "turn_1" },
+                "data": { "name": "linear", "attemptId": "linear-attempt", "outcome": "authorized", "sequence": 0, "stepIndex": 0, "turnId": "turn_1" },
             }),
             waiting(),
         ])

@@ -42,6 +42,13 @@ pub fn project_received_parts(
 /// Complete reducer identity; child observations and actual calls use separate namespaces.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MessagePartIdentity<'a> {
+    Authorization {
+        name: &'a str,
+        attempt_id: Option<&'a str>,
+        sequence: u64,
+        turn_id: &'a str,
+        step_index: u64,
+    },
     Tool {
         parent_call_id: Option<&'a str>,
         call_id: &'a str,
@@ -51,6 +58,13 @@ pub enum MessagePartIdentity<'a> {
 
 pub fn part_identity(part: &EveMessagePart) -> MessagePartIdentity<'_> {
     match part {
+        EveMessagePart::Authorization(part) => MessagePartIdentity::Authorization {
+            name: &part.name,
+            attempt_id: part.attempt_id.as_deref(),
+            sequence: part.sequence,
+            turn_id: &part.turn_id,
+            step_index: part.step_index,
+        },
         EveMessagePart::DynamicTool(tool) => MessagePartIdentity::Tool {
             parent_call_id: tool.parent_call_id.as_deref(),
             call_id: &tool.tool_call_id,

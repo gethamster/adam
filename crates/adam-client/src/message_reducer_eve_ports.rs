@@ -851,6 +851,7 @@ fn projects_authorization_prompts_into_assistant_message_parts() {
 
 #[test]
 fn updates_the_pending_authorization_part_when_authorization_completes() {
+    // Native completion retains the original request publication coordinates.
     let data = reduce_server_events(
         initial(),
         vec![
@@ -874,7 +875,7 @@ fn updates_the_pending_authorization_part_when_authorization_completes() {
                     "authorization": { "displayName": "Notion", "url": "https://connect.example.com/authorize/sca_123" },
                     "name": "notion",
                     "outcome": "authorized",
-                    "sequence": 1, "stepIndex": 0, "turnId": "turn_2",
+                    "sequence": 0, "stepIndex": 0, "turnId": "turn_1",
                 }),
             ),
         ],

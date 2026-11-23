@@ -2329,11 +2329,19 @@
       },
       "remaining_verification": [
         "current runtime-call/work fact projection",
-        "response transport remaining interactions",
+        "complete remaining interaction/work projection",
         "complete saved-history translation",
         "nested-child sign-in",
         "workflow provider-completion replay"
-      ]
+      ],
+      "exact_authorization_client_resolution": {
+        "source_commit": "2a2c4017b088a2e3b30d82e1dc1b8d64d98b244c",
+        "verification": "395 distinct final passes: client library271, public Session integration60 and AgentStore integration64. Correlated accepted responses, saved tails and actual controlled live Store retain independent native sign-in attempts. Provider, exact optional attempt ID, original turn and sequence select settlement; unidentified/stale completion cannot close a remaining identified attempt. Authorization cards retain attempt/source identity, preserve same-provider same-step siblings and settle only the original card; unrelated challenge URLs remain intact. Structured part identity and all owning constructors are coordinated. EveAuthorizationPart adds attempt_id and sequence and MessagePartIdentity adds Authorization; Rust literal/exhaustive callers need source updates. Server event wire types/status strings remain unchanged. Strict owning library and integration targets, format/diff and three retained final images pass. Browser/deployed SDK consumer, current runtime work/fact projection, complete history, nested-child sign-in and provider completion replay are not claimed. Partial P1, zero whole credit; no Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-authorization-client-20261123.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": false,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "dead-session-stream-step-retry-owner",
@@ -25075,6 +25083,16 @@
           "scope": "Native wait and remaining-interaction summary Source publication and fresh CLI packaging; no SDK consumer or tenant deployment. Current work/transport projection remains open.",
           "archive_differs_from_last_verified_7600": true
         }
+      },
+      {
+        "source_commit": "2a2c4017b088a2e3b30d82e1dc1b8d64d98b244c",
+        "gap_keys": [
+          "current-session-work-wait-projection"
+        ],
+        "evidence": "docs/upstream/integration/eve-authorization-client-20261123.json",
+        "status": "verified_exact_authorization_transport_and_card_identity",
+        "closed_gap_entries": 0,
+        "note": "395 distinct final passes: client library271, public Session integration60 and AgentStore integration64. Correlated accepted responses, saved tails and actual controlled live Store retain independent native sign-in attempts. Provider, exact optional attempt ID, original turn and sequence select settlement; unidentified/stale completion cannot close a remaining identified attempt. Authorization cards retain attempt/source identity, preserve same-provider same-step siblings and settle only the original card; unrelated challenge URLs remain intact. Structured part identity and all owning constructors are coordinated. EveAuthorizationPart adds attempt_id and sequence and MessagePartIdentity adds Authorization; Rust literal/exhaustive callers need source updates. Server event wire types/status strings remain unchanged. Strict owning library and integration targets, format/diff and three retained final images pass. Browser/deployed SDK consumer, current runtime work/fact projection, complete history, nested-child sign-in and provider completion replay are not claimed. Partial P1, zero whole credit; no Hamster deployment."
       }
     ],
     "git_working_directory_in_progress": {

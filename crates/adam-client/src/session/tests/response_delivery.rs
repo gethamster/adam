@@ -323,3 +323,43 @@ async fn legacy_partial_question_response_without_receipt_stops_at_the_first_new
     ));
     assert_eq!(session.state().stream_index, 2);
 }
+
+#[tokio::test]
+async fn current_authorization_response_keeps_independent_attempts_open() {
+    use serde_json::json;
+    let meta = json!({"at":"fixture","deliveryIds":["answer-delivery"]});
+    let mut wire =
+        vec![json!({"type":"turn.started","data":{"sequence":1,"turnId":"owner"},"meta":meta})];
+    for id in ["first", "second"] {
+        wire.push(json!({"type":"authorization.required","data":{"name":"service","description":id,"attemptId":id,"webhookUrl":format!("https://fixture.invalid/{id}"),"sequence":1,"stepIndex":0,"turnId":"owner"},"meta":meta}));
+    }
+    for (id, turn) in [
+        (Some("first"), "owner"),
+        (None, "owner"),
+        (Some("second"), "foreign-turn"),
+    ] {
+        let mut data = json!({"name":"service","outcome":"authorized","sequence":1,"stepIndex":0,"turnId":turn});
+        if let Some(id) = id {
+            data["attemptId"] = json!(id);
+        }
+        wire.push(json!({"type":"authorization.completed","data":data,"meta":meta}));
+        wire.push(json!({"type":"session.waiting","data":{"continuationToken":"sess_1","wait":"next-user-message"},"meta":meta}));
+    }
+    wire.push(json!({"type":"authorization.completed","data":{"name":"service","attemptId":"second","outcome":"authorized","sequence":1,"stepIndex":0,"turnId":"owner"},"meta":meta}));
+    wire.push(json!({"type":"message.completed","data":{"message":"Both sign-ins finished","finishReason":"stop","sequence":1,"stepIndex":1,"turnId":"owner"},"meta":meta}));
+    wire.push(json!({"type":"session.waiting","data":{"continuationToken":"sess_1","wait":"next-user-message"},"meta":meta}));
+    let (_, _, actual) = collect_response(
+        json!({"sessionId":"sess_1","deliveryId":"answer-delivery"}),
+        &wire,
+        "approval-1",
+    )
+    .await;
+    let expected: Vec<StreamEvent> = wire
+        .into_iter()
+        .map(|e| serde_json::from_value(e).unwrap())
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "only the exact remaining attempt can release the response's intermediate wait"
+    );
+}

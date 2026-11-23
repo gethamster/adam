@@ -4,6 +4,10 @@ use adam_protocol::connection::ConnectionAuthorizationChallenge;
 use adam_protocol::input::InputRequest;
 use adam_protocol::message::{AuthorizationOutcome, StreamEvent, StreamEventBody};
 
+mod pending_authorizations;
+use pending_authorizations::AuthorizationIdentity;
+pub(crate) use pending_authorizations::PendingAuthorizations;
+
 /// A connection authorization challenge that remains unresolved at a turn boundary.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingAuthorization {
@@ -63,17 +67,12 @@ impl PendingInput {
     }
 }
 struct PendingSignIn {
-    attempt_id: Option<String>,
-    sequence: u64,
-    turn_id: String,
+    identity: AuthorizationIdentity,
     pending: PendingAuthorization,
 }
 impl PendingSignIn {
     fn matches(&self, name: &str, attempt: Option<&str>, sequence: u64, turn_id: &str) -> bool {
-        self.pending.name == name
-            && self.attempt_id.as_deref() == attempt
-            && self.sequence == sequence
-            && self.turn_id == turn_id
+        self.identity.matches(name, attempt, sequence, turn_id)
     }
 }
 
@@ -136,9 +135,7 @@ pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
             }
             StreamEventBody::AuthorizationRequired(data) => {
                 let pending = PendingSignIn {
-                    attempt_id: data.attempt_id.clone(),
-                    sequence: data.sequence,
-                    turn_id: data.turn_id.clone(),
+                    identity: AuthorizationIdentity::required(data),
                     pending: PendingAuthorization {
                         authorization: data.authorization.clone(),
                         description: data.description.clone(),
@@ -222,6 +219,7 @@ where
 }
 
 /// Tracks authorization challenges that remain pending, keyed by connection name.
+/// Name-level convenience projection. Native Session/Store boundaries retain full attempt identity.
 pub fn update_pending_authorizations(
     pending: &mut std::collections::BTreeSet<String>,
     event: &StreamEvent,

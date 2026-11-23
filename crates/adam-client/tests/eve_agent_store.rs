@@ -1662,6 +1662,7 @@ async fn keeps_following_when_catch_up_ends_with_pending_authorization() {
                 "authorization": { "url": "https://idp.example.com/authorize" },
                 "description": "Linear",
                 "name": "linear",
+                "attemptId": "linear-attempt",
                 "sequence": 0,
                 "stepIndex": 0,
                 "turnId": "turn_2",
@@ -1671,7 +1672,7 @@ async fn keeps_following_when_catch_up_ends_with_pending_authorization() {
         waiting(),
         body(
             "authorization.completed",
-            json!({ "name": "linear", "outcome": "authorized", "sequence": 1, "stepIndex": 0, "turnId": "turn_2" }),
+            json!({ "name": "linear", "attemptId": "linear-attempt", "outcome": "authorized", "sequence": 0, "stepIndex": 0, "turnId": "turn_2" }),
         ),
         waiting(),
     ]);
@@ -3034,4 +3035,56 @@ mod delivery_store_facade {
         assert!(transport.requests.lock().await.is_empty());
         assert!(store.snapshot().session.is_none());
     }
+}
+
+#[tokio::test]
+async fn current_authorization_store_follows_independent_attempts_until_actual_settlement() {
+    let mut bodies = vec![
+        received("Authorize both", 0, "owner"),
+        turn_started(0, "owner"),
+    ];
+    for id in ["first", "second"] {
+        bodies.push(body("authorization.required",json!({"name":"service","description":id,"attemptId":id,"webhookUrl":format!("https://fixture.invalid/{id}"),"sequence":0,"stepIndex":0,"turnId":"owner"})));
+    }
+    bodies.extend([
+        body("authorization.completed",json!({"name":"service","attemptId":"first","outcome":"authorized","sequence":0,"stepIndex":0,"turnId":"owner"})),
+        waiting(),
+        body("authorization.completed",json!({"name":"service","attemptId":"second","outcome":"authorized","sequence":0,"stepIndex":0,"turnId":"owner"})),
+        completed("Both attempts settled",0,1,"owner"),waiting(),
+    ]);
+    let events = stamp_test_events(bodies);
+    let mock = MockFetch::new();
+    let (live, live_response) = Controlled::new(None);
+    mock.resolve(Method::Get, bounded(&events[..4], None));
+    mock.resolve(Method::Get, live_response);
+    let store = create_store(&mock, attached("session_1", 0));
+    let mut resuming = store.resume();
+    wait_for("both sign-in attempts", || {
+        store.snapshot().events.len() == 4
+    })
+    .await;
+    live.emit(&events[4]);
+    live.emit(&events[5]);
+    wait_for("first attempt completion and intermediate wait", || {
+        store.snapshot().events.len() == 6
+    })
+    .await;
+    assert_eq!(
+        store.snapshot().status,
+        EveAgentStoreStatus::Streaming,
+        "the remaining attempt is still active"
+    );
+    assert!(futures::poll!(resuming.as_mut()).is_pending());
+    for event in &events[6..] {
+        live.emit(event);
+    }
+    live.close();
+    within(resuming).await.unwrap();
+    assert_eq!(store.snapshot().status, EveAgentStoreStatus::Ready);
+    assert_eq!(
+        store.snapshot().events,
+        events,
+        "catch-up must not stop at the first attempt's waiting boundary"
+    );
+    assert_eq!(mock.count(), 2);
 }

@@ -15,6 +15,8 @@ pub fn create_authorization_required_part(
         .unwrap_or_else(|| format_authorization_display_name(&data.name));
 
     EveAuthorizationPart {
+        attempt_id: data.attempt_id.clone(),
+        sequence: data.sequence,
         authorization: data.authorization.clone().map(Into::into),
         description: normalize_authorization_description(
             &data.description,
@@ -57,6 +59,8 @@ pub fn create_authorization_completed_part(
     });
 
     EveAuthorizationPart {
+        attempt_id: data.attempt_id.clone(),
+        sequence: data.sequence,
         authorization,
         description,
         display_name,

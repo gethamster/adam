@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use adam_protocol::message::StreamEvent;
 use adam_protocol::user_content::{UserContent, UserContentPart};
 
-use crate::session_utils::update_pending_authorizations;
+use crate::session_utils::PendingAuthorizations;
 
 pub fn is_settled_session_tail(events: &[StreamEvent]) -> bool {
     let Some(tail) = events.last() else {
@@ -23,11 +23,11 @@ pub fn is_settled_session_tail(events: &[StreamEvent]) -> bool {
 pub fn collect_pending_authorizations(
     events: &[StreamEvent],
 ) -> std::collections::BTreeSet<String> {
-    let mut pending = std::collections::BTreeSet::new();
+    let mut pending = PendingAuthorizations::default();
     for event in events {
-        update_pending_authorizations(&mut pending, event);
+        pending.update(event);
     }
-    pending
+    pending.provider_names()
 }
 
 static SUBMISSION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -124,5 +124,37 @@ pub(crate) fn update_delivery_pending(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod current_authorization_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn current_authorization_saved_tail_retains_the_remaining_attempt() {
+        let event = |kind: &str, data: serde_json::Value| {
+            serde_json::from_value::<StreamEvent>(json!({"type":kind,"data":data})).unwrap()
+        };
+        let mut events = Vec::new();
+        for id in ["first", "second"] {
+            events.push(event("authorization.required",json!({"name":"service","description":id,"attemptId":id,"webhookUrl":format!("https://fixture.invalid/{id}"),"sequence":0,"stepIndex":0,"turnId":"owner"})));
+        }
+        events.push(event("authorization.completed",json!({"name":"service","attemptId":"first","outcome":"authorized","sequence":0,"stepIndex":0,"turnId":"owner"})));
+        events.push(event(
+            "session.waiting",
+            json!({"continuationToken":"session","wait":"next-user-message"}),
+        ));
+        assert_eq!(
+            collect_pending_authorizations(&events),
+            std::collections::BTreeSet::from(["service".into()])
+        );
+        assert!(!is_settled_session_tail(&events));
+        events.push(serde_json::from_value(json!({"type":"session.completed"})).unwrap());
+        assert!(is_settled_session_tail(&events));
+        assert!(
+            collect_pending_authorizations(&events).is_empty(),
+            "a terminal session has no answerable attempts"
+        );
     }
 }

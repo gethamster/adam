@@ -478,7 +478,7 @@ impl ClientSession {
             let mut event_count: i64 = 0;
             let mut started = delivery_id.is_none();
             let mut reached_boundary = false;
-            let mut pending_authorizations = std::collections::BTreeSet::new();
+            let mut pending_authorizations = crate::session_utils::PendingAuthorizations::default();
             while let Some(event) = inner.next().await {
                 let event = event?;
                 event_count += 1;
@@ -502,7 +502,7 @@ impl ClientSession {
                     }
                     started = true;
                 }
-                crate::session_utils::update_pending_authorizations(&mut pending_authorizations, &event);
+                pending_authorizations.update(&event);
                 reached_boundary = event.is_current_turn_boundary_event()
                     && (!matches!(event.body, StreamEventBody::SessionWaiting(_)) || pending_authorizations.is_empty());
                 yield event;

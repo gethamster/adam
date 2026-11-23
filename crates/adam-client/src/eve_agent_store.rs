@@ -21,7 +21,7 @@
 //! and a send can wait for a prewarm it did not start. `send`/`respond`/`cancel` stay ordinary
 //! futures driven by their caller.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -48,7 +48,7 @@ use crate::session_event_stream::{
     Latch, SessionEventReader, SessionEventStream, SessionEventStreamOptions, SharedStreamError,
     StreamTransportOptions, reader_as_event_stream,
 };
-use crate::session_utils::update_pending_authorizations;
+use crate::session_utils::PendingAuthorizations;
 use crate::transport::TransportError;
 use crate::types::{
     ClientSessionState, CreateSessionOptions, RespondTurnOptions, SendTurnOptions, SendTurnPayload,
@@ -469,7 +469,7 @@ struct Core<TData> {
     modern: Option<ModernSource>,
     attached: bool,
     stream: Option<SessionEventStream>,
-    pending_authorizations: BTreeSet<String>,
+    pending_authorizations: PendingAuthorizations,
     projection: EveAgentProjection<TData, BoxedReducer<TData>>,
     submissions: OptimisticMessageSubmissions,
     seen_event_ids: HashSet<String>,
@@ -588,13 +588,13 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         // Seed the deduper from the saved log so a live stream that replays the same prefix
         // does not double-apply it.
         let mut seen_event_ids = HashSet::new();
-        let mut pending_authorizations = BTreeSet::new();
+        let mut pending_authorizations = PendingAuthorizations::default();
         let mut initial_events = Vec::new();
         for event in init.initial_events {
             if admit_event(&mut seen_event_ids, &event) {
                 initial_events.push(event.clone());
             }
-            update_pending_authorizations(&mut pending_authorizations, &event);
+            pending_authorizations.update(&event);
         }
         let projection = EveAgentProjection::new(
             boxed,
@@ -1786,7 +1786,7 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
                 return;
             }
             let was_streaming = core.status == EveAgentStoreStatus::Streaming;
-            update_pending_authorizations(&mut core.pending_authorizations, &event);
+            core.pending_authorizations.update(&event);
             core.events.push(event.clone());
             let Core {
                 submissions,

@@ -2306,8 +2306,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/integration/eve-session-question-routing-20261123.json",
           "docs/upstream/integration/eve-session-workflow-steering-20261123.json",
@@ -2893,8 +2894,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/agent.rs:13",
@@ -4976,8 +4978,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:223",
@@ -8818,8 +8821,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/turn.rs:183",
@@ -13612,8 +13616,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/emission.rs:407",
@@ -20640,8 +20645,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
+        "reason": "Partial exact authorization client transport and card identity verified with395 tests. Current runtime work/fact and full history projection remain open. See docs/upstream/integration/eve-authorization-client-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-authorization-client-20261123.json",
           "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/coordination.rs:1",

@@ -121,6 +121,10 @@ pub type EveAuthorizationOutcome = AuthorizationOutcome;
 /// An authorization prompt or result.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EveAuthorizationPart {
+    /// Exact native attempt, absent only for unidentified event history.
+    pub attempt_id: Option<String>,
+    /// Original publication sequence, retained with turn_id for settlement matching.
+    pub sequence: u64,
     pub authorization: Option<EveAuthorizationChallenge>,
     pub description: String,
     pub display_name: String,
