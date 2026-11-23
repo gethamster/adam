@@ -41,6 +41,40 @@
   },
   "verification": "Three distinct current native tests pass: one actual file-SQLite parent/local-child proxy text identity journey and both complete MCP invocation lifecycle cases. Original accepted HookReceived identity (selected by real receipt) appears once in persisted parent MessageReceived after duplicate HTTP ingress; explicit answers create no text. Exact event arrays survive closed database/fresh Runtime reopen under supported Default retention. Actual MCP JSON-RPC/SSE SessionRuntime/Engine/gated background task stays nonterminal while work is pending despite interim text, delivers exact final child result once, and cancellation survives a late producer; owning input lifecycle also passes. Two strict targets and five-file formatting pass. Runtime production is unchanged: this batch proves existing behavior and corrects fixture owner/config/retention assumptions. Root verified93 sealed artifacts, two current passing images, five source paths, twelve unchanged references and nine quiescent fixture roots; copies verified before original roots retired. Historical broad relay aggregate still times out waiting for Task-owned background progress; excluded and recorded as an open Native fixture issue, no passing aggregate claim. No OS-process-kill/arbitrary lost-append-ACK or MCP database-restart claim. Component publication pending. No SDK consumer, System, tenant or Hamster deployment.",
   "cli_component_publication": {
-    "status": "pending"
+    "status": "qualified",
+    "accepted_source_commit": "677248be7e00741913f387d1a4eea69b86b44e6b",
+    "qualified_native_source": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
+    "source_tree": "645652b11da100efa24f17ee37cab2b11f386624",
+    "original_build_id": "de9537805cc8163cfb4c31d739d475f9768d05fb550f2b034c901b1dcee0bc39",
+    "signed_generation": 7311,
+    "artifact": {
+      "bytes": 23098067,
+      "sha256": "c9a10dc77911117bb228cfde23a6a18e0f923eabbb9ebbce0f886003bbdbe795",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/677248be7e00741913f387d1a4eea69b86b44e6b/c9a10dc77911117bb228cfde23a6a18e0f923eabbb9ebbce0f886003bbdbe795/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_matches_last_verified_7292": true,
+    "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T03:08:59+00:00",
+      "queued": "2026-11-23T03:09:06+00:00",
+      "started": "2026-11-23T03:09:19+00:00",
+      "finished": "2026-11-23T03:26:34+00:00",
+      "independent_publication_observed": "2026-11-23T03:27:06.345183+00:00",
+      "fresh_cli_smoke": "2026-11-23T03:27:12.507886+00:00"
+    },
+    "queue_wait_seconds": 13,
+    "build_execution_seconds": 1035,
+    "commit_to_cli_packaging_smoke_seconds": 1093.507886,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-parent-proxy-mcp/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "59384bcee4e4bac5410e5d11b749f3b482fd70af0968c84afe3d32e84a21c6a2",
+    "packet_manifest_sha256": "becd6e97cd9d930685bcdfaffa9768f031b7129f82d9f915de6f170e5b719696",
+    "root_verification_sha256": "6cf32d783eda931b198b9b87b817d66d0c068e9eb6c32cd2f13468ac39fe1607",
+    "packet_files": 18,
+    "observer": "64014 completed exit0; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Existing runtime semantics proved by three native tests and new fixture regression. Same prior CLI bytes have a newly verified source binding and fresh execution. No SDK consumer, System or tenant deployment."
   }
 }
