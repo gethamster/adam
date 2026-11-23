@@ -29,6 +29,35 @@
   },
   "verification": "1097 distinct passes: Protocol174, Session454 (two existing ignored), body9, Session owner31, workflow owner/control24, Task-order1 and Subagents404. Actual Session inbox and authored blocking body release a durable sleep after child routing, coalesce two corrections and send exactly one interrupt; owning turn stays live, recorded background control untouched. Actual admitted Task ignores interruption before both answer/withdraw orders. Typed interrupt control preserves successful results and true cancellation, including self-abort. Original private control-hook owner is checked; late registration is polled durably within30 seconds, non-target errors propagate. Strict two production libraries/three targets, format11/diff and Root71 artifacts/seven images pass. Partial only: full defined-channel/human-response routing remains; no SDK consumer or Hamster deployment.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "735b80bd07d2d69e268c5383b222c85bf9e11c02",
+    "original_build_id": "61d22bda32f912c559cddf31310446f2498f3ed41c31babc29cf3ca32c2b70bd",
+    "signed_generation": 7555,
+    "artifact": {
+      "bytes": 23105368,
+      "sha256": "bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/735b80bd07d2d69e268c5383b222c85bf9e11c02/bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7546": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T08:58:56+00:00",
+      "queued": "2026-11-23T08:59:01+00:00",
+      "started": "2026-11-23T09:06:43+00:00",
+      "finished": "2026-11-23T09:09:48+00:00",
+      "independent_publication_observed": "2026-11-23T09:10:25.245096+00:00",
+      "fresh_cli_smoke": "2026-11-23T09:10:30.580510+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 694.58051,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-session-workflow-steering/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "c18d0c186947fdf10d716459e48a0ab3a560303894e191de2a0705d9ca5029a3",
+    "packet_manifest_sha256": "0355e70766f9defe373ae3d048fe33052d2eb3a5c12ff774ce629f99c60ab117",
+    "packet_files": 17,
+    "observer": "77995 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Partial Session steering component publication and fresh CLI packaging. Native1097 SDK behavior separate; no consumer or tenant deployment."
   }
 }
