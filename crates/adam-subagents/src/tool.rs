@@ -22,6 +22,7 @@ pub enum SubagentInputSource {
     /// A declared local subagent; its authored description is prepended to the child prompt.
     Local {
         description: String,
+        /// Declaration metadata; only the dispatch action requests a turn output contract.
         output_schema: Option<JsonObject>,
     },
     /// The root agent delegating to itself (`agent`).
@@ -29,6 +30,7 @@ pub enum SubagentInputSource {
 }
 
 impl SubagentInputSource {
+    /// Reads declaration metadata, independently of a dispatch action's turn output contract.
     pub fn output_schema(&self) -> Option<&JsonObject> {
         match self {
             SubagentInputSource::Local { output_schema, .. }
@@ -174,7 +176,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
             input_text: None,
             message: Some(UserContent::Text(message)),
             context: None,
-            output_schema: requested_output_schema.or_else(|| source.output_schema().cloned()),
+            output_schema: requested_output_schema,
             client_context: None,
             state: None,
         },
@@ -502,9 +504,9 @@ mod tests {
         assert_eq!(built.run_input.mode, RunMode::Conversation);
     }
 
-    /// eve: "uses a declared local outputSchema on the persistent child's first turn".
+    /// eve: "does not impose a declared local outputSchema on a persistent child".
     #[test]
-    fn uses_a_declared_local_outputschema_on_the_persistent_child_s_first_turn() {
+    fn does_not_impose_a_declared_local_outputschema_on_a_persistent_child() {
         let schema = json!({ "properties": { "result": { "type": "string" } }, "type": "object" });
         let mut build = Build::new();
         build.source = SubagentInputSource::Local {
@@ -512,7 +514,7 @@ mod tests {
             output_schema: schema.as_object().cloned(),
         };
         let built = build.run();
-        assert_eq!(output_schema(&built), Some(schema));
+        assert_eq!(output_schema(&built), None);
         assert_eq!(built.run_input.mode, RunMode::Conversation);
     }
 
@@ -706,9 +708,9 @@ mod tests {
         assert!(!message.contains("Delegate a focused subtask to a fresh copy of yourself."));
     }
 
-    /// eve: "uses the root agent's declared outputSchema for a fresh built-in copy".
+    /// eve: "does not impose the root agent's declared outputSchema on a fresh copy".
     #[test]
-    fn uses_the_root_agent_s_declared_outputschema_for_a_fresh_built_in_copy() {
+    fn does_not_impose_the_root_agent_s_declared_outputschema_on_a_fresh_copy() {
         let schema = json!({ "properties": { "result": { "type": "string" } }, "type": "object" });
         let mut build = Build::new();
         build.action = built_in_agent_action();
@@ -717,8 +719,33 @@ mod tests {
             output_schema: schema.as_object().cloned(),
         };
         let built = build.run();
-        assert_eq!(output_schema(&built), Some(schema));
+        assert_eq!(output_schema(&built), None);
         assert_eq!(built.run_input.mode, RunMode::Conversation);
+    }
+
+    #[test]
+    fn absent_or_empty_call_schemas_never_acquire_declared_source_defaults() {
+        let declared = json!({"type":"object","properties":{"declared":{"type":"string"}}})
+            .as_object()
+            .unwrap()
+            .clone();
+        for source in [
+            SubagentInputSource::Local {
+                description: "writer".into(),
+                output_schema: Some(declared.clone()),
+            },
+            SubagentInputSource::Runtime {
+                output_schema: Some(declared.clone()),
+            },
+        ] {
+            for schema in [JsonValue::Null, json!({}), json!("invalid")] {
+                let mut build = Build::new();
+                build.source = source.clone();
+                build.action =
+                    action_with(json!({"message":"work","outputSchema":schema}), "linear");
+                assert_eq!(output_schema(&build.run()), None);
+            }
+        }
     }
 
     /// eve: "carries parent sandbox state for declared subagents that opt into sharing".

@@ -89,12 +89,12 @@ async fn admitted_answer(
 
 #[tokio::test]
 async fn native_receipt_local_child_credits_only_deciding_original_and_restores_parent_trace() {
-    deciding_original_receipt(false).await;
+    Box::pin(deciding_original_receipt(false)).await;
 }
 
 #[tokio::test]
 async fn native_raw_proxy_approval_credits_only_the_actual_deciding_receipt_once() {
-    deciding_original_receipt(true).await;
+    Box::pin(deciding_original_receipt(true)).await;
 }
 
 fn raw_answer(person: &str, label: &str, text: &str) -> DeliverHookPayload {

@@ -57,5 +57,22 @@
     "observer": "85470 completed1; never poll",
     "whole_gap_credit": 0,
     "hamster_deployment": "excluded_by_user"
+  },
+  "carried_component_publication": {
+    "earlier_source": "e4667b0f76ea9224e657c9b236255be3b5cebcc0",
+    "own_original_build_status": "failed",
+    "own_original_build_id": "994dbdd1de57308901e2a4fcc87a341a350d0d0838ef2b3a11447c7895fa90e8",
+    "qualified_component_via_source": "9cb8358f9e7e4d90cb36e3c021c20620289a13c0",
+    "qualified_original_build_id": "40baff7b272f60227c7c66bc4719c05b81fcfd39fd1ca926a7944db9954911c5",
+    "signed_generation": 7669,
+    "source_equivalence": [
+      {
+        "path": "crates/adam-channel/src/invocation/workflow_execution.rs",
+        "compared_scope": "complete production source file",
+        "sha256": "8eba7210755035997c2f0f1bc201926d26a13bb06b25be464fcf05edc4384517",
+        "identical": true
+      }
+    ],
+    "native_evidence": "Prior sealed Native444/392 remains distinct; current Native411 includes actual invocation and both schedule journeys. No deployed SDK qualification."
   }
 }

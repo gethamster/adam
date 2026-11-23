@@ -354,6 +354,10 @@ fn event_types(events: &[StreamEvent]) -> Vec<&'static str> {
 
 #[tokio::test]
 async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_after_the_answer() {
+    Box::pin(local_child_approval_journey()).await;
+}
+
+async fn local_child_approval_journey() {
     let _guard = CHILD_JOURNEY_LOCK.lock().await;
     install_bundle();
     PARENT_PAYLOADS.lock().expect("not poisoned").clear();
@@ -363,10 +367,21 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
         if request.tool_results.is_empty() {
             MockModelResponse {
                 tool_calls: vec![MockModelToolCall::new(APPROVAL_TOOL, serde_json::json!({}))],
+                usage: Some(adam_model::mock::MockModelUsage {
+                    input_tokens: Some(3),
+                    output_tokens: Some(2),
+                }),
                 ..Default::default()
             }
         } else {
-            MockModelResponse::from("the email is sent")
+            MockModelResponse {
+                text: Some("the email is sent".into()),
+                usage: Some(adam_model::mock::MockModelUsage {
+                    input_tokens: Some(5),
+                    output_tokens: Some(4),
+                }),
+                ..Default::default()
+            }
         }
     });
     let harness = harness(model);
@@ -422,7 +437,7 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
     };
     let source = SubagentInputSource::Local {
         description: "writes drafts".into(),
-        output_schema: None,
+        output_schema: Some(serde_json::json!({"type":"object","properties":{"declared":{"type":"string"}},"required":["declared"]}).as_object().unwrap().clone()),
     };
     let subagent_adapter = framework_adapters()
         .into_iter()
@@ -603,6 +618,25 @@ async fn a_local_child_parks_on_an_approval_proxied_to_its_parent_and_settles_af
         "the parent receives the child's terminal answer"
     );
     assert_eq!(settled["outcome"]["kind"], serde_json::json!("parked"));
+    assert_eq!(
+        settled["outcome"]["usageDelta"]["inputTokens"],
+        serde_json::json!(8)
+    );
+    assert_eq!(
+        settled["outcome"]["usageDelta"]["outputTokens"],
+        serde_json::json!(6)
+    );
+    assert!(
+        !harness
+            .engine
+            .store()
+            .get_run_metadata(&child_session_id)
+            .await
+            .unwrap()
+            .status
+            .is_terminal(),
+        "the child session remains usable after the caller receives its answer"
+    );
 }
 
 /// A `HookPayload` round-trips through the callback wire shape the parent resumes with.

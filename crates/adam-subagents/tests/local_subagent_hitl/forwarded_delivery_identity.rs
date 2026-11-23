@@ -126,6 +126,10 @@ pub(super) fn answer_delivery(
 #[tokio::test]
 async fn state_bearing_answers_keep_each_parked_child_identity_and_requester_across_refusal_and_retry()
  {
+    Box::pin(state_bearing_child_identity_journey()).await;
+}
+
+async fn state_bearing_child_identity_journey() {
     let _guard = CHILD_JOURNEY_LOCK.lock().await;
     let executed = Arc::new(Mutex::new(Vec::new()));
     let executed_capture = executed.clone();

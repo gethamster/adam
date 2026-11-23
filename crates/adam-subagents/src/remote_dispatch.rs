@@ -373,8 +373,7 @@ pub(crate) async fn start_remote_agent_session_with_contract(
             ),
             mode: "conversation",
             operation_id: input.operation_id,
-            output_schema: normalize_requested_output_schema(action_input.get("outputSchema"))
-                .or_else(|| input.remote.output_schema.clone()),
+            output_schema: normalize_requested_output_schema(action_input.get("outputSchema")),
         };
 
         let mut headers = resolve_remote_agent_request_headers(
@@ -1686,7 +1685,7 @@ mod tests {
 
     /// eve: "sends a requested outputSchema on the remote create-session request".
     #[tokio::test]
-    async fn sends_a_declared_outputschema_on_the_remote_create_session_request() {
+    async fn does_not_impose_a_declared_outputschema_on_the_remote_create_session_request() {
         let http = accepted_202();
         let output_schema = json!({
             "properties": { "answer": { "type": "string" } },
@@ -1701,9 +1700,36 @@ mod tests {
             .await
             .expect("started");
         let body = http.last_body().expect("body");
-        assert_eq!(body["outputSchema"], output_schema);
+        assert!(body.get("outputSchema").is_none());
         assert_eq!(body["mode"], "conversation");
         assert_eq!(body["capabilities"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn only_the_explicit_remote_call_schema_overrides_a_declared_default() {
+        let declared = json!({"type":"object","properties":{"declared":{"type":"string"}}});
+        let requested = json!({"type":"object","properties":{"requested":{"type":"number"}}});
+        let remote = ResolvedRuntimeRemoteAgentNode {
+            output_schema: declared.as_object().cloned(),
+            ..remote("https://remote.example.com")
+        };
+        for expected in [requested.clone(), JsonValue::Null, json!({})] {
+            let http = accepted_202();
+            let mut action = action("work");
+            let RuntimeAgentDispatchRequest::RemoteAgentCall { input, .. } = &mut action else {
+                unreachable!()
+            };
+            input.insert("outputSchema".into(), expected.clone());
+            start_with(&http, &remote, &action, None, None, None)
+                .await
+                .unwrap();
+            let body = http.last_body().unwrap();
+            if expected.as_object().is_some_and(|value| !value.is_empty()) {
+                assert_eq!(body["outputSchema"], expected);
+            } else {
+                assert!(body.get("outputSchema").is_none());
+            }
+        }
     }
 
     /// eve: "ignores an empty requested outputSchema instead of forwarding it".

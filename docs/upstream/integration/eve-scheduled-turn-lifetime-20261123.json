@@ -47,5 +47,22 @@
     "manual_retry": false,
     "last_qualified_source": "fd78fc28e1ae28636123646eb1dd3a912ec62e83",
     "last_qualified_signed_generation": 7645
+  },
+  "carried_component_publication": {
+    "earlier_source": "fae5a021bfb3efc3a990890352227793ea459441",
+    "own_original_build_status": "failed",
+    "own_original_build_id": "32c4ae010a6e1d7214dc35975b964e1fd025993beb8551bd259bbfa597ea66a0",
+    "qualified_component_via_source": "9cb8358f9e7e4d90cb36e3c021c20620289a13c0",
+    "qualified_original_build_id": "40baff7b272f60227c7c66bc4719c05b81fcfd39fd1ca926a7944db9954911c5",
+    "signed_generation": 7669,
+    "source_equivalence": [
+      {
+        "path": "crates/adam-channel/src/schedule.rs",
+        "compared_scope": "run_markdown and unchanged file tail; earlier CollectingTarget schema forwarding changed separately",
+        "sha256": "ac8fd79b5cd6fe79d34f80c299468b561ff01900080f7d9c2282f38a13da638f",
+        "identical": true
+      }
+    ],
+    "native_evidence": "Prior sealed Native444/392 remains distinct; current Native411 includes actual invocation and both schedule journeys. No deployed SDK qualification."
   }
 }
