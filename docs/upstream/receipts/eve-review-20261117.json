@@ -4532,7 +4532,7 @@
       "coverage": "complete",
       "review": {
         "status": "already_present",
-        "reason": "The source replaces an emoji-width speed marker with single-column ↯ and adds full-width build-status assertions. Native Theme already uses ↯ (ASCII fallback >>) and its status rendering uses terminal display widths, so the changed marker behavior exists.",
+        "reason": "The source replaces an emoji-width speed marker with single-column \u21af and adds full-width build-status assertions. Native Theme already uses \u21af (ASCII fallback >>) and its status rendering uses terminal display widths, so the changed marker behavior exists.",
         "evidence": [
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tui/src/theme.rs:190",
@@ -11719,8 +11719,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Verified partial increment: independent same-user/same-host Docker opens now serialize through initialization, preserving one workspace and first options.93 distinct checks and Native/private credential boundaries pass; see docs/upstream/integration/eve-sandbox-concurrent-opens-20261122.json. Runtime keys still rotate with template/source and cleanup without a recorded checkpoint remains open. Provider lifecycle/distribution API requirements from this source also remain open. Retained blocked disposition; no whole-gap credit or Hamster deployment.",
+        "reason": "Verified partial increments: same-host independent Docker opens serialize through initialization, and retained shared Docker private authority can now resolve initialized resources by current session key without a parent checkpoint, journal the immutable target and complete cleanup/checkpoint/ACK with explicit park/replay.546 distinct relevant checks pass. Runtime key derivation still rotates with template/source; nonshared/default/factory lifecycle and provider API requirements remain open. Blocked disposition retained; no whole-gap credit or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-sandbox-key-lookup-20261122.json",
           "docs/upstream/integration/eve-sandbox-concurrent-opens-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/sandbox.rs:217",
@@ -13044,7 +13045,7 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Entire history compatibility change is reviewed. Native has older-version normalization but no v26/v27 fact-line protocol foundation; history conversion and its current stream consumers are missing, independently of whether a native session currently writes v26. Confirmed remaining behavior: Native normalizes v21–24 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion.",
+        "reason": "Entire history compatibility change is reviewed. Native has older-version normalization but no v26/v27 fact-line protocol foundation; history conversion and its current stream consumers are missing, independently of whether a native session currently writes v26. Confirmed remaining behavior: Native normalizes v21\u201324 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion.",
         "evidence": [
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-protocol/src/stream_version.rs:6",

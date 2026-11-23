@@ -268,8 +268,12 @@ When the adam server stops, no sandbox compute outlives it — `adam dev`/`adam 
 ### Terminal session cleanup
 
 Session completion, expiration and failure attempt state-only cleanup of the owning
-sandbox. Borrowed parent sandboxes and sessions without captured sandbox state are
-skipped. Cleanup runs after the existing terminal notifications, including when a
+sandbox. Borrowed parent sandboxes are skipped. Without captured sandbox state,
+an explicitly retained provider may resolve an initialized resource by the current
+runtime session key. Shared Docker requires its existing private creation authority
+and exact owner; lookup never creates a binding from public labels. Default and
+factory backend selections do not authorize this lookup. Cleanup runs after the
+existing terminal notifications, including when a
 notification fails, so their journaled operation positions remain stable on replay.
 Cleanup failure preserves the original terminal result or error.
 
@@ -284,8 +288,12 @@ the cleared sandbox checkpoint is saved. A separate step then retires that exact
 proof. Ordinary step retries and unfinished-run replay can continue partial
 cleanup. If retries are exhausted, the unresolved target is reported and the
 session may finish; completed workflow histories are not reopened automatically.
-The initial qualification covers fresh backend reconstruction within one process;
-it does not establish operating-system process restart recovery.
+Lookup resolution is journaled before cleanup, so replay after proof retirement
+uses the original immutable target. Native qualification covers an independent SDK
+process initializing the resource before any parent checkpoint, followed by real
+terminal finalization and post-ACK workflow park/replay. The workflow store in that
+check is in memory; operating-system restart of the workflow is not established.
+Runtime session keys still rotate with template/source changes.
 
 Nonshared restart cleanup, legacy resources without creation generations,
 already-missing resources without private cleanup proof, and stale checkpoints

@@ -68,6 +68,80 @@ fn receipt(record: &Record) -> JsonValue {
 }
 
 impl DockerEgress {
+    /// Resolves a target without opening compute. Cleanup rechecks its immutable private proof.
+    pub(crate) async fn lookup_terminal_state(
+        &self,
+        session_id: &str,
+        session_key: &str,
+    ) -> Result<Option<adam_definitions::sandbox::SandboxBackendSessionState>, BoxError> {
+        use adam_definitions::sandbox::{SandboxBackendSessionState, SandboxTerminalReason};
+        if session_id.is_empty() || session_key.is_empty() {
+            return Err("Terminal sandbox lookup requires an owning session and key.".into());
+        }
+        let authority = self
+            .shared_authority
+            .as_ref()
+            .ok_or("Terminal sandbox lookup requires private shared authority.")?;
+        // Share initialization admission with creators, so a child opening first cannot be
+        // mistaken for an unused sandbox while its physical creation is still in flight.
+        let _creation = crate::session_create_lock::acquire(&self.docker, session_key).await?;
+        let unused = authority.is_unused()?;
+        let observed = match self
+            .docker
+            .inspect_container(
+                &crate::backend::DockerBackend::container_name(session_key),
+                None,
+            )
+            .await
+        {
+            Ok(info) => Some(info),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => None,
+            Err(error) => return Err(error.into()),
+        };
+        if unused {
+            return if observed.is_none() {
+                Ok(None)
+            } else {
+                Err("Terminal sandbox exists without private creation authority.".into())
+            };
+        }
+        authority
+            .run_existing(&self.docker, async {
+                let record = match observed {
+                    Some(info) => authority.read(
+                        info.id
+                            .as_deref()
+                            .ok_or("Terminal sandbox immutable identity is missing.")?,
+                    )?,
+                    None => match authority.find_terminal(session_id, session_key)? {
+                        Some(record) => record,
+                        None => return Ok(None),
+                    },
+                };
+                let state = SandboxBackendSessionState {
+                    backend_name: crate::backend::BACKEND_NAME.into(),
+                    session_key: session_key.into(),
+                    metadata:
+                        json!({"containerId":record.container,"workspaceVolume":record.workspace})
+                            .as_object()
+                            .expect("object")
+                            .clone(),
+                };
+                let target = SandboxTerminalCleanupInput {
+                    state: state.clone(),
+                    session_id: session_id.into(),
+                    reason: SandboxTerminalReason::Completed,
+                };
+                // The caller's name and session ID validate a private record; neither creates one.
+                self.terminal_source(&record, &target).await?;
+                ready(&record, &target)?;
+                Ok(Some(state))
+            })
+            .await
+    }
+
     async fn terminal_source(
         &self,
         record: &Record,

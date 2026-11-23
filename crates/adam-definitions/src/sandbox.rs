@@ -653,6 +653,18 @@ impl SandboxCredentialRestoreRequirement {
 pub trait SandboxBackend: Send + Sync {
     /// Stable identifier; participates in cache keys and persisted reconnect state.
     fn name(&self) -> &str;
+    /// Whether the provider can resolve an initialized resource without a session checkpoint.
+    /// Lookup must not create, start, or claim sandbox resources from public IDs alone.
+    fn supports_terminal_lookup(&self) -> bool {
+        false
+    }
+    fn lookup_terminal_state<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _session_key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SandboxBackendSessionState>, BoxError>> {
+        Box::pin(async { Err("This sandbox backend does not support terminal lookup.".into()) })
+    }
     /// Deletes only privately verified resources named by persisted state, without create/start.
     /// The opaque completion receipt is not authority; providers retain their own proof until ACK.
     fn cleanup_terminal(

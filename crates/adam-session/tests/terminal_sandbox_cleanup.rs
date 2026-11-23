@@ -40,6 +40,7 @@ struct Calls {
     fail_cleanup: bool,
     fail_callback: bool,
     fail_children: bool,
+    lookup: Option<&'static str>,
 }
 
 impl Calls {
@@ -73,6 +74,39 @@ impl SandboxBackend for Backend {
     ) -> BoxFuture<'_, Result<SandboxBackendPrewarmResult, BoxError>> {
         self.0.record("FORBIDDEN-prewarm");
         Box::pin(async { Err("Terminal cleanup must not prewarm.".into()) })
+    }
+
+    fn supports_terminal_lookup(&self) -> bool {
+        self.0.lookup.is_some()
+    }
+
+    fn lookup_terminal_state<'a>(
+        &'a self,
+        _: &'a str,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SandboxBackendSessionState>, BoxError>> {
+        self.0.record("lookup");
+        Box::pin(async move {
+            Ok(match self.0.lookup {
+                Some("absent") => None,
+                Some(mode) => Some(SandboxBackendSessionState {
+                    backend_name: if mode == "foreign-backend" {
+                        "foreign"
+                    } else {
+                        self.name()
+                    }
+                    .into(),
+                    session_key: if mode == "foreign-key" {
+                        "foreign"
+                    } else {
+                        key
+                    }
+                    .into(),
+                    metadata: Default::default(),
+                }),
+                None => panic!("unsupported lookup called"),
+            })
+        })
     }
 
     fn cleanup_terminal(
@@ -597,4 +631,49 @@ async fn terminal_upgrade_does_not_backfill_completed_workflow_histories() {
         engine.get_run(id).return_value().await.unwrap(),
         "already-completed"
     );
+}
+
+#[tokio::test]
+async fn terminal_lookup_absence_foreign_results_and_borrowed_providers_never_delete() {
+    let _guard = BUNDLE_LOCK.lock().await;
+    for (id, mode, borrowed) in [
+        ("lookup-absent", "absent", false),
+        ("lookup-foreign-backend", "foreign-backend", false),
+        ("lookup-foreign-key", "foreign-key", false),
+        ("lookup-borrowed", "foreign-key", true),
+    ] {
+        let calls = Arc::new(Calls {
+            lookup: Some(mode),
+            ..Default::default()
+        });
+        let (engine, result) = run_case(id, calls.clone(), done(), false, borrowed).await;
+        assert_eq!(result["result"]["output"], "original-output");
+        assert!(calls.targets.lock().unwrap().is_empty());
+        assert!(
+            !calls.events().iter().any(|event| event == "cleanup"
+                || event == "ack"
+                || event.starts_with("FORBIDDEN"))
+        );
+        assert_eq!(
+            calls
+                .events()
+                .iter()
+                .filter(|event| *event == "lookup")
+                .count(),
+            if borrowed {
+                0
+            } else if mode == "absent" {
+                1
+            } else {
+                1 + adam_workflow::ctx::DEFAULT_STEP_MAX_RETRIES as usize
+            }
+        );
+        assert!(
+            !created_steps(&engine, id)
+                .await
+                .iter()
+                .any(|(_, name, _)| name == "endSessionSandbox"
+                    || name == "acknowledgeSessionSandboxCleanup")
+        );
+    }
 }

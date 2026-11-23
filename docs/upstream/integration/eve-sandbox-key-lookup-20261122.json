@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "source_commit": "15023cce436db769b29f78c2402f20289ae026dd",
+  "gap_keys": [
+    "sandbox-session-key-stable-upsert",
+    "eve-4511-80"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "verification": "546 distinct checks pass:85 Docker and452 Session active library cases, seven terminal Session integrations, one actual Native terminal regression and one independent-SDK/no-parent-checkpoint terminal journey. The native workflow explicitly parks after cleanup/checkpoint/ACK and replays against retired physical/private resources. Strict libraries and final Native fixture plus11-file formatting pass; owning-library evidence at318ff937 is reused after only scoped fixture lint annotations changed. Foreign owners/provider/key, corrupt or missing private identity and borrowed/default/factory providers never grant deletion. Root verified110 sealed artifacts, five exact images and four preserved/retired diagnostic roots. Partial only: initialized shared Docker with retained Value authority; runtime key rotation and unsupported provider lifecycle cases remain open. Whole-gap credit0; no wire/private Record schema/dependency/lock/model change, SDK consumer or Hamster deployment. Component publication pending canonical acceptance.",
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-key-lookup-native/qualification-receipt.json",
+  "worker_receipt_sha256": "83d5159d019f5e7c5cc1a766f7ac5306bed629f17f098bfeb12a645e38eb58dd",
+  "source_manifest_sha256": "6bc4adb8790f12861189a037d68ff5ef403e0dda0f6dea7a1f1aa50939814bdf",
+  "source_patch_sha256": "8cf9fc1641a5c4c8190d1d37ca9d48db7e6271cdacd23cc453546e3021a7ac9a",
+  "artifact_manifest_sha256": "8cb1572a010a289155d6e1c494972b8ac1507f3d781ed38d28d43a1943b68efc",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-sandbox-key-lookup-final-verification.json",
+  "root_verification_sha256": "2956d47844d2723589c189ea13b442a6982335fa27e94c910cbee76fda6dd49c",
+  "acceptance_and_limits": [
+    "Partial increment only: initialized shared Docker provider with retained explicit Value authority; no whole-gap credit.",
+    "Independent native SDK process creates initialized resource without capture_state or parent checkpoint. Real terminal workflow resolves private target, deletes compute/workspace, checkpoints and ACKs; explicit post-ACK timed park and replay pass. Workflow store is MemoryStore, not OS-restart qualification.",
+    "Foreign owner/provider/key, absent resources without terminal proof, malformed/missing authority and borrowed ownership never grant deletion. Existing completion proof is retained until ACK. Default/factory/nonshared provider lookup unsupported.",
+    "Runtime key derivation still rotates on template/source changes; broad sandbox key and lifecycle gaps stay partial.",
+    "No wire/private Record schema, dependencies, Cargo.lock, model/provider selection, SDK consumer or tenant changes; no Hamster deployment."
+  ],
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "cli_component_publication": {
+    "status": "pending_canonical_acceptance"
+  }
+}

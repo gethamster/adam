@@ -296,7 +296,7 @@ impl DockerBackend {
         }
     }
 
-    fn container_name(session_key: &str) -> String {
+    pub(crate) fn container_name(session_key: &str) -> String {
         format!("adam-sbx-{}", sanitize_tag(session_key))
     }
 
@@ -857,6 +857,16 @@ impl DockerBackend {
 impl SandboxBackend for DockerBackend {
     fn name(&self) -> &str {
         BACKEND_NAME
+    }
+    fn supports_terminal_lookup(&self) -> bool {
+        self.options.shared_state_directory.is_some()
+    }
+    fn lookup_terminal_state<'a>(
+        &'a self,
+        session_id: &'a str,
+        session_key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<SandboxBackendSessionState>, BoxError>> {
+        Box::pin(self.egress.lookup_terminal_state(session_id, session_key))
     }
     fn cleanup_terminal(
         &self,

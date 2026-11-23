@@ -215,7 +215,15 @@ fn reply(host: &mut HostState, line: &str) -> (&'static str, JsonValue) {
         return ("200 OK", json!({"ID":"terminal-fixture-daemon"}));
     }
     if let Some((_, resource)) = uri.split_once("/containers/") {
-        if method == "GET" && resource == format!("{CONTAINER}/json") && host.source {
+        if method == "GET"
+            && (resource == format!("{CONTAINER}/json")
+                || resource
+                    == format!(
+                        "{}/json",
+                        crate::backend::DockerBackend::container_name(KEY)
+                    ))
+            && host.source
+        {
             return (
                 "200 OK",
                 json!({
@@ -615,4 +623,128 @@ async fn native_terminal_partial_delete_cold_reopen_lost_ack_and_replacement_vol
         .acknowledge_terminal_cleanup(target, proof)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn terminal_key_lookup_is_read_only_and_requires_private_owner_authority() {
+    let fixture = Fixture::new(true, false).await;
+    let state = fixture
+        .reopen()
+        .lookup_terminal_state(SESSION, KEY)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(state, input().state);
+    assert!(
+        fixture
+            .host
+            .lock()
+            .requests
+            .iter()
+            .all(|line| line.starts_with("GET "))
+    );
+    assert!(
+        fixture
+            .reopen()
+            .lookup_terminal_state("foreign-owner", KEY)
+            .await
+            .is_err()
+    );
+    assert!(fixture.deletes().is_empty());
+    assert!(fixture.record().terminal_cleanup.is_none());
+
+    let unrecorded = Fixture::new(false, false).await;
+    assert!(
+        unrecorded
+            .reopen()
+            .lookup_terminal_state(SESSION, KEY)
+            .await
+            .is_err()
+    );
+    assert!(unrecorded.deletes().is_empty());
+    assert!(unrecorded.host.lock().source);
+}
+
+#[tokio::test]
+async fn terminal_key_lookup_absence_does_not_adopt_an_unmarked_record() {
+    let fixture = Fixture::new(true, false).await;
+    fixture.host.lock().source = false;
+    assert!(
+        fixture
+            .reopen()
+            .lookup_terminal_state(SESSION, KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(fixture.record_path().exists());
+    assert!(fixture.host.lock().volumes.contains_key(WORKSPACE));
+    assert!(fixture.deletes().is_empty());
+}
+
+#[tokio::test]
+async fn terminal_key_lookup_recovers_completed_private_proof_until_acknowledged() {
+    let fixture = Fixture::new(true, false).await;
+    let proof = fixture.reopen().cleanup_terminal(input()).await.unwrap();
+    fixture.host.lock().requests.clear();
+    assert_eq!(
+        fixture
+            .reopen()
+            .lookup_terminal_state(SESSION, KEY)
+            .await
+            .unwrap(),
+        Some(input().state)
+    );
+    assert!(
+        fixture
+            .host
+            .lock()
+            .requests
+            .iter()
+            .all(|line| line.starts_with("GET "))
+    );
+    assert!(
+        fixture
+            .reopen()
+            .lookup_terminal_state("foreign-owner", KEY)
+            .await
+            .is_err()
+    );
+    fixture
+        .reopen()
+        .acknowledge_terminal(input(), proof)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .reopen()
+            .lookup_terminal_state(SESSION, KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn terminal_key_lookup_refuses_missing_or_corrupt_private_identity() {
+    for corrupt in [false, true] {
+        let fixture = Fixture::new(true, false).await;
+        let identity = fixture.directory.path().join("identity.json");
+        assert!(identity.exists());
+        if corrupt {
+            std::fs::write(&identity, b"malformed").unwrap();
+        } else {
+            std::fs::remove_file(&identity).unwrap();
+        }
+        assert!(
+            fixture
+                .reopen()
+                .lookup_terminal_state(SESSION, KEY)
+                .await
+                .is_err()
+        );
+        assert!(fixture.deletes().is_empty());
+        assert!(fixture.host.lock().source);
+        assert!(fixture.record_path().exists());
+    }
 }

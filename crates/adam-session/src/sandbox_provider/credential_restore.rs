@@ -31,6 +31,19 @@ impl SandboxBackend for CredentialRestoreGuardBackend {
     fn name(&self) -> &str {
         self.0.name()
     }
+    fn supports_terminal_lookup(&self) -> bool {
+        self.0.supports_terminal_lookup()
+    }
+    fn lookup_terminal_state<'a>(
+        &'a self,
+        session_id: &'a str,
+        session_key: &'a str,
+    ) -> BoxFuture<
+        'a,
+        Result<Option<adam_definitions::sandbox::SandboxBackendSessionState>, BoxError>,
+    > {
+        self.0.lookup_terminal_state(session_id, session_key)
+    }
     fn cleanup_terminal(
         &self,
         input: SandboxTerminalCleanupInput,

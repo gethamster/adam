@@ -62,6 +62,7 @@ use adam_sandbox::template_prewarm_lock::{
 use bytes::Bytes;
 
 mod credential_restore;
+pub(crate) mod terminal_lookup;
 
 /// Resolves the retained owning definition only. No lazy access, keys, setup or default selection.
 pub(crate) fn terminal_cleanup_provider(

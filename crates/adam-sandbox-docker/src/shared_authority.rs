@@ -252,6 +252,57 @@ impl SharedAuthority {
         Ok(&self.ensure_held()?.owner)
     }
 
+    /// An unused configured directory can establish that no provider lookup was admitted.
+    /// Any identity, source record or interrupted write requires normal authority validation.
+    pub(crate) fn is_unused(&self) -> Result<bool, BoxError> {
+        validate_directory(&self.directory)?;
+        for entry in std::fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            if entry.file_name() != "authority.lock"
+                || open_private(&entry.path(), false)?.metadata()?.len() != 0
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Finds only already-recorded terminal proof, never a live binding inferred from labels.
+    pub(crate) fn find_terminal(
+        &self,
+        session_id: &str,
+        session_key: &str,
+    ) -> Result<Option<Record>, BoxError> {
+        self.ensure_held()?;
+        let mut found = None;
+        let mut inspected = 0;
+        for entry in std::fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix("source-"))
+                .and_then(|name| name.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            inspected += 1;
+            if inspected > 4096 {
+                return Err("Terminal sandbox lookup exceeds its private record bound.".into());
+            }
+            let record = self.read(id)?;
+            if let Some(terminal) = &record.terminal_cleanup
+                && terminal.session_key == session_key
+            {
+                if terminal.session_id != session_id || found.is_some() {
+                    return Err("Terminal sandbox lookup ownership is ambiguous.".into());
+                }
+                found = Some(record);
+            }
+        }
+        Ok(found)
+    }
+
     fn path(&self, container: &str) -> Result<PathBuf, BoxError> {
         self.ensure_held()?;
         if container.len() != 64 || !container.bytes().all(|c| c.is_ascii_hexdigit()) {

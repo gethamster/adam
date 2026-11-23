@@ -12,11 +12,43 @@ pub(crate) async fn end_sandbox_step(
     reason: SandboxTerminalReason,
     cursor: Option<&mut super::state_cursor::SessionStateCursor>,
 ) -> SessionResult<()> {
-    let Some(state) = state.filter(|state| state.session().sandbox_state.is_some()) else {
+    let Some(state) = state else {
         return Ok(());
     };
-    let input =
-        serde_json::json!({"serializedContext":context,"sessionState":state,"reason":reason});
+    let mut target_state = state.clone();
+    if target_state.session().sandbox_state.is_none() {
+        if !context.contains_key(adam_runtime::runtime_context_keys::BUNDLE_KEY.name()) {
+            return Ok(());
+        }
+        let decoded = adam_context::share(
+            adam_context::deserialize_context(context.clone())
+                .await
+                .map_err(|_| SessionError::message("Terminal sandbox context recovery failed."))?,
+        );
+        if !crate::sandbox_provider::terminal_lookup::supported(&decoded, state)
+            .map_err(|_| SessionError::message("Terminal sandbox lookup has no owning provider."))?
+        {
+            return Ok(());
+        }
+        // Persist the read-only resolution before any cleanup effect. A replay after ACK
+        // must not resolve the now-absent name again or target a replacement container.
+        let resolved = ctx.step(
+            "resolveTerminalSessionSandbox",
+            serde_json::json!({"serializedContext":context,"sessionState":state,"reason":reason}),
+            |_, value| async move {
+                let (context, state, _) = decode(&value).await?;
+                let found = crate::sandbox_provider::terminal_lookup::lookup_terminal_session_state(&context, &state)
+                    .await.map_err(|_| StepError::failed("Terminal sandbox lookup remains unresolved."))?;
+                serde_json::to_value(found).map_err(|_| StepError::fatal("Invalid terminal sandbox lookup result."))
+            },
+        ).await?;
+        let Some(found) = serde_json::from_value(resolved)? else {
+            return Ok(());
+        };
+        // This is a cleanup target, not a session checkpoint or authority to create compute.
+        target_state.snapshot.session.sandbox_state = Some(found);
+    }
+    let input = serde_json::json!({"serializedContext":context,"sessionState":target_state,"reason":reason});
     let cleaned = ctx
         .step("endSessionSandbox", input.clone(), |_, value| async move {
             let (context, state, reason) = decode(&value).await?;
