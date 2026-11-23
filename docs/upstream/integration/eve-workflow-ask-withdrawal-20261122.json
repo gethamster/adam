@@ -27,5 +27,37 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "404 distinct Subagents library passes, zero ignored. Actual Native Engine two-question producer and journaled real owner event projection/publication/retained-route mutation prove cancelling A emits one ignored fact, removes only A, preserves B and cannot settle A until owner ACK; B then returns its own answer. Accepted pre-fix answer/responder survives late cancellation/replay with one original Ask publication. Withdrawal requests are separately ordered, not extra question publications. Activation-snapshot shortcut failed pending replay and was removed; Workflow core remains exact accepted bytes. Three source paths, scoped strict production library and format/diff pass. Root verified40 sealed artifacts/one image. Blocking-only partial; Task owner order, public statuses/optional signals/full Session and steering remain open. Zero whole credit; no SDK consumer or Hamster deployment."
+  "verification": "404 distinct Subagents library passes, zero ignored. Actual Native Engine two-question producer and journaled real owner event projection/publication/retained-route mutation prove cancelling A emits one ignored fact, removes only A, preserves B and cannot settle A until owner ACK; B then returns its own answer. Accepted pre-fix answer/responder survives late cancellation/replay with one original Ask publication. Withdrawal requests are separately ordered, not extra question publications. Activation-snapshot shortcut failed pending replay and was removed; Workflow core remains exact accepted bytes. Three source paths, scoped strict production library and format/diff pass. Root verified40 sealed artifacts/one image. Blocking-only partial; Task owner order, public statuses/optional signals/full Session and steering remain open. Zero whole credit; no SDK consumer or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "qualified",
+    "accepted_source_commit": "6668d899cb91878debc5bcb5088987b4de7ab53e",
+    "original_build_id": "da03e5ba151413ada8842f23c57330769009b0345a35baadac7de6aab8915880",
+    "signed_generation": 7484,
+    "artifact": {
+      "bytes": 23104986,
+      "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/6668d899cb91878debc5bcb5088987b4de7ab53e/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7445": false,
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T07:18:23+00:00",
+      "queued": "2026-11-23T07:18:29+00:00",
+      "started": "2026-11-23T07:28:55+00:00",
+      "finished": "2026-11-23T07:32:37+00:00",
+      "independent_publication_observed": "2026-11-23T07:32:48.606324+00:00",
+      "fresh_cli_smoke": "2026-11-23T07:32:53.552219+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 870.552219,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-workflow-ask-withdrawal/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "e011791252a7d6b7f82e6eb991d21aabb105bec5111d3904a2d03b0ac7d8c729",
+    "packet_manifest_sha256": "dae2018b19f6d9fb00c974bc2689e9b5e8daa33efbf3f2a49e9bf84e779bf06e",
+    "packet_files": 17,
+    "observer": "17369 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Partial blocking owner withdrawal component publication and CLI packaging only. Native404 SDK behavior is separate; archive equals7445 while source binding advances. Includes earlier0e9 prerequisite; no consumer or tenant deployment."
+  }
 }

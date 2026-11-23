@@ -46,5 +46,37 @@
     "files": 11,
     "bytes": 64022,
     "at": "2026-11-23T07:25:38.553283+00:00"
+  },
+  "carried_forward_publication": {
+    "status": "qualified",
+    "accepted_source_commit": "6668d899cb91878debc5bcb5088987b4de7ab53e",
+    "original_build_id": "da03e5ba151413ada8842f23c57330769009b0345a35baadac7de6aab8915880",
+    "signed_generation": 7484,
+    "artifact": {
+      "bytes": 23104986,
+      "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/6668d899cb91878debc5bcb5088987b4de7ab53e/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7445": false,
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T07:18:23+00:00",
+      "queued": "2026-11-23T07:18:29+00:00",
+      "started": "2026-11-23T07:28:55+00:00",
+      "finished": "2026-11-23T07:32:37+00:00",
+      "independent_publication_observed": "2026-11-23T07:32:48.606324+00:00",
+      "fresh_cli_smoke": "2026-11-23T07:32:53.552219+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 870.552219,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-workflow-ask-withdrawal/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "e011791252a7d6b7f82e6eb991d21aabb105bec5111d3904a2d03b0ac7d8c729",
+    "packet_manifest_sha256": "dae2018b19f6d9fb00c974bc2689e9b5e8daa33efbf3f2a49e9bf84e779bf06e",
+    "packet_files": 17,
+    "observer": "17369 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Earlier pre-cancel/new-hook and retained-answer prerequisite is included by descendant6668. Original165ab failed and remains failed; no retry. Prior Native453 proof remains recorded and descendant404 freshly retains both pre-cancel and accepted-answer assertions. Session body and Workflow core are byte-identical between0e9 and6668; changed Subagent withdrawal behavior is independently qualified by404. CLI packaging is separate; no SDK consumer deployment."
   }
 }
