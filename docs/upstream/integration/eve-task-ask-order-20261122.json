@@ -28,5 +28,37 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "878 distinct passes: Session454 (two existing ignored probes), Subagents404 and full owner targets20 (18 workflow run, actual activity1, new Task-order1). Actual admitted Task owner/body report/parent command ingress proves both answer/withdraw orders, zero-or-one forwarded answer with responder, stale request/source/coordinate and foreign-call refusal, retained private-hook question drain and replay without duplicate delivery. Bare Ask ownership now retires the exact pending view before ACK; Task own close can notify while terminal. Real Delegate cancellation handshake freshly covers blocking and background modes, with delayed owner ACK and sibling preservation. Strict two production libraries/three targets, format4/diff and ledger integrity pass; Root verified53 artifacts/five images. Native Core/ops/wire/dependencies/model unchanged. Partial only; public status/optional signals and full Session/channel/steering work remain. No consumer or Hamster deployment."
+  "verification": "878 distinct passes: Session454 (two existing ignored probes), Subagents404 and full owner targets20 (18 workflow run, actual activity1, new Task-order1). Actual admitted Task owner/body report/parent command ingress proves both answer/withdraw orders, zero-or-one forwarded answer with responder, stale request/source/coordinate and foreign-call refusal, retained private-hook question drain and replay without duplicate delivery. Bare Ask ownership now retires the exact pending view before ACK; Task own close can notify while terminal. Real Delegate cancellation handshake freshly covers blocking and background modes, with delayed owner ACK and sibling preservation. Strict two production libraries/three targets, format4/diff and ledger integrity pass; Root verified53 artifacts/five images. Native Core/ops/wire/dependencies/model unchanged. Partial only; public status/optional signals and full Session/channel/steering work remain. No consumer or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "qualified",
+    "accepted_source_commit": "2ef2a39d492338bc3db960852efe0feabcc48850",
+    "original_build_id": "f4d314c7cda8f9f9114879e28354a995b28f398d1c8b09d688bce74c459ebadf",
+    "signed_generation": 7512,
+    "artifact": {
+      "bytes": 23104986,
+      "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/2ef2a39d492338bc3db960852efe0feabcc48850/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "archive_differs_from_last_verified_7484": false,
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T07:50:46+00:00",
+      "queued": "2026-11-23T07:50:51+00:00",
+      "started": "2026-11-23T07:55:31+00:00",
+      "finished": "2026-11-23T07:58:47+00:00",
+      "independent_publication_observed": "2026-11-23T07:59:09.688629+00:00",
+      "fresh_cli_smoke": "2026-11-23T07:59:15.342627+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 509.342627,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-task-ask-order/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "173446a09e06538ef6131add906bd7d016dc4b04a251b72589836e2cfe21cd43",
+    "packet_manifest_sha256": "a924a9393b5a639e47de099219d2a4819de0f421f00a7d1455212596fce23d3d",
+    "packet_files": 17,
+    "observer": "87259 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Task-owner input order partial component publication and fresh CLI packaging. Native878 SDK behavior separate; archive equals7484 while source binding advances. No consumer or tenant deployment."
+  }
 }
