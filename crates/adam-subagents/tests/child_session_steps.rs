@@ -62,6 +62,9 @@ use adam_subagents::runtime::install_subagent_runtime;
 use adam_workflow::{Engine, EngineConfig, MemoryStore, RunStatus, WorkflowRegistry};
 use futures::StreamExt;
 
+#[path = "child_session_steps/workflow_ask.rs"]
+mod workflow_ask;
+
 struct MockResolver(MockModel);
 
 impl ModelResolver for MockResolver {
@@ -271,11 +274,13 @@ fn install_bundle_snapshot() {
         let mut bindings = indexmap::IndexMap::new();
         bindings.insert("agent".to_string(), binding("agent.rs", false));
         bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
+        bindings.insert("ask_person".into(), binding("tools/ask_person.rs", true));
         let manifest = create_compiled_agent_manifest(
             CreateCompiledAgentResourcesInput {
                 agent_root: "/app/agent".into(),
                 app_root: "/app".into(),
                 bindings,
+                tools: vec![workflow_ask::compiled_tool()],
                 sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
                     backend_name: None,
                     description: None,
@@ -294,6 +299,12 @@ fn install_bundle_snapshot() {
         )
         .expect("manifest");
         let mut modules = indexmap::IndexMap::new();
+        modules.insert(
+            "ask_person".into(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Tool(Arc::new(workflow_ask::tool())),
+            ),
+        );
         modules.insert(
             "sandbox".to_string(),
             adam_compiler::namespace::ModuleNamespace::default_export(

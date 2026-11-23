@@ -4093,7 +4093,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/answer.ts#L12",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/body.ts#L84",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/tools/workflow/withdraw-step.ts#L34"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "bd065ad6b9c3d867f24d2088e454a9176ed4fb5d",
+        "verification": "1102 distinct composed passes: fresh full child-session target5 includes real SessionRuntime/channel/public authenticated answer races (answer-first retains text/responder, withdrawal-first ignores late answer and preserves sibling), one same-turn leftover-message interrupt with two owner-acknowledged cancelled asks, None/false capability unavailable without question facts, replay and two existing cold-cache/replay cases. Sealed1097 exact unchanged owning-source cases cover Protocol174, Session454 (two existing ignored), body9, Session owner31, workflow control24, admitted Task-order1 and Subagents404. Genuine freeform answers do not steer; each public question settles once; actual body/Delegate delayed-ACK, preabort, stale/foreign fences and independent Task/sleep controls remain verified. Strict new integration target, prior production/owner targets and13 combined formatted paths pass. Root verified67 new artifacts/one image plus71 sealed prior artifacts/seven images. No production delta from published735b80bd/signed7555; whole ordered-ask P1 complete. Persistent/held-turn and current protocol/recovery gaps remain separate. New source/test acceptance follows its own original automatic component publication. No live provider, HTTP/binary restart, SDK consumer or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-session-question-routing-20261123.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "workflow-request-owner-liveness",
@@ -23387,10 +23396,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "884f467d84e040a125ad348d4ccf127124a95a73",
-    "implemented_gap_entries": 165,
-    "open_gap_entries": 483,
-    "evidence": "docs/upstream/integration/eve-stopped-signin-decline-20261122.json",
+    "source_commit": "bd065ad6b9c3d867f24d2088e454a9176ed4fb5d",
+    "implemented_gap_entries": 166,
+    "open_gap_entries": 482,
+    "evidence": "docs/upstream/integration/eve-session-question-routing-20261123.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23399,8 +23408,7 @@
       "brokered-github-shell",
       "eve-4511-80",
       "sandbox-session-key-stable-upsert",
-      "exhausted-turn-step-recovery",
-      "workflow-ordered-ask-withdrawal-and-steering"
+      "exhausted-turn-step-recovery"
     ],
     "batches": [
       {
@@ -24571,6 +24579,14 @@
           "scope": "Stopped sign-in call P1 source behavior has564 focused Native passes. Original automatic component and fresh CLI packaging qualified. Archive bytes equal7432; source binding advances. No SDK consumer or tenant deployment.",
           "archive_differs_from_last_verified_7432": false
         }
+      },
+      {
+        "source_commit": "bd065ad6b9c3d867f24d2088e454a9176ed4fb5d",
+        "gap_entries": 1,
+        "gap_keys": [
+          "workflow-ordered-ask-withdrawal-and-steering"
+        ],
+        "evidence": "docs/upstream/integration/eve-session-question-routing-20261123.json"
       }
     ],
     "partial_batches": [
