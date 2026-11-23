@@ -30,8 +30,7 @@
   "unresolved": [
     "public imported-history fact emission and consumption timing",
     "current-client projections and public access",
-    "remaining turn migration and remote caller/input/failure contracts",
-    "original component publication for this source increment"
+    "remaining turn migration and remote caller/input/failure contracts"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
@@ -40,6 +39,33 @@
   },
   "verification": "Scoped adapter-selected native consumption under persistent-session-turn-contract and v27-delivery-line-facts; zero whole credit. Pinned Eve6fcd4658 admission planner and canonical receive/join transitions are Git-blob/SHA256 verified. Upstream admits but ignores a payload whose adapter produced no step input. Native admission remains durable before execution. Built-in Session execution now selects consumption only after the actual adapter pass and per-payload native source binding, after its foreign-responder fields are cleared. A dropped payload cannot produce delivery.consumed or start a public turn. Its actual skipped-source evidence settles it ignored even though it was never consumed. A native custom step runner keeps its existing pre-run input contract. The runtime-installed sink accepts source coordinates only from the immutable owning turn-step input; missing/foreign and duplicate origins refuse before physical publication. Existing native origin resolution verifies the durable ingress. This data bridge grants no caller, approval or credential authority. Consumption uses the existing owned publisher and serialized ordinal lock; the existing physical-write task guard freezes cancellation/uncertain acknowledgement before retry. No public receipt construction or native source identity changes. The native publisher refreshes its ephemeral owning-turn snapshot from the committed private terminal state after consumption. Normalized event ownership follows that snapshot; generic provider-call publication already reads fresh fenced state. No new private authority record, StepInput serialization, public wire/version or dependency is introduced. Actual Engine/MemoryStore regression failed before the fix because an adapter-dropped initial input already had committed consumption. Final actual receipt/physical-line proof verifies ignored settlement without consumption/turn, a later queued dropped and accepted pair with consumption only for the accepted receipt, a normal provider reply, and unchanged independent reread of the first receipt. Existing history/prewarm, schedule, explicit invocation, output-schema and model failure entry cases pass. 578 distinct final passing cases: actual entry14, Session library460, full turn-step73 and turn-owner31. Two pre-existing fresh-process library probes are ignored and excluded. Interrupted retries retain adapted input, approval receipts and completed model phases; source/caller and next-message behavior remains covered. Four exact final passed executable images are byte-verified, compressed and raw-retired. Earlier red, initial timing attempt and earlier final-entry image are preserved but excluded from the final count. Strict owning Session/Harness production libraries, all three owning integration targets and Adam/CLI consumer compilation pass. Session/step/owner/library lint evidence precedes only separate entry-fixture and docs edits; production is byte-identical by Git paths. The exact final entry and strict target/consumer checks cover the final fixture. An initial needless-default fixture lint failure is retained; no lint waiver was added. The initial timing attempt exposed two existing pre-run assumptions: captured turn attribution was stale and unconsumed drops were skipped during settlement. Both are corrected in the final source. Failed observations are retained and never qualify a release. This increment does not emit imported-history/parts facts or finish approval-sensitive input transformation timing, full current-client projection/access, same-turn workflow waits or remote migration. One bounded44GiB shared target and one Cargo lane, no Native Rust edits during Cargo, default stacks. No vendored source, dependency/lock, product model/provider, service/worktree, SDK consumer, System/tenant/Hamster deployment. Native SDK cases and separate original component/CLI publication are distinct evidence.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "f1588fd44a367160e8a6dc996f0ea8843f58b4c6",
+    "original_build_id": "8ad65ad2ee0c0649aca4efda678cf5ffa6c1cdfc44be0bac58029e8da010808e",
+    "signed_generation": 7788,
+    "artifact": {
+      "bytes": 23166897,
+      "sha256": "187df673ad85668f48fdf5523581efa244739a06fa1393b235e9c1274fb7d6da",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/f1588fd44a367160e8a6dc996f0ea8843f58b4c6/187df673ad85668f48fdf5523581efa244739a06fa1393b235e9c1274fb7d6da/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T22:51:51+00:00",
+      "queued": "2026-11-23T22:51:57+00:00",
+      "started": "2026-11-23T22:52:08+00:00",
+      "finished": "2026-11-23T22:55:25+00:00",
+      "independent_publication_observed": "2026-11-23T22:56:05.780689+00:00",
+      "fresh_cli_smoke": "2026-11-23T22:56:11.649205+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 260.649205,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-adapted-delivery-consumption/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "1b0265ff409b3a1ddd6a0752b7133b26766994d645025b838112594f748d0033",
+    "packet_manifest_sha256": "d51737daad365fdf34aec48d8d852e2be6e27728c191e13e6aaacc8d7e628731",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

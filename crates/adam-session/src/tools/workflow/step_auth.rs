@@ -513,32 +513,39 @@ fn owner_report_error() -> ConnectionAuthError {
 }
 
 /// Required reports cannot discard a failed owner resume and then wait forever for its ACK.
-/// Keep the native step/input/Null-success contract; only new writes acquire these guarantees.
+/// Historical Null results did not prove delivery: refuse them before waiting, without resend.
+/// Only a checked native send can memoize the current success result; ACK remains separate.
 async fn send_authorization_report(
     ctx: &WorkflowCtx,
     inbox: &str,
     message: JsonValue,
 ) -> Result<(), adam_workflow::WorkflowError> {
     let input = serde_json::json!({"inbox":inbox,"message":message});
-    ctx.step(RESUME_OWNER_HOOK_STEP, input, |step, input| async move {
-        let inbox = input["inbox"].as_str().ok_or_else(|| {
-            adam_workflow::StepError::fatal("The authorization owner report is invalid.")
-        })?;
-        let resume_id = format!("workflow-authorization:{}:{}", step.run_id, step.step_id);
-        step.engine()
-            .resume_hook_with_id(inbox, input["message"].clone(), Some(resume_id))
-            .await
-            .map_err(|error| match error {
-                adam_workflow::WorldError::ExecutionOwnershipLost => {
-                    adam_workflow::StepError::OwnershipLost
-                }
-                _ => adam_workflow::StepError::failed(
-                    "The workflow authorization owner report could not be delivered.",
-                ),
+    let delivered = ctx
+        .step(RESUME_OWNER_HOOK_STEP, input, |step, input| async move {
+            let inbox = input["inbox"].as_str().ok_or_else(|| {
+                adam_workflow::StepError::fatal("The authorization owner report is invalid.")
             })?;
-        Ok(JsonValue::Null)
-    })
-    .await?;
+            let resume_id = format!("workflow-authorization:{}:{}", step.run_id, step.step_id);
+            step.engine()
+                .resume_hook_with_id(inbox, input["message"].clone(), Some(resume_id))
+                .await
+                .map_err(|error| match error {
+                    adam_workflow::WorldError::ExecutionOwnershipLost => {
+                        adam_workflow::StepError::OwnershipLost
+                    }
+                    _ => adam_workflow::StepError::failed(
+                        "The workflow authorization owner report could not be delivered.",
+                    ),
+                })?;
+            Ok(JsonValue::Bool(true))
+        })
+        .await?;
+    if delivered != JsonValue::Bool(true) {
+        return Err(adam_workflow::WorkflowError::failed(
+            "The workflow authorization owner report has no checked delivery outcome.",
+        ));
+    }
     Ok(())
 }
 
@@ -585,6 +592,10 @@ fn required_authorization_data(
         webhook_url: Some(challenge.hook_url.clone()),
     }
 }
+
+#[cfg(test)]
+#[path = "step_auth_report_tests.rs"]
+mod report_tests;
 
 #[cfg(test)]
 mod tests {

@@ -132,7 +132,7 @@ impl SessionWriter {
             ))
         })?;
         let writable = self.writable.clone();
-        let mut task = OwnerProbeTask {
+        let mut task = ObservationTask {
             handle: runtime.spawn(
                 async move { writable.write_many(Vec::new()).await }
                     .instrument(tracing::Span::current()),
@@ -154,71 +154,129 @@ impl SessionWriter {
         self.ensure_live()
     }
 
-    async fn write_normalized(
-        &self,
-        original: &StreamEventBody,
-        descriptors: &[ProviderCallDescriptor],
-        event: &StreamEvent,
-    ) -> HarnessResult<(u64, Option<ProviderCallCommit>)> {
-        let bytes = encode_message_stream_event(event);
-        let _append = self.append.lock().await;
-        self.ensure_live()?;
-        if let Some(publication) = &self.publication {
-            if is_call_event(original) {
-                let commit = publication
-                    .publish_call_event(descriptors, original, Some(event), Some(bytes.clone()))
-                    .await?;
-                if let Some(commit) = commit {
-                    let position = commit.position.ok_or_else(|| {
-                        self.latch_failure(HarnessError::message(
-                            "The native call publication has no physical position.",
-                        ))
-                    })?;
-                    return Ok((position, Some(commit)));
+    fn stamp_event<'a>(
+        &'a self,
+        event: StreamEventBody,
+        delivery_ids: Option<Vec<String>>,
+    ) -> BoxFuture<'a, HarnessResult<Box<StreamEvent>>> {
+        Box::pin(async move {
+            self.ensure_live()?;
+            let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+                self.latch_failure(HarnessError::message(
+                    "The Session event metadata requires an active Tokio runtime.",
+                ))
+            })?;
+            let mut task = ObservationTask {
+                handle:
+                    runtime.spawn(
+                        async move {
+                            Box::new(stamp_message_stream_event(event, delivery_ids.as_deref()))
+                        }
+                        .instrument(tracing::Span::current()),
+                    ),
+                armed: true,
+            };
+            let result = (&mut task.handle).await;
+            task.armed = false;
+            result.map_err(|_| {
+                self.latch_failure(HarnessError::message(
+                    "The Session event metadata task did not complete.",
+                ))
+            })
+        })
+    }
+
+    fn write_normalized<'a>(
+        &'a self,
+        original: &'a StreamEventBody,
+        descriptors: &'a [ProviderCallDescriptor],
+        event: &'a StreamEvent,
+    ) -> BoxFuture<'a, HarnessResult<(u64, Option<ProviderCallCommit>)>> {
+        Box::pin(async move {
+            let _append = self.append.lock().await;
+            self.ensure_live()?;
+            assert_stream_write_outside_body();
+            let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+                self.latch_failure(HarnessError::message(
+                    "The Session stream encoding requires an active Tokio runtime.",
+                ))
+            })?;
+            let event_to_encode = event.clone();
+            // Legacy serialization recurses through the event body. Poll it outside the deep
+            // Harness callback stack while retaining this writer's append order.
+            let mut encoding = ObservationTask {
+                handle: runtime.spawn(
+                    async move { encode_message_stream_event(&event_to_encode) }
+                        .instrument(tracing::Span::current()),
+                ),
+                armed: true,
+            };
+            let bytes = (&mut encoding.handle).await;
+            encoding.armed = false;
+            let bytes = bytes.map_err(|_| {
+                self.latch_failure(HarnessError::message(
+                    "The Session stream encoding task did not complete.",
+                ))
+            })?;
+            self.ensure_live()?;
+            if let Some(publication) = &self.publication {
+                if is_call_event(original) {
+                    let commit = publication
+                        .publish_call_event(descriptors, original, Some(event), Some(bytes.clone()))
+                        .await?;
+                    if let Some(commit) = commit {
+                        let position = commit.position.ok_or_else(|| {
+                            self.latch_failure(HarnessError::message(
+                                "The native call publication has no physical position.",
+                            ))
+                        })?;
+                        return Ok((position, Some(commit)));
+                    }
+                    if !descriptors.is_empty() {
+                        return Err(self.latch_failure(HarnessError::message(
+                            "The native provider-call publication could not be committed.",
+                        )));
+                    }
                 }
-                if !descriptors.is_empty() {
-                    return Err(self.latch_failure(HarnessError::message(
-                        "The native provider-call publication could not be committed.",
-                    )));
+                if let Some(position) = publication.publish_normalized(event, bytes.clone()).await?
+                {
+                    return Ok((position, None));
                 }
+            } else if !descriptors.is_empty() {
+                return Err(self.latch_failure(HarnessError::message(
+                    "The native provider-call publisher is unavailable.",
+                )));
             }
-            if let Some(position) = publication.publish_normalized(event, bytes.clone()).await? {
-                return Ok((position, None));
+            self.ensure_live()?;
+            assert_stream_write_outside_body();
+            let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
+                self.latch_failure(HarnessError::message(
+                    "The Session stream write requires an active Tokio runtime.",
+                ))
+            })?;
+            let writable = self.writable.clone();
+            let mut task = StreamAppendTask {
+                handle: runtime.spawn(
+                    async move { writable.write(bytes).await }.instrument(tracing::Span::current()),
+                ),
+                writer: self,
+                armed: true,
+            };
+            let result = (&mut task.handle).await;
+            task.armed = false;
+            let result = result.unwrap_or_else(|_| {
+                Err(adam_workflow::error::WorldError::Storage(
+                    "The Session stream write task did not complete.".into(),
+                ))
+            });
+            self.ensure_live()?;
+            match result {
+                Ok(position) => Ok((position, None)),
+                Err(cause) => Err(self.latch_failure(HarnessError::SessionStreamWrite(
+                    SessionStreamWriteError::from_writer(Box::new(cause)),
+                ))),
             }
-        } else if !descriptors.is_empty() {
-            return Err(self.latch_failure(HarnessError::message(
-                "The native provider-call publisher is unavailable.",
-            )));
-        }
-        self.ensure_live()?;
-        assert_stream_write_outside_body();
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| {
-            self.latch_failure(HarnessError::message(
-                "The Session stream write requires an active Tokio runtime.",
-            ))
-        })?;
-        let writable = self.writable.clone();
-        let mut task = StreamAppendTask {
-            handle: runtime.spawn(
-                async move { writable.write(bytes).await }.instrument(tracing::Span::current()),
-            ),
-            writer: self,
-            armed: true,
-        };
-        let result = (&mut task.handle).await;
-        task.armed = false;
-        let result = result.unwrap_or_else(|_| {
-            Err(adam_workflow::error::WorldError::Storage(
-                "The Session stream write task did not complete.".into(),
-            ))
-        });
-        self.ensure_live()?;
-        match result {
-            Ok(position) => Ok((position, None)),
-            Err(cause) => Err(self.latch_failure(HarnessError::SessionStreamWrite(
-                SessionStreamWriteError::from_writer(Box::new(cause)),
-            ))),
-        }
+        })
     }
 
     async fn publish_suppressed_call(
@@ -308,16 +366,16 @@ impl Drop for StreamAppendTask<'_> {
     }
 }
 
-struct OwnerProbeTask {
-    handle: tokio::task::JoinHandle<Result<u64, adam_workflow::error::WorldError>>,
+struct ObservationTask<T> {
+    handle: tokio::task::JoinHandle<T>,
     armed: bool,
 }
 
-impl Drop for OwnerProbeTask {
+impl<T> Drop for ObservationTask<T> {
     fn drop(&mut self) {
         if self.armed {
-            // This empty probe grants no content or ACK. Abort only its observation; it
-            // cannot leave an unobserved business write that freezes a healthy writer.
+            // Neither an empty owner probe nor encoding publishes content. Abort the
+            // observation without claiming an uncertain business write or freezing the writer.
             self.handle.abort();
         }
     }
@@ -542,7 +600,7 @@ pub fn create_session_event_sink_with_source(
                     )
                     .cloned()
                 };
-                let stamped = stamp_message_stream_event(to_emit, delivery_ids.as_deref());
+                let stamped = stream.stamp_event(to_emit, delivery_ids).await?;
                 let (position, call_commit) = stream
                     .write_normalized(&original, &descriptors, &stamped)
                     .await?;
@@ -561,10 +619,7 @@ pub fn create_session_event_sink_with_source(
                     &adam_context::keys::TURN_DELIVERY_IDS_KEY,
                 )
                 .cloned();
-                (
-                    stamp_message_stream_event(event, delivery_ids.as_deref()),
-                    call_commit,
-                )
+                (stream.stamp_event(event, delivery_ids).await?, call_commit)
             };
             if !suppressed && let Some(recorder) = &held_admission {
                 recorder.commit(held_reservation, &stamped.body);
