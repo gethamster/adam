@@ -209,6 +209,7 @@ enum RuntimeEvent {
     RuntimeActionResult(Vec<RuntimeActionResult>),
     Workflow(WorkflowToolRunMessage),
     Cancelled,
+    InputRouted,
 }
 
 /// Everything one session's turn executor needs.
@@ -572,6 +573,7 @@ impl SessionExecution {
             };
             match event {
                 RuntimeEvent::Cancelled => return Ok(None),
+                RuntimeEvent::InputRouted => {}
                 RuntimeEvent::RuntimeActionResult(incoming) => {
                     let accepted = self.accept_runtime_results(cursor.session_state(), incoming);
                     if accepted.is_empty() {
@@ -905,6 +907,7 @@ impl SessionExecution {
             accepted_at_ms_by_call_id.insert(result.call_id().to_string(), now_ms);
         }
 
+        let mut interrupted_runs = BTreeSet::new();
         loop {
             if let Some(ready) =
                 resolve_runtime_action_results_for_call_ids(pending_call_ids, &results)
@@ -927,8 +930,37 @@ impl SessionExecution {
                     results: ready,
                 }));
             }
+            // Human answers route first. Only the remaining owner's model message can
+            // interrupt unfinished execute calls; session-owned Tasks are never selected.
+            self.route_admitted_to_children(turn, cursor, queue).await?;
+            if queue.has_steering_message(
+                &turn.admitted.lock(),
+                turn.caller_call_id.as_deref(),
+                turn.owner.as_ref(),
+            ) {
+                let runs = adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
+                    cursor.session_state().session_state(),
+                    Some(&turn.expected_turn_id),
+                )
+                .map_err(|error| SessionError::message(error.to_string()))?;
+                for run in runs {
+                    if pending_call_ids.contains(&run.call_id)
+                        && !results.iter().any(|result| result.call_id() == run.call_id)
+                        && interrupted_runs.insert(run.address.run_id.clone())
+                    {
+                        // Do not wait for cancellation settlement: an open ask needs this
+                        // same owner to process its withdrawal and acknowledge it first.
+                        crate::tools::workflow::interrupt::interrupt_workflow_tool_run(
+                            &self.ctx,
+                            &run.address,
+                        )
+                        .await?;
+                    }
+                }
+            }
             match self.next_runtime_event(turn, cursor, queue).await? {
                 RuntimeEvent::Cancelled => return Ok(None),
+                RuntimeEvent::InputRouted => {}
                 RuntimeEvent::RuntimeActionResult(incoming) => {
                     let accepted = self.accept_runtime_results(cursor.session_state(), incoming);
                     let accepted_at = self.ctx.now().timestamp_millis();
@@ -987,6 +1019,9 @@ impl SessionExecution {
             };
             self.admit(turn, cursor, queue, &payload).await?;
             self.route_admitted_to_children(turn, cursor, queue).await?;
+            if turn.runtime_events.lock().is_empty() {
+                return Ok(RuntimeEvent::InputRouted);
+            }
         }
     }
 

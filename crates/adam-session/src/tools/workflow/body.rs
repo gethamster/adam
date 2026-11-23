@@ -353,10 +353,15 @@ impl WorkflowToolContext for WorkflowBodyContext {
     }
     fn sleep(&self, ms: u64) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async move {
-            self.ctx
-                .sleep(chrono::Duration::milliseconds(ms as i64))
-                .await
-                .map_err(|error| ToolError::message(error.to_string()))
+            let sleep = self.ctx.sleep(chrono::Duration::milliseconds(ms as i64));
+            let cancelled = self.abort.cancelled();
+            futures::pin_mut!(sleep, cancelled);
+            match futures::future::select(cancelled, sleep).await {
+                futures::future::Either::Left(_) => Err(ToolError::Cancelled),
+                futures::future::Either::Right((result, _)) => {
+                    result.map_err(|error| ToolError::message(error.to_string()))
+                }
+            }
         })
     }
     fn create_webhook(

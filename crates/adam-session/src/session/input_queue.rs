@@ -512,6 +512,29 @@ impl SessionInputQueue {
         });
     }
 
+    /// Inspect the child-routed remainder without consuming its input for the next model step.
+    pub(crate) fn has_steering_message(
+        &self,
+        admitted: &BTreeSet<u64>,
+        caller_call_id: Option<&str>,
+        owner: Option<&SessionAuthContext>,
+    ) -> bool {
+        self.entries.iter().any(|entry| {
+            let Some((delivery, sequence)) = entry.as_delivery() else {
+                return false;
+            };
+            admitted.contains(&sequence)
+                && is_steering_delivery(delivery, caller_call_id)
+                && super::turn_principal::delivery_matches_turn_principal(owner, delivery)
+                && !self.blocks_queued_text(delivery, sequence)
+                && delivery.payloads.iter().any(|payload| {
+                    payload.message.is_some()
+                        && payload.task.is_none()
+                        && payload.input_responses.as_ref().is_none_or(Vec::is_empty)
+                })
+        })
+    }
+
     /// Takes owner steering or a separately attributed structured answer. Foreign text stays
     /// queued for its own turn, including text accompanying a structured answer.
     pub fn take_steering(

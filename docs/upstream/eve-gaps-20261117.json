@@ -24768,6 +24768,16 @@
         "note": "1162 distinct passes: Protocol174, Session454 (two existing ignored), body9, Definitions80, Subagents404, owner20 and Tools21. Typed answered/cancelled/unavailable outcomes, actual per-question optional signal, native requestInput capability snapshot and no-proxy unavailable refusal. Non-answer decode rejects answer content/responder; legacy answered wire encoding stays exact. Real Body API/Delegate/owner projection in blocking/background classes preserves sibling and execution, and waits for owner ACK. Actual Task order/stale/foreign/replay tests pass. Umbrella SDK check, strict five production libraries and nine-file format/diff pass. Initial637 proof reused for exact unchanged owning source; later fixture/prelude changes freshly verified. Root verified69 artifacts/ten images. Partial only: full Session/channel and leftover-message steering remain open. No SDK consumer or Hamster deployment. Original0958c2e9 published signed7546; both signatures/exact bindings and actual fresh Linux CLI passed in693.560449s (264s queue,407s build). New archive0f699be4. SDK source behavior and packaging remain separate; no deployment.",
         "publication_generation": 7546,
         "publication_source_commit": "5abab50886abd69490cd77e35117fb431142c066"
+      },
+      {
+        "source_commit": "5aeaf99218337c2d195a6f0c8dcf3770d4bc5bb2",
+        "gap_keys": [
+          "workflow-ordered-ask-withdrawal-and-steering"
+        ],
+        "evidence": "docs/upstream/integration/eve-session-workflow-steering-20261123.json",
+        "status": "verified_session_remaining_message_interrupt_prerequisite",
+        "closed_gap_entries": 0,
+        "note": "1097 distinct passes: Protocol174, Session454 (two existing ignored), body9, Session owner31, workflow owner/control24, Task-order1 and Subagents404. Actual Session inbox and authored blocking body release a durable sleep after child routing, coalesce two corrections and send exactly one interrupt; owning turn stays live, recorded background control untouched. Actual admitted Task ignores interruption before both answer/withdraw orders. Typed interrupt control preserves successful results and true cancellation, including self-abort. Original private control-hook owner is checked; late registration is polled durably within30 seconds, non-target errors propagate. Strict two production libraries/three targets, format11/diff and Root71 artifacts/seven images pass. Partial only: full defined-channel/human-response routing remains; no SDK consumer or Hamster deployment."
       }
     ],
     "git_working_directory_in_progress": {

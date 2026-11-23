@@ -92,6 +92,8 @@ pub async fn workflow_tool_run_workflow(
     let mut cleanup_deadline = CleanupDeadline::default();
     // `signal.reason`: the reason the first cancel command carried.
     let mut cancel_reason: Option<String> = None;
+    let mut run_cancelled = false;
+    let mut interrupted = false;
     let mut commands_open = true;
     let result = loop {
         cleanup_deadline.arm_if_cancelled(&ctx, &abort);
@@ -108,11 +110,15 @@ pub async fn workflow_tool_run_workflow(
             payload = next => {
                 match payload {
                     Ok(payload) if is_workflow_tool_run_control_message(&payload) => {
-                        if !abort.is_cancelled() {
-                            cancel_reason = payload
-                                .get("reason")
-                                .and_then(JsonValue::as_str)
-                                .map(str::to_string);
+                        if payload.get("kind").and_then(JsonValue::as_str) == Some("cancel") {
+                            if !run_cancelled {
+                                cancel_reason = payload.get("reason").and_then(JsonValue::as_str).map(str::to_string);
+                            }
+                            run_cancelled = true;
+                        } else if input.execution == WorkflowToolExecution::Blocking {
+                            interrupted = true;
+                        } else {
+                            continue;
                         }
                         abort.cancel();
                     }
@@ -128,13 +134,23 @@ pub async fn workflow_tool_run_workflow(
     };
     control.dispose();
 
-    // Cleanup cannot undo cancellation, even when the body returns success.
+    // A turn cancellation wins over interruption and over a body's successful cleanup.
     let outcome = match result {
-        Some(result) if !abort.is_cancelled() => result.outcome,
-        _ => WorkflowToolRunOutcome::Cancelled {
-            reason: Some(
-                cancel_reason.unwrap_or_else(|| "The workflow tool run was cancelled.".into()),
-            ),
+        _ if run_cancelled || (abort.is_cancelled() && !interrupted) => {
+            WorkflowToolRunOutcome::Cancelled {
+                reason: Some(
+                    cancel_reason.unwrap_or_else(|| "The workflow tool run was cancelled.".into()),
+                ),
+            }
+        }
+        Some(result)
+            if !interrupted
+                || matches!(result.outcome, WorkflowToolRunOutcome::Completed { .. }) =>
+        {
+            result.outcome
+        }
+        _ => WorkflowToolRunOutcome::Completed {
+            output: serde_json::json!({"interrupted": true}),
         },
     };
     let from = create_workflow_body_ref(&input, &ctx.run_id());
@@ -561,7 +577,9 @@ impl BackgroundOwner {
             self.handle_message(message).await?;
             return Ok(CommandDisposition::Continue);
         }
-        if is_workflow_tool_run_control_message(payload) {
+        if is_workflow_tool_run_control_message(payload)
+            && payload.get("kind").and_then(JsonValue::as_str) == Some("cancel")
+        {
             self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Cancel {
                 usage: None,
             }));

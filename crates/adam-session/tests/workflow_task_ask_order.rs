@@ -185,6 +185,25 @@ async fn scenario(answer_first: bool, retained_question: bool) {
         assert!(world.store.resumes_of(&reply).is_empty());
         assert_eq!(world.store.resumes_of(&parent_hook).len(), before);
     }
+    // A Session's call-only interruption cannot cancel an admitted independent Task.
+    let before_interrupt = world.store.resumes_of(&parent_hook).len();
+    world
+        .engine
+        .resume_hook(CONTROL, json!({"kind":"interrupt"}))
+        .await
+        .unwrap();
+    world.drive_frozen(RUN, 100).await;
+    assert!(
+        !world
+            .engine
+            .get_run(RUN)
+            .status()
+            .await
+            .unwrap()
+            .is_terminal()
+    );
+    assert_eq!(world.store.resumes_of(&parent_hook).len(), before_interrupt);
+    assert!(world.store.resumes_of(&reply).is_empty());
     let messages = if answer_first {
         [answer, withdraw]
     } else {

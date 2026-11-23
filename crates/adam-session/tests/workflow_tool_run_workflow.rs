@@ -36,7 +36,7 @@ use adam_session::tools::workflow::agent_delegate::{
 };
 use adam_session::tools::workflow::start::workflow_tool_run_workflow_id;
 use adam_session::tools::workflow::workflow_tool_run_workflow;
-use adam_workflow::{HookOptions, StartOptions, WorkflowError};
+use adam_workflow::{Clock as _, HookOptions, StartOptions, WorkflowError};
 use serde_json::{Value, json};
 use support::World;
 
@@ -771,4 +771,156 @@ mod start {
         );
         assert_ne!(attempted[0]["hookToken"], runs[0]["hookToken"]);
     }
+}
+
+#[tokio::test]
+async fn interruption_releases_a_blocking_sleep_once_without_cancelling_the_run() {
+    let body: WorkflowToolExecuteFn = Arc::new(|_, ctx| {
+        Box::pin(async move {
+            ctx.sleep(86_400_000).await?;
+            Ok(ToolOutcome::Value(json!("slept")))
+        })
+    });
+    let h = Harness::start("workflow//run//interrupt-sleep", body, "blocking", &[]).await;
+    let before = h.world.clock.now();
+    for _ in 0..2 {
+        h.world
+            .engine
+            .resume_hook(CONTROL, json!({"kind":"interrupt"}))
+            .await
+            .unwrap();
+    }
+    h.settle().await;
+    assert_eq!(
+        h.world.clock.now(),
+        before,
+        "no sleep or cleanup timer elapsed"
+    );
+    assert!(h.status().await.is_terminal());
+    assert_eq!(h.delivered().len(), 1);
+    assert_eq!(
+        h.delivered()[0]["result"],
+        json!({"status":"completed","output":{"interrupted":true}})
+    );
+}
+
+#[tokio::test]
+async fn background_execution_ignores_call_interruption() {
+    let body: WorkflowToolExecuteFn = Arc::new(|_, ctx| {
+        Box::pin(async move {
+            ctx.abort().cancelled().await;
+            Ok(ToolOutcome::Value(json!("cleanup")))
+        })
+    });
+    let h = Harness::start("workflow//run//task-no-interrupt", body, "background", &[]).await;
+    h.resume(CONTROL, json!({"kind":"interrupt"})).await;
+    assert!(!h.status().await.is_terminal());
+    assert!(h.delivered().is_empty());
+    h.cancel().await;
+    assert_eq!(h.delivered()[0]["result"]["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn cancellation_after_interruption_still_wins_over_successful_cleanup() {
+    const ID: &str = "workflow//run//interrupt-then-cancel";
+    let h = Harness::start(ID, cleanup_body(ID, "completed"), "blocking", &[]).await;
+    h.resume(CONTROL, json!({"kind":"interrupt"})).await;
+    assert!(h.delivered().is_empty());
+    h.cancel().await;
+    h.release(ID).await;
+    assert_eq!(h.delivered().len(), 1);
+    assert_eq!(
+        h.delivered()[0]["result"],
+        json!({"status":"cancelled","reason":"stop"})
+    );
+}
+
+#[tokio::test]
+async fn interruption_preserves_a_successful_body_result() {
+    let body: WorkflowToolExecuteFn = Arc::new(|_, ctx| {
+        Box::pin(async move {
+            ctx.abort().cancelled().await;
+            Ok(ToolOutcome::Value(json!({"retained":"answer"})))
+        })
+    });
+    let h = Harness::start("workflow//run//interrupt-success", body, "blocking", &[]).await;
+    h.resume(CONTROL, json!({"kind":"interrupt"})).await;
+    assert_eq!(h.delivered().len(), 1);
+    assert_eq!(
+        h.delivered()[0]["result"],
+        json!({"status":"completed","output":{"retained":"answer"}})
+    );
+}
+
+#[tokio::test]
+async fn interruption_waits_for_the_original_run_to_claim_its_control_hook() {
+    let world = World::new();
+    world
+        .engine
+        .registry()
+        .register_fn("test//late-control", |ctx, _| {
+            Box::pin(async move {
+                ctx.sleep(chrono::Duration::milliseconds(10)).await?;
+                let control = ctx.create_hook(HookOptions {
+                    token: Some("late-control".into()),
+                    is_system: true,
+                    ..Default::default()
+                });
+                control.next().await
+            })
+        });
+    let child = world
+        .engine
+        .start(
+            "test//late-control",
+            JsonValue::Null,
+            StartOptions {
+                run_id: Some("late-run".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let sender = support::start_ctx(&world.engine, "late-interrupt-sender", |ctx| async move {
+        adam_session::tools::workflow::interrupt::interrupt_workflow_tool_run(
+            &ctx,
+            &adam_tasks::WorkflowToolRunAddress {
+                run_id: "late-run".into(),
+                hook_token: "late-control".into(),
+                extra: Default::default(),
+            },
+        )
+        .await?;
+        Ok(json!("delivered"))
+    })
+    .await;
+    world.drive("late-interrupt-sender", 100).await;
+    world.drive("late-run", 100).await;
+    assert_eq!(sender.return_value().await.unwrap(), json!("delivered"));
+    assert_eq!(
+        child.return_value().await.unwrap(),
+        json!({"kind":"interrupt"})
+    );
+    assert_eq!(
+        world
+            .store
+            .resumes_of("late-control")
+            .iter()
+            .filter(|e| !e.faulted)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_body_aborting_its_execution_still_cancels_its_run() {
+    let body: WorkflowToolExecuteFn = Arc::new(|_, ctx| {
+        Box::pin(async move {
+            ctx.abort().cancel();
+            Ok(ToolOutcome::Value(json!("cleanup")))
+        })
+    });
+    let h = Harness::start("workflow//run//self-abort", body, "blocking", &[]).await;
+    assert_eq!(h.delivered().len(), 1);
+    assert_eq!(h.delivered()[0]["result"]["status"], "cancelled");
 }

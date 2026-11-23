@@ -393,12 +393,19 @@ pub enum WorkflowToolRunMessage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WorkflowToolRunControlMessage {
-    Cancel { reason: String },
+    Cancel {
+        reason: String,
+    },
+    /// Interrupts a blocking call body while leaving its owning turn and Tasks alive.
+    Interrupt,
 }
 
 pub fn is_workflow_tool_run_control_message(value: &JsonValue) -> bool {
-    value.get("kind").and_then(JsonValue::as_str) == Some("cancel")
-        && value.get("reason").is_some_and(JsonValue::is_string)
+    match value.get("kind").and_then(JsonValue::as_str) {
+        Some("cancel") => value.get("reason").is_some_and(JsonValue::is_string),
+        Some("interrupt") => true,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

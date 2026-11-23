@@ -25,6 +25,9 @@ mod support;
 #[path = "session_turn/recovery_diagnostics.rs"]
 mod recovery_diagnostics;
 
+#[path = "session_turn/workflow_steering.rs"]
+mod workflow_steering;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
