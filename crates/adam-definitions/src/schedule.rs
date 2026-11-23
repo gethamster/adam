@@ -35,19 +35,13 @@ pub struct ProactiveSendOptions {
     pub state: Option<serde_json::Value>,
 }
 
-/// Handle to a session started by a proactive send.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProactiveSessionHandle {
-    pub session_id: String,
-}
-
 /// A proactive target on another channel.
 pub trait ProactiveTarget: Send + Sync {
     fn send(
         &self,
         message: UserContent,
         options: ProactiveSendOptions,
-    ) -> BoxFuture<'_, Result<ProactiveSessionHandle, BoxError>>;
+    ) -> BoxFuture<'_, Result<crate::Delivery, BoxError>>;
 }
 
 /// Arguments passed to a schedule's `run` handler.

@@ -11,9 +11,9 @@ use crate::adapter::ChannelAdapter;
 use crate::channel_address::ChannelAddressInput;
 use crate::channel_operations::create_channel_operations;
 use crate::compiled_channel::{Channel, ReceiveFn, ReceiveInput, as_compiled_channel};
+use crate::delivery::Delivery;
 use crate::resolved::ResolvedChannelDefinition;
 use crate::runtime::SharedRuntime;
-use crate::session::Session;
 
 pub use adam_definitions::channel::CrossChannelSendOptions;
 
@@ -45,7 +45,7 @@ impl CrossChannelTargetHandle {
         &self,
         message: impl Into<UserContent>,
         options: CrossChannelSendOptions,
-    ) -> Result<Session, BoxError> {
+    ) -> Result<Delivery, BoxError> {
         adam_protocol::session::validate_delivery_idempotency_key(
             options.idempotency_key.as_deref(),
         )?;
@@ -132,17 +132,26 @@ pub struct InvokeChannelReceiveInput {
 }
 
 /// Shared authored `receive(input, ctx)` invocation used by route and schedule delivery.
-pub async fn invoke_channel_receive(args: InvokeChannelReceiveInput) -> Result<Session, BoxError> {
+pub async fn invoke_channel_receive(args: InvokeChannelReceiveInput) -> Result<Delivery, BoxError> {
     let Some(receive) = args.target.receive.clone() else {
         return Err((args.describe_missing_receive)().into());
     };
     let Some(adapter) = args.target.adapter.clone() else {
         return Err((args.describe_missing_adapter)().into());
     };
+    if !args.runtime.supports_delivery_publication() {
+        return Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
+    }
     let operations = create_channel_operations(ChannelAddressInput {
         adapter,
         channel_name: args.target.name.clone(),
-        metadata: None,
+        metadata: Some(crate::delivery_metadata::ChannelDeliverySource {
+            accepted_deployment_id: None,
+            channel_kind: format!("channel:{}", args.target.name),
+            channel_name: args.target.name.clone(),
+            request_id: None,
+            request_trace_context: None,
+        }),
         runtime: args.runtime.clone(),
         turn_policy: args.turn_policy.or(args.target.turn_policy),
         task_delivery_policy: args.task_delivery_policy,

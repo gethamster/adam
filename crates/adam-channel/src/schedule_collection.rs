@@ -43,6 +43,9 @@ impl ScheduleDispatcher {
         &self,
         input: ScheduleCollectionDispatchInput,
     ) -> Result<ScheduleDispatchResult, BoxError> {
+        if !self.runtime.supports_delivery_publication() {
+            return Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
+        }
         let mut scope = adam_context::container::current_context()
             .map(|scope| scope.lock().fork())
             .unwrap_or_default();
@@ -55,10 +58,12 @@ impl ScheduleDispatcher {
             let sessions = Arc::new(Mutex::new(Vec::new()));
             let tasks = Arc::new(Mutex::new(Vec::<BoxFuture<'static, ()>>::new()));
             let created = Arc::new(Mutex::new(BTreeSet::new()));
+            let admitted = Arc::new(Mutex::new(BTreeSet::new()));
             let runtime: SharedRuntime = Arc::new(FreshScheduleRuntime {
                 runtime: self.runtime.clone(),
                 creator: input.auth.clone(),
                 created: created.clone(),
+                admitted: admitted.clone(),
                 schedule_id: input.occurrence.schedule_id.clone(),
             });
             let to = create_cross_channel_to_fn(runtime, to_cross_channel_targets(&self.channels));
@@ -80,7 +85,7 @@ impl ScheduleDispatcher {
                         target: CollectingTarget {
                             handle,
                             sessions: sessions.clone(),
-                            created_sessions: Some(created.clone()),
+                            created_deliveries: Some(admitted.clone()),
                         },
                         creator: creator.clone(),
                     }) as Box<dyn ProactiveTarget>)
@@ -136,7 +141,7 @@ impl ProactiveTarget for CreatorTarget {
         &self,
         message: adam_protocol::UserContent,
         mut options: ProactiveSendOptions,
-    ) -> BoxFuture<'_, Result<adam_definitions::schedule::ProactiveSessionHandle, BoxError>> {
+    ) -> BoxFuture<'_, Result<adam_definitions::Delivery, BoxError>> {
         // Reserve before making a lazy future: wait_until polling order is not send order.
         let key = match options.idempotency_key.take() {
             Some(key) => {
@@ -171,21 +176,11 @@ struct FreshScheduleRuntime {
     runtime: SharedRuntime,
     creator: SessionAuthContext,
     created: Arc<Mutex<BTreeSet<String>>>,
+    admitted: Arc<Mutex<BTreeSet<(String, String)>>>,
     schedule_id: String,
 }
 impl FreshScheduleRuntime {
-    fn require_created(&self, session_id: &str) -> Result<(), BoxError> {
-        if self.created.lock().contains(session_id) {
-            Ok(())
-        } else {
-            Err("Scheduled channel receive cannot read a pre-existing session.".into())
-        }
-    }
-}
-
-#[async_trait]
-impl Runtime for FreshScheduleRuntime {
-    async fn create_session(&self, mut input: RunInput) -> Result<RunHandle, BoxError> {
+    fn prepare(&self, mut input: RunInput) -> Result<RunInput, BoxError> {
         adam_protocol::session::validate_delivery_idempotency_key(
             input.idempotency_key.as_deref(),
         )?;
@@ -208,7 +203,7 @@ impl Runtime for FreshScheduleRuntime {
             }
             None => (None, None),
         };
-        let input = RunInput {
+        Ok(RunInput {
             auth: Some(self.creator.clone()),
             initiator_auth: Some(Some(self.creator.clone())),
             audience_auth: Some(Some(self.creator.clone())),
@@ -219,7 +214,58 @@ impl Runtime for FreshScheduleRuntime {
             continuation_conflict_command,
             external_invocation: None,
             ..input
-        };
+        })
+    }
+
+    fn require_created(&self, session_id: &str) -> Result<(), BoxError> {
+        if self.created.lock().contains(session_id) {
+            Ok(())
+        } else {
+            Err("Scheduled channel receive cannot read a pre-existing session.".into())
+        }
+    }
+}
+
+#[async_trait]
+impl Runtime for FreshScheduleRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        self.runtime.supports_delivery_publication()
+    }
+
+    async fn create_delivery(
+        &self,
+        input: RunInput,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        let accepted = self.runtime.create_delivery(self.prepare(input)?).await?;
+        if !accepted.receipt.is_valid() {
+            return Err("runtime returned an invalid delivery receipt".into());
+        }
+        self.created
+            .lock()
+            .insert(accepted.receipt.session_id.clone());
+        self.admitted.lock().insert((
+            accepted.receipt.session_id.clone(),
+            accepted.receipt.delivery_id.clone(),
+        ));
+        Ok(accepted)
+    }
+
+    async fn get_session_lines(
+        &self,
+        id: &str,
+        options: crate::delivery::SessionLineReadOptions,
+    ) -> Result<crate::delivery::SessionLineStream, BoxError> {
+        self.require_created(id)?;
+        self.runtime.get_session_lines(id, options).await
+    }
+
+    async fn get_session_line_tail(&self, id: &str) -> Result<i64, BoxError> {
+        self.require_created(id)?;
+        self.runtime.get_session_line_tail(id).await
+    }
+
+    async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
+        let input = self.prepare(input)?;
         let handle = self.runtime.create_session(input).await?;
         self.created.lock().insert(handle.session_id.clone());
         Ok(handle)
@@ -297,6 +343,7 @@ mod tests {
             runtime,
             creator: creator(),
             created: Arc::new(Mutex::new(BTreeSet::new())),
+            admitted: Arc::new(Mutex::new(BTreeSet::new())),
             schedule_id: "fixture-schedule".into(),
         }
     }

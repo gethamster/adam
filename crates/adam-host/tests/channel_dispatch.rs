@@ -73,9 +73,11 @@ async fn returns_the_response_before_background_work_settles_when_nitro_provides
 /// "hands the route handler a ctx.to() that hits another channel's receive"
 #[tokio::test]
 async fn hands_the_route_handler_a_ctx_to_that_hits_another_channel_s_receive() {
-    let runtime = Arc::new(RecordingRuntime::default());
+    let runtime = Arc::new(RecordingRuntime {
+        modern_receive: true,
+        ..Default::default()
+    });
     let received: Arc<Mutex<Vec<(JsonValue, JsonValue)>>> = Arc::default();
-    let attach = create_attach_session_fn(runtime.clone(), SessionHandleMetadata::default());
     let target = define_channel(
         ChannelDefinition::<()>::new(vec![post("/target", |_, _| async {
             Ok(ChannelResponse::text(StatusCode::OK, "ok"))
@@ -88,7 +90,17 @@ async fn hands_the_route_handler_a_ctx_to_that_hits_another_channel_s_receive() 
                     serde_json::to_value(&input.message).unwrap(),
                     input.target.clone(),
                 ));
-                let session = attach("sess_target");
+                let session = adam_channel::delivery::create_delivery(
+                    adam_channel::delivery::AcceptedCommand {
+                        receipt: adam_protocol::DeliveryReceipt {
+                            session_id: "sess_target".into(),
+                            delivery_id: "fixture-delivery".into(),
+                        },
+                        acknowledgement: None,
+                    },
+                    Arc::new(RecordingRuntime::default()),
+                )
+                .unwrap();
                 async move { Ok(session) }
             }
         }),

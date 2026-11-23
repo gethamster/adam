@@ -45,14 +45,14 @@ fn handoff_channel(observed: Arc<HandoffObserved>) -> adam_channel::compiled_cha
                 observed.receives.lock().unwrap().push(json!({"fresh":fresh,"target":input.target,
                     "auth":input.auth,"key":input.idempotency_key}));
                 let address = input.target["sessionRef"].as_str().ok_or("receiver requires its sessionRef")?;
-                let session=channel.from(address)?.send(input.message, adam_channel::channel_operations::ChannelSendOptions {
+                let session=channel.from(address)?.send_delivery(input.message, adam_channel::channel_operations::ChannelSendOptions {
                     idempotency_key:input.idempotency_key, auth:input.auth,
                     state:Some(json!({"channelId":"recipient-channel","threadTs":"recipient-thread"}).as_object().unwrap().clone()),
                     ..Default::default()
                 }).await?;
                 let pause={observed.pause_after_accept.lock().unwrap().take()};
                 if let Some(pause)=pause {
-                    *observed.accepted_before_ack.lock().unwrap()=Some(session.id.clone());
+                    *observed.accepted_before_ack.lock().unwrap()=Some(session.receipt().session_id.clone());
                     pause.acquire().await.unwrap().forget();
                 }
                 Ok(session)
@@ -109,8 +109,8 @@ fn handoff_tool(
                     .map_err(|error| adam_definitions::tool::ToolError::message(error.to_string()))?;
                 let duplicate = bound.send("recipient native handoff".into(), options()).await
                     .map_err(|error| adam_definitions::tool::ToolError::message(error.to_string()))?;
-                assert_eq!(first.session_id, duplicate.session_id);
-                Ok(ToolOutcome::Value(json!({"sessionId":first.session_id})))
+                assert_eq!(first.receipt().session_id, duplicate.receipt().session_id);
+                Ok(ToolOutcome::Value(json!({"sessionId":first.receipt().session_id})))
             })
         }))
 }
@@ -158,8 +158,8 @@ fn handoff_workflow(
                             let options=||adam_definitions::channel::CrossChannelSendOptions{idempotency_key:Some(key.clone()),auth:auth.clone(),..Default::default()};
                             let first=bound.send("recipient native handoff".into(),options()).await.map_err(|error|adam_definitions::tool::ToolError::message(error.to_string()))?;
                             let repeated=bound.send("recipient native handoff".into(),options()).await.map_err(|error|adam_definitions::tool::ToolError::message(error.to_string()))?;
-                            assert_eq!(first.session_id,repeated.session_id);
-                            Ok(json!({"sessionId":first.session_id}))
+                            assert_eq!(first.receipt().session_id,repeated.receipt().session_id);
+                            Ok(json!({"sessionId":first.receipt().session_id}))
                         })
                     })).await?;
                 if cold {

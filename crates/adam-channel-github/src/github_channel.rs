@@ -459,7 +459,8 @@ async fn handle_receive(
     input: adam_channel::compiled_channel::ReceiveInput,
     receive_ctx: adam_channel::channel_operations::ChannelReceiveContext,
     config: Arc<GitHubChannelConfig>,
-) -> Result<adam_channel::session::Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
+    adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: GitHubReceiveTarget = input.target_as()?;
     if target.owner.trim().is_empty() || target.repo.trim().is_empty() {
         return Err("githubChannel().receive requires target.owner and target.repo.".into());
@@ -525,10 +526,12 @@ async fn handle_receive(
         .cloned()
         .unwrap_or_default();
     source
-        .send(
+        .send_delivery(
             input.message,
             ChannelSendOptions {
                 auth: input.auth,
+                idempotency_key: input.idempotency_key,
+                output_schema: input.output_schema,
                 state: Some(state_json),
                 ..Default::default()
             },

@@ -8,7 +8,6 @@ use adam_channel::compiled_channel::{Channel, ReceiveInput};
 use adam_channel::define_channel::{ChannelDefinition, ChannelEvents, define_channel};
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_channel::routes::{RouteHandlerArgs, post};
-use adam_channel::session::Session;
 use adam_protocol::{JsonObject, JsonValue, SessionAuthContext, TurnPolicy};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -488,7 +487,7 @@ async fn handle_receive(
     input: ReceiveInput,
     ctx: ChannelReceiveContext,
     config: Arc<LinearChannelConfig>,
-) -> Result<Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: LinearReceiveTarget = input.target_as()?;
     let session = resolve_receive_session(&target, &config).await?;
@@ -513,7 +512,7 @@ async fn handle_receive(
 
     let source = ctx.from(&linear_continuation_token(&session.id))?;
     source
-        .send(
+        .send_delivery(
             input.message,
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,

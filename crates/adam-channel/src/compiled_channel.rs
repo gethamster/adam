@@ -18,8 +18,8 @@ use crate::BoxFuture;
 use crate::activity_renderer::{ChannelActivityPresentation, attach_channel_activity_presentation};
 use crate::adapter::ChannelAdapter;
 use crate::channel_operations::ChannelReceiveContext;
+use crate::delivery::Delivery;
 use crate::routes::RouteDefinition;
-use crate::session::Session;
 
 /// Input passed to a channel's `receive` callback when another channel or schedule proactively
 /// routes a message to it (`GenericReceiveInput`).
@@ -44,7 +44,7 @@ impl ReceiveInput {
 
 /// The proactive `receive` hook.
 pub type ReceiveFn = Arc<
-    dyn Fn(ReceiveInput, ChannelReceiveContext) -> BoxFuture<'static, Result<Session, BoxError>>
+    dyn Fn(ReceiveInput, ChannelReceiveContext) -> BoxFuture<'static, Result<Delivery, BoxError>>
         + Send
         + Sync,
 >;

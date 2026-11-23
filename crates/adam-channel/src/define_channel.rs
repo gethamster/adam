@@ -30,8 +30,9 @@ use crate::adapter_context::{AdapterContext, SharedAdapterState};
 use crate::audience::{AudienceContext, create_metadata_audience_projector};
 use crate::channel_operations::ChannelReceiveContext;
 use crate::compiled_channel::{Channel, CompiledChannel, ReceiveFn, ReceiveInput};
+use crate::delivery::Delivery;
 use crate::routes::RouteDefinition;
-use crate::session::{Session, SessionContinuation, SessionHandle};
+use crate::session::{SessionContinuation, SessionHandle};
 use crate::upload_policy::{UploadPolicy, UploadPolicyInput, merge_upload_policy};
 
 /// Channel context passed to event handlers and `deliver`: the channel-owned context `C` (built
@@ -320,9 +321,15 @@ impl<C: Send + Sync + 'static> ChannelDefinition<C> {
     pub fn receive<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(ReceiveInput, ChannelReceiveContext) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Session, BoxError>> + Send + 'static,
+        Fut: Future<Output = Result<Delivery, BoxError>> + Send + 'static,
     {
-        self.receive = Some(Arc::new(move |input, ctx| Box::pin(f(input, ctx))));
+        let receive: crate::compiled_channel::ReceiveFn = Arc::new(move |input, ctx| {
+            if let Err(error) = ctx.require_delivery_publication() {
+                return Box::pin(async move { Err(error) });
+            }
+            Box::pin(f(input, ctx))
+        });
+        self.receive = Some(receive);
         self
     }
     pub fn fetch_file<F, Fut>(mut self, f: F) -> Self

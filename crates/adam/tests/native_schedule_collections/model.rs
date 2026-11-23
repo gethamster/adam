@@ -53,7 +53,7 @@ pub struct Control {
     pub named: Option<Arc<super::named_scopes::NamedControl>>,
     pub extra_channel: Mutex<Option<Arc<dyn adam_definitions::channel::ChannelExport>>>,
     pub send_plan: Mutex<Option<Vec<ScheduledSend>>>,
-    pub foreign_receive: Mutex<Option<adam_channel::session::Session>>,
+    pub foreign_receive: Mutex<Option<adam_channel::Delivery>>,
     pub sent: Mutex<Vec<SendObservation>>,
     pub allow_bob_scope: std::sync::atomic::AtomicBool,
     pub reverse_poll: std::sync::atomic::AtomicBool,
@@ -289,7 +289,7 @@ pub fn app(
                     .as_str()
                     .ok_or("fixture target must be a string")?;
                 ctx.from(address)?
-                    .send(
+                    .send_delivery(
                         input.message,
                         ChannelSendOptions {
                             auth: input.auth,
@@ -347,7 +347,7 @@ pub fn app(
                         let control=control.clone();
                         Box::pin(async move {
                             let handle=future.await?;
-                            control.sent.lock().unwrap().push(SendObservation {recipient:send.recipient,key:send.key,session_id:handle.session_id});
+                            control.sent.lock().unwrap().push(SendObservation {recipient:send.recipient,key:send.key,session_id:handle.receipt().session_id.clone()});
                             control.changed.notify_waiters();
                             Ok::<_,adam_definitions::BoxError>(())
                         }) as adam_definitions::BoxFuture<'_,Result<(),adam_definitions::BoxError>>
@@ -367,7 +367,7 @@ pub fn app(
                         auth:Some(actor("mallory")),initiator_auth:Some(actor("mallory")),
                         mode:Some(adam_protocol::RunMode::Conversation),..Default::default()
                     }).await.expect("actual scheduled proactive Session dispatch");
-                    control.dispatched.lock().unwrap().push(session.session_id);control.changed.notify_waiters();
+                    control.dispatched.lock().unwrap().push(session.receipt().session_id.clone());control.changed.notify_waiters();
                 }));
                 Ok(())
             })

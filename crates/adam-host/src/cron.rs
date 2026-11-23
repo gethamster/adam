@@ -141,7 +141,11 @@ pub async fn dispatch_due(
         let _ = futures::future::join_all(tasks).await;
         fired.push((
             registration.schedule_id.clone(),
-            result.sessions().into_iter().map(|s| s.id).collect(),
+            result
+                .sessions()
+                .into_iter()
+                .map(|s| s.receipt().session_id.clone())
+                .collect(),
         ));
     }
     Ok(fired)

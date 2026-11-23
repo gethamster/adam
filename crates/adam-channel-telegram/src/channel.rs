@@ -690,7 +690,7 @@ async fn receive_telegram(
     ctx: ChannelReceiveContext,
     runtime: Arc<TelegramRuntime>,
     bot_username: Option<String>,
-) -> Result<adam_channel::session::Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: TelegramReceiveTarget = input
         .target_as()
@@ -723,7 +723,7 @@ async fn receive_telegram(
     let token = telegram_continuation_token_from_state(&receive_state);
     let source = ctx.from(&token)?;
     source
-        .send(
+        .send_delivery(
             input.message,
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,

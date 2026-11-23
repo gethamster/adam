@@ -13,7 +13,7 @@ use adam_channel::compiled_channel::{Channel, ReceiveInput};
 use adam_channel::define_channel::{ChannelDefinition, ChannelEvents, define_channel};
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn, post};
-use adam_channel::session::{Session, SessionHandle};
+use adam_channel::session::SessionHandle;
 use adam_protocol::{
     ChannelAudience, InputResponse, JsonObject, JsonValue, SessionAuthContext, TurnPolicy,
 };
@@ -972,7 +972,7 @@ async fn discord_receive(
     config: Arc<DiscordChannelConfig>,
     input: ReceiveInput,
     ctx: ChannelReceiveContext,
-) -> Result<Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target_object = input.target.as_object();
     let channel_id = target_object.and_then(|object| non_empty_string(object.get("channelId")));
@@ -1010,7 +1010,7 @@ async fn discord_receive(
 
     let token = discord_continuation_token(&channel_id, Some(&conversation_id));
     ctx.from(&token)?
-        .send(
+        .send_delivery(
             input.message,
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,
@@ -1106,6 +1106,26 @@ mod tests {
 
     #[async_trait::async_trait]
     impl Runtime for FakeRuntime {
+        fn supports_delivery_publication(&self) -> bool {
+            true
+        }
+
+        async fn create_delivery(
+            &self,
+            input: RunInput,
+        ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+            self.create_calls.lock().push(input);
+            let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+            let session_id = format!("sess_{id}");
+            Ok(adam_channel::delivery::AcceptedCommand {
+                receipt: adam_protocol::DeliveryReceipt {
+                    session_id,
+                    delivery_id: "fixture-delivery".into(),
+                },
+                acknowledgement: None,
+            })
+        }
+
         async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
             self.create_calls.lock().push(input);
             let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -2401,7 +2421,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(session.id.starts_with("sess_"));
+        assert!(session.receipt().session_id.starts_with("sess_"));
 
         let creates = runtime.create_calls.lock();
         assert_eq!(creates[0].input.output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));

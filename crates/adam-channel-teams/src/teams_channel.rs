@@ -20,7 +20,7 @@ use adam_channel::define_channel::{
 use adam_channel::http::{ChannelRequest, ChannelResponse};
 use adam_channel::inactive_prompt::{INACTIVE_REQUEST_NOTICE, is_unanswerable_response_error};
 use adam_channel::routes::{RouteHandlerArgs, WaitUntilFn, post};
-use adam_channel::session::{Session, SessionHandle};
+use adam_channel::session::SessionHandle;
 use adam_protocol::{ChannelAudience, JsonObject, SessionAuthContext, TurnPolicy};
 use http::StatusCode;
 use parking_lot::Mutex;
@@ -1297,7 +1297,7 @@ async fn teams_receive(
     input: ReceiveInput,
     ctx: ChannelReceiveContext,
     config: Arc<TeamsChannelConfig>,
-) -> Result<Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: TeamsReceiveTarget = input
         .target_as()
@@ -1341,7 +1341,7 @@ async fn teams_receive(
     );
     let source = ctx.from(&token)?;
     source
-        .send(
+        .send_delivery(
             input.message,
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,

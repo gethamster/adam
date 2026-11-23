@@ -471,7 +471,7 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
                 let mut state = serde_json::Map::new();
                 state.insert("thread".into(), serde_json::to_value(&thread)?);
                 source
-                    .send(
+                    .send_delivery(
                         input.message,
                         ChannelSendOptions {
                             idempotency_key: input.idempotency_key,

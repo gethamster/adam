@@ -441,18 +441,13 @@ pub struct CrossChannelSendOptions {
     pub task_delivery_policy: Option<adam_protocol::TaskDeliveryPolicy>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ToolChannelSendResult {
-    pub session_id: String,
-}
-
 /// A selected declared channel target. Sending starts independently owned channel work.
 pub trait ToolChannelTarget: Send + Sync {
     fn send(
         &self,
         message: adam_protocol::UserContent,
         options: CrossChannelSendOptions,
-    ) -> crate::BoxFuture<'_, Result<ToolChannelSendResult, crate::BoxError>>;
+    ) -> crate::BoxFuture<'_, Result<crate::Delivery, crate::BoxError>>;
 }
 
 pub type ToolChannelToFn = Arc<

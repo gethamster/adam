@@ -438,8 +438,14 @@ fn creator_collision<'a>(
         let start = host.control.sent.lock().unwrap().len();
         let queue = service.enqueue("iad1", event(&bob_record, Some("bob collision")));
         // A receiver cannot pass Alice's existing handle off as Bob's owned admission.
-        *host.control.foreign_receive.lock().unwrap() =
-            Some((host.state.attach_session)(&alice[0].session_id));
+        *host.control.foreign_receive.lock().unwrap() = Some(
+            (host.state.attach_session)(&alice[0].session_id)
+                .follow_delivery(adam_protocol::DeliveryReceipt {
+                    session_id: alice[0].session_id.clone(),
+                    delivery_id: "foreign-receipt".into(),
+                })
+                .unwrap(),
+        );
         assert!(host.poll("iad1").await.is_err());
         assert!(!service.acked(&queue));
         assert!(observations(&host.control, start).is_empty());

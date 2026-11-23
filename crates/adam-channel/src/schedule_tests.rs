@@ -44,7 +44,7 @@ fn slack_like_channel() -> Channel {
                     .to_string();
                 let address = format!("{channel_id}:{}", uuid::Uuid::new_v4());
                 ctx.from(&address)?
-                    .send(
+                    .send_delivery(
                         input.message,
                         ChannelSendOptions {
                             auth: input.auth,
@@ -94,6 +94,15 @@ struct FailingRuntime;
 
 #[async_trait]
 impl Runtime for FailingRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        true
+    }
+    async fn create_delivery(
+        &self,
+        _input: RunInput,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        Err("boom".into())
+    }
     async fn create_session(&self, _input: RunInput) -> Result<RunHandle, BoxError> {
         Err("boom".into())
     }
@@ -143,6 +152,18 @@ struct ScheduleIdRecordingRuntime {
 
 #[async_trait]
 impl Runtime for ScheduleIdRecordingRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        true
+    }
+    async fn create_delivery(
+        &self,
+        _input: RunInput,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        let schedule_id =
+            container::current_context().and_then(|ctx| ctx.lock().get_cloned(&SCHEDULE_ID_KEY));
+        self.observed.lock().push(schedule_id);
+        Ok(crate::testing::mock_delivery("session-1"))
+    }
     async fn create_session(&self, _input: RunInput) -> Result<RunHandle, BoxError> {
         let schedule_id =
             container::current_context().and_then(|ctx| ctx.lock().get_cloned(&SCHEDULE_ID_KEY));
@@ -177,7 +198,7 @@ impl Runtime for ScheduleIdRecordingRuntime {
         &self,
         _continuation_token: &str,
     ) -> Result<Option<ResolvedContinuation>, BoxError> {
-        unreachable!("not exercised by this test")
+        Ok(None)
     }
 
     async fn get_event_stream(
@@ -222,7 +243,7 @@ mod markdown_form_tests {
         );
         let sessions = result.sessions();
         assert_eq!(sessions.len(), 1);
-        assert_eq!(sessions[0].id, "session-1");
+        assert_eq!(sessions[0].receipt().session_id, "session-1");
         assert!(result.wait_until_tasks.is_empty());
     }
 
@@ -485,4 +506,67 @@ async fn forwards_the_schedule_send_schema_to_the_receiving_turn() {
         );
         assert_eq!(created[0].auth, Some(SCHEDULE_APP_AUTH.clone()));
     }
+}
+
+#[tokio::test]
+async fn unsupported_profile_rejects_before_authored_schedule_effects() {
+    let runtime = Arc::new(RecordingRuntime {
+        unsupported_delivery: true,
+        ..Default::default()
+    });
+    let effects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = effects.clone();
+    let dispatcher = ScheduleDispatcher::new(runtime.clone(), Vec::new());
+    let outcome = dispatcher
+        .trigger(ScheduleDispatchInput {
+            schedule_id: "unsupported".into(),
+            markdown: None,
+            run: Some(Arc::new(move |_| {
+                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            })),
+        })
+        .await;
+    assert!(outcome.is_err());
+    assert_eq!(effects.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(runtime.created.lock().is_empty());
+}
+
+#[tokio::test]
+async fn dynamic_collection_requires_the_exact_admitted_receipt_not_only_its_session() {
+    let channel = slack_like_channel();
+    let runtime = Arc::new(RecordingRuntime::default());
+    let to = create_cross_channel_to_fn(
+        runtime,
+        to_cross_channel_targets(&[resolved_channel("slack", &channel)]),
+    );
+    let handle = to(&*channel, json!({"channelId":"C1"})).unwrap();
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let admitted = Arc::new(Mutex::new(std::collections::BTreeSet::from([(
+        "session-1".into(),
+        "different-delivery".into(),
+    )])));
+    let target = CollectingTarget {
+        handle,
+        sessions: collected.clone(),
+        created_deliveries: Some(admitted.clone()),
+    };
+    let error = target
+        .send("work".into(), Default::default())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("outside its scoped create operation")
+    );
+    assert!(collected.lock().is_empty());
+    admitted
+        .lock()
+        .insert(("session-1".into(), "fixture-delivery".into()));
+    let work = target
+        .send("work".into(), Default::default())
+        .await
+        .unwrap();
+    assert_eq!(collected.lock()[0].receipt(), work.receipt());
 }

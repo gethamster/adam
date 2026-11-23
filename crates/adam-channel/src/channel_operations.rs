@@ -110,6 +110,22 @@ impl ChannelSource {
         self.bound.deliver(payload, options.into()).await
     }
 
+    /// Accepts one turn and returns its independently readable runtime receipt.
+    pub async fn send_delivery(
+        &self,
+        message: impl Into<UserContent>,
+        options: ChannelSendOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        let mut payload = SendPayload {
+            context: options.context.clone(),
+            message: Some(message.into()),
+            output_schema: options.output_schema.clone(),
+            ..Default::default()
+        };
+        adam_protocol::attach_input_text(&mut payload.extra, options.answer_text.as_deref());
+        self.bound.deliver_delivery(payload, options.into()).await
+    }
+
     /// Answers pending input requests. Never creates a session.
     pub async fn respond(
         &self,
@@ -180,9 +196,18 @@ pub type ChannelResolveSession =
 pub struct ChannelReceiveContext {
     pub from: ChannelFrom,
     pub resolve_session: ChannelResolveSession,
+    delivery_publication_supported: bool,
 }
 
 impl ChannelReceiveContext {
+    /// Refuses an unsupported observation contract before an authored receive hook can act.
+    pub fn require_delivery_publication(&self) -> Result<(), BoxError> {
+        if self.delivery_publication_supported {
+            Ok(())
+        } else {
+            Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into())
+        }
+    }
     pub fn from(&self, address: &str) -> Result<ChannelSource, BoxError> {
         (self.from)(address)
     }
@@ -194,6 +219,7 @@ impl ChannelReceiveContext {
 /// Creates request-scoped channel operations backed by continuation dispatch
 /// (`createChannelOperations`).
 pub fn create_channel_operations(input: ChannelAddressInput) -> ChannelReceiveContext {
+    let delivery_publication_supported = input.runtime.supports_delivery_publication();
     let channel_address = create_channel_address_fn(input);
     let from_factory = channel_address.clone();
     let from: ChannelFrom = Arc::new(move |address| {
@@ -208,6 +234,7 @@ pub fn create_channel_operations(input: ChannelAddressInput) -> ChannelReceiveCo
     ChannelReceiveContext {
         from,
         resolve_session,
+        delivery_publication_supported,
     }
 }
 

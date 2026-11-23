@@ -49,7 +49,7 @@ fn target_channel() -> Channel {
                 .unwrap_or("default")
                 .to_string();
             ctx.from(&format!("target:{session_id}"))?
-                .send(
+                .send_delivery(
                     input.message,
                     ChannelSendOptions {
                         auth: input.auth,
@@ -87,7 +87,7 @@ fn webhook_channel(target: Channel) -> Channel {
                         .await?;
                     Ok(ChannelResponse::json(
                         StatusCode::OK,
-                        &json!({ "ok": true, "sessionId": session.id }),
+                        &json!({ "ok": true, "sessionId": session.receipt().session_id }),
                     ))
                 }
             },
@@ -164,7 +164,7 @@ async fn dispatches_to_the_target_via_the_resolved_bundle_and_namespaces_the_con
         .unwrap();
 
     let created = runtime.created.lock().clone();
-    assert_eq!(session.id, "session-1");
+    assert_eq!(session.receipt().session_id, "session-1");
     assert_eq!(created.len(), 1);
     // The target's raw token "target:scenario-123" is namespaced by the target channel name.
     assert_eq!(

@@ -1559,3 +1559,34 @@ async fn ordered_github_missing_target_can_retry_after_local_configuration_repai
     refresh_queued_prompt(&harness).await.unwrap();
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn proactive_receive_returns_delivery_and_forwards_schema_key_and_identity() {
+    let channel = github_channel(GitHubChannelConfig {
+        api: Some(empty_env_api(None)),
+        credentials: Some(secret_credentials()),
+        ..Default::default()
+    });
+    let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}}});
+    for output_schema in [Some(schema.as_object().unwrap().clone()), None] {
+        let runtime = Arc::new(RecordingRuntime::default());
+        let auth: adam_protocol::SessionAuthContext = serde_json::from_value(json!({"attributes":{},"authenticator":"fixture","principalType":"user","principalId":"octocat"})).unwrap();
+        let input = adam_channel::compiled_channel::ReceiveInput {
+            message: "work".into(),
+            target: json!({"owner":"fixture","repo":"repo","repositoryId":123,"issueNumber":5}),
+            idempotency_key: Some("proactive-key".into()),
+            auth: Some(auth.clone()),
+            output_schema: output_schema.clone(),
+        };
+        let work = adam_channel::testing::fire_receive(&channel, "github", input, runtime.clone())
+            .await
+            .unwrap();
+        assert_eq!(work.receipt().session_id, "session-1");
+        let created = runtime.created.lock();
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0].input.output_schema, output_schema);
+        assert_eq!(created[0].idempotency_key.as_deref(), Some("proactive-key"));
+        assert_eq!(created[0].auth, Some(auth));
+        assert!(runtime.commands.lock().is_empty());
+    }
+}

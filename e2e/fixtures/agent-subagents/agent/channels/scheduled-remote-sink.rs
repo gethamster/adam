@@ -25,7 +25,7 @@ pub fn channel() -> Channel {
                 .to_string();
             let source = ctx.from(&id)?;
             Ok(source
-                .send(
+                .send_delivery(
                     input.message.clone(),
                     ChannelSendOptions {
                         auth: input.auth.clone(),

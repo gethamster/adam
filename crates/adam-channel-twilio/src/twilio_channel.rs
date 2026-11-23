@@ -631,7 +631,7 @@ async fn handle_twilio_receive(
     input: ReceiveInput,
     ctx: ChannelReceiveContext,
     config: Arc<TwilioChannelConfig>,
-) -> Result<adam_channel::Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let target: TwilioReceiveTarget = input.target_as().map_err(|error| -> BoxError {
         format!("invalid twilio receive target: {error}").into()
@@ -658,7 +658,7 @@ async fn handle_twilio_receive(
         last_message_sid: None,
     };
     source
-        .send(
+        .send_delivery(
             input.message,
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,
@@ -1002,6 +1002,25 @@ mod tests {
 
     #[async_trait]
     impl Runtime for FakeRuntime {
+        fn supports_delivery_publication(&self) -> bool {
+            true
+        }
+
+        async fn create_delivery(
+            &self,
+            input: RunInput,
+        ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+            let session_id = format!("sess_{}", self.create_calls.lock().len());
+            self.create_calls.lock().push(input);
+            Ok(adam_channel::delivery::AcceptedCommand {
+                receipt: adam_protocol::DeliveryReceipt {
+                    session_id,
+                    delivery_id: "fixture-delivery".into(),
+                },
+                acknowledgement: None,
+            })
+        }
+
         async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
             let session_id = format!("sess_{}", self.create_calls.lock().len());
             self.create_calls.lock().push(input);
@@ -1721,7 +1740,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!session.id.is_empty());
+        assert!(!session.receipt().session_id.is_empty());
 
         let calls = runtime.create_calls.lock();
         assert_eq!(calls[0].input.output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));

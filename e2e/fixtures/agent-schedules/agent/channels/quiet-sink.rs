@@ -18,7 +18,7 @@ adam::export!(
             }
             let target: QuietSinkTarget = input.target_as()?;
             ctx.from(&target.id)?
-                .send(
+                .send_delivery(
                     input.message,
                     adam::channel::ChannelSendOptions::with_auth(input.auth),
                 )

@@ -42,12 +42,16 @@ pub type BoxError = adam_definitions::BoxError;
 /// `createRuntime({ dispatchContinuation: vi.fn().mockResolvedValue(…) })`).
 #[derive(Default)]
 pub struct RecordingRuntime {
+    pub modern_receive: bool,
     pub continuations: Mutex<Vec<(String, SessionCommand)>>,
     pub answer: Mutex<Option<SessionCommandResult>>,
 }
 
 #[async_trait]
 impl Runtime for RecordingRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        self.modern_receive
+    }
     async fn create_session(&self, _input: RunInput) -> Result<RunHandle, BoxError> {
         Ok(RunHandle {
             session_id: "sess_created".into(),

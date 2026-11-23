@@ -883,7 +883,7 @@ impl SlackInboundEventContext {
         &self,
         message: impl Into<UserContent>,
         options: SlackEventSendOptions,
-    ) -> Result<Session, BoxError> {
+    ) -> Result<adam_channel::Delivery, BoxError> {
         receive_on_slack(
             ReceiveOnSlackInput {
                 idempotency_key: options.idempotency_key,
@@ -1200,7 +1200,7 @@ pub struct ReceiveOnSlackDeps {
 pub async fn receive_on_slack(
     input: ReceiveOnSlackInput,
     deps: ReceiveOnSlackDeps,
-) -> Result<Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
     receive_on_slack_with_schema(input, deps, None).await
 }
 
@@ -1208,13 +1208,20 @@ async fn receive_on_slack_with_schema(
     input: ReceiveOnSlackInput,
     deps: ReceiveOnSlackDeps,
     output_schema: Option<adam_protocol::JsonObject>,
-) -> Result<Session, BoxError> {
+) -> Result<adam_channel::Delivery, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let channel_id = input.target.channel_id.clone();
     if channel_id.is_empty() {
         return Err("slack_channel().receive requires target.channel_id.".into());
     }
     let requested_thread_ts = input.target.thread_ts.clone().unwrap_or_default();
+    let probe = (deps.from)(&crate::api::slack_continuation_token(
+        &channel_id,
+        &requested_thread_ts,
+    ))?;
+    if !probe.address().supports_delivery_publication() {
+        return Err(adam_channel::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
+    }
     let installation_team_id = input
         .target
         .installation_team_id
@@ -1295,7 +1302,7 @@ async fn receive_on_slack_with_schema(
         &channel_id,
         &continuation_thread_ts,
     ))?
-    .send(
+    .send_delivery(
         input.message,
         adam_channel::channel_operations::ChannelSendOptions {
             idempotency_key: input.idempotency_key,

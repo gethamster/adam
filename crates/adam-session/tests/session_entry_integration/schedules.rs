@@ -4,6 +4,10 @@ use adam_channel::schedule::{ScheduleDispatchInput, ScheduleDispatcher, schedule
 use adam_channel::schedule_auth::SCHEDULE_APP_AUTH;
 use adam_channel::session::SessionSendOptions;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded test-driver observation outside a workflow body"
+)]
 async fn scheduled_turns() {
     let h = harness().await;
     let dispatcher = ScheduleDispatcher::new(h.runtime.clone(), Vec::new());
@@ -17,7 +21,12 @@ async fn scheduled_turns() {
         .unwrap();
     let sessions = result.sessions();
     assert_eq!(sessions.len(), 1);
-    let session = &sessions[0];
+    let first = &sessions[0];
+    let session = adam_channel::session::create_session(
+        first.receipt().session_id.clone(),
+        h.runtime.clone(),
+        Default::default(),
+    );
     let input = h.engine.store().get_run(&session.id).await.unwrap().input;
     let context = &input["serializedContext"];
     assert_eq!(
@@ -43,6 +52,14 @@ async fn scheduled_turns() {
             .is_terminal(),
         "a scheduled turn ended its session"
     );
+    let original = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        first.result::<Value>(Default::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(original.reply.as_deref(), Some("You said: scheduled first"));
     let delivery = session
         .send_delivery(
             "scheduled second",
@@ -64,6 +81,16 @@ async fn scheduled_turns() {
             .unwrap()
             .status
             .is_terminal()
+    );
+    assert_eq!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            first.result::<Value>(Default::default())
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        original
     );
 }
 
@@ -91,6 +118,10 @@ async fn a_markdown_schedule_settles_its_turn_and_preserves_the_unattended_sessi
     .await;
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded test-driver observation outside a workflow body"
+)]
 async fn authored_schedule_schema_turns() {
     use adam_channel::channel_operations::ChannelSendOptions;
     use adam_channel::define_channel::{ChannelDefinition, define_channel};
@@ -104,7 +135,7 @@ async fn authored_schedule_schema_turns() {
             .kind_hint("http")
             .receive(|input, ctx| async move {
                 ctx.from("report")?
-                    .send(
+                    .send_delivery(
                         input.message,
                         ChannelSendOptions {
                             auth: input.auth,
@@ -158,7 +189,12 @@ async fn authored_schedule_schema_turns() {
         .unwrap();
     let sessions = result.sessions();
     assert_eq!(sessions.len(), 1);
-    let session = &sessions[0];
+    let first = &sessions[0];
+    let session = adam_channel::session::create_session(
+        first.receipt().session_id.clone(),
+        h.runtime.clone(),
+        Default::default(),
+    );
     drive(&h.engine, &session.id).await;
     let metadata = h
         .engine
@@ -192,6 +228,17 @@ async fn authored_schedule_schema_turns() {
             .status
             .is_terminal()
     );
+    let original = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        first.result::<Value>(Default::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        original.data,
+        adam_protocol::OutputPresence::Value(json!({"count":1,"title":"structured-output"}))
+    );
     session
         .send_delivery(
             "ordinary follow-up",
@@ -212,6 +259,16 @@ async fn authored_schedule_schema_turns() {
             .unwrap()
             .status
             .is_terminal()
+    );
+    assert_eq!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            first.result::<Value>(Default::default())
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        original
     );
 }
 

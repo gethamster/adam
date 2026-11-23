@@ -65,7 +65,7 @@ adam::export!(
 
             Ok(ChannelResponse::ok_json(&adam::serde_json::json!({
                 "ok": true,
-                "sessionId": session.id,
+                "sessionId": session.receipt().session_id,
             })))
         },
     )]))

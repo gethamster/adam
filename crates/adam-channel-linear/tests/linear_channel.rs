@@ -60,6 +60,34 @@ struct MockRuntime {
 
 #[async_trait]
 impl Runtime for MockRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        true
+    }
+
+    async fn create_delivery(
+        &self,
+        input: RunInput,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        self.runs.lock().push(CapturedRun {
+            output_schema: input.input.output_schema.clone(),
+            continuation_token: input.continuation_token.clone(),
+            channel_name: input.channel_name.clone(),
+            state: input.adapter.state.clone(),
+            auth: input.auth.clone(),
+            message: input.input.message.clone(),
+            context: input.input.context.clone(),
+            title: input.title.clone(),
+        });
+        let session_id = "session_1".to_string();
+        Ok(adam_channel::delivery::AcceptedCommand {
+            receipt: adam_protocol::DeliveryReceipt {
+                session_id,
+                delivery_id: "fixture-delivery".into(),
+            },
+            acknowledgement: None,
+        })
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         self.runs.lock().push(CapturedRun {
             output_schema: input.input.output_schema.clone(),
@@ -426,7 +454,7 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
     )
     .await
     .unwrap();
-    assert_eq!(session.id, "session_1");
+    assert_eq!(session.receipt().session_id, "session_1");
 
     let runs = runtime.runs.lock();
     assert_eq!(runs[0].output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
@@ -502,7 +530,7 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
     )
     .await
     .unwrap();
-    assert_eq!(session.id, "session_1");
+    assert_eq!(session.receipt().session_id, "session_1");
 
     let requests = server.received_requests().await.unwrap();
     let body: serde_json::Value = requests[0].body_json().unwrap();

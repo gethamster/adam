@@ -38,7 +38,7 @@ static CHANNEL: LazyLock<Channel> = LazyLock::new(|| {
                 .to_string();
             let source = ctx.from(&format!("target:{session_ref}"))?;
             source
-                .send(
+                .send_delivery(
                     input.message.clone(),
                     ChannelSendOptions {
                         auth: input.auth.clone(),

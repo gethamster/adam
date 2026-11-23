@@ -132,7 +132,7 @@ fn channel(
                         },
                     )
                     .await
-                    .map(|session| session.id);
+                    .map(|session| session.receipt().session_id.clone());
                 calls.record(result);
                 Ok(())
             })
@@ -166,7 +166,7 @@ fn static_schedule(control: Arc<Control>, calls: Arc<Calls>) -> Arc<ScheduleDefi
                 control.sent.lock().unwrap().push(SendObservation {
                     recipient: "static-slack".into(),
                     key: spec.key,
-                    session_id: handle.session_id,
+                    session_id: handle.receipt().session_id.clone(),
                 });
                 Ok(())
             })

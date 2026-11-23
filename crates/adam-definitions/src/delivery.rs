@@ -31,6 +31,14 @@ pub struct Delivery {
     backend: Arc<dyn DeliveryBackend>,
 }
 
+impl std::fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Delivery")
+            .field("receipt", self.receipt())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Delivery {
     /// Wraps an observation backend; this does not accept new work or authorize its caller.
     pub fn from_backend(backend: Arc<dyn DeliveryBackend>) -> Result<Self, BoxError> {

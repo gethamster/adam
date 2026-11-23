@@ -376,31 +376,24 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
     .await
     .unwrap();
 
-    let sends = runtime.sends();
+    let created = runtime.created.lock();
+    assert_eq!(created.len(), 1);
+    let input = &created[0];
+    assert_eq!(input.input.output_schema, serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().cloned());
     assert_eq!(
-        sends[0].1["payload"]["outputSchema"],
-        serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]})
+        input.continuation_token.as_deref(),
+        Some(format!("chat:{THREAD_ID}").as_str())
     );
-    assert_eq!(sends.len(), 1);
-    let (token, send) = &sends[0];
-    assert_eq!(token, &format!("chat:{THREAD_ID}"));
-    assert_eq!(send["auth"], serde_json::to_value(auth()).unwrap());
+    assert_eq!(input.auth, Some(auth()));
     assert!(
-        send["payload"]["message"].to_string().contains("proactive"),
-        "{send}"
+        serde_json::to_value(&input.input.message)
+            .unwrap()
+            .to_string()
+            .contains("proactive")
     );
     assert_eq!(
-        send["payload"]["state"],
-        json!({
-            "thread": {
-                "_type": "chat:Thread",
-                "adapterName": "test",
-                "channelId": CHANNEL_ID,
-                "channelVisibility": "workspace",
-                "id": THREAD_ID,
-                "isDM": false,
-            },
-        })
+        input.adapter.state.as_ref().unwrap()["thread"],
+        json!({"_type":"chat:Thread","adapterName":"test","channelId":CHANNEL_ID,"channelVisibility":"workspace","id":THREAD_ID,"isDM":false})
     );
 }
 

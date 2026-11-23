@@ -150,6 +150,26 @@ pub struct FakeRuntime {
 
 #[async_trait::async_trait]
 impl Runtime for FakeRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        true
+    }
+
+    async fn create_delivery(
+        &self,
+        input: RunInput,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        self.create_calls.lock().push(input);
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let session_id = format!("sess_{id}");
+        Ok(adam_channel::delivery::AcceptedCommand {
+            receipt: adam_protocol::DeliveryReceipt {
+                session_id,
+                delivery_id: "fixture-delivery".into(),
+            },
+            acknowledgement: None,
+        })
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         self.create_calls.lock().push(input);
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);

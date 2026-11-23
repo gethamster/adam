@@ -574,14 +574,15 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         requests[0].url.path(),
         "/teams/v3/conversations/CONV/activities"
     );
-    let sends = runtime.sends();
+    let created = runtime.created.lock();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].input.output_schema, serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().cloned());
     assert_eq!(
-        sends[0].1["payload"]["outputSchema"],
-        serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]})
+        created[0].continuation_token.as_deref(),
+        Some("teams:TENANT:CONV:ANCHOR")
     );
-    assert_eq!(sends[0].0, "teams:TENANT:CONV:ANCHOR");
     assert_eq!(
-        sends[0].1["payload"]["state"]["replyToActivityId"],
+        created[0].adapter.state.as_ref().unwrap()["replyToActivityId"],
         "ANCHOR"
     );
 }

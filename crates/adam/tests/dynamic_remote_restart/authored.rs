@@ -89,6 +89,7 @@ async fn resolve(
     let opening = captured.clone();
     Ok(DynamicSubagentResult::Remote(adam::define_remote_agent(
         adam::RemoteAgentInput {
+            remote_protocol: adam_definitions::subagent::RemoteAgentProtocol::NativeUnversioned,
             auth: None,
             description: "A remote child with opening-bound observations".into(),
             forward_principal: Some(false),

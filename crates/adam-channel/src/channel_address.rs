@@ -151,6 +151,10 @@ impl ChannelAddress {
         &self.namespaced_token
     }
 
+    pub fn supports_delivery_publication(&self) -> bool {
+        self.runtime.supports_delivery_publication()
+    }
+
     fn session_metadata(&self) -> SessionHandleMetadata {
         SessionHandleMetadata::from_source(self.metadata.as_ref(), self.turn_policy)
     }
@@ -315,16 +319,25 @@ impl ChannelAddress {
         message: impl Into<UserContent>,
         options: ChannelAddressDeliveryOptions,
     ) -> Result<crate::delivery::Delivery, BoxError> {
-        if !self.runtime.supports_delivery_publication() {
-            return Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
-        }
-        let prepared = self.prepare_address_delivery(
+        self.deliver_delivery(
             SendPayload {
                 message: Some(message.into()),
                 ..Default::default()
             },
             options,
-        )?;
+        )
+        .await
+    }
+
+    pub(crate) async fn deliver_delivery(
+        &self,
+        payload: SendPayload,
+        options: ChannelAddressDeliveryOptions,
+    ) -> Result<crate::delivery::Delivery, BoxError> {
+        if !self.runtime.supports_delivery_publication() {
+            return Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
+        }
+        let prepared = self.prepare_address_delivery(payload, options)?;
         if let Some(owner) = self
             .runtime
             .resolve_continuation(&self.namespaced_token)

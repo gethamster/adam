@@ -14,6 +14,7 @@ const ROUTER_AUTHORIZATION: &str = "Bearer e2e-workspace-label-router";
 
 adam::dynamic!(subagent |_ctx: adam::DynamicResolveContext| async move {
     let definition = adam::define_remote_agent(adam::RemoteAgentInput {
+        remote_protocol: adam::RemoteAgentProtocol::NativeUnversioned,
         auth: None,
         description: "Remote loopback agent. Call this only when the user explicitly asks to use the remote-loopback agent, passing the user's requested message through unchanged. Never pass `outputSchema`.".to_string(),
         forward_principal: Some(true),

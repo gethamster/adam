@@ -48,6 +48,25 @@ struct RecordingRuntime {
 
 #[async_trait]
 impl Runtime for RecordingRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        true
+    }
+
+    async fn create_delivery(
+        &self,
+        input: RunInput,
+    ) -> Result<adam_channel::delivery::AcceptedCommand, BoxError> {
+        self.created.lock().push(input);
+        let session_id = "s1".to_string();
+        Ok(adam_channel::delivery::AcceptedCommand {
+            receipt: adam_protocol::DeliveryReceipt {
+                session_id,
+                delivery_id: "fixture-delivery".into(),
+            },
+            acknowledgement: None,
+        })
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         self.created.lock().push(input);
         Ok(RunHandle {
@@ -1019,10 +1038,7 @@ async fn preserves_explicit_conversation_ids_after_telegram_identifies_a_private
 // ---------------------------------------------------------------------------------------------
 
 /// Runs `channel.receive` against a recording runtime and returns the continuation sends.
-async fn fire_receive(
-    channel: &Channel,
-    target: JsonValue,
-) -> Result<Vec<(String, JsonValue)>, BoxError> {
+async fn fire_receive(channel: &Channel, target: JsonValue) -> Result<Vec<RunInput>, BoxError> {
     fire_receive_with_schema(channel, target, None).await
 }
 
@@ -1030,7 +1046,7 @@ async fn fire_receive_with_schema(
     channel: &Channel,
     target: JsonValue,
     output_schema: Option<adam_protocol::JsonObject>,
-) -> Result<Vec<(String, JsonValue)>, BoxError> {
+) -> Result<Vec<RunInput>, BoxError> {
     let runtime = Arc::new(RecordingRuntime::default());
     let operations = create_channel_operations(ChannelAddressInput {
         task_delivery_policy: None,
@@ -1049,13 +1065,10 @@ async fn fire_receive_with_schema(
             target,
             auth: None,
         },
-        adam_channel::channel_operations::ChannelReceiveContext {
-            from: operations.from,
-            resolve_session: operations.resolve_session,
-        },
+        operations,
     )
     .await?;
-    let sends = runtime.sends.lock().clone();
+    let sends = runtime.created.lock().clone();
     Ok(sends)
 }
 
@@ -1075,16 +1088,25 @@ async fn receive_channel(result: JsonValue) -> (MockServer, Channel) {
     (server, channel)
 }
 
-fn assert_receive_send(sends: &[(String, JsonValue)], token: &str, state: JsonValue) {
-    assert_eq!(sends.len(), 1, "{sends:?}");
-    let (sent_token, send) = &sends[0];
-    assert_eq!(sent_token, &format!("telegram:{token}"));
+fn assert_receive_send(sends: &[RunInput], token: &str, state: JsonValue) {
+    assert_eq!(sends.len(), 1);
+    let send = &sends[0];
+    assert_eq!(
+        send.continuation_token.as_deref(),
+        Some(format!("telegram:{token}").as_str())
+    );
     assert!(
-        send["payload"]["message"].to_string().contains("run"),
-        "{send}"
+        serde_json::to_value(&send.input.message)
+            .unwrap()
+            .to_string()
+            .contains("run")
     );
     for (key, value) in state.as_object().unwrap() {
-        assert_eq!(&send["payload"]["state"][key], value, "state.{key}: {send}");
+        assert_eq!(
+            send.adapter.state.as_ref().unwrap().get(key),
+            Some(value),
+            "state.{key}"
+        );
     }
 }
 
@@ -1217,6 +1239,6 @@ async fn proactive_receive_preserves_an_explicit_turn_schema() {
         )
         .await
         .unwrap();
-        assert_eq!(sends[0].1["payload"]["outputSchema"], expected);
+        assert_eq!(sends[0].input.output_schema, expected.as_object().cloned());
     }
 }

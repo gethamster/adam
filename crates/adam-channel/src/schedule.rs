@@ -12,8 +12,8 @@ use adam_context::keys::SCHEDULE_ID_KEY;
 use adam_context::{ContextContainer, scoped, share};
 use adam_definitions::channel::ChannelExport;
 use adam_definitions::schedule::{
-    ProactiveSendOptions, ProactiveSessionHandle, ProactiveTarget, ScheduleBody,
-    ScheduleDefinition, ScheduleHandlerArgs, ScheduleRunFn,
+    ProactiveSendOptions, ProactiveTarget, ScheduleBody, ScheduleDefinition, ScheduleHandlerArgs,
+    ScheduleRunFn,
 };
 use adam_protocol::{RunMode, SessionAuthContext, UserContent};
 use parking_lot::Mutex;
@@ -25,10 +25,10 @@ use crate::cross_channel_receive::{
     CrossChannelSendOptions, CrossChannelTargetHandle, CrossChannelToFn,
     create_cross_channel_to_fn, to_cross_channel_targets,
 };
+use crate::delivery::{Delivery, create_delivery};
 use crate::resolved::ResolvedChannelDefinition;
 use crate::runtime::{RunInput, RunInputMessage, SharedRuntime};
 use crate::schedule_auth::SCHEDULE_APP_AUTH;
-use crate::session::{Session, SessionHandleMetadata, create_session};
 
 /// Durable adapter kind used when a schedule fires without targeting a channel: the markdown
 /// form and the synthesized run the dispatcher builds for it. Framework-owned.
@@ -76,13 +76,13 @@ impl ScheduleDispatchInput {
 /// run — which is how eve's `dispatchScheduleTaskFromArtifacts` reports it after awaiting
 /// `waitUntilTasks`.
 pub struct ScheduleDispatchResult {
-    sessions: Arc<Mutex<Vec<Session>>>,
+    sessions: Arc<Mutex<Vec<Delivery>>>,
     pub wait_until_tasks: Vec<BoxFuture<'static, ()>>,
 }
 
 impl ScheduleDispatchResult {
     /// Every session started so far, in start order.
-    pub fn sessions(&self) -> Vec<Session> {
+    pub fn sessions(&self) -> Vec<Delivery> {
         self.sessions.lock().clone()
     }
 }
@@ -100,15 +100,15 @@ pub struct ScheduleDispatcher {
 
 struct DispatcherArgs {
     to: CrossChannelToFn,
-    sessions: Arc<Mutex<Vec<Session>>>,
+    sessions: Arc<Mutex<Vec<Delivery>>>,
     wait_until_tasks: Arc<Mutex<Vec<BoxFuture<'static, ()>>>>,
 }
 
 struct CollectingTarget {
     handle: CrossChannelTargetHandle,
-    sessions: Arc<Mutex<Vec<Session>>>,
+    sessions: Arc<Mutex<Vec<Delivery>>>,
     /// Collection sends accept only sessions returned by their scoped create/adopt wrapper.
-    created_sessions: Option<Arc<Mutex<std::collections::BTreeSet<String>>>>,
+    created_deliveries: Option<Arc<Mutex<std::collections::BTreeSet<(String, String)>>>>,
 }
 
 impl ProactiveTarget for CollectingTarget {
@@ -116,7 +116,7 @@ impl ProactiveTarget for CollectingTarget {
         &self,
         message: UserContent,
         options: ProactiveSendOptions,
-    ) -> BoxFuture<'_, Result<ProactiveSessionHandle, BoxError>> {
+    ) -> BoxFuture<'_, Result<Delivery, BoxError>> {
         Box::pin(async move {
             let session = self
                 .handle
@@ -131,21 +131,19 @@ impl ProactiveTarget for CollectingTarget {
                     },
                 )
                 .await?;
-            if self
-                .created_sessions
-                .as_ref()
-                .is_some_and(|created| !created.lock().contains(&session.id))
-            {
+            if self.created_deliveries.as_ref().is_some_and(|created| {
+                !created.lock().contains(&(
+                    session.receipt().session_id.clone(),
+                    session.receipt().delivery_id.clone(),
+                ))
+            }) {
                 return Err(
                     "Scheduled channel receive returned a session outside its scoped create operation."
                         .into(),
                 );
             }
-            let handle = ProactiveSessionHandle {
-                session_id: session.id.clone(),
-            };
-            self.sessions.lock().push(session);
-            Ok(handle)
+            self.sessions.lock().push(session.clone());
+            Ok(session)
         })
     }
 }
@@ -159,7 +157,7 @@ impl ProactiveTarget for FailedTarget {
         &self,
         _message: UserContent,
         _options: ProactiveSendOptions,
-    ) -> BoxFuture<'_, Result<ProactiveSessionHandle, BoxError>> {
+    ) -> BoxFuture<'_, Result<Delivery, BoxError>> {
         let message = self.0.clone();
         Box::pin(async move { Err(message.into()) })
     }
@@ -175,7 +173,7 @@ impl ScheduleHandlerArgs for DispatcherArgs {
             Ok(handle) => Box::new(CollectingTarget {
                 handle,
                 sessions: self.sessions.clone(),
-                created_sessions: None,
+                created_deliveries: None,
             }),
             Err(error) => Box::new(FailedTarget(error.to_string())),
         }
@@ -219,6 +217,9 @@ impl ScheduleDispatcher {
         &self,
         input: ScheduleDispatchInput,
     ) -> Result<ScheduleDispatchResult, BoxError> {
+        if !self.runtime.supports_delivery_publication() {
+            return Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
+        }
         let sessions = Arc::new(Mutex::new(Vec::new()));
         let wait_until_tasks = Arc::new(Mutex::new(Vec::new()));
         let to = create_cross_channel_to_fn(
@@ -250,28 +251,27 @@ impl ScheduleDispatcher {
         })
     }
 
-    async fn run_markdown(&self, markdown: &str) -> Result<Session, BoxError> {
-        let handle = self
-            .runtime
-            .create_session(RunInput::new(
-                schedule_adapter(),
-                Some(SCHEDULE_APP_AUTH.clone()),
-                RunInputMessage {
-                    input_text: None,
-                    message: Some(UserContent::text(markdown)),
-                    context: None,
-                    output_schema: None,
-                    client_context: None,
-                    state: None,
-                },
-                RunMode::Conversation,
-            ))
-            .await?;
-        Ok(create_session(
-            handle.session_id,
-            self.runtime.clone(),
-            SessionHandleMetadata::default(),
-        ))
+    async fn run_markdown(&self, markdown: &str) -> Result<Delivery, BoxError> {
+        let mut input = RunInput::new(
+            schedule_adapter(),
+            Some(SCHEDULE_APP_AUTH.clone()),
+            RunInputMessage {
+                message: Some(UserContent::text(markdown)),
+                ..Default::default()
+            },
+            RunMode::Conversation,
+        );
+        input.delivery = Some(crate::delivery_metadata::create_channel_delivery_metadata(
+            &crate::delivery_metadata::ChannelDeliverySource {
+                accepted_deployment_id: None,
+                channel_kind: "schedule".into(),
+                channel_name: "schedule".into(),
+                request_id: None,
+                request_trace_context: None,
+            },
+        ));
+        let accepted = self.runtime.create_delivery(input).await?;
+        create_delivery(accepted, self.runtime.clone())
     }
 }
 

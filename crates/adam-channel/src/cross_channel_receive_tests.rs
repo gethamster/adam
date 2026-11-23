@@ -13,7 +13,6 @@ use super::*;
 use crate::define_channel::{ChannelDefinition, define_channel};
 use crate::http::ChannelResponse;
 use crate::routes::post;
-use crate::session::{SessionHandleMetadata, create_attach_session_fn};
 use crate::testing::RecordingRuntime;
 
 type Calls = Arc<Mutex<Vec<ReceiveInput>>>;
@@ -31,10 +30,6 @@ fn make_channel(name: &str) -> TestChannel {
 fn make_channel_with_path(name: &str, path: &str) -> TestChannel {
     let calls: Calls = Arc::default();
     let recorded = calls.clone();
-    let attach = create_attach_session_fn(
-        Arc::new(RecordingRuntime::default()),
-        SessionHandleMetadata::default(),
-    );
     let definition = define_channel(
         ChannelDefinition::<()>::new(vec![post(path.to_string(), |_request, _args| async {
             Ok(ChannelResponse::text(http::StatusCode::OK, "ok"))
@@ -42,7 +37,11 @@ fn make_channel_with_path(name: &str, path: &str) -> TestChannel {
         .kind_hint(name)
         .receive(move |input, _ctx| {
             recorded.lock().push(input);
-            let session = attach("sess_1");
+            let session = crate::delivery::create_delivery(
+                crate::testing::mock_delivery("sess_1"),
+                Arc::new(RecordingRuntime::default()),
+            )
+            .unwrap();
             async move { Ok(session) }
         }),
     );
@@ -94,7 +93,7 @@ async fn delegates_to_the_target_channel_s_receive_with_a_per_target_send() {
         .await
         .unwrap();
 
-    assert_eq!(session.id, "sess_1");
+    assert_eq!(session.receipt().session_id, "sess_1");
     let calls = slack.calls.lock();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].message, UserContent::text("hello"));
@@ -248,7 +247,7 @@ fn forwarding_channel(name: &str) -> (CrossChannelTarget, Channel) {
         .kind_hint(name)
         .receive(|input, ctx| async move {
             ctx.from("alice")?
-                .send(
+                .send_delivery(
                     input.message,
                     crate::channel_operations::ChannelSendOptions {
                         auth: input.auth,
@@ -288,7 +287,7 @@ async fn defaults_to_auto_when_both_the_sender_and_receiver_omit_the_task_policy
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].task_delivery_policy, None);
     assert!(created[0].parent.is_none());
-    assert_eq!(session.id, "session-1");
+    assert_eq!(session.receipt().session_id, "session-1");
 }
 
 /// "carries a cross-channel send policy through the receiver's local send".
@@ -308,9 +307,13 @@ async fn carries_a_cross_channel_send_policy_through_the_receivers_local_send() 
         )
         .await
         .unwrap();
-    let commands = runtime.commands.lock().clone();
-    assert_eq!(commands.len(), 1);
-    assert_eq!(commands[0].1["taskDeliveryPolicy"], "cohort");
+    let created = runtime.created.lock();
+    assert_eq!(created.len(), 1);
+    assert_eq!(
+        created[0].task_delivery_policy,
+        Some(adam_protocol::TaskDeliveryPolicy::Cohort)
+    );
+    assert!(runtime.commands.lock().is_empty());
 }
 
 #[tokio::test]
@@ -370,7 +373,7 @@ async fn layer_neutral_send_options_use_the_same_registered_receiver_and_key_val
         .send("native-neutral-options", options)
         .await
         .unwrap();
-    assert_eq!(session.id, "sess_1");
+    assert_eq!(session.receipt().session_id, "sess_1");
     assert_eq!(registered.calls.lock().len(), 1);
     assert_eq!(
         registered.calls.lock()[0].idempotency_key.as_deref(),
@@ -411,4 +414,38 @@ async fn forwards_only_the_requested_turn_schema_through_the_authored_receiver()
         );
         assert_eq!(created[0].auth, Some(auth("alice")));
     }
+}
+
+#[tokio::test]
+async fn unsupported_profile_rejects_before_authored_receive_effects() {
+    let channel = make_channel("target");
+    let runtime = Arc::new(RecordingRuntime {
+        unsupported_delivery: true,
+        ..Default::default()
+    });
+    let to = create_cross_channel_to_fn(runtime.clone(), vec![channel.target.clone()]);
+    let error = to(&*channel.definition, json!({}))
+        .unwrap()
+        .send("work", Default::default())
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("does not support delivery publication")
+    );
+    assert!(channel.calls.lock().is_empty());
+    assert!(runtime.created.lock().is_empty());
+    assert!(runtime.sends.lock().is_empty());
+    let ctx = crate::testing::receive_context(&channel.definition, "target", runtime);
+    let hook = channel.definition.receive.as_ref().unwrap();
+    let input = ReceiveInput {
+        target: json!({}),
+        message: "work".into(),
+        auth: None,
+        output_schema: None,
+        idempotency_key: None,
+    };
+    assert!(hook(input, ctx).await.is_err());
+    assert!(channel.calls.lock().is_empty());
 }

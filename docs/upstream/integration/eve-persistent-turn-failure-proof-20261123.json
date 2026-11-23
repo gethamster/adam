@@ -37,6 +37,33 @@
   },
   "verification": "Acceptance reconciliation for persistent-session-turn-contract P1; zero whole credit. This batch adds verification and refines the actual remaining work, with no production behavior change. The sealed acceptance-audit.json verifies seven production source files are unchanged from qualified Source6ae5b529. Pinned Eve6fcd4658 program4196adad and turn dacfcad4 are Git-blob-SHA1/SHA256 verified and retained. Two new actual session entry/ToolLoopHarness/Engine/MemoryStore/MockModel journeys exercise a typed nonretryable provider API400 error and missing structured output. Each emits its expected turn.failed plus session.waiting without session failure/completion, preserves the live workflow and continuation owner, accepts a receipt naming the same session, then completes a schema-free healthy turn and retains the same owner. Existing invocation and schedule journeys also pass in the same binary. No product model/provider/default selection was changed. The controlled typed LanguageModel wrapper preserves the API error at the provider boundary, delegates provider/model id and ordinary responses to the existing MockModel, and is used only by this test binary. The first responder-error fixture was intentionally opaque at MockModel and recovered internally; its failed assertion is retained as a corrected fault injection, not a product RED or regression fix. It does not justify changing recovery policy. 14 distinct final cases: complete actual session entry11, including the prior9 and two new failure journeys; existing capability-matrix3 uses the real owner-turn path with scripted step results. No ignored cases. The capability filter leaves28 other owner-turn cases unexecuted and makes no full31-case claim. It verifies refusal without input capability/delegation, parking with requestInput, and delegated caller exemption. Strict session-entry and owner-turn integration lint plus formatting pass. The unused result_large_err expectation was removed and the affected complete11-case entry target rerun. The independent owner-turn capability source and all production dependencies are unchanged across that test-only annotation correction, so its valid3-case evidence is reused. Two final passed executable images are gzip/byte-verified and retired under the single shared44GiB target; earlier fault-injection/corrected fixture images are excluded from totals. Default stacks only. Actual remaining contract: native ScheduleDispatchResult.sessions returns Vec<Session> and neutral ProactiveSessionHandle carries only session_id, while pinned current Eve schedule8aba6d61 returns Delivery[] and runMarkdown returns Delivery. Native Runtime::create_delivery and receipt-bound Delivery already exist separately. A coordinated authoring/receiver/caller return-contract migration remains necessary; do not invent another lifetime/capability bug or issue receipts outside their runtime authority. Explicit Task compatibility remains on supported /eve/v1 inputs; native current creation defaults no longer prove a Task-mode gap by their remaining guard branches alone. Coordinate that compatibility with current client/transport contracts. Pinned capability refusal can fail the workflow, and pinned dynamic model-selection failure intentionally remains terminal; this batch does not replace either with blanket turn-only recovery. Current facts/wire/public access and remote protocols2/3 remain open. Previous original Source6ae5b529 build22a2ec05 published signed7681 and passed fresh actual Linux CLI smoke in472.951138s. Native414 evidence and CLI publication remain separate. This verification source increment has its own component publication. No dependency/lock, supported public wire, private authority schema or product model change. No new service, worktree or target; no deployed SDK consumer, System, tenant or Hamster action.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "bec2517fcb9f423d323e397df71e5faefa1862ef",
+    "original_build_id": "8fd36d22848e3baf0f1b648959ce801f55d3f1bdf469972498dc4c5fe935226e",
+    "signed_generation": 7699,
+    "artifact": {
+      "bytes": 23166248,
+      "sha256": "495575c1cfe75c275850502ee83b1b040970801beb1c7e659180af200f10ec69",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/bec2517fcb9f423d323e397df71e5faefa1862ef/495575c1cfe75c275850502ee83b1b040970801beb1c7e659180af200f10ec69/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T19:22:18+00:00",
+      "queued": "2026-11-23T19:22:24+00:00",
+      "started": "2026-11-23T19:39:13+00:00",
+      "finished": "2026-11-23T19:42:29+00:00",
+      "independent_publication_observed": "2026-11-23T19:43:12.723698+00:00",
+      "fresh_cli_smoke": "2026-11-23T19:43:18.917882+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1260.917882,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-persistent-turn-failure-proof/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "8f83b777d5985ef0992549257cd4f5c523adb84827f55002180820f4efa107b1",
+    "packet_manifest_sha256": "fc81dad4cf0e240731c5746915ad1d2d6095df15035aab23411f02a68bec99a5",
+    "packet_files": 19,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

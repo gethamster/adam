@@ -1073,6 +1073,7 @@ async fn does_not_kill_the_workflow_when_cooperative_cancellation_is_unavailable
     for owner in [None, Some("wrun_invocation".to_string())] {
         let harness = Harness {
             runtime: Arc::new(RecordingRuntime {
+                unsupported_delivery: true,
                 resolve_to: owner.clone(),
                 ..Default::default()
             }),

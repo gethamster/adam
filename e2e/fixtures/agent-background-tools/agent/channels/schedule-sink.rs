@@ -29,7 +29,7 @@ pub fn channel() -> Channel {
                 .to_string();
             let source = ctx.from(&id)?;
             Ok(source
-                .send(
+                .send_delivery(
                     input.message.clone(),
                     ChannelSendOptions {
                         auth: input.auth.clone(),
@@ -38,8 +38,8 @@ pub fn channel() -> Channel {
                 )
                 .await?)
         })
-        .events(ChannelEvents::default().message_completed(
-            |data, _channel, _ctx| async move {
+        .events(
+            ChannelEvents::default().message_completed(|data, _channel, _ctx| async move {
                 let is_settled_report = data
                     .message
                     .as_deref()
@@ -55,8 +55,8 @@ pub fn channel() -> Channel {
                     .into());
                 }
                 Ok(())
-            },
-        )),
+            }),
+        ),
     )
 }
 

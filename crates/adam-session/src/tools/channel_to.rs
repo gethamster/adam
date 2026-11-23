@@ -2,8 +2,7 @@
 use crate::tools::workflow::types::WorkflowToolChannelContext;
 use adam_context::{ContextContainer, ContextReaderExt, scoped, serialize_context, share};
 use adam_definitions::channel::{
-    CrossChannelSendOptions, ToolChannelContext, ToolChannelInfo, ToolChannelSendResult,
-    ToolChannelTarget,
+    CrossChannelSendOptions, ToolChannelContext, ToolChannelInfo, ToolChannelTarget,
 };
 use adam_definitions::context::CancelToken;
 use adam_definitions::{BoxError, BoxFuture};
@@ -129,16 +128,13 @@ impl ToolChannelTarget for NativeTarget {
         &self,
         message: adam_protocol::UserContent,
         options: CrossChannelSendOptions,
-    ) -> BoxFuture<'_, Result<ToolChannelSendResult, BoxError>> {
+    ) -> BoxFuture<'_, Result<adam_definitions::Delivery, BoxError>> {
         Box::pin(async move {
             if self.abort.is_cancelled() {
                 return Err("The originating tool work was cancelled.".into());
             }
             scoped(share(ContextContainer::new()), async {
-                let session = self.selected.send(message, options).await?;
-                Ok(ToolChannelSendResult {
-                    session_id: session.id,
-                })
+                self.selected.send(message, options).await
             })
             .await
         })

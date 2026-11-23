@@ -29,7 +29,7 @@ use crate::http::{ChannelRequest, ChannelResponse};
 use crate::route_context::TypeMap;
 use crate::routes::{RouteDefinition, RouteHandlerArgs, WaitUntilFn};
 use crate::runtime::{EventStream, ResolvedContinuation, RunHandle, RunInput, Runtime};
-use crate::session::{Session, SessionHandleMetadata, create_attach_session_fn};
+use crate::session::{SessionHandleMetadata, create_attach_session_fn};
 
 /// Overrides a recorded send with an owning native admission outcome.
 pub type SendOutcome = fn() -> Result<SessionSendCommandResult, BoxError>;
@@ -37,6 +37,8 @@ pub type SendOutcome = fn() -> Result<SessionSendCommandResult, BoxError>;
 /// A [`Runtime`] that records what a channel dispatches.
 #[derive(Default)]
 pub struct RecordingRuntime {
+    /// Explicit unsupported profile for pre-effect rejection tests.
+    pub unsupported_delivery: bool,
     /// `(continuation token, serialized SendCommand)` for every continuation send.
     pub sends: Mutex<Vec<(String, JsonValue)>>,
     /// Continuation tokens of every cancel command.
@@ -82,6 +84,42 @@ impl RecordingRuntime {
 
 #[async_trait]
 impl Runtime for RecordingRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        !self.unsupported_delivery
+    }
+
+    async fn create_delivery(
+        &self,
+        input: RunInput,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        self.created.lock().push(input);
+        Ok(mock_delivery("session-1"))
+    }
+
+    async fn dispatch_delivery_session(
+        &self,
+        session_id: &str,
+        command: crate::delivery::DeliveryCommand,
+    ) -> Result<crate::delivery::AcceptedCommand, BoxError> {
+        if !self.supports_delivery_publication() {
+            return Err(crate::delivery::DeliveryRuntimeError::UnsupportedProfile.into());
+        }
+        let crate::delivery::DeliveryCommand::Send(send) = command else {
+            return Err("unexpected mock command".into());
+        };
+        self.session_commands.lock().push((
+            session_id.into(),
+            serde_json::to_value(SessionCommand::Send(send.clone()))?,
+        ));
+        self.sends
+            .lock()
+            .push((session_id.into(), serde_json::to_value(send)?));
+        if let Some(outcome) = self.send_outcome {
+            outcome()?;
+        }
+        Ok(mock_delivery(session_id))
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         self.created.lock().push(input);
         Ok(RunHandle {
@@ -308,7 +346,7 @@ pub async fn fire_receive(
     channel_name: &str,
     input: ReceiveInput,
     runtime: Arc<RecordingRuntime>,
-) -> Result<Session, BoxError> {
+) -> Result<crate::delivery::Delivery, BoxError> {
     let receive = channel
         .receive
         .clone()
@@ -351,5 +389,16 @@ impl crate::invocation::InvocationRuns for EmptyInvocationRuns {
         Err(crate::invocation::InvocationRunError::NotFound(
             run_id.to_string(),
         ))
+    }
+}
+
+/// Explicit fixture identity for forwarding tests; no durable runtime admission is implied.
+pub fn mock_delivery(session_id: &str) -> crate::delivery::AcceptedCommand {
+    crate::delivery::AcceptedCommand {
+        receipt: adam_protocol::DeliveryReceipt {
+            session_id: session_id.into(),
+            delivery_id: "fixture-delivery".into(),
+        },
+        acknowledgement: None,
     }
 }
