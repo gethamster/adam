@@ -41,6 +41,7 @@ const SECRET: &str = "linear-secret";
 /// One captured `create_session` call.
 #[derive(Clone, Debug)]
 struct CapturedRun {
+    output_schema: Option<adam_protocol::JsonObject>,
     continuation_token: Option<String>,
     /// Kept for parity with what a real dispatcher records; not asserted on directly here.
     #[allow(dead_code)]
@@ -61,6 +62,7 @@ struct MockRuntime {
 impl Runtime for MockRuntime {
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         self.runs.lock().push(CapturedRun {
+            output_schema: input.input.output_schema.clone(),
             continuation_token: input.continuation_token.clone(),
             channel_name: input.channel_name.clone(),
             state: input.adapter.state.clone(),
@@ -414,6 +416,7 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
 
     let session = receive(
         ReceiveInput {
+            output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
             idempotency_key: None,
             message: UserContent::text("start"),
             target: serde_json::json!({ "agentSessionId": "agent_session_1" }),
@@ -426,6 +429,7 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
     assert_eq!(session.id, "session_1");
 
     let runs = runtime.runs.lock();
+    assert_eq!(runs[0].output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
     assert_eq!(runs.len(), 1);
     assert_eq!(
         runs[0].continuation_token.as_deref(),
@@ -488,6 +492,7 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
 
     let session = receive(
         ReceiveInput {
+            output_schema: None,
             idempotency_key: None,
             message: UserContent::text("start"),
             target: serde_json::json!({ "issueId": "issue_1" }),

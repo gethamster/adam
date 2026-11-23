@@ -48,6 +48,7 @@ fn slack_like_channel() -> Channel {
                         input.message,
                         ChannelSendOptions {
                             auth: input.auth,
+                            output_schema: input.output_schema,
                             ..Default::default()
                         },
                     )
@@ -441,4 +442,47 @@ async fn throws_when_neither_run_nor_markdown_is_provided() {
             .contains("has neither \"run\" nor \"markdown\""),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn forwards_the_schedule_send_schema_to_the_receiving_turn() {
+    let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}}});
+    for expected in [schema.clone(), serde_json::Value::Null] {
+        let channel = slack_like_channel();
+        let runtime = Arc::new(RecordingRuntime::unowned());
+        let dispatcher =
+            ScheduleDispatcher::new(runtime.clone(), vec![resolved_channel("slack", &channel)]);
+        let output_schema = expected.as_object().cloned();
+        let run: ScheduleRunFn = Arc::new(move |args| {
+            let channel = channel.clone();
+            let output_schema = output_schema.clone();
+            Box::pin(async move {
+                args.to(&*channel, json!({"channelId":"C1"}))
+                    .send(
+                        UserContent::text("work"),
+                        ProactiveSendOptions {
+                            auth: Some(args.app_auth()),
+                            output_schema,
+                            ..Default::default()
+                        },
+                    )
+                    .await?;
+                Ok(())
+            })
+        });
+        dispatcher
+            .trigger(ScheduleDispatchInput {
+                schedule_id: "schema".into(),
+                run: Some(run),
+                markdown: None,
+            })
+            .await
+            .unwrap();
+        let created = runtime.created.lock();
+        assert_eq!(
+            created[0].input.output_schema,
+            expected.as_object().cloned()
+        );
+        assert_eq!(created[0].auth, Some(SCHEDULE_APP_AUTH.clone()));
+    }
 }

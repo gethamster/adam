@@ -1023,6 +1023,14 @@ async fn fire_receive(
     channel: &Channel,
     target: JsonValue,
 ) -> Result<Vec<(String, JsonValue)>, BoxError> {
+    fire_receive_with_schema(channel, target, None).await
+}
+
+async fn fire_receive_with_schema(
+    channel: &Channel,
+    target: JsonValue,
+    output_schema: Option<adam_protocol::JsonObject>,
+) -> Result<Vec<(String, JsonValue)>, BoxError> {
     let runtime = Arc::new(RecordingRuntime::default());
     let operations = create_channel_operations(ChannelAddressInput {
         task_delivery_policy: None,
@@ -1035,6 +1043,7 @@ async fn fire_receive(
     let receive = channel.receive.clone().expect("telegram defines receive");
     receive(
         adam_channel::compiled_channel::ReceiveInput {
+            output_schema,
             idempotency_key: None,
             message: serde_json::from_value(json!("run")).unwrap(),
             target,
@@ -1195,3 +1204,19 @@ mod pending_authorization_route_tests;
 
 #[path = "inactive_prompt_tests.rs"]
 mod inactive_prompt_tests;
+
+#[tokio::test]
+async fn proactive_receive_preserves_an_explicit_turn_schema() {
+    let (_server, channel) = receive_channel(json!({})).await;
+    let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}}});
+    for expected in [schema.clone(), serde_json::Value::Null] {
+        let sends = fire_receive_with_schema(
+            &channel,
+            json!({"chatId":42}),
+            expected.as_object().cloned(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sends[0].1["payload"]["outputSchema"], expected);
+    }
+}

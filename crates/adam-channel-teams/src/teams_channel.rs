@@ -1346,6 +1346,7 @@ async fn teams_receive(
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,
+                output_schema: input.output_schema,
                 state: Some(teams_state_to_object(&state)),
                 ..Default::default()
             },

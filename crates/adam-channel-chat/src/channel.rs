@@ -476,6 +476,7 @@ pub fn chat_channel(config: ChatSdkChannelConfig) -> ChatSdkChannelBridge {
                         ChannelSendOptions {
                             idempotency_key: input.idempotency_key,
                             auth: input.auth,
+                            output_schema: input.output_schema,
                             state: Some(state),
                             ..Default::default()
                         },

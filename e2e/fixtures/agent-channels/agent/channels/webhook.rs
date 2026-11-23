@@ -5,7 +5,9 @@
 //! `adam::channel!` is not in the macro set yet (see `hello/agent/channels/webhook.rs`), so this
 //! definition is exported through the generic `adam::export!` escape hatch.
 
-use adam::channel::{ChannelDefinition, ChannelResponse, CrossChannelSendOptions, define_channel, post};
+use adam::channel::{
+    ChannelDefinition, ChannelResponse, CrossChannelSendOptions, define_channel, post,
+};
 use adam_protocol::{AuthAttributeValue, AuthAttributes, SessionAuthContext, TurnPolicy};
 
 #[derive(serde::Deserialize, Default)]
@@ -56,6 +58,7 @@ adam::export!(
                     task_delivery_policy: None,
                     auth: Some(smoke_test_auth()),
                     turn_policy: body.turn_policy,
+                    ..Default::default()
                 },
             )
             .await?;

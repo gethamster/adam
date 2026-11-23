@@ -728,6 +728,7 @@ async fn receive_telegram(
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,
+                output_schema: input.output_schema,
                 state: Some(to_json_object(&receive_state)),
                 ..Default::default()
             },

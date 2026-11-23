@@ -123,6 +123,7 @@ impl ProactiveTarget for CollectingTarget {
                 .send(
                     message,
                     CrossChannelSendOptions {
+                        output_schema: options.output_schema,
                         idempotency_key: options.idempotency_key,
                         auth: options.auth,
                         turn_policy: options.turn_policy,

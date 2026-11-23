@@ -518,6 +518,7 @@ async fn handle_receive(
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,
+                output_schema: input.output_schema,
                 state: Some(state_to_json(state_from_agent_session_record(&session))),
                 ..Default::default()
             },

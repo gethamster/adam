@@ -552,6 +552,7 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         &channel,
         "teams",
         ReceiveInput {
+            output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
             idempotency_key: None,
             message: adam_protocol::UserContent::text("Begin"),
             target: json!({
@@ -574,6 +575,10 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         "/teams/v3/conversations/CONV/activities"
     );
     let sends = runtime.sends();
+    assert_eq!(
+        sends[0].1["payload"]["outputSchema"],
+        serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]})
+    );
     assert_eq!(sends[0].0, "teams:TENANT:CONV:ANCHOR");
     assert_eq!(
         sends[0].1["payload"]["state"]["replyToActivityId"],

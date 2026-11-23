@@ -365,6 +365,7 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
         &bridge.channel,
         "chat",
         ReceiveInput {
+            output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
             idempotency_key: None,
             message: UserContent::text("proactive"),
             target: json!({ "adapterName": "test", "threadId": THREAD_ID }),
@@ -376,6 +377,10 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
     .unwrap();
 
     let sends = runtime.sends();
+    assert_eq!(
+        sends[0].1["payload"]["outputSchema"],
+        serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]})
+    );
     assert_eq!(sends.len(), 1);
     let (token, send) = &sends[0];
     assert_eq!(token, &format!("chat:{THREAD_ID}"));

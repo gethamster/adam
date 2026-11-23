@@ -1015,6 +1015,7 @@ async fn discord_receive(
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,
+                output_schema: input.output_schema,
                 state: Some(discord_state_to_object(&DiscordChannelState {
                     application_id: None,
                     channel_id: Some(channel_id),
@@ -2390,6 +2391,7 @@ mod tests {
         );
         let session = receive(
             ReceiveInput {
+                output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
                 idempotency_key: None,
                 message: adam_protocol::UserContent::text("start"),
                 target: JsonValue::Object(target),
@@ -2402,6 +2404,7 @@ mod tests {
         assert!(session.id.starts_with("sess_"));
 
         let creates = runtime.create_calls.lock();
+        assert_eq!(creates[0].input.output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
         assert_eq!(creates.len(), 1);
         assert_eq!(
             creates[0].continuation_token.as_deref(),

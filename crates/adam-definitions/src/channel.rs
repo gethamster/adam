@@ -433,6 +433,8 @@ impl Default for ToolChannelInfo {
 /// Existing native cross-channel options, shared by routes and authored tools.
 #[derive(Clone, Debug, Default)]
 pub struct CrossChannelSendOptions {
+    /// Explicit turn output contract forwarded unchanged to the receiving channel.
+    pub output_schema: Option<adam_protocol::JsonObject>,
     pub idempotency_key: Option<String>,
     pub auth: Option<adam_protocol::SessionAuthContext>,
     pub turn_policy: Option<adam_protocol::TurnPolicy>,

@@ -1201,6 +1201,14 @@ pub async fn receive_on_slack(
     input: ReceiveOnSlackInput,
     deps: ReceiveOnSlackDeps,
 ) -> Result<Session, BoxError> {
+    receive_on_slack_with_schema(input, deps, None).await
+}
+
+async fn receive_on_slack_with_schema(
+    input: ReceiveOnSlackInput,
+    deps: ReceiveOnSlackDeps,
+    output_schema: Option<adam_protocol::JsonObject>,
+) -> Result<Session, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
     let channel_id = input.target.channel_id.clone();
     if channel_id.is_empty() {
@@ -1292,6 +1300,7 @@ pub async fn receive_on_slack(
         adam_channel::channel_operations::ChannelSendOptions {
             idempotency_key: input.idempotency_key,
             auth: input.auth,
+            output_schema,
             state: Some(state),
             title: input.title,
             task_delivery_policy: input.task_delivery_policy,
@@ -1507,7 +1516,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
             let transport = receive_transport.clone();
             async move {
                 let target: SlackReceiveTarget = input.target_as()?;
-                receive_on_slack(
+                receive_on_slack_with_schema(
                     ReceiveOnSlackInput {
                         idempotency_key: input.idempotency_key,
                         task_delivery_policy: None,
@@ -1524,6 +1533,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                         transport,
                         triggering_user_id: None,
                     },
+                    input.output_schema,
                 )
                 .await
             }

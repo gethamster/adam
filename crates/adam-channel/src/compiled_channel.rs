@@ -25,6 +25,8 @@ use crate::session::Session;
 /// routes a message to it (`GenericReceiveInput`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiveInput {
+    /// Explicit output contract for this delivery; omission does not select an agent default.
+    pub output_schema: Option<adam_protocol::JsonObject>,
     /// Forward unchanged into the receiving session send to deduplicate retries.
     pub idempotency_key: Option<String>,
     pub message: UserContent,

@@ -9,13 +9,17 @@
 
 use std::sync::LazyLock;
 
-use adam::channel::{Channel, ChannelDefinition, ChannelResponse, ChannelSendOptions, define_channel, post};
+use adam::channel::{
+    Channel, ChannelDefinition, ChannelResponse, ChannelSendOptions, define_channel, post,
+};
 use adam_protocol::{AudienceCaller, ChannelAudience};
 
 static CHANNEL: LazyLock<Channel> = LazyLock::new(|| {
     define_channel(
         ChannelDefinition::<()>::new(vec![post("/target", |_request, _args| async {
-            Ok(ChannelResponse::ok_json(&adam::serde_json::json!({ "ok": true })))
+            Ok(ChannelResponse::ok_json(
+                &adam::serde_json::json!({ "ok": true }),
+            ))
         })])
         .audience(|input| {
             Ok(match &input.caller {
@@ -38,6 +42,8 @@ static CHANNEL: LazyLock<Channel> = LazyLock::new(|| {
                     input.message.clone(),
                     ChannelSendOptions {
                         auth: input.auth.clone(),
+                        idempotency_key: input.idempotency_key,
+                        output_schema: input.output_schema,
                         ..Default::default()
                     },
                 )

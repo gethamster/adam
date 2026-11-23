@@ -84,6 +84,7 @@ async fn delegates_to_the_target_channel_s_receive_with_a_per_target_send() {
         .send(
             "hello",
             CrossChannelSendOptions {
+                output_schema: None,
                 idempotency_key: Some("outer-key".into()),
                 task_delivery_policy: None,
                 auth: Some(auth("u")),
@@ -224,6 +225,7 @@ async fn forwards_auth_to_the_target_receive_verbatim() {
         .send(
             "go",
             CrossChannelSendOptions {
+                output_schema: None,
                 idempotency_key: None,
                 task_delivery_policy: None,
                 auth: Some(auth.clone()),
@@ -248,7 +250,11 @@ fn forwarding_channel(name: &str) -> (CrossChannelTarget, Channel) {
             ctx.from("alice")?
                 .send(
                     input.message,
-                    crate::channel_operations::ChannelSendOptions::with_auth(input.auth),
+                    crate::channel_operations::ChannelSendOptions {
+                        auth: input.auth,
+                        output_schema: input.output_schema,
+                        ..Default::default()
+                    },
                 )
                 .await
         }),
@@ -353,6 +359,7 @@ async fn layer_neutral_send_options_use_the_same_registered_receiver_and_key_val
     let registered = make_channel("native-options");
     let to = to_fn(vec![registered.target.clone()]);
     let options = adam_definitions::channel::CrossChannelSendOptions {
+        output_schema: None,
         idempotency_key: Some("session-a:call-a:handoff".into()),
         auth: Some(auth("recipient")),
         turn_policy: None,
@@ -377,4 +384,31 @@ async fn layer_neutral_send_options_use_the_same_registered_receiver_and_key_val
             .principal_id,
         "recipient"
     );
+}
+
+#[tokio::test]
+async fn forwards_only_the_requested_turn_schema_through_the_authored_receiver() {
+    let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}}});
+    for expected in [schema.clone(), serde_json::Value::Null] {
+        let runtime = Arc::new(RecordingRuntime::unowned());
+        let (target, definition) = forwarding_channel("reports");
+        create_cross_channel_to_fn(runtime.clone(), vec![target])(&*definition, json!({}))
+            .unwrap()
+            .send(
+                "work",
+                CrossChannelSendOptions {
+                    output_schema: expected.as_object().cloned(),
+                    auth: Some(auth("alice")),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let created = runtime.created.lock();
+        assert_eq!(
+            created[0].input.output_schema,
+            expected.as_object().cloned()
+        );
+        assert_eq!(created[0].auth, Some(auth("alice")));
+    }
 }

@@ -90,3 +90,150 @@ async fn a_markdown_schedule_settles_its_turn_and_preserves_the_unattended_sessi
     )
     .await;
 }
+
+async fn authored_schedule_schema_turns() {
+    use adam_channel::channel_operations::ChannelSendOptions;
+    use adam_channel::define_channel::{ChannelDefinition, define_channel};
+    use adam_channel::resolved::ResolvedChannelDefinition;
+    use adam_channel::routes::route_handler;
+    use adam_definitions::schedule::{ProactiveSendOptions, ScheduleRunFn};
+
+    let h = harness().await;
+    let channel = define_channel(
+        ChannelDefinition::<()>::new(Vec::new())
+            .kind_hint("http")
+            .receive(|input, ctx| async move {
+                ctx.from("report")?
+                    .send(
+                        input.message,
+                        ChannelSendOptions {
+                            auth: input.auth,
+                            idempotency_key: input.idempotency_key,
+                            output_schema: input.output_schema,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+            }),
+    );
+    let resolved = ResolvedChannelDefinition {
+        name: "reports".into(),
+        method: adam_definitions::channel::ChannelRouteMethod::Post,
+        url_path: "/reports".into(),
+        cors: None,
+        fetch: route_handler(|_, _| async {
+            Ok(adam_channel::http::ChannelResponse::new(
+                http::StatusCode::NOT_FOUND,
+            ))
+        }),
+        handler: None,
+        websocket: None,
+        receive: channel.receive.clone(),
+        definition: Some(channel.clone()),
+        adapter: Some(channel.adapter.clone()),
+        turn_policy: None,
+        logical_path: "channels/reports.rs".into(),
+        source_id: "scheduled-reports".into(),
+        export_name: None,
+    };
+    let run: ScheduleRunFn = Arc::new(move |args| {
+        let channel = channel.clone();
+        Box::pin(async move {
+            args.to(&*channel, json!({})).send(UserContent::text("report"), ProactiveSendOptions {
+                        auth: Some(args.app_auth()),
+                idempotency_key: Some("report-1".into()),
+                output_schema: Some(json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
+                ..Default::default()
+            }).await?;
+            Ok(())
+        })
+    });
+    let result = ScheduleDispatcher::new(h.runtime.clone(), vec![resolved])
+        .trigger(ScheduleDispatchInput {
+            schedule_id: "report".into(),
+            run: Some(run),
+            markdown: None,
+        })
+        .await
+        .unwrap();
+    let sessions = result.sessions();
+    assert_eq!(sessions.len(), 1);
+    let session = &sessions[0];
+    drive(&h.engine, &session.id).await;
+    let metadata = h
+        .engine
+        .store()
+        .get_run_metadata(&session.id)
+        .await
+        .unwrap();
+    if metadata.status.is_terminal() {
+        panic!(
+            "first scheduled turn terminated: {:?}; events: {:?}",
+            h.engine.get_run(&session.id).return_value().await,
+            recorded_events(&h.runtime, &session.id).await
+        );
+    }
+    let events = recorded_events(&h.runtime, &session.id).await;
+    let results: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "result.completed")
+        .collect();
+    assert_eq!(results.len(), 1, "{events:?}");
+    assert_eq!(
+        results[0]["data"]["result"],
+        json!({"count":1,"title":"structured-output"})
+    );
+    assert!(
+        !h.engine
+            .store()
+            .get_run_metadata(&session.id)
+            .await
+            .unwrap()
+            .status
+            .is_terminal()
+    );
+    session
+        .send_delivery(
+            "ordinary follow-up",
+            SessionSendOptions::with_auth(Some(SCHEDULE_APP_AUTH.clone())),
+        )
+        .await
+        .unwrap();
+    drive(&h.engine, &session.id).await;
+    assert!(said(
+        &recorded_events(&h.runtime, &session.id).await,
+        "ordinary follow-up"
+    ));
+    assert!(
+        !h.engine
+            .store()
+            .get_run_metadata(&session.id)
+            .await
+            .unwrap()
+            .status
+            .is_terminal()
+    );
+}
+
+#[tokio::test]
+async fn an_authored_schedule_schema_reaches_a_real_native_turn_and_clears_on_next_send() {
+    install_bundle().await;
+    let mut artifacts = adam_runtime::runtime_session::read_bundled_compiled_artifacts().unwrap();
+    Arc::make_mut(&mut artifacts.manifest)
+        .node
+        .config
+        .experimental = Some(
+        adam_compiler::manifest::CompiledAgentExperimentalDefinition {
+            workflow: Some(adam_compiler::manifest::CompiledAgentWorkflowDefinition {
+                retention: Some(adam_definitions::agent::WorkflowRetention::Default),
+                ..Default::default()
+            }),
+        },
+    );
+    adam_runtime::runtime_session::with_bundled_compiled_artifacts(
+        artifacts,
+        Some("retained-scheduled-schema"),
+        Box::pin(authored_schedule_schema_turns()),
+    )
+    .await;
+}

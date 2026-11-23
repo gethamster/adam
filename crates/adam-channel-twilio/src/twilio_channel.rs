@@ -663,6 +663,7 @@ async fn handle_twilio_receive(
             ChannelSendOptions {
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,
+                output_schema: input.output_schema,
                 state: Some(state_to_json(&state)),
                 ..Default::default()
             },
@@ -1710,6 +1711,7 @@ mod tests {
 
         let session = receive(
             ReceiveInput {
+                output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
                 idempotency_key: None,
                 message: adam_protocol::UserContent::text("start"),
                 target: serde_json::json!({ "phoneNumber": "+15551234567" }),
@@ -1722,6 +1724,7 @@ mod tests {
         assert!(!session.id.is_empty());
 
         let calls = runtime.create_calls.lock();
+        assert_eq!(calls[0].input.output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
         assert_eq!(calls.len(), 1);
         assert_eq!(
             calls[0].continuation_token.as_deref(),

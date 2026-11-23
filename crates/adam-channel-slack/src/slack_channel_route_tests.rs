@@ -1547,6 +1547,19 @@ async fn receive_with_key(
     Arc<crate::testing::FakeRuntime>,
     Result<(), crate::BoxError>,
 ) {
+    receive_with_schema(channel, target, message, idempotency_key, None).await
+}
+
+async fn receive_with_schema(
+    channel: &SlackChannel,
+    target: JsonValue,
+    message: &str,
+    idempotency_key: Option<&str>,
+    output_schema: Option<adam_protocol::JsonObject>,
+) -> (
+    Arc<crate::testing::FakeRuntime>,
+    Result<(), crate::BoxError>,
+) {
     let runtime = Arc::new(crate::testing::FakeRuntime::default());
     let operations = adam_channel::channel_operations::create_channel_operations(
         adam_channel::channel_address::ChannelAddressInput {
@@ -1561,6 +1574,7 @@ async fn receive_with_key(
     let receive = channel.receive.clone().expect("slack declares receive()");
     let outcome = receive(
         adam_channel::compiled_channel::ReceiveInput {
+            output_schema,
             idempotency_key: idempotency_key.map(str::to_string),
             message: UserContent::text(message),
             target,
@@ -2882,4 +2896,26 @@ async fn invalid_generic_event_key_refuses_before_initial_post_or_native_dispatc
             .iter()
             .any(|request| request.url.path() == "/api/chat.postMessage")
     );
+}
+
+#[tokio::test]
+async fn proactive_receive_preserves_an_explicit_turn_schema() {
+    let server = slack_server().await;
+    let channel = slack_channel(config(&server));
+    let schema = json!({"type":"object","properties":{"ok":{"type":"boolean"}}});
+    for expected in [schema.clone(), serde_json::Value::Null] {
+        let (runtime, outcome) = receive_with_schema(
+            &channel,
+            json!({"channelId":"C1","threadTs":"1.0"}),
+            "work",
+            None,
+            expected.as_object().cloned(),
+        )
+        .await;
+        outcome.unwrap();
+        assert_eq!(
+            runtime.create_calls.lock()[0].input.output_schema,
+            expected.as_object().cloned()
+        );
+    }
 }
