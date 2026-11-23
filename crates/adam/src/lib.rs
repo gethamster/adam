@@ -33,7 +33,10 @@ pub use adam_instrumentation::InstrumentationProviderDefinition;
 pub use adam_macros::*;
 pub use adam_memory as memory;
 pub use adam_model as model;
-pub use adam_protocol::{False, JsonObject, JsonValue, Limit, ModelMessage, UserContent};
+pub use adam_protocol::{
+    False, InvalidSessionHistoryError, JsonObject, JsonValue, Limit, ModelMessage,
+    SessionHistoryMessage, SessionHistoryRole, UserContent,
+};
 pub use adam_runtime as runtime;
 pub use adam_session as session;
 pub use adam_tools as tools;

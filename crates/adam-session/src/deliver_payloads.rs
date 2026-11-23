@@ -72,6 +72,7 @@ pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload 
             message: payload.message.clone(),
             input_text: adam_protocol::read_input_text(&payload.extra),
             context: payload.context.clone(),
+            history: payload.history.clone(),
             output_schema: payload.output_schema.clone(),
             ..Default::default()
         };
@@ -84,6 +85,7 @@ pub fn coalesce_deliver_payloads(payloads: &[DeliverPayload]) -> DeliverPayload 
         input_responses: turn_input.input_responses,
         message: turn_input.message,
         context: turn_input.context,
+        history: turn_input.history,
         output_schema: turn_input.output_schema,
         task: has_task(&task).then_some(task),
         state,

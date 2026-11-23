@@ -82,6 +82,8 @@ pub struct EveMessageContext {
 pub struct EveMessageResult {
     pub auth: Option<SessionAuthContext>,
     pub context: Option<Vec<String>>,
+    /// Server-resolved prior conversation, authorized by the on_message hook.
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// Sets the title when creating a workflow or sending its first message after prewarming.
     pub title: Option<String>,
 }

@@ -209,6 +209,7 @@ impl ChannelAddress {
         )?;
         let delivery = self.metadata.as_ref().map(create_channel_delivery_metadata);
         let payload = normalize_send_input(send_input);
+        adam_protocol::validate_session_history(payload.history.as_deref().unwrap_or_default())?;
         let caller = session_callback_to_turn_caller(options.callback.clone(), None);
         let message = serialize_url_file_parts_in_optional_message(payload.message.clone());
         let task_delivery_policy = options.task_delivery_policy.or(self.task_delivery_policy);
@@ -223,6 +224,7 @@ impl ChannelAddress {
                 input_responses: payload.input_responses.clone(),
                 message: message.clone(),
                 context: payload.context.clone(),
+                history: payload.history.clone(),
                 output_schema: payload.output_schema.clone(),
                 task: None,
                 state: options.state.clone(),
@@ -291,6 +293,7 @@ impl ChannelAddress {
             RunInputMessage {
                 input_text: adam_protocol::read_input_text(&payload.extra),
                 context: payload.context.clone(),
+                history: payload.history.clone(),
                 message: Some(message.unwrap_or_else(|| UserContent::text(""))),
                 output_schema: payload.output_schema.clone(),
                 client_context: None,

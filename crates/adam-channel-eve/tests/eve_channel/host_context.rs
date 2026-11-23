@@ -10,6 +10,7 @@ use crate::support::{Harness, accepted_auth, assert_matches, error_of, returning
 fn hook_with_context() -> EveChannelInput {
     EveChannelInput::new(vec![returning(accepted_auth())]).on_message(|ctx, _| async move {
         Ok(EveMessageResult {
+            history: None,
             auth: default_eve_auth(&ctx),
             context: Some(vec!["hook context".into()]),
             title: None,

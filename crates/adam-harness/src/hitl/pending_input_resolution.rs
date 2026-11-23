@@ -128,6 +128,13 @@ pub fn finish_resolved_input(input: FinishResolvedInput) -> ResolvePendingInputR
     let resolved = input.resolved_step_input.as_ref();
     let mut client_context: Option<Vec<String>> = None;
     if input.defer_turn_input {
+        if let Some(history) = resolved
+            .and_then(|r| r.input.history.as_ref())
+            .filter(|h| !h.is_empty())
+        {
+            deferred.history = Some(history.clone());
+            has_deferred = true;
+        }
         if let Some(context) = resolved.and_then(|r| r.input.context.as_ref())
             && !context.is_empty()
         {
@@ -165,7 +172,9 @@ pub fn finish_resolved_input(input: FinishResolvedInput) -> ResolvePendingInputR
     if has_deferred {
         return ResolvePendingInputResult {
             consumed_message,
-            deferred_context: deferred.context.is_some() || deferred.client_context.is_some(),
+            deferred_context: deferred.context.is_some()
+                || deferred.client_context.is_some()
+                || deferred.history.is_some(),
             deferred_message: deferred.message.is_some(),
             limit_continuation: input.limit_continuation,
             outcome: ResolutionOutcome::Resolved,
@@ -217,6 +226,7 @@ pub fn compact_step_input(input: Option<&ResolvedStepInput>) -> ResolvedStepInpu
         native_approval_receipts: input.input.native_approval_receipts.clone(),
         ..Default::default()
     };
+    result.history = input.input.history.clone();
     if let Some(context) = &input.input.context
         && !context.is_empty()
     {

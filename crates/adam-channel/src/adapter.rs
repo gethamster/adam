@@ -325,6 +325,7 @@ pub fn default_deliver_result(payload: &DeliverPayload) -> Option<StepInput> {
                     .then(|| adam_protocol::read_input_text(&payload.extra))
                     .flatten(),
                 context: payload.context.clone(),
+                history: payload.history.clone(),
                 output_schema: payload.output_schema.clone(),
                 ..Default::default()
             }
@@ -338,6 +339,7 @@ pub fn default_deliver_result(payload: &DeliverPayload) -> Option<StepInput> {
             StepInput {
                 input_responses: Some(responses.clone()),
                 context: payload.context.clone(),
+                history: payload.history.clone(),
                 output_schema: payload.output_schema.clone(),
                 ..Default::default()
             }
@@ -351,10 +353,12 @@ pub fn default_deliver_result(payload: &DeliverPayload) -> Option<StepInput> {
     let has_client_context = client_context
         .as_ref()
         .is_some_and(|context| !context.is_empty());
-    if has_context || has_client_context {
+    if has_context || has_client_context || payload.history.as_ref().is_some_and(|h| !h.is_empty())
+    {
         return Some(
             StepInput {
                 context: payload.context.clone(),
+                history: payload.history.clone(),
                 output_schema: payload.output_schema.clone(),
                 ..Default::default()
             }

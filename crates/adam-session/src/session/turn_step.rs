@@ -822,6 +822,10 @@ fn run_session_step_with_completion_journal<'a>(
                     ctx.lock().set(&AUTH_KEY, previous_auth.clone().flatten());
                 }
                 if let Some(mut result) = outcome {
+                    for message in result.history.as_deref().unwrap_or_default() {
+                        adam_protocol::validate_session_history(std::slice::from_ref(message))
+                            .map_err(|error| SessionError::message(error.to_string()))?;
+                    }
                     // Adapter/serialized selectors cannot choose a native carrier.
                     result.session_delivery_carriers = None;
                     let native_origin = input.input.as_ref().and_then(|input| {
@@ -905,6 +909,7 @@ fn run_session_step_with_completion_journal<'a>(
                             carriers.message = None;
                         }
                         result.context = None;
+                        result.history = None;
                         result.client_context = None;
                         result.output_schema = None;
                     }

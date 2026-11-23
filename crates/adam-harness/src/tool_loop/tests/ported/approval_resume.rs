@@ -1093,7 +1093,7 @@ async fn defers_an_agents_announcement_until_an_approved_sibling_tool_has_produc
 }
 
 #[tokio::test]
-async fn defers_durable_and_ephemeral_context_past_the_approval_response_model_call() {
+async fn defers_imported_history_and_context_past_the_approval_response_model_call() {
     let model =
         ScriptedModel::with_provider("anthropic.messages", |_, _| Ok(text_answer("Approved.")));
     let (tool, _) = bash_tool(None);
@@ -1102,6 +1102,11 @@ async fn defers_durable_and_ephemeral_context_past_the_approval_response_model_c
     let ephemeral = "Client context:\ncurrent page";
     let mut input = approve_all(&[("approval-1", "approve")]);
     input.context = Some(vec![context.into()]);
+    input.history = Some(vec![adam_protocol::SessionHistoryMessage {
+        id: Some("approval-companion".into()),
+        role: adam_protocol::SessionHistoryRole::User,
+        text: "imported companion history".into(),
+    }]);
     let input = input.with_client_context(Some(vec![ephemeral.into()]));
 
     let first = harness
@@ -1115,6 +1120,10 @@ async fn defers_durable_and_ephemeral_context_past_the_approval_response_model_c
     let first_text = serde_json::to_string(&first_messages).unwrap();
     assert!(!first_text.contains("linear_context"), "{first_text}");
     assert!(!first_text.contains("current page"), "{first_text}");
+    assert!(
+        !first_text.contains("imported companion history"),
+        "{first_text}"
+    );
 
     let second = harness.run_step(first.session, None).await.unwrap();
 
@@ -1139,7 +1148,7 @@ async fn defers_durable_and_ephemeral_context_past_the_approval_response_model_c
         "{:?}",
         second_messages.last()
     );
-    let tail: Vec<JsonValue> = second_messages[second_messages.len() - 2..]
+    let tail: Vec<JsonValue> = second_messages[second_messages.len() - 3..]
         .iter()
         .map(strip_options)
         .collect();
@@ -1147,6 +1156,7 @@ async fn defers_durable_and_ephemeral_context_past_the_approval_response_model_c
         tail,
         vec![
             json!({ "content": ephemeral, "kind": "context.instruction", "role": "user" }),
+            json!({ "content": "imported companion history", "kind": "user", "role": "user", "metadata":{"eve.imported":true} }),
             json!({ "content": context, "kind": "context.instruction", "role": "user" }),
         ]
     );

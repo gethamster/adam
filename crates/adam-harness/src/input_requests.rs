@@ -40,6 +40,10 @@ pub fn has_step_input(input: Option<&StepInput>) -> bool {
     };
     input.message.is_some()
         || input
+            .history
+            .as_ref()
+            .is_some_and(|history| !history.is_empty())
+        || input
             .input_responses
             .as_ref()
             .is_some_and(|r| !r.is_empty())
@@ -822,6 +826,7 @@ pub(crate) fn promote_authenticated_typed_answers(
     result.input_text = None;
     result.message_source_delivery_id = None;
     result.context = None;
+    result.history = None;
     result.client_context = None;
     Ok(Some(result))
 }

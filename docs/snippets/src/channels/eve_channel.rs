@@ -58,6 +58,7 @@ pub fn eve_channel_with_on_message() -> Channel {
                     .unwrap_or_else(|| "anonymous".to_string());
                 let _ = message;
                 Ok(EveMessageResult {
+                    history: None,
                     auth: ctx.eve.caller.clone(),
                     context: Some(vec![format!("HTTP caller {caller_id} sent a message")]),
                     title: None,

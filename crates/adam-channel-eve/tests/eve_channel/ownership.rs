@@ -147,6 +147,7 @@ async fn owner_can_use_session_and_on_message_cannot_transfer_ownership() {
             .enforce_session_ownership(true)
             .on_message(|_, _| async {
                 Ok(EveMessageResult {
+                    history: None,
                     auth: Some(override_auth()),
                     ..Default::default()
                 })

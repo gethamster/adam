@@ -53,6 +53,12 @@ unavailable ownership lookup returns 503. Custom hosts must install
 `RouteInvocationRuns`; the standard engine host supplies it. Authentication
 remains responsible for current invitations and project grants.
 
+An `on_message` hook can return `EveMessageResult.history` after loading and authorizing the
+caller's stored conversation. Adam validates the plain user/assistant text contract before
+creating or dispatching work, preserves the hook's dispatch auth, and passes history through
+native create and fixed-session sends. An invalid import fails the hook request before runtime
+admission. Browser request fields do not supply this server-resolved history.
+
 ## Routes
 
 The default eve channel inspects the agent, creates sessions, accepts callbacks and task input,

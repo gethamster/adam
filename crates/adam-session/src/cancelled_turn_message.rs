@@ -23,7 +23,11 @@ pub async fn preserve_cancelled_turn_message(
 ) -> SessionResult<HarnessSession> {
     let Some(message) = normalize_user_content(input.and_then(|input| input.message.as_ref()))
     else {
-        return Ok(session.clone());
+        let mut history = session.history.clone();
+        history.extend(adam_harness::messages::create_imported_history_messages(
+            input.and_then(|i| i.history.as_deref()).unwrap_or_default(),
+        ));
+        return Ok(session.with_history(history));
     };
     let content = stage_attachments_to_sandbox(message).await?;
     let message = match framework_message_kind_for_step_input(input) {
@@ -31,6 +35,9 @@ pub async fn preserve_cancelled_turn_message(
         None => create_user_message(UserMessageKind::User, content, None),
     };
     let mut history = session.history.clone();
+    history.extend(adam_harness::messages::create_imported_history_messages(
+        input.and_then(|i| i.history.as_deref()).unwrap_or_default(),
+    ));
     history.push(message);
     Ok(session.with_history(history))
 }
@@ -39,6 +46,29 @@ pub async fn preserve_cancelled_turn_message(
 mod tests {
     use super::*;
     use adam_protocol::UserContent;
+
+    #[tokio::test]
+    async fn preserves_imported_roles_before_a_cancelled_message_or_history_only_turn() {
+        for message in [None, Some(UserContent::text("current"))] {
+            let input = StepInput {
+                history: Some(vec![adam_protocol::SessionHistoryMessage {
+                    id: Some("app-id".into()),
+                    role: adam_protocol::SessionHistoryRole::Assistant,
+                    text: "prior reply".into(),
+                }]),
+                message: message.clone(),
+                ..Default::default()
+            };
+            let next = preserve_cancelled_turn_message(&HarnessSession::default(), Some(&input))
+                .await
+                .unwrap();
+            assert_eq!(
+                next.history[0],
+                adam_protocol::ModelMessage::assistant_text("prior reply")
+            );
+            assert_eq!(next.history.len(), if message.is_some() { 2 } else { 1 });
+        }
+    }
 
     /// Port of eve's "preserves the framework kind on a cancelled task delivery".
     #[tokio::test]

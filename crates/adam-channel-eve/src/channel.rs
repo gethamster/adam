@@ -735,6 +735,7 @@ async fn create_session_route(
         None => OnMessageOutcome {
             auth: forwarded.auth().clone().into(),
             context: None,
+            history: None,
             title: None,
         },
         Some(message) => try_response!(
@@ -779,6 +780,7 @@ async fn create_session_route(
                 message_result.context.clone(),
                 body.durable_context.as_ref(),
             ),
+            history: message_result.history.clone(),
             output_schema: body.output_schema.clone(),
             client_context: body.context.clone(),
             state: None,
@@ -888,6 +890,7 @@ async fn session_message_route(
     }
 
     let mut context = None;
+    let mut history = None;
     let mut title = None;
     let mut dispatch_auth = Some(forwarded.auth().clone());
     if let Some(message) = &body.message {
@@ -902,6 +905,7 @@ async fn session_message_route(
             .await
         );
         context = message_result.context;
+        history = message_result.history;
         title = message_result.title;
         dispatch_auth = message_result.auth;
     }
@@ -933,6 +937,7 @@ async fn session_message_route(
                     .send_delivery(
                         body.message.clone().expect("parsed message"),
                         SessionSendOptions {
+                            history: history.clone(),
                             delivery,
                             title,
                             turn_policy: body.turn_policy,
@@ -961,6 +966,7 @@ async fn session_message_route(
                         .clone()
                         .unwrap_or_else(|| adam_protocol::UserContent::text("")),
                     SessionSendOptions {
+                        history,
                         delivery,
                         title,
                         turn_policy: body.turn_policy,

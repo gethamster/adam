@@ -40,6 +40,7 @@ pub struct SessionDeliveryOptions {
 /// Options for sending a message through a fixed session handle.
 #[derive(Clone, Debug, Default)]
 pub struct SessionSendOptions {
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     pub delivery: SessionDeliveryOptions,
     /// Initial workflow title for a prewarmed session.
     pub title: Option<String>,
@@ -171,6 +172,7 @@ impl Session {
         adam_protocol::session::validate_delivery_idempotency_key(
             options.delivery.idempotency_key.as_deref(),
         )?;
+        adam_protocol::validate_session_history(options.history.as_deref().unwrap_or_default())?;
         let delivery = self.create_delivery(options.delivery.delivery_id.as_deref());
         let caller = session_callback_to_turn_caller(
             options.delivery.callback.clone(),
@@ -181,6 +183,7 @@ impl Session {
         let payload = DeliverPayload {
             message: Some(serialize_url_file_parts_in_message(message.into())),
             context: options.delivery.context.clone(),
+            history: options.history.clone(),
             output_schema: options.delivery.output_schema.clone(),
             extra,
             ..Default::default()

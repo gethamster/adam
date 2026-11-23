@@ -19,6 +19,7 @@ use crate::session::{Session, validate_input_responses};
 /// Options for sending a message from a channel-local continuation address.
 #[derive(Clone, Debug, Default)]
 pub struct ChannelSendOptions {
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// What the person typed when `message` adds speaker attribution or other model context.
     pub answer_text: Option<String>,
     pub idempotency_key: Option<String>,
@@ -102,6 +103,7 @@ impl ChannelSource {
     ) -> Result<Session, BoxError> {
         let mut payload = SendPayload {
             context: options.context.clone(),
+            history: options.history.clone(),
             message: Some(message.into()),
             output_schema: options.output_schema.clone(),
             ..Default::default()
@@ -118,6 +120,7 @@ impl ChannelSource {
     ) -> Result<crate::delivery::Delivery, BoxError> {
         let mut payload = SendPayload {
             context: options.context.clone(),
+            history: options.history.clone(),
             message: Some(message.into()),
             output_schema: options.output_schema.clone(),
             ..Default::default()

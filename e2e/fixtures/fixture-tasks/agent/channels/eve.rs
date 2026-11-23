@@ -90,6 +90,7 @@ pub fn __adam_default() -> Export {
             let anonymous = header(&ctx.eve.request, ANONYMOUS_TASK_CREATOR_HEADER).as_deref()
                 == Some("1");
             Ok::<_, adam::channels::eve::BoxError>(EveMessageResult {
+ history: None,
                 auth: if anonymous { None } else { ctx.eve.caller },
                 context: None,
                 title: None,

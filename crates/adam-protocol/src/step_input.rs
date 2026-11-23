@@ -106,6 +106,13 @@ pub struct StepInput {
     /// before the delivery message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Vec<String>>,
+    /// Plain user/assistant history imported before context and the current message.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::deserialize_optional_imported_history"
+    )]
+    pub history: Option<Vec<crate::SessionHistoryMessage>>,
     /// Run-scoped schema that replaces the session's current output schema when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,

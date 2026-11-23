@@ -203,6 +203,15 @@ impl ToolLoopHarness {
         session: HarnessSession,
         input: Option<StepInput>,
     ) -> HarnessResult<StepResult> {
+        let (session, input) = crate::messages::take_pending_imported_history(session, input)?;
+        for message in input
+            .as_ref()
+            .and_then(|i| i.history.as_deref())
+            .unwrap_or_default()
+        {
+            adam_protocol::validate_session_history(std::slice::from_ref(message))
+                .map_err(|error| HarnessError::type_error(error.to_string()))?;
+        }
         crate::turn_tag_state::try_get_turn_usage_state(session.state.as_ref())?;
         crate::session_limit_enforcement::reject_legacy_usage_authority(&session)?;
         if let Some(ctx) = current_context() {
@@ -1498,6 +1507,7 @@ impl<'a> StepExecution<'a> {
                     && input.input_responses.is_none()
                     && input.attributed_input_responses.is_none()
                     && input.context.is_none()
+                    && input.history.is_none()
                     && input.client_context.is_none()
                     && input.output_schema.is_none()
                     && input.runtime_action_results.is_none()
@@ -2133,6 +2143,7 @@ impl<'a> StepExecution<'a> {
                 }
                 if pending.deferred_context {
                     steering.context = None;
+                    steering.history = None;
                     steering.client_context = None;
                 }
                 if has_step_input(Some(&steering))
@@ -2185,6 +2196,7 @@ impl<'a> StepExecution<'a> {
                 }
                 if pending.deferred_context {
                     steering.context = None;
+                    steering.history = None;
                     steering.client_context = None;
                 }
                 if has_step_input(Some(&steering))
@@ -2236,7 +2248,16 @@ impl<'a> StepExecution<'a> {
                 create_framework_user_message(UserMessageKind::ContextInstruction, content)
             })
             .collect();
-        let mut prepared_turn_input: Vec<ModelMessage> = Vec::new();
+        let mut prepared_turn_input = if pending.deferred_context {
+            Vec::new()
+        } else {
+            crate::messages::create_imported_history_messages(
+                effective_step_input
+                    .as_ref()
+                    .and_then(|i| i.history.as_deref())
+                    .unwrap_or_default(),
+            )
+        };
         if let Some(context) = effective_step_input
             .as_ref()
             .and_then(|input| input.context.as_ref())
@@ -4563,6 +4584,7 @@ fn take_steering_input(input: &mut StepInput) -> StepInput {
         input_text: input.input_text.take(),
         message_source_delivery_id: input.message_source_delivery_id.take(),
         context: input.context.take(),
+        history: input.history.take(),
         client_context: input.client_context.take(),
         framework_message_kind: input.framework_message_kind.take(),
         text_responses_disabled: input.text_responses_disabled,

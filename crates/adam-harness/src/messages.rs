@@ -65,6 +65,62 @@ pub fn validate_harness_model_messages(
     Ok(messages)
 }
 
+pub const PENDING_HISTORY_STATE_KEY: &str = "eve.session.pendingHistory";
+
+/// Prewarmed history joins the first real message inside the durable harness step.
+pub fn take_pending_imported_history(
+    session: crate::types::HarnessSession,
+    input: Option<StepInput>,
+) -> HarnessResult<(crate::types::HarnessSession, Option<StepInput>)> {
+    let Some(incoming) = input
+        .as_ref()
+        .filter(|i| i.message.is_some() || i.history.as_ref().is_some_and(|h| !h.is_empty()))
+    else {
+        return Ok((session, input));
+    };
+    let Some(pending) = session.state_value(PENDING_HISTORY_STATE_KEY) else {
+        return Ok((session, input));
+    };
+    let history: Vec<adam_protocol::SessionHistoryMessage> =
+        serde_json::from_value(pending.clone())
+            .map_err(|error| HarnessError::type_error(error.to_string()))?;
+    adam_protocol::validate_session_history(&history)
+        .map_err(|error| HarnessError::type_error(error.to_string()))?;
+    let seeded = coalesce_turn_inputs(
+        &StepInput {
+            history: Some(history),
+            ..Default::default()
+        },
+        incoming,
+    );
+    Ok((
+        session.without_state_entry(PENDING_HISTORY_STATE_KEY),
+        Some(seeded),
+    ))
+}
+
+/// Converts app-owned text to ordinary model history, without tool or execution metadata.
+pub fn create_imported_history_messages(
+    history: &[adam_protocol::SessionHistoryMessage],
+) -> Vec<ModelMessage> {
+    history
+        .iter()
+        .map(|entry| match entry.role {
+            adam_protocol::SessionHistoryRole::User => create_user_message(
+                UserMessageKind::User,
+                entry.text.clone(),
+                Some(JsonObject::from_iter([(
+                    "eve.imported".into(),
+                    true.into(),
+                )])),
+            ),
+            adam_protocol::SessionHistoryRole::Assistant => {
+                ModelMessage::assistant_text(entry.text.clone())
+            }
+        })
+        .collect()
+}
+
 /// Marks an execution-owned delivery so its model message retains provenance.
 pub fn mark_framework_step_input(mut input: StepInput, kind: UserMessageKind) -> StepInput {
     input.framework_message_kind = Some(kind);
@@ -171,6 +227,10 @@ pub fn coalesce_turn_inputs(a: &StepInput, b: &StepInput) -> StepInput {
             a.message_auth.clone()
         },
         context,
+        history: match (&a.history, &b.history) {
+            (None, None) => None,
+            (left, right) => Some(left.iter().chain(right).flatten().cloned().collect()),
+        },
         output_schema,
         runtime_action_results: None,
         client_context: ephemeral_context,
@@ -200,7 +260,10 @@ pub fn normalize_user_content(content: Option<&UserContent>) -> Option<UserConte
 
 /// The user-role messages one step input contributes (`createTurnInputMessages`).
 pub fn create_turn_input_messages(input: Option<&StepInput>) -> Vec<ModelMessage> {
-    let mut messages: Vec<ModelMessage> = input
+    let mut messages = create_imported_history_messages(
+        input.and_then(|i| i.history.as_deref()).unwrap_or_default(),
+    );
+    let context_messages: Vec<ModelMessage> = input
         .and_then(|input| input.client_context.clone())
         .unwrap_or_default()
         .into_iter()
@@ -211,6 +274,7 @@ pub fn create_turn_input_messages(input: Option<&StepInput>) -> Vec<ModelMessage
         )
         .map(|content| create_framework_user_message(UserMessageKind::ContextInstruction, content))
         .collect();
+    messages.extend(context_messages);
     let Some(content) = normalize_user_content(input.and_then(|input| input.message.as_ref()))
     else {
         return messages;

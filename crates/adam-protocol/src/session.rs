@@ -366,6 +366,13 @@ pub struct DeliverPayload {
     pub message: Option<UserContent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Vec<String>>,
+    /// Plain user/assistant history imported before context and the current message.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::deserialize_optional_session_history"
+    )]
+    pub history: Option<Vec<crate::SessionHistoryMessage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_schema: Option<JsonObject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

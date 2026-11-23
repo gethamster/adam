@@ -13,6 +13,14 @@ use crate::support::{
     override_auth, returning,
 };
 
+fn imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![adam_protocol::SessionHistoryMessage {
+        id: Some("app-history".into()),
+        role: adam_protocol::SessionHistoryRole::User,
+        text: "authorized history".into(),
+    }]
+}
+
 fn counter() -> Arc<AtomicUsize> {
     Arc::new(AtomicUsize::new(0))
 }
@@ -39,6 +47,7 @@ async fn runs_after_auth_on_create_requests_and_keeps_returned_context_durable()
                 );
                 assert_eq!(message, UserContent::text("What word is selected?"));
                 Ok(EveMessageResult {
+                    history: Some(imported_history()),
                     auth: default_eve_auth(&ctx),
                     context: Some(vec!["Authenticated caller profile: enterprise".into()]),
                     title: Some("HTTP run".into()),
@@ -56,6 +65,7 @@ async fn runs_after_auth_on_create_requests_and_keeps_returned_context_durable()
     let created = harness.created();
     assert_eq!(created.len(), 1);
     let run = &created[0];
+    assert_eq!(run.input.history, Some(imported_history()));
     assert_eq!(
         run.input.message,
         Some(UserContent::text("What word is selected?"))
@@ -77,6 +87,7 @@ async fn runs_after_auth_on_create_requests_and_keeps_returned_context_durable()
 async fn passes_first_message_auth_context_and_title_to_a_prewarmed_session() {
     let input = EveChannelInput::new(vec![returning(accepted_auth())]).on_message(|_, _| async {
         Ok(EveMessageResult {
+            history: Some(imported_history()),
             auth: Some(override_auth()),
             context: Some(vec!["first context".into()]),
             title: Some("First chat".into()),
@@ -93,7 +104,7 @@ async fn passes_first_message_auth_context_and_title_to_a_prewarmed_session() {
         &sends[0],
         &json!({
             "auth": serde_json::to_value(override_auth()).unwrap(),
-            "payload": { "message": "Hello", "context": ["first context"] },
+            "payload": { "message": "Hello", "context": ["first context"], "history": serde_json::to_value(imported_history()).unwrap() },
             "title": "First chat",
         }),
     );
@@ -104,6 +115,7 @@ async fn passes_first_message_auth_context_and_title_to_a_prewarmed_session() {
 async fn uses_auth_returned_from_onmessage_for_create_requests() {
     let input = EveChannelInput::new(vec![returning(accepted_auth())]).on_message(|_, _| async {
         Ok(EveMessageResult {
+            history: None,
             auth: Some(override_auth()),
             context: Some(vec!["override context".into()]),
             title: None,
@@ -129,6 +141,7 @@ async fn uses_auth_returned_from_onmessage_for_create_requests() {
 async fn keeps_route_authentication_separate_from_onmessage_session_auth() {
     let input = EveChannelInput::new(vec![returning(accepted_auth())]).on_message(|_, _| async {
         Ok(EveMessageResult {
+            history: None,
             auth: None,
             context: Some(vec!["anonymous session projection".into()]),
             title: None,
@@ -152,6 +165,7 @@ async fn does_not_run_onmessage_when_auth_rejects() {
             calls.fetch_add(1, Ordering::SeqCst);
             async {
                 Ok(EveMessageResult {
+                    history: None,
                     context: Some(vec!["never".into()]),
                     ..Default::default()
                 })
@@ -174,6 +188,7 @@ async fn does_not_run_onmessage_when_auth_rejects() {
 async fn allows_onmessage_to_dispatch_with_an_empty_context_array() {
     let input = none_input().on_message(|_, _| async {
         Ok(EveMessageResult {
+            history: None,
             auth: None,
             context: Some(Vec::new()),
             title: None,
@@ -213,6 +228,7 @@ async fn rejects_combined_messages_and_input_responses_on_continue_requests() {
             calls.fetch_add(1, Ordering::SeqCst);
             async move {
                 Ok(EveMessageResult {
+                    history: None,
                     auth: default_eve_auth(&ctx),
                     context: Some(vec!["Authenticated continuation context".into()]),
                     title: None,
@@ -243,6 +259,7 @@ async fn does_not_run_onmessage_for_inputresponses_only_continue_requests() {
             calls.fetch_add(1, Ordering::SeqCst);
             async {
                 Ok(EveMessageResult {
+                    history: None,
                     auth: Some(override_auth()),
                     context: Some(vec!["never".into()]),
                     title: None,
@@ -380,4 +397,31 @@ async fn returns_session_not_active_instead_of_starting_a_replacement_session() 
 /// Continuation payload helpers shared with the HITL cases.
 pub(crate) fn payload_client_context(send: &serde_json::Value) -> Option<Vec<String>> {
     client_context(&send["payload"])
+}
+
+#[tokio::test]
+async fn invalid_server_history_refuses_before_creating_or_dispatching_work() {
+    let input =
+        EveChannelInput::new(vec![returning(accepted_auth())]).on_message(|ctx, _| async move {
+            Ok(EveMessageResult {
+                auth: default_eve_auth(&ctx),
+                history: Some(vec![adam_protocol::SessionHistoryMessage {
+                    id: None,
+                    role: adam_protocol::SessionHistoryRole::User,
+                    text: " ".into(),
+                }]),
+                ..Default::default()
+            })
+        });
+    let h = Harness::new(input);
+    assert_eq!(
+        h.create(json!({"message":"hello"})).await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(h.created().is_empty());
+    assert_eq!(
+        h.continue_session(json!({"message":"hello"})).await.status,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(h.runtime.send_json().is_empty());
 }

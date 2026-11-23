@@ -11,6 +11,7 @@ pub struct SendPayload {
     /// Context strings contributed by the channel; each is appended as a user message before
     /// the delivery message and persisted across the session.
     pub context: Option<Vec<String>>,
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// Run-scoped JSON schema the turn's result must match.
     pub output_schema: Option<JsonObject>,
     /// Channel-specific extra fields forwarded to the adapter's `deliver` hook.

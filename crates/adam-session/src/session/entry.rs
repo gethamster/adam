@@ -165,6 +165,12 @@ async fn run_session_entry(
             session_id: session_id.clone(),
             output_schema: input.input.output_schema.clone(),
             task_id: input.task_id.clone(),
+            pending_history: input
+                .input
+                .message
+                .is_none()
+                .then(|| input.input.history.clone())
+                .flatten(),
         },
     )
     .await
@@ -318,6 +324,7 @@ fn create_initial_delivery(
     let mut payload = DeliverPayload {
         message: Some(message),
         context: input.input.context.clone(),
+        history: input.input.history.clone(),
         output_schema: input.input.output_schema.clone(),
         state: input.input.state.clone(),
         ..Default::default()

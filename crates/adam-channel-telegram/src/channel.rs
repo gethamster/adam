@@ -670,6 +670,7 @@ async fn deliver_telegram(
             return Ok(Some(ChannelDeliveryReplacement {
                 input_responses: Some(resolved),
                 context: payload.context.clone(),
+                history: payload.history.clone(),
                 ..Default::default()
             }));
         }
@@ -677,6 +678,7 @@ async fn deliver_telegram(
             return Ok(Some(ChannelDeliveryReplacement {
                 message: Some(message.clone()),
                 context: payload.context.clone(),
+                history: payload.history.clone(),
                 ..Default::default()
             }));
         }

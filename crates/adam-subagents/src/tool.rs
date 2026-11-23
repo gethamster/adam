@@ -173,6 +173,7 @@ pub fn build_subagent_run_input(input: BuildSubagentRunInput<'_>) -> SubagentRun
         continuation_conflict_command: None,
         initiator_auth: Some(initiator_auth),
         input: RunInputMessage {
+            history: None,
             input_text: None,
             message: Some(UserContent::Text(message)),
             context: None,

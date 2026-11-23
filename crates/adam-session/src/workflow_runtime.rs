@@ -284,6 +284,8 @@ impl SessionRuntime {
     ) -> SessionResult<Option<String>> {
         adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())
             .map_err(|error| SessionError::message(error.to_string()))?;
+        adam_protocol::validate_session_history(input.input.history.as_deref().unwrap_or_default())
+            .map_err(|error| SessionError::message(error.to_string()))?;
         let submission_id = crate::invocation_start::submission_run_id(&input);
         if let (Some(run_id), Some(metadata)) = (&submission_id, &input.external_invocation)
             && let Some(existing) =
@@ -429,6 +431,7 @@ impl SessionRuntime {
                 input_text: input.input.input_text.clone(),
                 message: input.input.message.clone(),
                 context: input.input.context.clone(),
+                history: input.input.history.clone(),
                 output_schema: input.input.output_schema.clone(),
                 client_context: input.input.client_context.clone(),
                 state: input.input.state.clone(),
@@ -732,6 +735,11 @@ impl SessionRuntime {
         if !self.supports_delivery_publication() {
             return Err(Box::new(DeliveryRuntimeError::UnsupportedProfile));
         }
+        if let DeliveryCommand::Send(send) | DeliveryCommand::Respond(send) = &command {
+            adam_protocol::validate_session_history(
+                send.payload.history.as_deref().unwrap_or_default(),
+            )?;
+        }
         if matches!(&command,DeliveryCommand::Respond(command) if command.turn_policy.is_some() || command.task_delivery_policy.is_some())
         {
             return Err(Box::new(SessionError::message(
@@ -863,6 +871,10 @@ impl SessionRuntime {
     ) -> SessionResult<SessionCommandResult> {
         let key = address.logical_token()?;
         if let SessionCommand::Send(send) = &command {
+            adam_protocol::validate_session_history(
+                send.payload.history.as_deref().unwrap_or_default(),
+            )
+            .map_err(|error| SessionError::message(error.to_string()))?;
             adam_protocol::session::validate_delivery_idempotency_key(
                 send.idempotency_key.as_deref(),
             )
@@ -1060,6 +1072,7 @@ impl Runtime for SessionRuntime {
             input_text: input.input.input_text.clone(),
             message: input.input.message.clone(),
             context: input.input.context.clone(),
+            history: input.input.history.clone(),
             output_schema: input.input.output_schema.clone(),
             state: input.input.state.clone(),
             client_context: input.input.client_context.clone(),
@@ -1070,6 +1083,7 @@ impl Runtime for SessionRuntime {
             let mut payload = adam_protocol::DeliverPayload {
                 message: input.input.message.clone(),
                 context: input.input.context.clone(),
+                history: input.input.history.clone(),
                 output_schema: input.input.output_schema.clone(),
                 state: input.input.state.clone(),
                 ..Default::default()

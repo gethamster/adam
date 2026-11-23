@@ -190,7 +190,7 @@ async fn resolver_notes_keep_safe_reasons_and_private_causes_separate_at_the_act
     for entry in entries {
         assert_eq!(entry["adapter_kind"], "custom-channel");
         assert!(
-            entry.get("error").is_none(),
+            !entry.contains_key("error"),
             "resolver causes may contain credentials"
         );
         assert!(!format!("{entry:?}").contains("private-token"));

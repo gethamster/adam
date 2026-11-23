@@ -18,6 +18,7 @@ pub struct CreateSessionStepInput {
     pub serialized_context: JsonObject,
     pub session_id: String,
     pub output_schema: Option<JsonObject>,
+    pub pending_history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     pub task_id: Option<String>,
 }
 
@@ -27,7 +28,7 @@ pub async fn create_session_step(
     ctx: &WorkflowCtx,
     input: CreateSessionStepInput,
 ) -> SessionResult<DurableSessionState> {
-    let payload = serde_json::json!({
+    let mut payload = serde_json::json!({
         "continuationToken": input.continuation_token,
         "limits": input.limits,
         "rootSessionId": input.root_session_id,
@@ -36,6 +37,9 @@ pub async fn create_session_step(
         "outputSchema": input.output_schema,
         "taskId": input.task_id,
     });
+    if let Some(history) = input.pending_history.filter(|h| !h.is_empty()) {
+        payload["pendingHistory"] = serde_json::to_value(history)?;
+    }
     let value = ctx
         .step("createSession", payload, |_step, input| async move {
             create_session_state(input)
@@ -84,6 +88,23 @@ async fn create_session_state(input: JsonValue) -> SessionResult<JsonValue> {
         },
         &effective_agent.turn_agent,
     )?;
+    let session = match input.get("pendingHistory").filter(|v| !v.is_null()) {
+        None => session,
+        Some(history) => {
+            let messages: Vec<adam_protocol::SessionHistoryMessage> =
+                serde_json::from_value(history.clone())?;
+            adam_protocol::validate_session_history(&messages)
+                .map_err(|error| SessionError::message(error.to_string()))?;
+            if messages.is_empty() {
+                session
+            } else {
+                session.with_state_entry(
+                    adam_harness::messages::PENDING_HISTORY_STATE_KEY,
+                    history.clone(),
+                )
+            }
+        }
+    };
     Ok(serde_json::to_value(create_durable_session_state(
         &session,
     ))?)

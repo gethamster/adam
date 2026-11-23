@@ -29,6 +29,7 @@ mod early_finish_workflow;
 mod failed_call_recovery;
 mod held_questions;
 mod historical_approval_continuation;
+mod imported_history;
 mod local_history_repair;
 mod logging;
 mod manual_compaction;

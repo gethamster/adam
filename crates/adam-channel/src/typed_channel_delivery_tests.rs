@@ -95,6 +95,7 @@ async fn typed_delivery_only_hook_replaces_public_fields_and_preserves_original_
                 assert_eq!(payload.answer_text.as_deref(), Some("yes"));
                 assert_eq!(payload.state.unwrap()["increment"], 2);
                 Ok(Some(ChannelDeliveryReplacement {
+                    history: None,
                     message: Some(UserContent::text("Transformed display")),
                     context: Some(vec!["Replacement context".into()]),
                     input_responses: payload.input_responses,

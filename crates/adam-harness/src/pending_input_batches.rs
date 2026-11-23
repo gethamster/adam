@@ -418,6 +418,7 @@ pub fn take_deferred_message(session: &HarnessSession) -> (HarnessSession, Optio
             })
         }),
         message: Some(message),
+        history: deferred.history.take(),
         message_auth: deferred.message_auth.take(),
         input_text: deferred.input_text.take(),
         message_source_delivery_id: deferred.message_source_delivery_id.take(),

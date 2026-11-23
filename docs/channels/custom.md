@@ -164,6 +164,19 @@ source.reset(Some("Start over".to_string())).await?;
 let current_session = (args.resolve_session)("thread-123").await?;
 ```
 
+Native message sends accept `ChannelSendOptions.history` or `SessionSendOptions.history` as
+prior conversation. Each `adam::SessionHistoryMessage` has a `user` or `assistant`
+role, nonblank plain `text`, and an optional nonempty app-owned `id`. IDs must be unique within
+one send; distinct sends can reuse an app ID. JSON imports reject unknown fields, system/tool
+roles, and explicit null history. Imports retain their roles and arrive before durable context
+and the current message. They persist once in model history, including across approval deferral.
+They never answer a prompt, identify a caller, or grant tool approval. Prewarmed runtime imports
+wait for the first real message. Authored delivery hooks receive history and can retain it through
+`payload.into_replacement()`.
+
+The public `delivery.consumed` imported-history facts and current-client history projection are
+still being ported; native model-history support does not establish complete stream-27 parity.
+
 A fixed session handle (`attach_session`) is pinned: every call targets exactly one durable ID. It
 never creates, follows, or resolves a replacement.
 

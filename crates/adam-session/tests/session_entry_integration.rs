@@ -20,6 +20,9 @@ mod schedules;
 #[path = "session_entry_integration/failures.rs"]
 mod failures;
 
+#[path = "session_entry_integration/imported_history.rs"]
+mod imported_history;
+
 use std::sync::Arc;
 
 use adam_channel::adapter::ChannelAdapter;
@@ -59,6 +62,42 @@ fn test_model() -> MockModel {
             && request.messages.iter().any(|message| {
                 message.role == "user" && message.text.contains("scheduled caller context")
             });
+        if request.last_user_message.as_deref() == Some("__verify_imported_history__") {
+            let selected: Vec<_> = request
+                .messages
+                .iter()
+                .filter(|m| {
+                    [
+                        "seed-user",
+                        "seed-assistant",
+                        "seed-context",
+                        "later-user",
+                        "__verify_imported_history__",
+                    ]
+                    .contains(&m.text.as_str())
+                })
+                .map(|m| (m.role.as_str(), m.text.as_str()))
+                .collect();
+            let expected = [
+                ("user", "seed-user"),
+                ("assistant", "seed-assistant"),
+                ("user", "seed-context"),
+                ("user", "__verify_imported_history__"),
+            ];
+            let later = [
+                ("user", "seed-user"),
+                ("assistant", "seed-assistant"),
+                ("user", "seed-context"),
+                ("user", "__verify_imported_history__"),
+                ("user", "later-user"),
+                ("user", "__verify_imported_history__"),
+            ];
+            return MockModelResponse::from(if selected == expected || selected == later {
+                "native-history-verified"
+            } else {
+                "native-history-mismatch"
+            });
+        }
         if request.last_user_message.as_deref() == Some("__native_missing_output__") {
             return MockModelResponse::from("A plain reply cannot fulfill the requested schema.");
         }
@@ -298,7 +337,8 @@ fn run_input(message: &str, continuation_token: &str) -> RunInput {
 }
 
 async fn drive(engine: &Arc<Engine>, session_id: &str) {
-    engine.drive(session_id).await.expect("drive");
+    // Keep the generic native driver future off this fixture's default test stack.
+    Box::pin(engine.drive(session_id)).await.expect("drive");
 }
 
 async fn recorded_events(runtime: &Arc<SessionRuntime>, session_id: &str) -> Vec<Value> {

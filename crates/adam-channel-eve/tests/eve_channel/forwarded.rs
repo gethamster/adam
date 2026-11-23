@@ -390,6 +390,7 @@ async fn exposes_the_stamped_forwarded_principal_to_onmessage_as_the_caller() {
                     Some(&AuthAttributeValue::One(router_caller().principal_id))
                 );
                 Ok(EveMessageResult {
+                    history: None,
                     auth: default_eve_auth(&ctx),
                     ..Default::default()
                 })
@@ -433,6 +434,7 @@ async fn replaces_only_the_current_principal_on_a_trusted_continuation() {
             );
             async move {
                 Ok(EveMessageResult {
+                    history: None,
                     auth: default_eve_auth(&ctx),
                     ..Default::default()
                 })

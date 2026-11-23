@@ -30,6 +30,7 @@ pub struct RunInputMessage {
     /// Omitted only when creating a conversation session before its first turn.
     pub message: Option<UserContent>,
     pub context: Option<Vec<String>>,
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     pub output_schema: Option<JsonObject>,
     /// Adapter-owned patch delivered through the first turn hook.
     pub state: Option<JsonObject>,

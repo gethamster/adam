@@ -126,6 +126,8 @@ pub fn normalize_eve_cors_origin(origin: &EveCorsOrigin) -> CorsOrigin {
 pub struct OnMessageOutcome {
     pub auth: Option<SessionAuthContext>,
     pub context: Option<Vec<String>>,
+    /// Server-resolved prior conversation, authorized by the on_message hook.
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     pub title: Option<String>,
 }
 
@@ -154,10 +156,15 @@ pub async fn resolve_on_message(
         None => Ok(default_on_message(&ctx)),
         Some(handler) => handler(ctx, input.message).await,
     };
+    let result = result.and_then(|result| {
+        adam_protocol::validate_session_history(result.history.as_deref().unwrap_or_default())?;
+        Ok(result)
+    });
     match result {
         Ok(result) => Ok(OnMessageOutcome {
             auth: result.auth,
             context: result.context,
+            history: result.history,
             title: result.title,
         }),
         Err(error) => {
@@ -177,6 +184,7 @@ pub fn default_on_message(ctx: &EveMessageContext) -> EveMessageResult {
     EveMessageResult {
         auth: default_eve_auth(ctx),
         context: None,
+        history: None,
         title: None,
     }
 }

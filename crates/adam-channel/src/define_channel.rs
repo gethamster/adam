@@ -465,6 +465,7 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
                             message: payload.message.clone(),
                             input_responses: payload.input_responses.clone(),
                             context: payload.context.clone(),
+                            history: payload.history.clone(),
                             output_schema: payload.output_schema.clone(),
                             answer_text: adam_protocol::read_input_text(&payload.extra),
                             state: payload.state.clone(),
@@ -484,6 +485,7 @@ impl<C: Send + Sync + 'static> AdapterBehavior for DefinedChannelBehavior<C> {
                 message: replacement.message,
                 input_responses: replacement.input_responses,
                 context: replacement.context,
+                history: replacement.history,
                 output_schema: replacement.output_schema,
                 ..Default::default()
             });

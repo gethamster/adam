@@ -16,6 +16,7 @@ pub struct ChannelDelivery {
     pub message: Option<adam_protocol::UserContent>,
     pub input_responses: Option<Vec<adam_protocol::InputResponse>>,
     pub context: Option<Vec<String>>,
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     pub output_schema: Option<adam_protocol::JsonObject>,
     /// What the person typed when `message` wraps it for the model. Pending questions and
     /// approvals match this text; the model still reads `message`.
@@ -31,6 +32,7 @@ impl ChannelDelivery {
             message: self.message,
             input_responses: self.input_responses,
             context: self.context,
+            history: self.history,
             output_schema: self.output_schema,
             answer_text: self.answer_text,
         }
@@ -45,6 +47,7 @@ pub struct ChannelDeliveryReplacement {
     pub message: Option<adam_protocol::UserContent>,
     pub input_responses: Option<Vec<adam_protocol::InputResponse>>,
     pub context: Option<Vec<String>>,
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     pub output_schema: Option<adam_protocol::JsonObject>,
     /// Replaces the raw answer while keeping the model-facing `message` separate.
     pub answer_text: Option<String>,
