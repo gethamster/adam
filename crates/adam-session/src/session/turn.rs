@@ -786,7 +786,9 @@ impl SessionExecution {
                             .as_ref()
                             .map(|input| input.delivery_origins.as_slice())
                             .unwrap_or_default(),
-                        journal
+                        // Built-in execution selects consumption after its actual adapter pass.
+                        // A custom native runner retains its existing pre-run input contract.
+                        deps.step_runner.is_some() && !journal
                             .input
                             .as_ref()
                             .is_some_and(|input| input.control.is_some()),

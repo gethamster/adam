@@ -453,6 +453,7 @@ pub(super) struct CaptureInner {
     pub(super) input: JsonValue,
     pub(super) state: DeliveryState,
     ordinal: tokio::sync::Mutex<u64>,
+    owner_turn: parking_lot::Mutex<Option<String>>,
     provider_available: bool,
     provider_emitter: parking_lot::Mutex<Option<WeakProviderCallEmitFn>>,
     pub(super) decisions:
@@ -478,10 +479,10 @@ impl DeliveryCapture {
         step: &'a StepCtx,
         input: &'a JsonValue,
         origins: &'a [super::delivery_state::DeliveryOrigin],
-        control: bool,
+        consume: bool,
     ) -> futures::future::BoxFuture<'a, SessionResult<Option<Self>>> {
         Box::pin(async move {
-            begin_step(step, input, origins, control).await?;
+            begin_step(step, input, origins, consume, u64::MAX).await?;
             Self::open(step, input).await
         })
     }
@@ -551,11 +552,18 @@ impl DeliveryCapture {
             && state
                 .provider_call_prefix_complete(step.engine.store())
                 .await?;
+        let owner_turn = state
+            .terminal
+            .turns
+            .iter()
+            .find(|turn| !turn.settled)
+            .map(|turn| turn.turn_id.clone());
         Ok(Some(Self(std::sync::Arc::new(CaptureInner {
             step: step.clone(),
             input: input.clone(),
             state,
             ordinal: tokio::sync::Mutex::new(ordinal),
+            owner_turn: parking_lot::Mutex::new(owner_turn),
             provider_available,
             provider_emitter: parking_lot::Mutex::new(None),
             decisions: parking_lot::Mutex::new(Vec::new()),
@@ -571,6 +579,64 @@ impl DeliveryCapture {
             ))),
             None => Ok(()),
         }
+    }
+
+    pub(super) fn native_consume_deliveries<'a>(
+        &'a self,
+        sources: &'a [(String, usize)],
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
+        Box::pin(async move {
+            self.ensure_live()
+                .map_err(|error| self.harness_failure(error))?;
+            if sources.is_empty() {
+                return Ok(());
+            }
+            let original: super::turn_step_types::TurnStepJournalInput =
+                serde_json::from_value(self.0.input.clone()).map_err(|_| {
+                    adam_harness::HarnessError::message("Invalid native consumption source.")
+                })?;
+            let mut origins = Vec::new();
+            for (event, index) in sources {
+                let origin = original
+                    .input
+                    .as_ref()
+                    .and_then(|input| {
+                        input.delivery_origins.iter().find(|origin| {
+                            &origin.event_id == event && origin.payload_index == *index
+                        })
+                    })
+                    .ok_or_else(|| {
+                        adam_harness::HarnessError::message(
+                            "Adapted delivery has no source in the owning native step.",
+                        )
+                    })?;
+                if origins.contains(origin) {
+                    return Err(adam_harness::HarnessError::message(
+                        "Duplicate native consumption source.",
+                    ));
+                }
+                origins.push(origin.clone());
+            }
+            let capture = self.clone();
+            let handle = tokio::spawn(async move {
+                let mut ordinal = capture.0.ordinal.lock().await;
+                begin_step(&capture.0.step, &capture.0.input, &origins, true, *ordinal).await?;
+                *ordinal += 1;
+                let state =
+                    DeliveryState::load(capture.0.step.engine.store(), &capture.0.step.run_id)
+                        .await?
+                        .ok_or_else(invalid)?;
+                *capture.0.owner_turn.lock() = state
+                    .terminal
+                    .turns
+                    .iter()
+                    .find(|turn| !turn.settled)
+                    .map(|turn| turn.turn_id.clone());
+                Ok(())
+            });
+            // The same physical-write guard freezes a dropped/uncertain append before retry.
+            self.observe_provider_task(handle, true).await
+        })
     }
     pub(crate) fn harness_failure(
         &self,
@@ -1016,6 +1082,7 @@ impl DeliveryCapture {
     ) -> SessionResult<u64> {
         let mut ordinal = self.0.ordinal.lock().await;
         self.ensure_live()?;
+        let owner_turn = self.0.owner_turn.lock().clone();
         let receipt = publish_with_detail(
             &self.0.step,
             &self.0.input,
@@ -1026,14 +1093,7 @@ impl DeliveryCapture {
             SourceDetail::Normalized {
                 event: Box::new(event.clone()),
                 calls: None,
-                owner_turn: self
-                    .0
-                    .state
-                    .terminal
-                    .turns
-                    .iter()
-                    .find(|turn| !turn.settled)
-                    .map(|turn| turn.turn_id.clone()),
+                owner_turn,
             },
             vec![PublicationAppend {
                 name: "default".into(),
@@ -1134,7 +1194,8 @@ pub(crate) async fn begin_step(
     step: &StepCtx,
     input: &JsonValue,
     origins: &[super::delivery_state::DeliveryOrigin],
-    control: bool,
+    consume: bool,
+    ordinal: u64,
 ) -> SessionResult<()> {
     let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
         return Ok(());
@@ -1167,7 +1228,7 @@ pub(crate) async fn begin_step(
             delta.admitted.push(id.clone());
             facts.push(admission_fact(&state, delivery)?);
         }
-        if !control && delivery.consumed_turn.is_none() && delivery.settlement.is_none() {
+        if consume && delivery.consumed_turn.is_none() && delivery.settlement.is_none() {
             delta
                 .consumed
                 .push(adam_workflow::store::SessionDeliveryConsumption {
@@ -1210,7 +1271,7 @@ pub(crate) async fn begin_step(
         )?);
     }
     if !facts.is_empty() {
-        publish(step, input, u64::MAX, delta, facts, Vec::new()).await?;
+        publish(step, input, ordinal, delta, facts, Vec::new()).await?;
     }
     Ok(())
 }

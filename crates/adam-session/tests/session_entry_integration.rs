@@ -23,6 +23,9 @@ mod failures;
 #[path = "session_entry_integration/imported_history.rs"]
 mod imported_history;
 
+#[path = "session_entry_integration/adapted_consumption.rs"]
+mod adapted_consumption;
+
 use std::sync::Arc;
 
 use adam_channel::adapter::ChannelAdapter;
@@ -205,6 +208,7 @@ impl ModelResolver for MockResolver {
 async fn install_bundle() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
+        adapted_consumption::register_adapter();
         let config = CompiledAgentDefinition {
             has_approval: false,
             build: None,

@@ -185,7 +185,10 @@ line. The public read contract accepts empty text, empty or repeated app IDs, an
 data properties; roles must be `user` or `assistant`, text must be a string, and a supplied
 ID must be a string. A read error does not authorize resending or executing work.
 
-Public imported-history fact emission, consumption timing and current-client history
+The native built-in runner commits delivery consumption only for input retained by the
+adapter. A payload dropped there settles as ignored without starting a public turn.
+
+Public imported-history fact emission, approval-sensitive consumption timing and current-client history
 projection are still being ported; native model-history support does not establish complete
 stream-27 parity.
 

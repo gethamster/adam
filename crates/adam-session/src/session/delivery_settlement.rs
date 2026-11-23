@@ -326,13 +326,26 @@ fn live_transition(
         if !delivery.admitted || delivery.settlement.is_some() {
             continue;
         }
+        let dropped = skipped.iter().any(|origin| {
+            delivery.sources.iter().any(|source| match source {
+                adam_workflow::store::SessionNativeSource::Initial {
+                    event_id,
+                    payload_ordinal,
+                }
+                | adam_workflow::store::SessionNativeSource::Inbox {
+                    event_id,
+                    payload_ordinal,
+                    ..
+                } => event_id == &origin.event_id && *payload_ordinal == origin.payload_index,
+            })
+        });
         if let Some(control) = control {
             if !control_ids.contains(&delivery.delivery_id)
                 || !matches!(control, "clear" | "compact")
             {
                 continue;
             }
-        } else if delivery.consumed_turn.is_none() {
+        } else if delivery.consumed_turn.is_none() && !dropped {
             continue;
         }
         let selected = gate_decisions
@@ -356,19 +369,6 @@ fn live_transition(
                 })
             })
             .collect::<Vec<_>>();
-        let dropped = skipped.iter().any(|origin| {
-            delivery.sources.iter().any(|source| match source {
-                adam_workflow::store::SessionNativeSource::Initial {
-                    event_id,
-                    payload_ordinal,
-                }
-                | adam_workflow::store::SessionNativeSource::Inbox {
-                    event_id,
-                    payload_ordinal,
-                    ..
-                } => event_id == &origin.event_id && *payload_ordinal == origin.payload_index,
-            })
-        });
         let no_native_response = delivery.kind == adam_workflow::SessionProjectionKind::Respond
             && selected.is_empty()
             && !has_relay_response(state, delivery)?;

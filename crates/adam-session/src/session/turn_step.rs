@@ -745,6 +745,7 @@ fn run_session_step_with_completion_journal<'a>(
                 .validate_original_delivery_auth()
                 .map_err(SessionError::message)?;
             let mut results: Vec<StepInput> = Vec::new();
+            let mut consumed_sources = Vec::new();
             for (payload_index, payload) in delivery.payloads.iter().enumerate() {
                 // `payload.state` (`ChannelRespondOptions.state` / `ChannelSendOptions.state` reaching
                 // an already-running session) is the channel's to consume: eve's turn step hands the
@@ -913,6 +914,9 @@ fn run_session_step_with_completion_journal<'a>(
                         result.client_context = None;
                         result.output_schema = None;
                     }
+                    if let Some(origin) = native_origin {
+                        consumed_sources.push((origin.event_id.clone(), origin.payload_index));
+                    }
                     // `getBackgroundTaskDelivery(delivery)`: a task-owned delivery stamps its
                     // messages with the `execution.background_task` framework kind.
                     results.push(
@@ -925,6 +929,9 @@ fn run_session_step_with_completion_journal<'a>(
                         },
                     );
                 }
+            }
+            if let Some(capture) = adam_harness::usage_handoff::current_session_delivery_sink() {
+                capture.consume_deliveries(&consumed_sources).await?;
             }
             resolved = results
                 .into_iter()

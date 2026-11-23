@@ -1135,6 +1135,12 @@ impl adam_harness::usage_handoff::SessionDeliveryDecisionSink
         self.skipped(origin);
         Ok(())
     }
+    fn consume_deliveries<'a>(
+        &'a self,
+        sources: &'a [(String, usize)],
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
+        self.native_consume_deliveries(sources)
+    }
     fn record_maintenance(
         &self,
         decision: adam_harness::usage_handoff::SessionMaintenanceDecision,

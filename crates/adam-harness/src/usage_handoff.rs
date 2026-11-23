@@ -256,6 +256,15 @@ pub trait SessionDeliveryDecisionSink: Send + Sync {
         Ok(())
     }
 
+    /// Session commits consumption only for sources retained by the actual adapter pass.
+    /// Source coordinates remain data and must belong to the immutable owning native step.
+    fn consume_deliveries<'a>(
+        &'a self,
+        _sources: &'a [(String, usize)],
+    ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Records the exact gate input and its actual disposition after existing admission gates.
     ///
     /// # Errors
