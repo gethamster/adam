@@ -80,6 +80,42 @@ pub fn deserialize_optional_session_history<'de, D: Deserializer<'de>>(
     Ok(Some(messages))
 }
 
+/// The public fact contract is broader than send ingress: empty strings and repeated app IDs
+/// are historical data. Validate a complete stored line before publishing any of its facts.
+pub(crate) fn validate_consumed_history_in_line(
+    line: &crate::StoredSessionLine,
+) -> Result<(), crate::DeliveryReadError> {
+    let records: &[crate::JsonValue] = match line {
+        crate::StoredSessionLine::Commit(commit) => &commit.facts,
+        crate::StoredSessionLine::Progress(progress) => std::slice::from_ref(&progress.progress),
+    };
+    let invalid = || {
+        crate::DeliveryReadError::InvalidLine(
+            "invalid imported history in delivery.consumed".into(),
+        )
+    };
+    for record in records {
+        if record.get("type").and_then(crate::JsonValue::as_str) != Some("delivery.consumed") {
+            continue;
+        }
+        let Some(history) = record.get("data").and_then(|data| data.get("history")) else {
+            continue;
+        };
+        let entries = history.as_array().ok_or_else(invalid)?;
+        for entry in entries {
+            if !matches!(
+                entry.get("role").and_then(crate::JsonValue::as_str),
+                Some("user" | "assistant")
+            ) || !entry.get("text").is_some_and(crate::JsonValue::is_string)
+                || !entry.get("id").is_none_or(crate::JsonValue::is_string)
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

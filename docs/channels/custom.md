@@ -179,8 +179,15 @@ forward the same plain conversation through authored receivers and all built-in 
 Adam validates it before invoking an authored receiver, including effects performed while
 constructing its future. It preserves missing and explicitly empty history separately.
 
-The public `delivery.consumed` imported-history facts and current-client history projection are
-still being ported; native model-history support does not establish complete stream-27 parity.
+Receipt result and stream reads validate imported history in `delivery.consumed` before
+accepting any facts from its stored line. Malformed history rejects the whole observation
+line. The public read contract accepts empty text, empty or repeated app IDs, and additional
+data properties; roles must be `user` or `assistant`, text must be a string, and a supplied
+ID must be a string. A read error does not authorize resending or executing work.
+
+Public imported-history fact emission, consumption timing and current-client history
+projection are still being ported; native model-history support does not establish complete
+stream-27 parity.
 
 A fixed session handle (`attach_session`) is pinned: every call targets exactly one durable ID. It
 never creates, follows, or resolves a replacement.

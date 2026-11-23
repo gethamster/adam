@@ -114,6 +114,7 @@ impl DeliveryProjection {
         if line != self.next_line {
             return Err(invalid("uncovered line gap"));
         }
+        crate::session_history::validate_consumed_history_in_line(stored)?;
         let mut next = self.clone();
         let mut settled = BTreeSet::new();
         if let StoredSessionLine::Commit(commit) = stored {

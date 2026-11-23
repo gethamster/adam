@@ -373,6 +373,7 @@ impl DeliverySegment {
         if line < self.next_line {
             return Ok(None);
         }
+        crate::session_history::validate_consumed_history_in_line(stored)?;
         let mut admitted = self.admitted;
         let mut complete = false;
         if let StoredSessionLine::Commit(CommitLine { facts, .. }) = stored {

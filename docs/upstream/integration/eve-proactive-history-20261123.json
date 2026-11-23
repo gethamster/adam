@@ -77,8 +77,7 @@
   },
   "unresolved": [
     "public imported-history consumption facts and app-id annotations",
-    "remaining current-client history projection/public access and remote caller/input/failure contracts",
-    "original component publication for this source increment"
+    "remaining current-client history projection/public access and remote caller/input/failure contracts"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
@@ -87,6 +86,33 @@
   },
   "verification": "Proactive and scheduled imported-history increment under persistent-session-turn-contract; zero whole credit. Five pinned Eve 6fcd4658 primary files are verified by Git blob and SHA256, including the strict history contract and current toSessionSendOptions/cross-channel receive behavior. CrossChannelSendOptions, ProactiveSendOptions and ReceiveInput carry optional history through collecting schedule targets, authored receivers, all eight built-ins and public Slack event/helper sends. Existing native Session/ChannelSource admission imports the plain user/assistant messages. Missing versus explicit empty history stays distinct. Four authored fixture receivers and native tool/collection receivers forward the complete options. Shared cross-channel invocation and the authored receive wrapper validate history before invoking the receiver, including synchronous authored effects. Public receive_on_slack validates before address lookup or an external initial-message post. Plain roles/text and per-send app-id constraints are reused from the qualified native import; history supplies no principal, caller, credential, responder or approval authority. Actual Engine/MemoryStore scheduled execution returns its structured result only when the full provider prompt contains prior user, prior assistant, durable context and current message in order. Admitted history and requested title match; first Delivery results remain stable after a later schema-free turn. Existing native creation/prewarm/history and failure/input policy cases also remain passing. The actual SQLite inline/workflow tool handoff observes admitted history and the full recipient provider prompt with user/assistant/context/current-message order for explicit, anonymous and approved callers. Existing independent recipient auth/initiator, false origin approval, duplicate-key once-effect, durable step, body refusal and delegated/root-copy checks remain assertions in the same native case. 523 distinct final cases: Channel 343, Definitions 83, actual entry 13, Host 49 plus dispatch 10, Runtime 5, eight receiver/public Slack event/helper checks 19, actual inline/workflow tool handoff 1. Zero ignored. Filters qualify their named scope, not complete receiver or Adam suites. Strict 13 libraries, entry/tool and native collection compile lint pass; four fixtures and Adam/CLI consumers compile. Broader affected-package tests compilation passes with its pre-existing unrelated unused BTreeMap warning. Seven native authority/admission/receipt paths and four native history validation/preparation paths match Source b3b1fc5d byte-for-byte. Fresh actual schedule/tool checks qualify this new forwarding. Prior four SQLite creator/retry/reopen cases and Source b3 native 886 are retained separate evidence and are not freshly counted. No public history facts or deployed SDK parity is claimed. The first affected compilation found the Linear fixture uses a flat CapturedRun. Its observation now explicitly retains history; the corrected compiled source and final checks are retained, while the earlier compile failure is excluded. Product behavior was not relaxed. Sixteen final executables are gzip/byte-verified before raw cache retirement; any heavy-image relocation is manifest-linked and independently verified by Root. One Cargo lane, default stacks and one bounded 44GiB target. Two exact inactive derived cache images, with both lsof probes empty, were gzip/byte-verified before retirement. The separate unqualified cache packet records target 45289020 to 44952152 KiB and measured physical free delta 86892544 bytes. It carries no native test or release credit; no runtime state, credentials, active process, upstream ledger or required evidence was removed. Public delivery.consumed imported-history facts, app-id annotations and current-client projection/access remain open, alongside full current session/protocol migration and remote caller/input/failure settlement. No dependency/lock, vendored source, product model/provider/default, new service/worktree, SDK consumer, System, tenant or Hamster deployment. Original component publication and fresh CLI smoke for this source increment remain separate.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "1b1a75e210cac11c7dd1dd8ccff40a2c0b9e28f3",
+    "original_build_id": "a0ae261301583b33cfb80e7b12af8a315aa6f71adc45f10a7174df5ed19c76a6",
+    "signed_generation": 7756,
+    "artifact": {
+      "bytes": 23164851,
+      "sha256": "2b144120d94a9ed8c3b6fe1649b94c05500f266659c5094cd2c4122a43441973",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/1b1a75e210cac11c7dd1dd8ccff40a2c0b9e28f3/2b144120d94a9ed8c3b6fe1649b94c05500f266659c5094cd2c4122a43441973/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T22:07:09+00:00",
+      "queued": "2026-11-23T22:07:30+00:00",
+      "started": "2026-11-23T22:07:47+00:00",
+      "finished": "2026-11-23T22:11:02+00:00",
+      "independent_publication_observed": "2026-11-23T22:11:28.171842+00:00",
+      "fresh_cli_smoke": "2026-11-23T22:11:33.662240+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 264.66224,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-proactive-history/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "18d50d345f036d8cb3ed257fa403c9fe32e4003b21282fd00991b2802ef40ea6",
+    "packet_manifest_sha256": "f6eb2385bca43f0ec46d2cf7393aa8f5205e51b6d63d1423ed8056c22caf6a49",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

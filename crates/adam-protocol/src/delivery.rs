@@ -519,4 +519,40 @@ mod tests {
             waiting
         );
     }
+
+    #[test]
+    fn malformed_consumed_history_leaves_projection_and_segment_at_the_original_line() {
+        for history in [
+            json!(null),
+            json!([{"role":"system","text":"old"}]),
+            json!([{"role":"user","text":42}]),
+        ] {
+            let mut wrong = consumed("one", "turn");
+            wrong["data"]["history"] = history;
+            let bad = commit(vec![admitted("one"), wrong]);
+            let mut projection = DeliveryProjection::new("session");
+            let mut segment = DeliverySegment::new(receipt("one"));
+            assert!(projection.apply_line(0, &bad).is_err());
+            assert_eq!(projection.next_line(), 0);
+            assert!(segment.observe_line(0, &bad).is_err());
+            assert!(!segment.is_complete());
+            let good = commit(vec![
+                admitted("one"),
+                consumed("one", "turn"),
+                json!({"type":"turn.settled","data":{"turnId":"turn","outcome":"completed","reply":[]}}),
+                json!({"type":"delivery.settled","data":{"deliveryId":"one","turnId":"turn","outcome":"handled"}}),
+            ]);
+            projection.apply_line(0, &good).unwrap();
+            assert_eq!(projection.next_line(), 1);
+            assert_eq!(
+                projection
+                    .result::<JsonValue>(&receipt("one"))
+                    .unwrap()
+                    .outcome,
+                DeliveryOutcome::Handled
+            );
+            assert!(segment.observe_line(0, &good).unwrap().is_some());
+            assert!(segment.is_complete());
+        }
+    }
 }

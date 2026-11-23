@@ -268,3 +268,6 @@ impl adam_definitions::delivery::DeliveryBackend for RuntimeDelivery {
         ))
     }
 }
+
+#[cfg(test)]
+mod history_reader_tests;

@@ -1288,6 +1288,10 @@ async fn physical_history_decodes_every_event_packed_into_the_recorded_chunk() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded fixture observation outside workflow execution"
+)]
 async fn physical_history_stops_at_a_split_unicode_record_tail_without_waiting_for_live_eof() {
     let harness = Harness::new();
     harness.runs.resolve_run(run(InvocationRunStatus::Running));
@@ -1327,6 +1331,10 @@ async fn physical_history_stops_at_a_split_unicode_record_tail_without_waiting_f
 }
 
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded fixture observation outside workflow execution"
+)]
 async fn physical_history_flushes_a_saved_unterminated_record_without_following_the_live_stream() {
     let harness = Harness::new();
     harness.runs.resolve_run(run(InvocationRunStatus::Running));

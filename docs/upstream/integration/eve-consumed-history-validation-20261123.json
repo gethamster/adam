@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "source_commit": "e64845cb65b5dc3e938ef4b4a4b72faaf94d96f0",
+  "gap_keys": [
+    "persistent-session-turn-contract",
+    "v27-delivery-line-facts"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/consumed-history-validation-native/qualification-receipt.json",
+  "worker_receipt_sha256": "f803e0fcc8fbeee5a5768e4faab575a83c8666e9a75424fea24c43357e5b14a2",
+  "artifact_manifest_sha256": "1e4529e8369015014def37b0ec4867ef095d9d1496b523652345c0ee948687c8",
+  "source_manifest_sha256": "84373b9edeea72e4606af26875ca408f1fca75e8762f78e8bddea47d630dc270",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/consumed-history-validation-native/source/source.patch",
+  "source_patch_sha256": "c0e411d2291a25a7f1466f737763753414c1c9a923621cda74cc6068c7aa3210",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-consumed-history-validation-verification.json",
+  "root_verification_sha256": "cbdadd82de58b8a34fce8b549152e70a90c9f65412b186ddc98d1f6d479a6128",
+  "acceptance_and_limits": [
+    "Scoped current consumed-history read contract under persistent-session-turn-contract and v27-delivery-line-facts; zero whole credit. Pinned Eve6fcd4658 primary delivery.ts is verified by Git blob and SHA256.",
+    "One shared protocol validator examines an entire stored commit or progress record before either DeliveryProjection or DeliverySegment changes state. Supplied delivery.consumed history must be an array of user/assistant entries with string text and optional string id. Missing history, empty text/id, repeated app ids and added data properties remain allowed by the public fact read contract. Stricter send ingress is unchanged.",
+    "Actual native Delivery result and stream reads over a complete physical commit exposed the failure before the fix: result returned success and stream leaked the admission fact before malformed history. Both now reject the entire line with a fixed diagnostic containing no attacker text. The atomic projection/segment regression leaves cursor and binding unchanged and accepts a corrected commit at the same position. Unknown future records remain skippable; history never becomes current reply or execution authority.",
+    "619 distinct final passing cases: Protocol177, Channel346, Definitions83 and actual Engine/MemoryStore entry13, zero ignored. These include independent receipt observations, malformed shape/role/text/id cases, wire-permitted data, existing receipt/caller/approval boundaries and valid native history. Four final executable images are byte-verified and preserved separately from two explicitly unqualified failed-before-fix images.",
+    "Owning four production libraries, Protocol and Channel test targets, actual entry target strict lint and Adam/CLI consumer compilation pass. Behavioral images were built before moving the exact validator ahead of an unchanged test module and adding exactly two lint-only expect attributes to existing bounded test-driver timeouts. Byte reconciliation proves no helper or test body change; final strict lint and consumer compilation cover the final Rust source. No production lint waiver or default stack change.",
+    "Public imported-history fact emission after actual adapter/approval decisions, consumption timing, current-client projection/access, full turn migration and remote caller/input/failure contracts remain open. A read failure grants no resend or execute authority. Native tests and separate CLI packaging do not prove a deployed SDK.",
+    "One bounded44GiB shared target and one Cargo lane; no source edits during Cargo. No dependency/lock, vendored source, product model/provider, new service/worktree or System/tenant/Hamster deployment. Original automatic component publication and fresh CLI smoke are separate delivery evidence."
+  ],
+  "external_evidence": [],
+  "unresolved": [
+    "public imported-history fact emission and consumption timing",
+    "current-client projections and public access",
+    "remaining turn migration and remote caller/input/failure contracts",
+    "original component publication for this source increment"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Scoped current consumed-history read contract under persistent-session-turn-contract and v27-delivery-line-facts; zero whole credit. Pinned Eve6fcd4658 primary delivery.ts is verified by Git blob and SHA256. One shared protocol validator examines an entire stored commit or progress record before either DeliveryProjection or DeliverySegment changes state. Supplied delivery.consumed history must be an array of user/assistant entries with string text and optional string id. Missing history, empty text/id, repeated app ids and added data properties remain allowed by the public fact read contract. Stricter send ingress is unchanged. Actual native Delivery result and stream reads over a complete physical commit exposed the failure before the fix: result returned success and stream leaked the admission fact before malformed history. Both now reject the entire line with a fixed diagnostic containing no attacker text. The atomic projection/segment regression leaves cursor and binding unchanged and accepts a corrected commit at the same position. Unknown future records remain skippable; history never becomes current reply or execution authority. 619 distinct final passing cases: Protocol177, Channel346, Definitions83 and actual Engine/MemoryStore entry13, zero ignored. These include independent receipt observations, malformed shape/role/text/id cases, wire-permitted data, existing receipt/caller/approval boundaries and valid native history. Four final executable images are byte-verified and preserved separately from two explicitly unqualified failed-before-fix images. Owning four production libraries, Protocol and Channel test targets, actual entry target strict lint and Adam/CLI consumer compilation pass. Behavioral images were built before moving the exact validator ahead of an unchanged test module and adding exactly two lint-only expect attributes to existing bounded test-driver timeouts. Byte reconciliation proves no helper or test body change; final strict lint and consumer compilation cover the final Rust source. No production lint waiver or default stack change. Public imported-history fact emission after actual adapter/approval decisions, consumption timing, current-client projection/access, full turn migration and remote caller/input/failure contracts remain open. A read failure grants no resend or execute authority. Native tests and separate CLI packaging do not prove a deployed SDK. One bounded44GiB shared target and one Cargo lane; no source edits during Cargo. No dependency/lock, vendored source, product model/provider, new service/worktree or System/tenant/Hamster deployment. Original automatic component publication and fresh CLI smoke are separate delivery evidence.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}
