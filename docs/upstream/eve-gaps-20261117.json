@@ -2293,7 +2293,39 @@
         "evidence": "docs/upstream/integration/eve-current-work-wait-20261123.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": false,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "qualified",
+          "accepted_source_commit": "c2548f21a064dd674469ffa775a38476d2b70026",
+          "original_build_id": "9c5a5e2fe910009400c121fb8ecfa49159e39e242ac492e4e0c1784034123bef",
+          "signed_generation": 7603,
+          "artifact": {
+            "bytes": 23126788,
+            "sha256": "57c302fe144a7b14390a2f201331280c60bf1b42c5c6f5b9fab6f3801d7a023f",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/c2548f21a064dd674469ffa775a38476d2b70026/57c302fe144a7b14390a2f201331280c60bf1b42c5c6f5b9fab6f3801d7a023f/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T12:20:06+00:00",
+            "queued": "2026-11-23T12:20:36+00:00",
+            "started": "2026-11-23T12:20:50+00:00",
+            "finished": "2026-11-23T12:38:34+00:00",
+            "independent_publication_observed": "2026-11-23T12:39:06.470843+00:00",
+            "fresh_cli_smoke": "2026-11-23T12:39:11.658066+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 1145.658066,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-current-work-wait/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "e0014588bbf5e15a9dc7fcc8f33af38741c1b6e33e95bde827df12fa20ff49be",
+          "packet_manifest_sha256": "8d247a10ce336729d2a02bb4c844af974be2e321796baf0c6fc62d5891c9f176",
+          "packet_files": 18,
+          "observer": "99360 completed0; never poll",
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Native wait and remaining-interaction summary Source publication and fresh CLI packaging; no SDK consumer or tenant deployment. Current work/transport projection remains open.",
+          "archive_differs_from_last_verified_7600": true
+        }
       },
       "remaining_verification": [
         "current runtime-call/work fact projection",
@@ -25010,7 +25042,39 @@
         "evidence": "docs/upstream/integration/eve-current-work-wait-20261123.json",
         "status": "verified_native_task_wait_and_remaining_interaction_summary",
         "closed_gap_entries": 0,
-        "note": "2680 distinct passes: native task-wait2414 plus unchanged sealed client266. Default30-minute/explicit24-hour/one-second deadlines, no-work immediate return, first-of-two completion, owner message/timeout/foreign-speaker isolation, preserved task lifetime and automatic later results are verified through actual compiled Session/worker/Workflow/channel. Root pre-wait text is delivered as a reply while child/callback/schedule narration stays hidden. Full16-case child target passes default stack; owning libraries, compiler integration, strict libraries/integration and format/diff pass. Admitted result selectors survive verified envelope routing. Client summaries retain only exact-origin unresolved questions/approvals and independent sign-in attempts. Complete runtime work/fact projection and response transport remain open, as do separate nested-child sign-in and provider-completion replay. Partial P1, zero whole credit. No SDK consumer, System, tenant or Hamster deployment."
+        "note": "2680 distinct passes: native task-wait2414 plus unchanged sealed client266. Default30-minute/explicit24-hour/one-second deadlines, no-work immediate return, first-of-two completion, owner message/timeout/foreign-speaker isolation, preserved task lifetime and automatic later results are verified through actual compiled Session/worker/Workflow/channel. Root pre-wait text is delivered as a reply while child/callback/schedule narration stays hidden. Full16-case child target passes default stack; owning libraries, compiler integration, strict libraries/integration and format/diff pass. Admitted result selectors survive verified envelope routing. Client summaries retain only exact-origin unresolved questions/approvals and independent sign-in attempts. Complete runtime work/fact projection and response transport remain open, as do separate nested-child sign-in and provider-completion replay. Partial P1, zero whole credit. No SDK consumer, System, tenant or Hamster deployment.",
+        "cli_component_publication": {
+          "status": "qualified",
+          "accepted_source_commit": "c2548f21a064dd674469ffa775a38476d2b70026",
+          "original_build_id": "9c5a5e2fe910009400c121fb8ecfa49159e39e242ac492e4e0c1784034123bef",
+          "signed_generation": 7603,
+          "artifact": {
+            "bytes": 23126788,
+            "sha256": "57c302fe144a7b14390a2f201331280c60bf1b42c5c6f5b9fab6f3801d7a023f",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/c2548f21a064dd674469ffa775a38476d2b70026/57c302fe144a7b14390a2f201331280c60bf1b42c5c6f5b9fab6f3801d7a023f/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T12:20:06+00:00",
+            "queued": "2026-11-23T12:20:36+00:00",
+            "started": "2026-11-23T12:20:50+00:00",
+            "finished": "2026-11-23T12:38:34+00:00",
+            "independent_publication_observed": "2026-11-23T12:39:06.470843+00:00",
+            "fresh_cli_smoke": "2026-11-23T12:39:11.658066+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 1145.658066,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-current-work-wait/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "e0014588bbf5e15a9dc7fcc8f33af38741c1b6e33e95bde827df12fa20ff49be",
+          "packet_manifest_sha256": "8d247a10ce336729d2a02bb4c844af974be2e321796baf0c6fc62d5891c9f176",
+          "packet_files": 18,
+          "observer": "99360 completed0; never poll",
+          "whole_gap_credit": 0,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Native wait and remaining-interaction summary Source publication and fresh CLI packaging; no SDK consumer or tenant deployment. Current work/transport projection remains open.",
+          "archive_differs_from_last_verified_7600": true
+        }
       }
     ],
     "git_working_directory_in_progress": {
