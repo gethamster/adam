@@ -23399,7 +23399,8 @@
       "brokered-github-shell",
       "eve-4511-80",
       "sandbox-session-key-stable-upsert",
-      "exhausted-turn-step-recovery"
+      "exhausted-turn-step-recovery",
+      "workflow-ordered-ask-withdrawal-and-steering"
     ],
     "batches": [
       {
@@ -24719,6 +24720,16 @@
         "status": "verified_eligible_conversation_recovery",
         "closed_gap_entries": 0,
         "note": "Applied input/completed phases retained; safe eligible Conversation exhaustion and next-message/stop/log correlation551-case proof. Task/control/open consent/runtime and published terminal cases remain open."
+      },
+      {
+        "source_commit": "b8069752b509a04ea9449348a0b96e067acef45e",
+        "gap_keys": [
+          "workflow-ordered-ask-withdrawal-and-steering"
+        ],
+        "evidence": "docs/upstream/integration/eve-workflow-ask-preabort-20261122.json",
+        "status": "verified_new_ask_cancellation_and_retained_answer_prerequisite",
+        "closed_gap_entries": 0,
+        "note": "453 distinct passes: Subagents403, Workflow43 and full Session workflow-body7; zero ignored. Actual native pre-cancel/linked-cancel asks create no reply hook or owner-send step. Pre-fix published hook/send order replays through current cancellation guard: accepted text/responder survives a later abort and owner publication remains once. Four exact source paths, strict three libraries plus owning body target and formatting/diff pass. No new event/schema or journal-position shift. Root verified79 sealed artifacts/three executable images. Owner-ordered withdrawal/statuses/optional signal/steering remain open; zero whole credit; no SDK consumer or Hamster deployment."
       }
     ],
     "git_working_directory_in_progress": {

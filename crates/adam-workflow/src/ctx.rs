@@ -176,12 +176,17 @@ impl RunState {
     /// Correlation ids are replay-stable (a per-run counter) and globally unique (they carry
     /// the run's ULID), since hooks and steps are addressable across runs.
     fn mint(&mut self, kind: &str) -> String {
+        let id = self.next_id(kind);
         self.mint += 1;
+        id
+    }
+
+    fn next_id(&self, kind: &str) -> String {
         let run = self
             .run_id
             .strip_prefix(crate::ids::RUN_ID_PREFIX)
             .unwrap_or(&self.run_id);
-        format!("{kind}_{run}_{:06}", self.mint)
+        format!("{kind}_{run}_{:06}", self.mint + 1)
     }
 
     /// Wakes the body so it observes a delivery.
@@ -333,15 +338,33 @@ impl WorkflowCtx {
     /// `get_conflict()` with that error, and `dispose()` is a no-op. Journaling it would register
     /// an op the replayed body never re-registers (see `step_with`).
     pub fn create_hook(&self, options: HookOptions) -> HookHandle {
+        self.create_hook_unless_cancelled(options, false)
+            .expect("an uncancelled hook is always registered")
+    }
+
+    /// Suppresses a new hook on cancellation, preserving the next operation position.
+    /// An exact already-journaled hook remains replayable, including its accepted answers.
+    pub fn create_hook_unless_cancelled(
+        &self,
+        options: HookOptions,
+        cancelled: bool,
+    ) -> Option<HookHandle> {
         if !crate::body_guard::in_workflow_body_poll() {
-            return HookHandle {
+            return (!cancelled).then(|| HookHandle {
                 ctx: self.clone(),
                 id: String::new(),
                 token: options.token.unwrap_or_default(),
                 step_mode: true,
-            };
+            });
         }
         let mut state = self.state.lock();
+        if cancelled
+            && !state
+                .recorded_hook_tokens
+                .contains_key(&state.next_id("hook"))
+        {
+            return None;
+        }
         let id = state.mint("hook");
         let token = match options.token {
             Some(token) if token.is_empty() => panic!(
@@ -381,12 +404,12 @@ impl WorkflowCtx {
                 waker: None,
             }),
         );
-        HookHandle {
+        Some(HookHandle {
             ctx: self.clone(),
             id,
             token,
             step_mode: false,
-        }
+        })
     }
 
     /// Adopts the exact typed hook committed at run creation without minting a new operation.

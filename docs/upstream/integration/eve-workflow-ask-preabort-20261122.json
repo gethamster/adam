@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "source_commit": "b8069752b509a04ea9449348a0b96e067acef45e",
+  "gap_keys": [
+    "workflow-ordered-ask-withdrawal-and-steering"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/workflow-ask-preabort-native/qualification-receipt.json",
+  "worker_receipt_sha256": "1e675b3041be915027f15bb0b75562e9a4534ce5a0de7d054f3e7d985f0651e0",
+  "artifact_manifest_sha256": "b09e3b88a71ce47bd771cdf4bc15de6b7279b81febde92a8632221b68fbfc545",
+  "source_manifest_sha256": "82f4b868189fb930c99d62c05c110ce9378f576ce8b0784864aef773f4c15124",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/workflow-ask-preabort-native/source/source.patch",
+  "source_patch_sha256": "7fd2363bdddb8195469aaaa4c9aab28d528504adcf7d95fc57341a68acd30d1f",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-workflow-ask-preabort-verification.json",
+  "root_verification_sha256": "b273f3cc4c0c8c37bd444e008e1c5fed56921eda285f8389ab640b42dd2cdb6d",
+  "acceptance_and_limits": [
+    "Partial ordered-workflow-ask P1 increment only; zero whole-gap credit. Both actual body fallback and installed SubagentWorkflowDelegate refuse a new ask after effective execution cancellation, including cancellation after constructing the future and linked-parent cancellation. Real Native Engine proof verifies zero created reply hooks and zero resumeOwnerHook publication steps.",
+    "An exact existing hook at the next native journal operation remains replayable. Actual pre-fix hook/send operation order is retained, its accepted answer and validated responder are committed, then a later cancellation and fresh native activation use the current delegate. The original answer survives, the question is not republished and only one owner-send step exists. No new journal event, admission step, hook token or operation-position shift is introduced.",
+    "453 distinct passes: Subagents403, Workflow43 and complete Session workflow-body7. Strict three owning production libraries and Session body target plus four-file rustfmt/diff pass at exact final source. Earlier draft passes and repeated focused checks are not counted again.",
+    "Broader optional all-Subagent-test Clippy exposed pre-existing task_activity.rs missing parent_position at line1238. This compile probe is retained as failed and excluded; no all-target aggregate pass is claimed. Existing unused test helper warning cancel_with_retry remains. The final scoped strict check and actual owning test groups pass.",
+    "Initial size-guard-stopped baseline and a refused retry are retained, excluded from pass evidence. Verified exact gzip copies of three delivered executable images were preserved before removing their inactive target copies; aborted linker temporary output was retired. Sole bounded shared cache is retained for active P1 work.",
+    "Owner-ordered post-publication withdrawal/answer decision, cancelled/unavailable public result statuses, independent optional ask signals and leftover-message-only steering remain open. This increment does not claim whole P1, owner-order race closure, full workflow disk/process restart, live provider or SDK consumer/System/tenant/Hamster deployment. No dependencies/Cargo.lock, wire schema or product model/provider changes."
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "453 distinct passes: Subagents403, Workflow43 and full Session workflow-body7; zero ignored. Actual native pre-cancel/linked-cancel asks create no reply hook or owner-send step. Pre-fix published hook/send order replays through current cancellation guard: accepted text/responder survives a later abort and owner publication remains once. Four exact source paths, strict three libraries plus owning body target and formatting/diff pass. No new event/schema or journal-position shift. Root verified79 sealed artifacts/three executable images. Owner-ordered withdrawal/statuses/optional signal/steering remain open; zero whole credit; no SDK consumer or Hamster deployment."
+}

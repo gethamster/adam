@@ -322,6 +322,9 @@ impl WorkflowToolContext for WorkflowBodyContext {
             {
                 return delegate.ask(self.delegate_call(), request).await;
             }
+            if self.abort.is_cancelled() {
+                return Err(ToolError::Cancelled);
+            }
             // No `requestCoordinates`: its absence marks this a bare `ctx.ask()` hook rather than
             // a routed descendant session's own request (`ask.ts`'s `ask()` never sets it).
             let message = WorkflowToolRunRequestMessage {

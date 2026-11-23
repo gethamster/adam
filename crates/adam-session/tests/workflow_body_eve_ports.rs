@@ -287,6 +287,53 @@ async fn historical_body_keeps_json_steps_but_cannot_invent_a_channel_sender() {
     );
 }
 
+#[tokio::test]
+async fn an_already_cancelled_body_ask_does_not_publish_a_question() {
+    use adam_definitions::tool::{ToolError, ToolInputRequest};
+
+    let workflow_id = "workflow//adam-session-tests//cancelled-ask";
+    register_workflow(
+        workflow_id,
+        Arc::new(|_, ctx| {
+            Box::pin(async move {
+                // Cancellation after the body starts must be checked when ask is polled.
+                let pending = ctx.ask(ToolInputRequest {
+                    allow_freeform: Some(true),
+                    display: None,
+                    options: None,
+                    prompt: "Should never be published".into(),
+                });
+                ctx.abort().cancel();
+                assert!(matches!(pending.await, Err(ToolError::Cancelled)));
+                Ok(ToolOutcome::Value(json!({"cancelled": true})))
+            })
+        }),
+    );
+    let world = World::new();
+    let run_id = "cancelled-ask-body-run";
+    assert_eq!(
+        run_body(&world, run_id, workflow_id).await,
+        json!({"cancelled": true})
+    );
+    assert!(
+        world
+            .engine
+            .store()
+            .list_hooks(run_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let events = adam_workflow::store::load_all_events(world.engine.store().as_ref(), run_id)
+        .await
+        .unwrap();
+    assert!(events.iter().all(|event| {
+        !serde_json::to_string(event)
+            .unwrap()
+            .contains("resumeOwnerHook")
+    }));
+}
+
 // Deliberately invalid snapshots prove refusal only; none manufactures a valid sender.
 fn invalid_channel_snapshot() -> Value {
     json!({"sessionId":"session-1","turnId":"turn-1","callId":"call-1","delegated":false,
