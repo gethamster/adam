@@ -34,6 +34,7 @@ use super::prepare_invocation_metadata;
 use crate::BoxError;
 use crate::channel_address::ChannelAddressDeliveryOptions;
 use crate::channel_operations::ChannelFrom;
+use crate::delivery::{CancelTarget, DeliveryControlOptions};
 use crate::invocation::agent_invocation::{
     AgentInvocation, AgentInvocationAuthorizationRequest, AgentInvocationError,
     AgentInvocationMutationResult, AgentInvocationState,
@@ -369,12 +370,31 @@ impl WorkflowAgentInvocationExecution {
             Some(invocation) if invocation.status().is_terminal() => return Ok(current),
             Some(_) => {}
         }
-        match self.runs.cancel(invocation_id).await {
-            Ok(()) => {}
-            Err(InvocationRunError::NotFound(_) | InvocationRunError::Expired(_)) => {
-                return Ok(None);
-            }
-            Err(InvocationRunError::Other(error)) => return Err(error),
+        let Some(run) = self.read_invocation_run(invocation_id, auth).await? else {
+            return Ok(None);
+        };
+        let Some(token) = run.attributes.get(INVOCATION_TOKEN_ATTRIBUTE) else {
+            return Ok(None);
+        };
+        let source = (self.from)(token)?;
+        if let Err(error) = source
+            .address()
+            .cancel_delivery(
+                CancelTarget::Current,
+                None,
+                None,
+                DeliveryControlOptions {
+                    auth: Some(auth.cloned()),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            // A rejected or uncertain inbox write never authorizes killing the workflow.
+            return match self.runs.get(invocation_id).await {
+                Err(InvocationRunError::NotFound(_) | InvocationRunError::Expired(_)) => Ok(None),
+                _ => Err(error),
+            };
         }
         self.read(auth, invocation_id).await
     }

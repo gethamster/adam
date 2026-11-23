@@ -1063,21 +1063,92 @@ async fn keeps_terminal_failures_generic_when_no_failure_event_was_persisted() {
 }
 
 #[tokio::test]
-async fn terminally_cancels_the_workflow_run() {
+async fn does_not_kill_the_workflow_when_cooperative_cancellation_is_unavailable() {
+    for owner in [None, Some("wrun_invocation".to_string())] {
+        let harness = Harness {
+            runtime: Arc::new(RecordingRuntime {
+                resolve_to: owner.clone(),
+                ..Default::default()
+            }),
+            ..Harness::new()
+        };
+        harness.runs.resolve_run(run(InvocationRunStatus::Running));
+        let error = harness
+            .execution()
+            .cancel(Some(&auth()), "wrun_invocation")
+            .await
+            .unwrap_err();
+        if owner.is_none() {
+            assert!(
+                error
+                    .downcast_ref::<crate::inactive_prompt::SessionNotActiveError>()
+                    .is_some()
+            );
+        } else {
+            assert!(
+                error
+                    .downcast_ref::<crate::delivery::DeliveryRuntimeError>()
+                    .is_some()
+            );
+        }
+        assert_eq!(*harness.runs.cancels.lock(), 0);
+        assert_eq!(harness.from_calls.lock().len(), 1);
+        assert!(harness.runtime.created.lock().is_empty());
+        assert!(harness.runtime.commands.lock().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn terminal_invocation_cancel_returns_the_existing_outcome_without_a_control() {
+    for status in [
+        InvocationRunStatus::Completed,
+        InvocationRunStatus::Failed,
+        InvocationRunStatus::Cancelled,
+    ] {
+        let harness = Harness::new();
+        harness.runs.resolve_run(run(status));
+        *harness.runs.return_value.lock() = Some(json!({"output":"retained"}));
+        let current = harness
+            .execution()
+            .read(Some(&auth()), "wrun_invocation")
+            .await
+            .unwrap();
+        assert_eq!(
+            harness
+                .execution()
+                .cancel(Some(&auth()), "wrun_invocation")
+                .await
+                .unwrap(),
+            current
+        );
+        assert!(harness.from_calls.lock().is_empty());
+        assert_eq!(*harness.runs.cancels.lock(), 0);
+    }
+}
+
+#[tokio::test]
+async fn invocation_cancel_rechecks_caller_ownership_before_entering_the_channel() {
     let harness = Harness::new();
     harness.runs.resolve_runs(vec![
         run(InvocationRunStatus::Running),
-        run(InvocationRunStatus::Cancelled),
+        run_with(
+            InvocationRunStatus::Running,
+            Some(invocation_owner_key(Some(&SessionAuthContext {
+                principal_id: "bob".into(),
+                ..auth()
+            }))),
+        ),
     ]);
-
-    let invocation = harness
-        .execution()
-        .cancel(Some(&auth()), "wrun_invocation")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(invocation.status(), AgentInvocationStatus::Cancelled);
-    assert_eq!(*harness.runs.cancels.lock(), 1);
+    assert!(
+        harness
+            .execution()
+            .cancel(Some(&auth()), "wrun_invocation")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(harness.from_calls.lock().is_empty());
+    assert_eq!(*harness.runs.cancels.lock(), 0);
 }
 
 #[tokio::test]

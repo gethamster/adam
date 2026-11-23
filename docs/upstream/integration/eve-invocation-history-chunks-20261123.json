@@ -23,7 +23,7 @@
     "Current stored-line fact rendering, full legacy-source/lifecycle projection and first-turn/caller-scoped persistent invocation settlement remain open. Existing unreadable-event-shape policy is preserved; this increment does not claim strict validation of all historical shapes. No new public wire/Core/private authority schema, Rust signature, dependency/lock, model/provider choice, SDK consumer, System, tenant or Hamster deployment. CLI packaging remains separate from these native source checks."
   ],
   "unresolved": [
-    "first-turn and caller-scoped persistent invocation settlement",
+    "latest-turn and caller-scoped persistent invocation settlement",
     "full mode-independent session lifetime",
     "current v26/v27 fact rendering and legacy lifecycle/source projection",
     "unattended input capability and Task recovery migration"
@@ -35,6 +35,39 @@
   },
   "verification": "Partial persistent-session-turn-contract P1 prerequisite; zero whole credit. This repairs existing native invocation-history reading, not the full current fact protocol. Pinned current Eve6fcd4658 invocation eeef13e0 primary is retained for owning scope; native EngineInvocationRuns and RunReadable source establish physical chunk/tail units. No v26/v27 renderer or saved-array migration is claimed. Valid native Channel RED packed turn.started and input.requested into one recorded chunk; the old reader stopped after the first decoded event and falsely reported working. GREEN decodes every event in the captured physical prefix, including split Unicode and a final unterminated saved record without polling a live follower past the tail. A later chunk outside the captured tail is not consumed. Short-prefix EOF, invalid negative tails and overflow refuse projection instead of inventing absence. The actual Host/Engine/MemoryStore/RunReadable RED captures tail79 then appends a late chunk; deferred relative resolution incorrectly begins at17 rather than16. GREEN resolves the negative offset against the captured tail before constructing the readable, yielding exactly16..79. A separate actual native packed-stream projection retains its question for Alice and returns opaque not-found for Bob. The fixture uses an unexecuted native run and trusted store writes; no model/provider or running service is exercised. 369 distinct final cases: full Channel library322 plus full Host library47, no ignored cases. Existing invocation ownership, batch-scoped answer/replay, cancellation, failure and route cases remain passing. Strict owning Channel/Host library lint and format pass; two final executable images are retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source. Earlier packed/native-host REDs and focused passes are preserved and excluded. Initial Host compilation was stopped by the shared target size guard with exit77 before a test ran; it is not a test failure or pass. Two exact inactive derived executables totaling451834816 raw bytes were compressed and byte-verified before retirement, with both lsof checks empty. Target45614212 to45172964KiB and actual filesystem free delta125489152B were measured. Those cache images are explicitly unqualified and are not release/test evidence. The resumed bounded Host RED then demonstrated the actual cursor race. Current stored-line fact rendering, full legacy-source/lifecycle projection and first-turn/caller-scoped persistent invocation settlement remain open. Existing unreadable-event-shape policy is preserved; this increment does not claim strict validation of all historical shapes. No new public wire/Core/private authority schema, Rust signature, dependency/lock, model/provider choice, SDK consumer, System, tenant or Hamster deployment. CLI packaging remains separate from these native source checks.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "9bd7a2e156eaa4ad3f3f309a3ca8e4d158f40335",
+    "original_build_id": "f074a5c64f6b8c65fecd5b43d96315ecc294bed065565d1ec34e7fecdfc8ff64",
+    "signed_generation": 7639,
+    "artifact": {
+      "bytes": 23166169,
+      "sha256": "5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/9bd7a2e156eaa4ad3f3f309a3ca8e4d158f40335/5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T16:51:08+00:00",
+      "queued": "2026-11-23T16:51:14+00:00",
+      "started": "2026-11-23T16:51:20+00:00",
+      "finished": "2026-11-23T16:54:31+00:00",
+      "independent_publication_observed": "2026-11-23T16:54:55.107815+00:00",
+      "fresh_cli_smoke": "2026-11-23T16:55:01.251425+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 233.251425,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-invocation-history-chunks/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "a7e909ecb7378ebcad1e78a59305fd92555e53907643257d1e8d2790949b8ddd",
+    "packet_manifest_sha256": "3fc2973d65c633f5878f475fe263e17e13989f930d24a06397e3751660793275",
+    "packet_files": 18,
+    "observer": "96446 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "369 native Channel/Host source cases qualify scoped reader/caller behavior. Component publication and fresh CLI packaging do not establish a deployed SDK consumer."
+  },
+  "scope_clarification": {
+    "current_primary": "Pinned Eve6fcd4658 workflow-execution.ts eeef13e0, howItSettled/latestResult/projectInvocation",
+    "correction": "Earlier first-turn planning wording in limits is superseded. Current Eve projects its latest session turn, not an immutable original first turn. The chunk-reader implementation imposed no such binding.",
+    "implemented_restriction": false
   }
 }

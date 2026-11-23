@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "source_commit": "f9863dfa5eedbdf4b58845a97d6a1bc6eabd267e",
+  "gap_keys": [
+    "persistent-session-turn-contract"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/invocation-cooperative-cancel-native/qualification-receipt.json",
+  "worker_receipt_sha256": "2687fbfe14b3e21eddb8ebae22e2c2ae8ba54031100990a2c4cd326254eaa1f6",
+  "artifact_manifest_sha256": "8d9c36b3935ef8c1cbadb1007958c944bf66363cc465bb2cd36efd835d49924d",
+  "source_manifest_sha256": "616c5a4e1809510d8c08d68463aa252ad07db413647b6c7ad5e75a524a2ddffa",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/invocation-cooperative-cancel-native/source/source.patch",
+  "source_patch_sha256": "f1d2c0d6e86711cc4c2cbfe03ee3e3d39e36cf7d44aca93598a3dcbdb654678d",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-invocation-cooperative-cancel-verification.json",
+  "root_verification_sha256": "5f4cb5558254e27ca918c282a544d2e2a1660feea3835ff35a98cbf775568cdd",
+  "acceptance_and_limits": [
+    "Partial persistent-session-turn-contract P1 increment; zero whole credit. Current pinned Eve6fcd4658 invocation eeef13e0 cancels through its caller-bound continuation channel and projects the latest session turn. Earlier original-first-turn planning prose was unsupported by that source and is corrected; no such restriction was implemented. Current primary is retained with its Git blob identity.",
+    "Invocation cancellation now submits CancelTarget::Current through the existing native channel control API with auth Some(original caller), including explicit anonymous None. It does not cancel the workflow directly. Current turn selection and native receipt authority remain owned by SessionRuntime. Named/anonymous actual SessionRuntime, Engine and MemoryStore cases verify one native HookReceived with exact caller, no explicit turn/task broadening, no RunCancelled and an unchanged pending run. Foreign Bob causes no inbox write and no replacement is created.",
+    "Valid RED on the unchanged cancellation implementation directly cancelled and privacy-expired both real fixture runs; the post-cancel read returned actual RunExpired. GREEN preserves both runs and commits their cooperative controls. Fixtures do not drive the workflow or call a model: pending status after admission is intentional, and control settlement, emitted turn cancellation and a subsequent user turn are not claimed.",
+    "Channel tests cover already completed/failed/cancelled invocation no-ops, caller ownership recheck immediately before entering the channel, inactive continuation and unsupported native delivery failures. Admission errors are preserved without a hard-kill, legacy command or new-session fallback. Exact expired/not-found lookup after a failed admission retains the established absent result. Public store trait/signatures are retained; the old store cancellation hook is no longer used by this invocation operation.",
+    "332 distinct final cases: Channel324 and native Session integration8 (new cancellation2 and existing idempotency6). No ignored cases. Strict Channel library and Session invocation test lint plus formatting pass. The existing SQLite completed-handle replay fixture initially violated current terminal publication validation; the exact failure reproduces on unchanged Source9bd7. It now uses actual no-turn session finalization rather than returning a fabricated completed workflow result. It verifies a retained completed handle, not a completed model turn. Channel source proof is reused across that Session-test-only fixture correction. Three final executable images are gzip preserved and byte-verified before raw retirement within the existing shared44GiB target. Earlier RED and focused GREEN are retained and excluded from final totals.",
+    "Persistent session lifetime, latest-turn output/usage projection, capability-based unattended input policy, current v26/v27 facts and server owner recovery remain open. The native invocation still selects Task mode and existing wire statuses remain unchanged. No dependency/lock, public wire/private authority schema, product model/provider, SDK consumer, System, tenant or Hamster deployment. Automatic signed CLI packaging is verified separately from native behavior."
+  ],
+  "unresolved": [
+    "full mode-independent persistent session lifetime",
+    "latest-turn output and usage projection",
+    "capability-based unattended input policy",
+    "current v26/v27 fact rendering",
+    "native control settlement and next-turn usability"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Partial persistent-session-turn-contract P1 increment; zero whole credit. Current pinned Eve6fcd4658 invocation eeef13e0 cancels through its caller-bound continuation channel and projects the latest session turn. Earlier original-first-turn planning prose was unsupported by that source and is corrected; no such restriction was implemented. Current primary is retained with its Git blob identity. Invocation cancellation now submits CancelTarget::Current through the existing native channel control API with auth Some(original caller), including explicit anonymous None. It does not cancel the workflow directly. Current turn selection and native receipt authority remain owned by SessionRuntime. Named/anonymous actual SessionRuntime, Engine and MemoryStore cases verify one native HookReceived with exact caller, no explicit turn/task broadening, no RunCancelled and an unchanged pending run. Foreign Bob causes no inbox write and no replacement is created. Valid RED on the unchanged cancellation implementation directly cancelled and privacy-expired both real fixture runs; the post-cancel read returned actual RunExpired. GREEN preserves both runs and commits their cooperative controls. Fixtures do not drive the workflow or call a model: pending status after admission is intentional, and control settlement, emitted turn cancellation and a subsequent user turn are not claimed. Channel tests cover already completed/failed/cancelled invocation no-ops, caller ownership recheck immediately before entering the channel, inactive continuation and unsupported native delivery failures. Admission errors are preserved without a hard-kill, legacy command or new-session fallback. Exact expired/not-found lookup after a failed admission retains the established absent result. Public store trait/signatures are retained; the old store cancellation hook is no longer used by this invocation operation. 332 distinct final cases: Channel324 and native Session integration8 (new cancellation2 and existing idempotency6). No ignored cases. Strict Channel library and Session invocation test lint plus formatting pass. The existing SQLite completed-handle replay fixture initially violated current terminal publication validation; the exact failure reproduces on unchanged Source9bd7. It now uses actual no-turn session finalization rather than returning a fabricated completed workflow result. It verifies a retained completed handle, not a completed model turn. Channel source proof is reused across that Session-test-only fixture correction. Three final executable images are gzip preserved and byte-verified before raw retirement within the existing shared44GiB target. Earlier RED and focused GREEN are retained and excluded from final totals. Persistent session lifetime, latest-turn output/usage projection, capability-based unattended input policy, current v26/v27 facts and server owner recovery remain open. The native invocation still selects Task mode and existing wire statuses remain unchanged. No dependency/lock, public wire/private authority schema, product model/provider, SDK consumer, System, tenant or Hamster deployment. Automatic signed CLI packaging is verified separately from native behavior.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

@@ -188,7 +188,34 @@ async fn sqlite_reopen_recovers_a_lost_response_including_a_completed_run() {
                 );
                 engine.registry().register_fn(
                     adam_protocol::stable_workflow_names::workflow_entry_workflow_id(),
-                    |_, _| Box::pin(async { Ok(json!({"output": "built"})) }),
+                    |ctx, input| Box::pin(async move {
+                        use adam_session::session::finalization::{
+                            SessionFinalizationContext, SessionTerminalOutcome, finalize_session,
+                        };
+                        let input: adam_session::session::entry_input::WorkflowEntryInput =
+                            serde_json::from_value(input).unwrap();
+                        let mut context = input.serialized_context;
+                        let id = ctx.run_id();
+                        context.insert("eve.sessionId".into(), json!(id));
+                        context.insert("eve.sessionInbox".into(), json!({"sessionId":id}));
+                        let inbox = adam_session::session_inbox::SessionInbox::new(ctx.clone(), &id);
+                        inbox.claim_session_hook(&adam_protocol::inbox::session_command_hook_token(&id))
+                            .await.map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                        // This fixture tests a retained completed handle. End it through the
+                        // actual no-turn finalizer so native terminal evidence is verified.
+                        let result = finalize_session(
+                            &SessionTerminalOutcome::Expired,
+                            SessionFinalizationContext {
+                                ctx: &ctx, caller: None, serialized_context: &context,
+                                session_state: None, mode: RunMode::Task,
+                                session_writable: &ctx.writable(None),
+                                children: &adam_session::child_session_runtime::RootOnlyChildSessionRuntime,
+                                children_terminated: true,
+                            },
+                        ).await.map_err(|error| adam_workflow::WorkflowError::failed(error.to_string()))?;
+                        inbox.dispose();
+                        Ok(serde_json::to_value(result).unwrap())
+                    }),
                 );
                 let runtime = SessionRuntime::new(engine.clone(), SessionRuntimeConfig::default());
                 let id = runtime
