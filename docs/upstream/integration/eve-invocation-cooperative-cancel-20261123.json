@@ -36,7 +36,19 @@
   },
   "verification": "Partial persistent-session-turn-contract P1 increment; zero whole credit. Current pinned Eve6fcd4658 invocation eeef13e0 cancels through its caller-bound continuation channel and projects the latest session turn. Earlier original-first-turn planning prose was unsupported by that source and is corrected; no such restriction was implemented. Current primary is retained with its Git blob identity. Invocation cancellation now submits CancelTarget::Current through the existing native channel control API with auth Some(original caller), including explicit anonymous None. It does not cancel the workflow directly. Current turn selection and native receipt authority remain owned by SessionRuntime. Named/anonymous actual SessionRuntime, Engine and MemoryStore cases verify one native HookReceived with exact caller, no explicit turn/task broadening, no RunCancelled and an unchanged pending run. Foreign Bob causes no inbox write and no replacement is created. Valid RED on the unchanged cancellation implementation directly cancelled and privacy-expired both real fixture runs; the post-cancel read returned actual RunExpired. GREEN preserves both runs and commits their cooperative controls. Fixtures do not drive the workflow or call a model: pending status after admission is intentional, and control settlement, emitted turn cancellation and a subsequent user turn are not claimed. Channel tests cover already completed/failed/cancelled invocation no-ops, caller ownership recheck immediately before entering the channel, inactive continuation and unsupported native delivery failures. Admission errors are preserved without a hard-kill, legacy command or new-session fallback. Exact expired/not-found lookup after a failed admission retains the established absent result. Public store trait/signatures are retained; the old store cancellation hook is no longer used by this invocation operation. 332 distinct final cases: Channel324 and native Session integration8 (new cancellation2 and existing idempotency6). No ignored cases. Strict Channel library and Session invocation test lint plus formatting pass. The existing SQLite completed-handle replay fixture initially violated current terminal publication validation; the exact failure reproduces on unchanged Source9bd7. It now uses actual no-turn session finalization rather than returning a fabricated completed workflow result. It verifies a retained completed handle, not a completed model turn. Channel source proof is reused across that Session-test-only fixture correction. Three final executable images are gzip preserved and byte-verified before raw retirement within the existing shared44GiB target. Earlier RED and focused GREEN are retained and excluded from final totals. Persistent session lifetime, latest-turn output/usage projection, capability-based unattended input policy, current v26/v27 facts and server owner recovery remain open. The native invocation still selects Task mode and existing wire statuses remain unchanged. No dependency/lock, public wire/private authority schema, product model/provider, SDK consumer, System, tenant or Hamster deployment. Automatic signed CLI packaging is verified separately from native behavior.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "original_built_retained_no_independent_preview_observed",
+    "accepted_source_commit": "97346caefa7ee9a1b7769cfcb4053b69dc9cbe2d",
+    "original_build_id": "a5d1d28a8caaa1770a72396aa5198ecac19a3568ca4798a0fc1536b183848508",
+    "build_state": "succeeded",
+    "retained_artifacts_observed": true,
+    "own_signed_preview_or_fresh_cli_claimed": false,
+    "packet_manifest_sha256": "e4190078cbed968ea15bf42c2ed80970c4f310754ee1774ef31a0e777c38e458",
+    "packet_files": 10,
+    "observer": "16245 reconciled terminated143; never poll",
+    "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-invocation-cooperative-cancel-original-build-verification.json",
+    "root_verification_sha256": "18a0274f59f8b2a89c73b0d4719d5127f1830a37d10b5db2bcc729781c599a1a",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user"
   },
   "carried_forward_publication": {
     "status": "qualified",
@@ -67,7 +79,7 @@
     "observer": "24091 completed0; never poll",
     "whole_gap_credit": 0,
     "hamster_deployment": "excluded_by_user",
-    "scope": "Exact cancellation and caller-lookup bodies are byte-identical in descendant44ff5567. Named and anonymous native admissions are reverified in its382-case packet; no case totals are added. Older originala5d1d28a remains running and no own preview is claimed.",
+    "scope": "Exact cancellation and caller-lookup bodies are byte-identical in descendant44ff5567; named/anonymous native admissions are reverified there. Older originala5d1d28a subsequently succeeded and retained artifacts; no separate preview or CLI smoke was observed. Only its redundant task-owned observer was retired; no build cancellation or retry.",
     "carried_source_commit": "97346caefa7ee9a1b7769cfcb4053b69dc9cbe2d",
     "source_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-invocation-latest-turn/carried-cancellation-source-verification.json",
     "source_verification_sha256": "f9fc639b707eb037d646c55368371960b82ef07dcff36cab583446f2b2141157"

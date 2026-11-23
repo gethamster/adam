@@ -11,6 +11,9 @@
 //! process-global here, and an agent-level output schema would apply to every test of the
 //! binary) and the subagent run's `$eve.trigger` (the `subagent` adapter is `adam-subagents`').
 
+#[path = "session_entry_integration/invocations.rs"]
+mod invocations;
+
 use std::sync::Arc;
 
 use adam_channel::adapter::ChannelAdapter;
@@ -384,11 +387,15 @@ async fn parks_in_conversation_mode_and_resumes_via_runtime_delivery() {
     let run = harness
         .engine
         .store()
-        .get_run(&handle.session_id)
+        .get_run_metadata(&handle.session_id)
         .await
-        .expect("run");
+        .expect("retained run metadata");
     assert_eq!(run.status, adam_workflow::RunStatus::Completed);
-    assert_eq!(run.output, Some(json!({ "output": "" })));
+    assert!(run.expired_at.is_some());
+    assert!(matches!(
+        harness.engine.store().get_run(&handle.session_id).await,
+        Err(adam_workflow::WorldError::RunExpired(id)) if id == handle.session_id
+    ));
 }
 
 #[tokio::test]

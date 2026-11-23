@@ -345,7 +345,7 @@ fn to_json<T: serde::Serialize>(value: &T) -> JsonValue {
 }
 
 #[tokio::test]
-async fn seeds_invocation_metadata_when_starting_a_task_run() {
+async fn seeds_invocation_metadata_when_starting_a_persistent_session() {
     let harness = Harness::new();
     harness.runs.resolve_run(run(InvocationRunStatus::Running));
     let invocation = harness
@@ -365,7 +365,7 @@ async fn seeds_invocation_metadata_when_starting_a_task_run() {
     );
     let token = input.continuation_token.clone().unwrap();
     assert!(token.starts_with("invocation:"));
-    assert_eq!(input.mode, adam_protocol::RunMode::Task);
+    assert_eq!(input.mode, adam_protocol::RunMode::Conversation);
     assert_eq!(
         input
             .external_invocation
@@ -901,7 +901,7 @@ async fn uses_workflow_return_value_as_terminal_result() {
             result: Some(json!({ "answer": 42 }))
         }
     );
-    assert!(harness.runs.readable_calls().is_empty());
+    assert_eq!(harness.runs.readable_calls(), vec![0]);
 }
 
 fn session_failed(data: JsonValue) -> JsonValue {

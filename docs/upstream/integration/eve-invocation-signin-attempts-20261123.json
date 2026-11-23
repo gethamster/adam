@@ -35,6 +35,34 @@
   },
   "verification": "Partial persistent-session-turn-contract P1 invocation consumer increment; zero whole credit. Current pinned Eve6fcd4658 invocation eeef13e0 derives open sign-ins from current session interactions. Native authorization data and existing shared private lookup own the exact(name,attempt_id) identity, including a distinct legacy None. No authority is inferred from a connection name alone. Invocation projection retains parallel native authorization attempts by exact connection and attempt. An exact repeated requirement replaces only that attempt in its original position; a completion of any outcome retires only its own tuple. An old legacy None completion cannot hide a newer typed attempt, and a typed old completion cannot retire a legacy active request. Foreign connection names and stale attempts cannot clear the current list or resume a settled observation. Existing current-turn identity filters remain in place. Actual Engine/MemoryStore/RunReadable test persists old and new requirements plus old completion in one packed native chunk, then confirms the new request remains visible only to Alice. Bob sees opaque not-found. Appending the exact new completion removes it and returns working. The owning run is not executed; no provider sign-in, credential grant, delivery authorization, model call or deployed SDK behavior is claimed. 384 distinct final cases: full Channel335 and Host49, no ignored cases; strict owning library lint and formatting pass. The added Channel cases exercise all four completion outcomes, modern/legacy attempt permutations, parallel ordering, foreign names and exact repeats. Valid RED has2 failed cases (old completion hid a newer request; same-name parallel attempt was lost) and1 exact-completion positive. Earlier focused RED is retained and excluded. Two final executable images are compressed and byte-verified before raw retirement within the shared44GiB target. Public invocation authorization fields and statuses are retained; attempt IDs remain native projection bookkeeping. No new wire/Core/private authority schema, dependency/lock or product model/provider choice. Full current fact/wire migration, persistent mode-independent lifetime, delegated/scheduled consumer results and unattended input policy remain open. No SDK consumer, System, tenant or Hamster deployment; automatic CLI publication is verified separately.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "fd78fc28e1ae28636123646eb1dd3a912ec62e83",
+    "original_build_id": "9fed5f7b958b4d6c25bb1b5279da77a2c950923da41103a21a5a79f807342d6a",
+    "signed_generation": 7645,
+    "artifact": {
+      "bytes": 23166169,
+      "sha256": "5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/fd78fc28e1ae28636123646eb1dd3a912ec62e83/5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T17:36:39+00:00",
+      "queued": "2026-11-23T17:36:45+00:00",
+      "started": "2026-11-23T17:36:58+00:00",
+      "finished": "2026-11-23T17:55:59+00:00",
+      "independent_publication_observed": "2026-11-23T17:56:22.213001+00:00",
+      "fresh_cli_smoke": "2026-11-23T17:56:29.032369+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1190.032369,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-invocation-signin-attempts/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "347278ab65134081315bb990d042ae50ed0effd49e77ad84be130bf60e6ef362",
+    "packet_manifest_sha256": "fb775dd20297a698c00f8a7347d9cedc9dc696a6f270e05c5341b38f7ac0525a",
+    "packet_files": 18,
+    "observer": "92004 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "384 native source cases qualify exact pending sign-in projection. CLI publication and fresh execution do not establish a deployed SDK or provider grant."
   }
 }

@@ -1,11 +1,11 @@
 //! Durable agent invocation over workflow runs (`internal/invocation/workflow-execution.ts`).
 //!
-//! [`WorkflowAgentInvocationExecution`] starts one task-mode session per invocation through the
+//! [`WorkflowAgentInvocationExecution`] starts one persistent session per invocation through the
 //! route's [`RouteSessionCreator`], binds it to the caller with the reserved
 //! [`INVOCATION_OWNER_ATTRIBUTE`]/[`INVOCATION_TOKEN_ATTRIBUTE`] workflow attributes, and reads
 //! it back by folding the complete captured prefix of the run's stream. A settled native turn
-//! is visible while its workflow remains open. Terminal runs retain their return value (or a
-//! sanitized failure); pending
+//! is visible while its workflow remains open. Retained ended sessions preserve their latest
+//! turn result; completed runs without a turn outcome use the workflow return value. Pending
 //! input is re-keyed with batch-scoped ids so a delayed retry can never answer a later batch.
 //!
 //! eve reads the workflow world directly. adam's channel tier sits below the session tier, so
@@ -21,7 +21,7 @@ use adam_protocol::message::{
 };
 use adam_protocol::ndjson::NdjsonDecoder;
 use adam_protocol::{
-    RunMode, SessionAuthContext, SessionCapabilities, StreamEvent, UserContent,
+    SessionAuthContext, SessionCapabilities, StreamEvent, UserContent,
     normalize_persisted_message_stream_event,
 };
 use async_trait::async_trait;
@@ -223,7 +223,6 @@ impl WorkflowAgentInvocationExecution {
                     output_schema,
                     ..Default::default()
                 },
-                mode: RunMode::Task,
                 ..Default::default()
             })
             .await?;
@@ -255,15 +254,13 @@ impl WorkflowAgentInvocationExecution {
             return Ok(None);
         };
 
-        if run.status.is_terminal() {
-            let events = if run.status == InvocationRunStatus::Failed {
-                self.read_persisted_events(invocation_id).await?
-            } else {
-                Vec::new()
-            };
-            return Ok(Some(self.terminal_invocation(&run, &events).await?));
+        if run.status == InvocationRunStatus::Cancelled {
+            return Ok(Some(self.terminal_invocation(&run, &[]).await?));
         }
         let events = self.read_persisted_events(invocation_id).await?;
+        if run.status.is_terminal() {
+            return Ok(Some(self.terminal_invocation(&run, &events).await?));
+        }
         Ok(Some(self.project_nonterminal(
             run.run_id,
             iso(&run.created_at),
@@ -481,6 +478,20 @@ impl WorkflowAgentInvocationExecution {
                 error: self.public_invocation_failure(&run.run_id, events),
             })),
             _ => {
+                if events
+                    .iter()
+                    .any(|event| matches!(event.body, StreamEventBody::TurnStarted(_)))
+                {
+                    let projected = self.project_nonterminal(
+                        run.run_id.clone(),
+                        iso(&run.created_at),
+                        run.expired_at.as_ref().map(iso),
+                        events,
+                    );
+                    if projected.status().is_terminal() {
+                        return Ok(projected);
+                    }
+                }
                 let returned = self.runs.return_value(&run.run_id).await?;
                 let output = returned.get("output").cloned().unwrap_or(JsonValue::Null);
                 Ok(base(AgentInvocationState::Completed {
