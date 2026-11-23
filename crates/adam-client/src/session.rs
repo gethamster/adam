@@ -505,8 +505,9 @@ impl ClientSession {
                 }
                 pending_authorizations.update(&event);
                 work.observe(&event);
-                reached_boundary = event.is_current_turn_boundary_event()
-                    && (!matches!(event.body, StreamEventBody::SessionWaiting(_)) || (pending_authorizations.is_empty() && work.work.waiting()!=Some(crate::session_utils::WaitingOn::Work)));
+                reached_boundary = (event.is_current_turn_boundary_event()
+                    && (!matches!(event.body, StreamEventBody::SessionWaiting(_)) || (pending_authorizations.is_empty() && work.work.waiting()!=Some(crate::session_utils::WaitingOn::Work))))
+                    || (pending_authorizations.is_empty() && work.work.is_input_pause(&event.body));
                 yield event;
                 if reached_boundary {
                     break;

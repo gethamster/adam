@@ -30,6 +30,9 @@ use crate::types::{
     HarnessEmitFn, HarnessSession, HarnessToolMap, SessionStateMap, StepInput, state_entry,
 };
 
+mod receiving_call;
+pub use receiving_call::is_pending_receiving_call;
+
 pub const PENDING_COORDINATION_BATCH_KEY: &str = "eve.runtime.pendingCoordinationBatch";
 
 /// Event coordinates for one pending coordination batch.

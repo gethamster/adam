@@ -49,6 +49,7 @@ fn token() -> TokenResult {
 }
 pub(super) fn compiled_tool() -> adam_compiler::manifest::CompiledToolDefinition {
     adam_compiler::manifest::CompiledToolDefinition {
+        available_in_subagents: Some(true),
         name: "signin_person".into(),
         source_id: "signin_person".into(),
         logical_path: "tools/signin_person.rs".into(),
@@ -104,14 +105,14 @@ pub(super) fn tool() -> ToolDefinition {
     });
     tool
 }
-fn required(events: &[JsonValue], name: &str) -> JsonValue {
+pub(super) fn required(events: &[JsonValue], name: &str) -> JsonValue {
     events
         .iter()
         .find(|e| e["type"] == "authorization.required" && e["data"]["name"] == name)
         .unwrap_or_else(|| panic!("missing {name}: {events:?}"))["data"]
         .clone()
 }
-async fn callback(engine: &Arc<Engine>, request: &JsonValue) {
+pub(super) async fn callback(engine: &Arc<Engine>, request: &JsonValue) {
     let url = url::Url::parse(request["webhookUrl"].as_str().unwrap()).unwrap();
     let encoded = url.path_segments().unwrap().next_back().unwrap();
     let field = format!("token={encoded}");

@@ -3171,3 +3171,44 @@ async fn current_work_store_keeps_live_runtime_wait_until_exact_result() {
     assert_eq!(store.snapshot().status, EveAgentStoreStatus::Ready);
     assert_eq!(store.snapshot().events, events);
 }
+
+#[tokio::test]
+async fn native_human_pause_readies_the_live_store_without_a_session_boundary() {
+    use adam_client::session_utils::WaitingOn;
+    let events = stamp_test_events(vec![
+        turn_started(0, "owner"),
+        body(
+            "actions.requested",
+            json!({"actions":[{"kind":"tool-call","callId":"receiving","toolName":"ask","input":{}}],"sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+        body(
+            "step.completed",
+            json!({"finishReason":"tool-calls","sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+        body(
+            "input.requested",
+            json!({"requests":[{"kind":"question","requestId":"a","prompt":"A","action":{"kind":"tool-call","callId":"receiving","toolName":"ask","input":{}}}],"sequence":0,"stepIndex":0,"turnId":"owner"}),
+        ),
+    ]);
+    let mock = MockFetch::new();
+    let (live, response) = Controlled::new(None);
+    mock.resolve(Method::Get, bounded(&events[..3], None));
+    mock.resolve(Method::Get, response);
+    let store = create_store(&mock, attached("session_1", 0));
+    let resuming = store.resume();
+    wait_for("runtime call catch-up", || {
+        store.snapshot().events.len() == 3
+    })
+    .await;
+    live.emit(&events[3]);
+    within(resuming).await.unwrap();
+    assert_eq!(store.snapshot().status, EveAgentStoreStatus::Ready);
+    assert_eq!(store.snapshot().work.waiting, Some(WaitingOn::Interaction));
+    assert_eq!(store.snapshot().work.runtime_calls.len(), 1);
+    assert!(!store.snapshot().events.iter().any(|event| matches!(
+        event.body,
+        StreamEventBody::TurnCompleted(_) | StreamEventBody::SessionWaiting(_)
+    )));
+    live.close();
+    store.reset();
+}

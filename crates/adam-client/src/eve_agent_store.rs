@@ -1188,10 +1188,11 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
                 turn.receive(&event);
                 let settled = {
                     let core = self.lock();
-                    event.is_current_turn_boundary_event()
-                        && core.pending_authorizations.is_empty()
-                        && (!matches!(event.body, StreamEventBody::SessionWaiting(_))
-                            || core.work.waiting() != Some(WaitingOn::Work))
+                    core.pending_authorizations.is_empty()
+                        && ((event.is_current_turn_boundary_event()
+                            && (!matches!(event.body, StreamEventBody::SessionWaiting(_))
+                                || core.work.waiting() != Some(WaitingOn::Work)))
+                            || core.work.is_input_pause(&event.body))
                 };
                 if settled {
                     break;
@@ -1818,10 +1819,11 @@ impl<TData: Clone + Send + Sync + 'static> AgentStore<TData> {
         self.apply_terminal_stream_failure(&event);
         let (idle, settled) = {
             let mut core = self.lock();
-            let settled = event.is_current_turn_boundary_event()
-                && core.pending_authorizations.is_empty()
-                && (!matches!(event.body, StreamEventBody::SessionWaiting(_))
-                    || core.work.waiting() != Some(WaitingOn::Work));
+            let settled = core.pending_authorizations.is_empty()
+                && ((event.is_current_turn_boundary_event()
+                    && (!matches!(event.body, StreamEventBody::SessionWaiting(_))
+                        || core.work.waiting() != Some(WaitingOn::Work)))
+                    || core.work.is_input_pause(&event.body));
             if core.status != EveAgentStoreStatus::Resuming && core.error.is_none() {
                 if has_turn_id(&event) {
                     core.status = EveAgentStoreStatus::Streaming;

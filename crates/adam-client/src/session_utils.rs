@@ -252,8 +252,10 @@ where
 {
     use futures::StreamExt;
     let mut events = Vec::new();
+    let mut work = WorkProjection::default();
     while let Some(event) = stream.next().await {
-        let boundary = event.is_current_turn_boundary_event();
+        work.observe(&event.body);
+        let boundary = event.is_current_turn_boundary_event() || work.is_input_pause(&event.body);
         events.push(event);
         if boundary {
             break;

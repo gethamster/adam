@@ -28,6 +28,62 @@ pub struct CurrentWork {
     pub waiting: Option<WaitingOn>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputPauseKind {
+    Requested,
+    Resolved,
+    ApprovalSettled,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct InputPause {
+    kind: InputPauseKind,
+    sequence: u64,
+    step_index: u64,
+    turn_id: String,
+    requests: Vec<(InputRequestKind, String)>,
+}
+impl InputPause {
+    fn from_event(event: &StreamEventBody) -> Option<Self> {
+        let (kind, sequence, step_index, turn_id, requests) = match event {
+            StreamEventBody::InputRequested(data) => (
+                InputPauseKind::Requested,
+                data.sequence,
+                data.step_index,
+                &data.turn_id,
+                data.requests
+                    .iter()
+                    .map(|request| (request.kind, request.request_id.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            StreamEventBody::InputResolved(data) => (
+                InputPauseKind::Resolved,
+                data.sequence,
+                data.step_index,
+                &data.turn_id,
+                data.resolutions
+                    .iter()
+                    .map(|request| (request.kind, request.request_id.clone()))
+                    .collect(),
+            ),
+            StreamEventBody::ApprovalSettled(data) => (
+                InputPauseKind::ApprovalSettled,
+                data.sequence,
+                data.step_index,
+                &data.turn_id,
+                vec![(InputRequestKind::ToolApproval, data.request_id.clone())],
+            ),
+            _ => return None,
+        };
+        (!requests.is_empty()).then(|| Self {
+            kind,
+            sequence,
+            step_index,
+            turn_id: turn_id.clone(),
+            requests,
+        })
+    }
+}
+
 #[derive(Clone)]
 struct PendingInput {
     id: String,
@@ -46,6 +102,7 @@ pub(crate) struct WorkProjection {
     latest_step: u64,
     model_step: Option<u64>,
     inputs: Vec<PendingInput>,
+    input_pause: Option<InputPause>,
     authorizations: Vec<AuthorizationIdentity>,
     observed: bool,
     terminal_status: Option<TurnStatus>,
@@ -178,11 +235,15 @@ impl WorkProjection {
                         });
                     }
                 }
+                if let Some(pause) = InputPause::from_event(event) {
+                    self.input_pause = Some(pause);
+                }
             }
             StreamEventBody::InputResolved(data) => {
                 if !self.owns(&data.turn_id, data.sequence) {
                     return;
                 }
+                let before = self.inputs.len();
                 self.inputs.retain(|request| {
                     request.sequence != data.sequence
                         || request.step_index != data.step_index
@@ -190,17 +251,32 @@ impl WorkProjection {
                             resolution.request_id == request.id && resolution.kind == request.kind
                         })
                 });
+                if before != self.inputs.len() {
+                    self.input_pause = if self.inputs.is_empty() {
+                        None
+                    } else {
+                        InputPause::from_event(event)
+                    };
+                }
             }
             StreamEventBody::ApprovalSettled(data) => {
                 if !self.owns(&data.turn_id, data.sequence) {
                     return;
                 }
+                let before = self.inputs.len();
                 self.inputs.retain(|request| {
                     request.kind != InputRequestKind::ToolApproval
                         || request.id != data.request_id
                         || request.sequence != data.sequence
                         || request.step_index != data.step_index
                 });
+                if before != self.inputs.len() {
+                    self.input_pause = if self.inputs.is_empty() {
+                        None
+                    } else {
+                        InputPause::from_event(event)
+                    };
+                }
             }
             StreamEventBody::AuthorizationRequired(data) => {
                 if self.owns(&data.turn_id, data.sequence) && data.webhook_url.is_some() {
@@ -266,6 +342,15 @@ impl WorkProjection {
             }
             _ => {}
         }
+    }
+    /// The exact admitted input event that leaves the owner waiting on human input.
+    pub(crate) fn is_input_pause(&self, event: &StreamEventBody) -> bool {
+        self.waiting() == Some(WaitingOn::Interaction)
+            && !self.inputs.is_empty()
+            && self
+                .input_pause
+                .as_ref()
+                .is_some_and(|pause| InputPause::from_event(event).as_ref() == Some(pause))
     }
     pub(crate) fn observed(&self) -> bool {
         self.observed

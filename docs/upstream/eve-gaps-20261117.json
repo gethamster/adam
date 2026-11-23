@@ -3606,9 +3606,10 @@
         "hamster_deployment": "excluded_by_user"
       },
       "remaining_verification": {
-        "workflow_provider_completion_entries_for_two_callbacks": 20,
-        "nested_child_signin": "not yet verified",
-        "client_response_and_current_work_projection": "open"
+        "workflow_provider_completion_replay": "open; no once-only exchange claim",
+        "nested_child_signin": "verified native",
+        "client_response_and_current_work_projection": "verified native; browser/WASM not qualified",
+        "already_journaled_swallowed_reports": "open"
       },
       "workflow_authorization_owner_resolution": {
         "source_commit": "da82b8e2bfe736814c8f5a6a911ed8aab5fd901c",
@@ -3649,6 +3650,14 @@
           "hamster_deployment": "excluded_by_user",
           "scope": "Native workflow owner-ACK Source publication and fresh CLI packaging only.505 source tests qualify SDK semantics; byte-equivalent CLI archive does not qualify deployed SDK behavior."
         }
+      },
+      "nested_child_signin_resolution": {
+        "source_commit": "df8d18918e398222f0fffdbfa80397d905d1a637",
+        "verification": "Partial same-turn-workflow-human-wait P1; zero whole credit. The actual compiled nested workflow/child journey completes two sign-ins and two questions, keeping one original parent runtime call open during sign-in and a partial answer. No synthetic turn completion or session-waiting boundary is required to publish the human pause. A shared private receiving-call selector follows exact current turn/sequence, a claimed native AgentHandle owner and blocking WorkflowToolRun back to its pending original call and step. It never infers ownership from ID prefixes. Foreign turns, sequence, steps, calls and owner states do not retain the call; malformed private stores fail safely. This selector grants no credential, callback or answer authority. Client live Store, resumed responses and bounded accepted-delivery prefixes settle current native input requests and partial resolutions using exact source-bound metadata. Remaining sibling questions are returned without consuming their later answers or completion. Last-answer resolution leaves runtime work active until actual result. No token or tool input is copied into pause metadata. 2624 distinct final tests: Harness1331, Session454, Subagents404, Client410 (280 library,67 Store,63 Session), actual compiled child17, native Web bridge8. Two existing Session fresh-process probes remain ignored. Eight final executable images retained and byte-verified before raw retirement under44GiB. Initial lint invocation duplicated --lib; corrected command exposed only a collapsible-if expression. Its syntax-only let-chain simplification preserves the tested predicate and is explicitly composed with the prior tests; final strict lint passes on that exact code. Only docs follow strict lint. No new wire/Core/private authority schema, dependency/lock, product model/provider, SDK consumer, System, tenant or Hamster deployment. Native Web bridge checks do not establish browser/WASM deployment. Earlier failed probes and development images are sealed separately and excluded from final counts. Provider-completion replay and already-journaled swallowed owner delivery remain open. This batch does not establish once-only external provider exchange. Existing owner-ACK-before-bearer behavior is preserved.",
+        "evidence": "docs/upstream/integration/eve-nested-child-signin-20261123.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": false,
+        "hamster_deployment": "excluded_by_user"
       }
     },
     {
@@ -25278,6 +25287,16 @@
           "hamster_deployment": "excluded_by_user",
           "scope": "Native workflow owner-ACK Source publication and fresh CLI packaging only.505 source tests qualify SDK semantics; byte-equivalent CLI archive does not qualify deployed SDK behavior."
         }
+      },
+      {
+        "source_commit": "df8d18918e398222f0fffdbfa80397d905d1a637",
+        "gap_keys": [
+          "same-turn-workflow-human-wait"
+        ],
+        "evidence": "docs/upstream/integration/eve-nested-child-signin-20261123.json",
+        "status": "verified_nested_child_signin_and_native_human_pause",
+        "closed_gap_entries": 0,
+        "note": "Partial same-turn-workflow-human-wait P1; zero whole credit. The actual compiled nested workflow/child journey completes two sign-ins and two questions, keeping one original parent runtime call open during sign-in and a partial answer. No synthetic turn completion or session-waiting boundary is required to publish the human pause. A shared private receiving-call selector follows exact current turn/sequence, a claimed native AgentHandle owner and blocking WorkflowToolRun back to its pending original call and step. It never infers ownership from ID prefixes. Foreign turns, sequence, steps, calls and owner states do not retain the call; malformed private stores fail safely. This selector grants no credential, callback or answer authority. Client live Store, resumed responses and bounded accepted-delivery prefixes settle current native input requests and partial resolutions using exact source-bound metadata. Remaining sibling questions are returned without consuming their later answers or completion. Last-answer resolution leaves runtime work active until actual result. No token or tool input is copied into pause metadata. 2624 distinct final tests: Harness1331, Session454, Subagents404, Client410 (280 library,67 Store,63 Session), actual compiled child17, native Web bridge8. Two existing Session fresh-process probes remain ignored. Eight final executable images retained and byte-verified before raw retirement under44GiB. Initial lint invocation duplicated --lib; corrected command exposed only a collapsible-if expression. Its syntax-only let-chain simplification preserves the tested predicate and is explicitly composed with the prior tests; final strict lint passes on that exact code. Only docs follow strict lint. No new wire/Core/private authority schema, dependency/lock, product model/provider, SDK consumer, System, tenant or Hamster deployment. Native Web bridge checks do not establish browser/WASM deployment. Earlier failed probes and development images are sealed separately and excluded from final counts. Provider-completion replay and already-journaled swallowed owner delivery remain open. This batch does not establish once-only external provider exchange. Existing owner-ACK-before-bearer behavior is preserved."
       }
     ],
     "git_working_directory_in_progress": {

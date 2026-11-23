@@ -866,23 +866,13 @@ fn holds_receiving_call(
     if task_id.is_some() || emission.turn_id.is_empty() {
         return Ok(false);
     }
-    let batch = adam_harness::coordination::get_pending_coordination_batch(session.state.as_ref());
-    let Some(batch) = batch else {
-        if session
-            .state_value(adam_harness::coordination::PENDING_COORDINATION_BATCH_KEY)
-            .is_some()
-        {
-            return Err("The receiving call ownership could not be confirmed.".into());
-        }
-        return Ok(false);
-    };
-    Ok(batch.event.turn_id == emission.turn_id
-        && batch.event.sequence == emission.sequence
-        && (batch.tasks.iter().any(|call| call.call_id == call_id)
-            || batch
-                .runtime_actions
-                .iter()
-                .any(|call| call.call_id == call_id)))
+    adam_harness::coordination::is_pending_receiving_call(
+        session.state.as_ref(),
+        &emission.turn_id,
+        emission.sequence,
+        call_id,
+    )
+    .map_err(|error| error.to_string())
 }
 
 // A selector only: Session retains the actual ActiveTurn and verifies native publication cuts.

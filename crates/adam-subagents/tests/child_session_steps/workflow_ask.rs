@@ -362,7 +362,19 @@ async fn setup_named_count(
         if request.tool_results.is_empty() {
             MockModelResponse {
                 tool_calls: vec![
-                    MockModelToolCall::new(tool_name, json!({"freeform":freeform}));
+                    MockModelToolCall::new(
+                        if tool_name == "nested_person"
+                            && request
+                                .user_messages
+                                .iter()
+                                .any(|message| message.contains("Nested sign-in fixture"))
+                        {
+                            "signin_person"
+                        } else {
+                            tool_name
+                        },
+                        json!({"freeform":freeform})
+                    );
                     count
                 ],
                 ..Default::default()
@@ -642,3 +654,7 @@ pub(super) fn signin_tool() -> ToolDefinition {
 #[path = "task_wait.rs"]
 mod task_wait;
 pub(super) use task_wait::{compiled_task_wait, compiled_wait_work, wait_work};
+
+#[path = "nested_child.rs"]
+mod nested_child;
+pub(super) use nested_child::{compiled_nested_tool, nested_tool};

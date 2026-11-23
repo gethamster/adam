@@ -276,6 +276,10 @@ fn install_bundle_snapshot() {
         bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
         bindings.insert("ask_person".into(), binding("tools/ask_person.rs", true));
         bindings.insert(
+            "nested_person".into(),
+            binding("tools/nested_person.rs", true),
+        );
+        bindings.insert(
             "signin_person".into(),
             binding("tools/signin_person.rs", true),
         );
@@ -295,6 +299,7 @@ fn install_bundle_snapshot() {
                     workflow_ask::compiled_tool(),
                     workflow_ask::compiled_approval_tool(),
                     workflow_ask::compiled_signin_tool(),
+                    workflow_ask::compiled_nested_tool(),
                     workflow_ask::compiled_task_wait(),
                     workflow_ask::compiled_wait_work(),
                 ],
@@ -326,6 +331,12 @@ fn install_bundle_snapshot() {
             "signin_person".into(),
             adam_compiler::namespace::ModuleNamespace::default_export(
                 adam_definitions::Export::Tool(Arc::new(workflow_ask::signin_tool())),
+            ),
+        );
+        modules.insert(
+            "nested_person".into(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Tool(Arc::new(workflow_ask::nested_tool())),
             ),
         );
         modules.insert(

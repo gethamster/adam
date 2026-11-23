@@ -202,3 +202,47 @@ fn current_work_noninteractive_authorization_does_not_create_a_human_wait() {
         Some(WaitingOn::Work)
     );
 }
+
+#[test]
+fn native_human_pause_matches_only_its_current_input_source_and_keeps_runtime_work() {
+    let mut work = WorkProjection::default();
+    for event in waiting_call() {
+        work.observe(&event.body);
+    }
+    let question = |id: &str| json!({"kind":"question","requestId":id,"prompt":id,"action":{"kind":"tool-call","callId":"runtime-call","toolName":"work","input":{}}});
+    let requested = event(
+        "input.requested",
+        json!({"requests":[question("a"),question("b")]}),
+    );
+    work.observe(&requested.body);
+    assert!(work.is_input_pause(&requested.body));
+    let a = event(
+        "input.resolved",
+        json!({"resolutions":[{"kind":"question","requestId":"a","outcome":"answered"}]}),
+    );
+    work.observe(&a.body);
+    assert!(work.is_input_pause(&a.body));
+    for changed in [
+        json!({"turnId":"foreign"}),
+        json!({"sequence":1}),
+        json!({"stepIndex":1}),
+    ] {
+        let mut foreign = a.clone();
+        let mut value = serde_json::to_value(&foreign).unwrap();
+        for (key, changed) in changed.as_object().unwrap() {
+            value["data"][key] = changed.clone();
+        }
+        foreign = serde_json::from_value(value).unwrap();
+        work.observe(&foreign.body);
+        assert!(!work.is_input_pause(&foreign.body));
+    }
+    let b = event(
+        "input.resolved",
+        json!({"resolutions":[{"kind":"question","requestId":"b","outcome":"answered"}]}),
+    );
+    work.observe(&b.body);
+    assert!(!work.is_input_pause(&b.body));
+    assert_eq!(work.waiting(), Some(WaitingOn::Work));
+    work.observe(&result(json!({})).body);
+    assert_eq!(work.waiting(), Some(WaitingOn::Session));
+}

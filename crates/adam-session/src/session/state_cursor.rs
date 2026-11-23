@@ -643,24 +643,18 @@ fn relay_receiving_call_is_open(
     state: &DurableSessionState,
     routing: &crate::child_session_runtime::NativeRelayRouting,
 ) -> SessionResult<bool> {
-    let batch = adam_harness::coordination::get_pending_coordination_batch(state.session_state());
-    let Some(batch) = batch else {
-        if state.session_state().is_some_and(|state| {
-            state.contains_key(adam_harness::coordination::PENDING_COORDINATION_BATCH_KEY)
-        }) {
-            return Err(super::delivery_state::invalid());
+    for request in &routing.remaining {
+        if let Some(owner) = &request.route.request_owner
+            && adam_harness::coordination::is_pending_receiving_call(
+                state.session_state(),
+                &routing.parent_turn_id,
+                state.emission_state.sequence,
+                &owner.call_id,
+            )
+            .map_err(|_| super::delivery_state::invalid())?
+        {
+            return Ok(true);
         }
-        return Ok(false);
-    };
-    Ok(batch.event.turn_id == routing.parent_turn_id
-        && batch.event.sequence == state.emission_state.sequence
-        && routing.remaining.iter().any(|request| {
-            request.route.request_owner.as_ref().is_some_and(|owner| {
-                batch.tasks.iter().any(|call| call.call_id == owner.call_id)
-                    || batch
-                        .runtime_actions
-                        .iter()
-                        .any(|call| call.call_id == owner.call_id)
-            })
-        }))
+    }
+    Ok(false)
 }

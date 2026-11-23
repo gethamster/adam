@@ -381,7 +381,58 @@ async fn current_work_resumed_answer_restores_receiving_work_from_its_bounded_pr
             assert_eq!(result.status, TurnStatus::Waiting);
             assert_eq!(result.input_requests.len(), 1);
             assert_eq!(result.input_requests[0].request_id, "sibling");
-            assert_eq!(types, ["input.resolved", "session.waiting"]);
+            // A remaining native question is the pause; an obsolete rest event stays unread.
+            assert_eq!(types, ["input.resolved"]);
         }
     }
+}
+
+#[tokio::test]
+async fn native_human_pause_returns_the_remaining_question_without_a_session_boundary() {
+    let transport = TestTransport::new(|request, _| {
+        if is_post(request) {
+            return accepted();
+        }
+        if query(&request.url, "includeTailIndex").as_deref() == Some("1") {
+            let question = |id: &str| json!({"kind":"question","requestId":id,"prompt":id,"allowFreeform":true,"action":{"kind":"tool-call","callId":"receiving","toolName":"ask","input":{}}});
+            let meta = json!({"at":"original","deliveryIds":["original-delivery"]});
+            return bounded_stream_response(&[
+                json!({"type":"turn.started","data":{"sequence":0,"turnId":"owner"},"meta":meta}),
+                json!({"type":"actions.requested","data":{"actions":[{"kind":"tool-call","callId":"receiving","toolName":"ask","input":{}}],"sequence":0,"stepIndex":0,"turnId":"owner"},"meta":meta}),
+                json!({"type":"step.completed","data":{"finishReason":"tool-calls","sequence":0,"stepIndex":0,"turnId":"owner"},"meta":meta}),
+                json!({"type":"input.requested","data":{"requests":[question("a"),question("b")],"sequence":0,"stepIndex":0,"turnId":"owner"},"meta":meta}),
+            ]);
+        }
+        let first = json!({"at":"first-answer","deliveryIds":["delivery_1"]});
+        let later = json!({"at":"later-answer","deliveryIds":["delivery_1","delivery_2"]});
+        stream_response(&[
+            json!({"type":"input.resolved","data":{"resolutions":[{"kind":"question","requestId":"a","outcome":"answered"}],"sequence":0,"stepIndex":0,"turnId":"owner"},"meta":first}),
+            json!({"type":"input.resolved","data":{"resolutions":[{"kind":"question","requestId":"b","outcome":"answered"}],"sequence":0,"stepIndex":0,"turnId":"owner"},"meta":later}),
+            json!({"type":"action.result","data":{"result":{"kind":"tool-result","callId":"receiving","toolName":"ask","output":"done"},"status":"completed","sequence":0,"stepIndex":0,"turnId":"owner"},"meta":later}),
+            json!({"type":"turn.completed","data":{"sequence":0,"turnId":"owner"},"meta":later}),
+            json!({"type":"session.waiting","data":{"continuationToken":"session_1","wait":"next-user-message"},"meta":later}),
+        ])
+    });
+    let session = create_session(transport, 4);
+    let response = session
+        .respond(
+            vec![InputResponse {
+                request_id: "a".into(),
+                text: Some("A".into()),
+                option_id: None,
+            }],
+            SendTurnOptions::default(),
+        )
+        .await
+        .unwrap();
+    let result = response.result::<Value>().await.unwrap();
+    assert_eq!(result.status, TurnStatus::Waiting);
+    assert_eq!(
+        result.events.len(),
+        1,
+        "later answers and completion remain unread"
+    );
+    assert_eq!(result.input_requests.len(), 1);
+    assert_eq!(result.input_requests[0].request_id, "b");
+    assert_eq!(session.state().stream_index, 5);
 }

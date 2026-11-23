@@ -11,18 +11,33 @@ pub fn is_settled_session_tail(events: &[StreamEvent]) -> bool {
     let Some(tail) = events.last() else {
         return false;
     };
-    if !tail.is_current_turn_boundary_event() {
-        return false;
-    }
-    if !matches!(
-        tail.body,
-        adam_protocol::message::StreamEventBody::SessionWaiting(_)
-    ) {
+    if tail.is_current_turn_boundary_event()
+        && !matches!(tail.body, adam_protocol::StreamEventBody::SessionWaiting(_))
+    {
         return true;
+    }
+    if !tail.is_current_turn_boundary_event()
+        && !matches!(
+            tail.body,
+            adam_protocol::StreamEventBody::InputRequested(_)
+                | adam_protocol::StreamEventBody::InputResolved(_)
+                | adam_protocol::StreamEventBody::ApprovalSettled(_)
+        )
+    {
+        return false;
     }
     let mut work = WorkProjection::default();
     for event in events {
         work.observe(&event.body);
+    }
+    if work.is_input_pause(&tail.body) {
+        return collect_pending_authorizations(events).is_empty();
+    }
+    if !tail.is_current_turn_boundary_event() {
+        return false;
+    }
+    if !matches!(tail.body, adam_protocol::StreamEventBody::SessionWaiting(_)) {
+        return true;
     }
     collect_pending_authorizations(events).is_empty() && work.waiting() != Some(WaitingOn::Work)
 }
