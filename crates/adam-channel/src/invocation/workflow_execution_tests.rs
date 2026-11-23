@@ -37,6 +37,9 @@ use crate::route_context::{RouteSessionCreator, RouteSessionInput};
 use crate::runtime::{ExternalInvocation, RunHandle};
 use crate::testing::RecordingRuntime;
 
+#[path = "workflow_execution_tests/turn_projection.rs"]
+mod turn_projection;
+
 fn auth() -> SessionAuthContext {
     SessionAuthContext {
         attributes: Default::default(),
@@ -488,7 +491,7 @@ async fn replays_the_existing_event_stream_to_reconstruct_pending_input() {
     assert_eq!(input_requests.len(), 1);
     assert_eq!(input_requests[&request_id].prompt, "Proceed?");
     assert_eq!(input_requests[&request_id].request_id, request_id);
-    assert_eq!(harness.runs.readable_calls(), vec![-64]);
+    assert_eq!(harness.runs.readable_calls(), vec![0]);
 }
 
 #[tokio::test]
@@ -533,7 +536,7 @@ async fn returns_working_immediately_after_accepting_pending_input() {
             .runs
             .readable_calls()
             .iter()
-            .all(|start| *start == -64)
+            .all(|start| *start == 0)
     );
 }
 
@@ -604,9 +607,12 @@ async fn rejects_delayed_retries_when_a_later_batch_reuses_an_internal_request_i
         )
         .await
         .unwrap();
+    let mut second_request = input_requested_event("event_second", &["question"]);
+    second_request["data"]["sequence"] = json!(1);
+    second_request["data"]["turnId"] = json!("turn_2");
     harness.runs.set_events(vec![
         turn_started("event_turn", 1, "turn_2"),
-        input_requested_event("event_second", &["question"]),
+        second_request,
     ]);
     assert_eq!(
         execution

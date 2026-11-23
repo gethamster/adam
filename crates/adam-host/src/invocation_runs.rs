@@ -259,4 +259,72 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[tokio::test]
+    async fn invocation_projects_a_settled_turn_from_its_complete_native_prefix_then_reopens() {
+        use adam_channel::invocation::{
+            AgentInvocationStatus, WorkflowAgentInvocationExecution,
+            WorkflowAgentInvocationExecutionInput,
+        };
+        use adam_channel::route_context::RouteSessionCreator;
+        let (engine, writer, run_id) = native_history().await;
+        let opening = json!({"type":"turn.started","data":{"turnId":"native-turn","sequence":0}});
+        let output = json!({"type":"result.completed","data":{"turnId":"native-turn","sequence":0,"stepIndex":0,"result":{"retained":true}}});
+        writer
+            .write(format!("{opening}\n{output}\n"))
+            .await
+            .unwrap();
+        for index in 0..130 {
+            let step = json!({"type":"step.started","data":{"turnId":"native-turn","sequence":0,"stepIndex":index,"modelId":"mock"}});
+            writer.write(format!("{step}\n")).await.unwrap();
+        }
+        let close = json!({"type":"turn.completed","data":{"turnId":"native-turn","sequence":0}});
+        writer.write(format!("{close}\n")).await.unwrap();
+        let execution =
+            WorkflowAgentInvocationExecution::new(WorkflowAgentInvocationExecutionInput {
+                create_session: Arc::new(RouteSessionCreator::new(|_| async {
+                    Err("unexpected create".into())
+                })),
+                from: Arc::new(|_| Err("a completed turn cannot submit cancellation".into())),
+                runs: Arc::new(EngineInvocationRuns::new(engine.clone())),
+            });
+        let current = execution
+            .read(Some(&caller()), &run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.status(), AgentInvocationStatus::Completed);
+        assert_eq!(current.result(), Some(&json!({"retained":true})));
+        assert_eq!(
+            execution.cancel(Some(&caller()), &run_id).await.unwrap(),
+            Some(current)
+        );
+        assert_eq!(
+            engine.store().get_run(&run_id).await.unwrap().status,
+            RunStatus::Pending
+        );
+        let other = SessionAuthContext {
+            principal_id: "bob".into(),
+            ..caller()
+        };
+        assert!(
+            execution
+                .read(Some(&other), &run_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let next = json!({"type":"turn.started","data":{"turnId":"next-native-turn","sequence":1}});
+        writer
+            .write(format!("{next}\n{output}\n{close}\n"))
+            .await
+            .unwrap();
+        let current = execution
+            .read(Some(&caller()), &run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.status(), AgentInvocationStatus::Working);
+        assert_eq!(current.result(), None);
+    }
 }

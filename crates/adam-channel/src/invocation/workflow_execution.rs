@@ -3,8 +3,9 @@
 //! [`WorkflowAgentInvocationExecution`] starts one task-mode session per invocation through the
 //! route's [`RouteSessionCreator`], binds it to the caller with the reserved
 //! [`INVOCATION_OWNER_ATTRIBUTE`]/[`INVOCATION_TOKEN_ATTRIBUTE`] workflow attributes, and reads
-//! it back by folding the last [`INVOCATION_EVENT_WINDOW_SIZE`] persisted chunks of the run's
-//! stream. Terminal runs report the workflow's return value (or a sanitized failure); pending
+//! it back by folding the complete captured prefix of the run's stream. A settled native turn
+//! is visible while its workflow remains open. Terminal runs retain their return value (or a
+//! sanitized failure); pending
 //! input is re-keyed with batch-scoped ids so a delayed retry can never answer a later batch.
 //!
 //! eve reads the workflow world directly. adam's channel tier sits below the session tier, so
@@ -30,6 +31,9 @@ use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::Value as JsonValue;
 
+#[path = "workflow_execution/turn_projection.rs"]
+mod turn_projection;
+
 use super::prepare_invocation_metadata;
 use crate::BoxError;
 use crate::channel_address::ChannelAddressDeliveryOptions;
@@ -47,7 +51,7 @@ use crate::route_context::{RouteSessionCreator, RouteSessionInput};
 use crate::runtime::RunInputMessage;
 use crate::send_input::SendPayload;
 
-/// How many trailing stored chunks a read folds (`INVOCATION_EVENT_WINDOW_SIZE`).
+/// Historical suffix size; current invocation reads fold the complete captured prefix.
 pub const INVOCATION_EVENT_WINDOW_SIZE: i64 = 64;
 
 /// Suggested client poll interval for non-terminal states.
@@ -253,14 +257,14 @@ impl WorkflowAgentInvocationExecution {
 
         if run.status.is_terminal() {
             let events = if run.status == InvocationRunStatus::Failed {
-                self.read_recent_persisted_events(invocation_id).await?
+                self.read_persisted_events(invocation_id).await?
             } else {
                 Vec::new()
             };
             return Ok(Some(self.terminal_invocation(&run, &events).await?));
         }
-        let events = self.read_recent_persisted_events(invocation_id).await?;
-        Ok(Some(project_nonterminal(
+        let events = self.read_persisted_events(invocation_id).await?;
+        Ok(Some(self.project_nonterminal(
             run.run_id,
             iso(&run.created_at),
             run.expired_at.as_ref().map(iso),
@@ -281,7 +285,7 @@ impl WorkflowAgentInvocationExecution {
         if !matches!(current.state, AgentInvocationState::InputRequired { .. }) {
             // A retry after a lost response is the common case here: the answer already
             // landed, so acknowledge it instead of demanding a new one.
-            let events = self.read_recent_persisted_events(invocation_id).await?;
+            let events = self.read_persisted_events(invocation_id).await?;
             if replays_resolved_batch(&events, responses) {
                 return Ok(AgentInvocationMutationResult::Success {
                     invocation: current,
@@ -293,7 +297,7 @@ impl WorkflowAgentInvocationExecution {
             return Ok(AgentInvocationMutationResult::NotFound);
         };
         let Some(pending_batch) =
-            latest_pending_input_batch(&self.read_recent_persisted_events(invocation_id).await?)
+            latest_pending_input_batch(&self.read_persisted_events(invocation_id).await?)
         else {
             return Ok(conflict(
                 "Invocation input changed before the update could be applied.",
@@ -420,14 +424,11 @@ impl WorkflowAgentInvocationExecution {
         }
     }
 
-    async fn read_recent_persisted_events(
+    async fn read_persisted_events(
         &self,
         invocation_id: &str,
     ) -> Result<Vec<StreamEvent>, BoxError> {
-        let readable = self
-            .runs
-            .readable(invocation_id, -INVOCATION_EVENT_WINDOW_SIZE)
-            .await?;
+        let readable = self.runs.readable(invocation_id, 0).await?;
         if readable.tail_index == -1 {
             return Ok(Vec::new());
         }
@@ -436,7 +437,7 @@ impl WorkflowAgentInvocationExecution {
             .checked_add(1)
             .filter(|count| *count > 0)
             .ok_or("Invocation history has an invalid recorded tail.")?
-            .min(INVOCATION_EVENT_WINDOW_SIZE) as usize;
+            as usize;
 
         let mut chunks = readable.chunks;
         let mut decoder = NdjsonDecoder::new();
@@ -638,14 +639,20 @@ fn fold_input_batches(events: &[StreamEvent]) -> FoldedInputBatches {
     let mut pending: Option<PendingInputBatch> = None;
     let mut requested: Option<PendingInputBatch> = None;
     let mut resolved: Option<ResolvedInputBatch> = None;
+    let mut latest_turn: Option<(String, u64)> = None;
     for event in events {
+        let compatible = |id: &str, sequence: u64| {
+            latest_turn
+                .as_ref()
+                .is_none_or(|(owner, order)| owner == id && *order == sequence)
+        };
         match &event.body {
-            StreamEventBody::InputRequested(data) => {
+            StreamEventBody::InputRequested(data) if compatible(&data.turn_id, data.sequence) => {
                 let batch = pending_input_batch(event_id(event), data);
                 requested = Some(batch.clone());
                 pending = Some(batch);
             }
-            StreamEventBody::InputResolved(data) => {
+            StreamEventBody::InputResolved(data) if compatible(&data.turn_id, data.sequence) => {
                 let Some(batch) = &requested else { continue };
                 let responses = data
                     .resolutions
@@ -660,7 +667,11 @@ fn fold_input_batches(events: &[StreamEvent]) -> FoldedInputBatches {
                     pending = without_resolved(current, &data.resolutions);
                 }
             }
-            StreamEventBody::TurnStarted(_) => pending = None,
+            StreamEventBody::TurnStarted(data) => {
+                latest_turn = Some((data.turn_id.clone(), data.sequence));
+                pending = None;
+                requested = None;
+            }
             _ => {}
         }
     }
@@ -714,84 +725,6 @@ fn parse_invocation_history_event(
             tracing::debug!(%error, invocation_id, "skipping unreadable invocation event");
             None
         }
-    }
-}
-
-fn project_nonterminal(
-    invocation_id: String,
-    created_at: String,
-    expires_at: Option<String>,
-    events: &[StreamEvent],
-) -> AgentInvocation {
-    // Insertion-ordered by connection name, like eve's `Map`.
-    let mut authorizations: Vec<AgentInvocationAuthorizationRequest> = Vec::new();
-    let mut input_batch: Option<PendingInputBatch> = None;
-    let mut result: Option<JsonValue> = None;
-    for event in events {
-        match &event.body {
-            StreamEventBody::InputRequested(data) => {
-                input_batch = Some(pending_input_batch(event_id(event), data));
-            }
-            StreamEventBody::InputResolved(data) => {
-                if let Some(batch) = &input_batch {
-                    input_batch = without_resolved(batch, &data.resolutions);
-                }
-            }
-            StreamEventBody::TurnStarted(_) => {
-                authorizations.clear();
-                input_batch = None;
-                result = None;
-            }
-            StreamEventBody::AuthorizationRequired(data) => {
-                let authorization = AgentInvocationAuthorizationRequest {
-                    authorization: data.authorization.clone(),
-                    description: data.description.clone(),
-                    name: data.name.clone(),
-                    webhook_url: data.webhook_url.clone(),
-                };
-                match authorizations
-                    .iter_mut()
-                    .find(|existing| existing.name == data.name)
-                {
-                    Some(existing) => *existing = authorization,
-                    None => authorizations.push(authorization),
-                }
-            }
-            StreamEventBody::AuthorizationCompleted(data) => {
-                authorizations.retain(|existing| existing.name != data.name);
-            }
-            StreamEventBody::MessageCompleted(data)
-                if data.finish_reason != AssistantStepFinishReason::ToolCalls =>
-            {
-                if let Some(message) = &data.message {
-                    result = Some(JsonValue::String(message.clone()));
-                }
-            }
-            _ => {}
-        }
-    }
-    let state = if !authorizations.is_empty() {
-        AgentInvocationState::AuthorizationRequired {
-            authorizations,
-            poll_after_ms: INVOCATION_POLL_AFTER_MS,
-            result,
-        }
-    } else if let Some(batch) = input_batch {
-        AgentInvocationState::InputRequired {
-            input_requests: batch.requests,
-            result,
-        }
-    } else {
-        AgentInvocationState::Working {
-            poll_after_ms: INVOCATION_POLL_AFTER_MS,
-            result,
-        }
-    };
-    AgentInvocation {
-        invocation_id,
-        created_at,
-        expires_at,
-        state,
     }
 }
 
