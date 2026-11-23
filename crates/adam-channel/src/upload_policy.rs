@@ -248,33 +248,7 @@ fn evaluate_file_properties(
 
 /// Checks the image/PDF signatures supported by attachment hydration against their label.
 /// Other media families keep their declared type, matching the native supported-format scope.
-pub fn verify_media_type<'a>(bytes: &[u8], declared: &'a str) -> &'a str {
-    let normalized = declared.to_ascii_lowercase();
-    if !normalized.starts_with("image/")
-        && normalized != "application/pdf"
-        && normalized != "application/octet-stream"
-    {
-        return declared;
-    }
-    let detected = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"\xff\xd8\xff") {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else if bytes.starts_with(b"%PDF-") {
-        Some("application/pdf")
-    } else {
-        None
-    };
-    detected.unwrap_or(match normalized.as_str() {
-        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
-        | "application/pdf" => "application/octet-stream",
-        _ => declared,
-    })
-}
+pub use adam_protocol::attachments::media_metadata::verify_media_type;
 
 /// Every policy violation in a message, in iteration order. Non-file parts are skipped.
 pub fn collect_upload_policy_violations(

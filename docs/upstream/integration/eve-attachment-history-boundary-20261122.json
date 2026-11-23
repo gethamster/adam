@@ -1,0 +1,32 @@
+{
+  "source_commit": "3e8d863f747e4e6f3b6bad0ee910126718f4ca60",
+  "gap_keys": [
+    "attachments-staged-or-noted-before-history"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/attachment-history-native/qualification-receipt.json",
+  "worker_receipt_sha256": "e2ba7547a8df36259f907fa12148c919439b6dcde573e33acc41a4a6c338dffc",
+  "source_manifest_sha256": "c55f1c1dd483db07a5b9f160570b8dbd2d4bc0ce66455d8e6a05b2c1d225fa68",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/attachment-history-native/frozen-source-3e8d863f/source.patch",
+  "source_patch_sha256": "6817eb8d8bfde4f686d11263599c546554c6364a6a34efacb81bc225b2204ba6",
+  "artifact_manifest_sha256": "a6f32ec96b34f7a51e7f341ba546e665e6908fb42aaad013d4101595cf4cc7bb",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-attachment-history-final-verification.json",
+  "root_verification_sha256": "01ab554647907b0acaf379ff6c9956a4b21cacba0a2cd2706dbf2d8c9e87e8e5",
+  "acceptance_and_limits": [
+    "Complete staged-reference-or-note attachment boundary: adapter fetch for any URL scheme followed by bounded public HTTPS fallback (25 MiB default, configured upload byte cap, 30 seconds, ten sequential downloads), existing pinned-DNS/redirect/private-address/no-proxy safeguards, final byte MIME and upload policy, and safe notes for unavailable files or sandbox.",
+    "Queue serialization and public projection preserve decoded size without inline payload bytes; old unresolved or unreadable history references degrade to notes. Existing provider references retain their opaque identity. Direct sandbox I/O errors are unchanged.",
+    "Actual native Harness/ScriptedModel and bound memory sandbox prove staged user input survives pre-model cancellation in AppliedSession recovery, or handled denial in parked history, through a JSON roundtrip; model is not called and attachment writes once. No OS-process-kill or disk Session restart claim.",
+    "read_file supports bounded PNG/JPEG/GIF/WebP and PDF metadata, dimensions and bounded PDF page extraction. Provider projection rereads through current sandbox authority and checks current byte signature, bounds and metadata. This is signature/metadata checking, not full media decoding or cryptographic content equality for same-metadata replacements.",
+    "2216 distinct native tests pass across Protocol173, Harness1327, Model247, Channel316, Tools103 and three Tools integration targets50. Earlier focused repeats are not added. Eight frozen-upstream executable metadata/signature vectors correspond to retained Rust assertions; not a second Rust differential executable. Two scoped strict groups and twenty-file formatting pass. Only dependency edges to existing flate2/base64 are added; all1012 lock package versions/sources/checksums unchanged.",
+    "Initial stale fixtures and one real cancellation red reproduction remain retained as failed logs/source receipts. Model routing fixture now initializes current static model state; media fixture sets supported PNG dimensions. Two cache guard stops are resource stops, not test/runtime failures. Inactive compiler/package caches reclaimed without touching runtime state or credentials. Removed intermediate Tools executables were rebuilt and passing final images are retained.",
+    "Native semantics qualified; canonical component publication pending. No SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "2216 distinct native tests pass: Protocol173, Harness1327, Model247, Channel316, Tools103, read_file19, public-network31. Actual Harness cancellation/denial retains staged input through JSON restore without model execution; no OS-process or disk restart claim. Adapter-any-scheme then bounded pinned-DNS public HTTPS fallback, safe no-sandbox/history notes, decoded-size-only public projection, byte signatures/upload policy, and read_file scoped re-read/media limits verified. Eight frozen-upstream vectors agree with corresponding Rust assertions. Two strict groups and20-file formatting pass;1012 lock identities unchanged. Root verified161 sealed artifacts/eight passing images/24 changed paths. Failed intermediate receipts and resource stops retained; no aggregate false pass. Component publication pending; no SDK consumer, System, tenant or Hamster deployment."
+}

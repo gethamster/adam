@@ -295,15 +295,17 @@ async fn historical_user_ref_get_error_and_none_use_exact_existing_missing_file_
 }
 
 #[tokio::test]
-async fn missing_key_still_rejects_historical_tool_refs_and_ref_free_history_never_acquires() {
+async fn missing_key_renders_historical_tool_refs_as_notes_and_ref_free_history_never_acquires() {
     let reference: FileData = FileData::Url("eve-sandbox:?path=%2Fworkspace%2Fattachments%2Fdeadbeefdeadbeef%2Fa.png&size=1&type=image%2Fpng".parse().unwrap());
-    let error = adam_context::scoped(
+    let history = adam_context::scoped(
         bound_context(None, None),
         hydrate_sandbox_attachments(structured_history(returned_file(reference))),
     )
     .await
-    .unwrap_err();
-    assert!(error.to_string().contains("no SandboxKey is bound"));
+    .unwrap();
+    let encoded = serde_json::to_string(&history).unwrap();
+    assert!(encoded.contains("FileNotFound"));
+    assert!(!encoded.contains("eve-sandbox:"));
     let history = structured_history(returned_file(FileData::Bytes(small_image())));
     let (context, gets) = unavailable(Unavailable::Error);
     assert_eq!(
@@ -320,7 +322,7 @@ async fn missing_key_still_rejects_historical_tool_refs_and_ref_free_history_nev
 }
 
 #[tokio::test]
-async fn unavailable_inbound_inline_file_becomes_safe_note_while_noninline_parts_keep_metadata() {
+async fn unavailable_inbound_media_becomes_safe_notes_while_existing_references_keep_identity() {
     for outcome in [Unavailable::Error, Unavailable::Missing] {
         let (context, gets) = unavailable(outcome);
         let remote = UserContentPart::File {
@@ -358,9 +360,9 @@ async fn unavailable_inbound_inline_file_becomes_safe_note_while_noninline_parts
             UserContent::Parts(vec![
                 text("see attached"),
                 text("Attachment notes.txt could not be stored: no sandbox is available."),
-                remote,
+                text("Attachment remote.png could not be stored: no sandbox is available."),
                 reference,
-                image
+                text("Attachment file could not be stored: no sandbox is available.")
             ])
         );
         assert_eq!(gets.load(Ordering::SeqCst), 1);
@@ -558,7 +560,8 @@ impl SandboxSession for IoFailureSandbox {
 }
 
 #[tokio::test]
-async fn successful_acquisition_does_not_catch_read_write_or_malformed_reference_errors() {
+async fn attachment_read_write_and_malformed_reference_failures_become_notes_while_direct_io_still_errors()
+ {
     let (sandbox, _) = fresh();
     let parts = stage_parts(
         &sandbox,
@@ -571,14 +574,18 @@ async fn successful_acquisition_does_not_catch_read_write_or_malformed_reference
     )
     .await;
     let fail: StdArc<dyn SandboxSession> = StdArc::new(IoFailureSandbox(sandbox));
-    let error = adam_context::scoped(
+    let hydrated = adam_context::scoped(
         bound_context(Some(fail.clone()), None),
         hydrate_sandbox_attachments(vec![user_parts(parts)]),
     )
     .await
-    .unwrap_err();
-    assert!(error.to_string().contains("fixture read IO failure"));
-    let error = adam_context::scoped(
+    .unwrap();
+    assert!(
+        serde_json::to_string(&hydrated)
+            .unwrap()
+            .contains("FileNotFound")
+    );
+    let staged = adam_context::scoped(
         bound_context(Some(fail.clone()), None),
         stage_attachments_to_sandbox(UserContent::Parts(vec![file(
             FileData::Bytes(small_image()),
@@ -587,29 +594,53 @@ async fn successful_acquisition_does_not_catch_read_write_or_malformed_reference
         )])),
     )
     .await
-    .unwrap_err();
-    assert!(error.to_string().contains("fixture write IO failure"));
-    let error = adam_context::scoped(
+    .unwrap();
+    assert!(
+        serde_json::to_string(&staged)
+            .unwrap()
+            .contains("could not be stored")
+    );
+    let returned = adam_context::scoped(
         bound_context(Some(fail.clone()), None),
         stage_tool_result_media(structured_history(returned_file(FileData::Bytes(
             small_image(),
         )))),
     )
     .await
-    .unwrap_err();
-    assert!(error.to_string().contains("fixture write IO failure"));
+    .unwrap();
+    assert!(
+        serde_json::to_string(&returned)
+            .unwrap()
+            .contains("could not be stored")
+    );
     let malformed = vec![user_parts(vec![url_file(
         "eve-sandbox:?path=%2Fworkspace%2Fbad.png&size=wrong&type=image%2Fpng",
         "bad.png",
         "image/png",
     )])];
+    let projected = adam_context::scoped(
+        bound_context(Some(fail.clone()), None),
+        hydrate_sandbox_attachments(malformed),
+    )
+    .await
+    .unwrap();
     assert!(
-        adam_context::scoped(
-            bound_context(Some(fail), None),
-            hydrate_sandbox_attachments(malformed)
-        )
-        .await
-        .is_err(),
-        "malformed ref cannot become a sandbox-unavailable note"
+        serde_json::to_string(&projected)
+            .unwrap()
+            .contains("could not be read")
+    );
+    assert!(
+        fail.read_binary_file("/workspace/direct.png")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("fixture read IO failure")
+    );
+    assert!(
+        fail.write_binary_file("/workspace/direct.png", Bytes::new())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("fixture write IO failure")
     );
 }

@@ -69,7 +69,7 @@ adam::disable_tool!();
 
 ### `read_file`
 
-`read_file` reads text files from the sandbox with line-numbered output. It accepts absolute paths and paths beginning with `$HOME/`.
+`read_file` reads text files from the sandbox with line-numbered output. It also reads PNG, JPEG, GIF, and WebP images up to 3 MiB and 8,000 pixels per side, and PDFs up to 20 MiB. Media results contain metadata; the tool rereads the file through the current sandbox before including its bytes in the model request. Missing or changed files produce a note asking for another read. It accepts absolute paths and paths beginning with `$HOME/`.
 
 ```rust title="agent/tools/read_file.rs"
 adam::export!(adam::tools::read_file());

@@ -284,6 +284,7 @@ mod tests {
     fn context(text: &str) -> DynamicResolveContext {
         let mut scope = ContextContainer::new();
         scope.set(&adam_context::keys::SESSION_ID_KEY, "session".into());
+        scope.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, None);
         adam_context::dynamic_resolve_context::record_dynamic_commit(
             &mut scope,
             &adam_protocol::StreamEventBody::TurnStarted(adam_protocol::TurnStartedData {

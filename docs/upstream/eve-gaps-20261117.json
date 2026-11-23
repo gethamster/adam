@@ -4321,7 +4321,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L62",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L85"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "3e8d863f747e4e6f3b6bad0ee910126718f4ca60",
+        "verification": "2216 distinct native tests pass: Protocol173, Harness1327, Model247, Channel316, Tools103, read_file19, public-network31. Actual Harness cancellation/denial retains staged input through JSON restore without model execution; no OS-process or disk restart claim. Adapter-any-scheme then bounded pinned-DNS public HTTPS fallback, safe no-sandbox/history notes, decoded-size-only public projection, byte signatures/upload policy, and read_file scoped re-read/media limits verified. Eight frozen-upstream vectors agree with corresponding Rust assertions. Two strict groups and20-file formatting pass;1012 lock identities unchanged. Root verified161 sealed artifacts/eight passing images/24 changed paths. Failed intermediate receipts and resource stops retained; no aggregate false pass. Component publication pending; no SDK consumer, System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-attachment-history-boundary-20261122.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4289-53",
@@ -23194,10 +23203,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
-    "implemented_gap_entries": 161,
-    "open_gap_entries": 487,
-    "evidence": "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
+    "source_commit": "3e8d863f747e4e6f3b6bad0ee910126718f4ca60",
+    "implemented_gap_entries": 162,
+    "open_gap_entries": 486,
+    "evidence": "docs/upstream/integration/eve-attachment-history-boundary-20261122.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24319,6 +24328,14 @@
           "eve-3647-4"
         ],
         "evidence": "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json"
+      },
+      {
+        "source_commit": "3e8d863f747e4e6f3b6bad0ee910126718f4ca60",
+        "gap_entries": 1,
+        "gap_keys": [
+          "attachments-staged-or-noted-before-history"
+        ],
+        "evidence": "docs/upstream/integration/eve-attachment-history-boundary-20261122.json"
       }
     ],
     "partial_batches": [

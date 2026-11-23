@@ -127,11 +127,51 @@ impl<'de> Deserialize<'de> for FileData {
 }
 
 impl FileData {
-    /// Byte length when the datum is inline bytes (`byteLengthOf`).
+    /// Decoded inline byte length, including strings restored from the durable JSON queue.
     pub fn byte_length(&self) -> Option<u64> {
         match self {
-            FileData::Bytes(b) => Some(b.len() as u64),
+            FileData::Bytes(bytes) => Some(bytes.len() as u64),
+            FileData::Text(text) => inline_string_length(text),
+            FileData::Url(url) if url.scheme() == "data" => inline_string_length(url.as_str()),
+            FileData::Tagged(TaggedFileData::Data { data }) => data.byte_length(),
+            FileData::Tagged(TaggedFileData::Text { text }) => Some(text.len() as u64),
+            FileData::Tagged(TaggedFileData::Url { url }) if url.starts_with("data:") => {
+                inline_string_length(url)
+            }
             _ => None,
         }
     }
+}
+
+fn inline_string_length(text: &str) -> Option<u64> {
+    let body = if let Some(data) = text.strip_prefix("data:") {
+        let (header, body) = data.split_once(',')?;
+        if !header.ends_with(";base64") {
+            let mut index = 0;
+            let mut size = 0;
+            let bytes = body.as_bytes();
+            while index < bytes.len() {
+                let encoded = bytes[index] == b'%'
+                    && bytes.get(index + 1).is_some_and(u8::is_ascii_hexdigit)
+                    && bytes.get(index + 2).is_some_and(u8::is_ascii_hexdigit);
+                index += if encoded { 3 } else { 1 };
+                size += 1;
+            }
+            return Some(size);
+        }
+        body
+    } else {
+        text
+    };
+    // Count through the decoder without allocating another copy of an inline payload.
+    for engine in [
+        &base64::engine::general_purpose::STANDARD,
+        &base64::engine::general_purpose::STANDARD_NO_PAD,
+    ] {
+        let mut reader = base64::read::DecoderReader::new(body.trim().as_bytes(), engine);
+        if let Ok(size) = std::io::copy(&mut reader, &mut std::io::sink()) {
+            return Some(size);
+        }
+    }
+    None
 }

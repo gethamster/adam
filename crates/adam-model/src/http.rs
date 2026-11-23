@@ -1,5 +1,8 @@
 //! Shared HTTP plumbing: the reqwest client, request building and error projection.
 
+/// Bounded HTTPS requests to untrusted public destinations, with pinned DNS and redirect checks.
+pub mod public_url;
+
 use std::sync::LazyLock;
 use std::time::Duration;
 

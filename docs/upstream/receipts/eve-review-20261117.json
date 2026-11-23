@@ -8244,9 +8244,10 @@
       "source_merge_commit": "0248e696a5858755ba79fc86c89c3c9f2f9e277e",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native staging passes unresolved HTTP URLs through and returns media unchanged without sandbox. Current source enforces staged-ref-or-note before durable history, preserves pre-model-cancelled attachments, serializes byte parts across queue and stores only size in events, tries adapter fetch for any scheme then bounded public HTTPS fallback (25MB/30s/10 sequential links), verifies byte media/upload policy, labels sandbox paths, and renders old unreadable refs as notes. Native inbound staging/hydration exists but does not close this complete safety/recovery contract; read_file PDF/image validation is part of the same verified-media boundary. Confirmed remaining behavior: Native staging passes unresolved HTTP URLs through and returns media unchanged without sandbox. Current source enforces staged-ref-or-note before durable history, preserves pre-model-cancelled attachments, serializes byte parts across queue and stores only size in events, tries adapter fetch for any scheme then bounded public HTTPS fallback (25MB/30s/10 sequential links), verifies byte media/upload policy, labels sandbox paths, and renders old unreadable refs as notes. Native inbound staging/hydration exists but does not close this complete safety/recovery contract; read_file PDF/image validation is part of the same verified-media boundary.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-attachment-history-boundary-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-attachment-history-boundary-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/attachment_staging.rs:114",
           "crates/adam-harness/src/attachment_staging.rs:151",
@@ -8254,7 +8255,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L62",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/attachment-staging.ts#L85"
         ],
-        "adam_commit": null,
+        "adam_commit": "3e8d863f747e4e6f3b6bad0ee910126718f4ca60",
         "release": null
       }
     },

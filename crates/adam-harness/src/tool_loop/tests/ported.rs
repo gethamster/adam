@@ -5437,6 +5437,8 @@ async fn stages_inlinable_filepart_bytes_into_the_sandbox_hydrates_them_as_bytes
  {
     let mut image = vec![0x89u8; 1024];
     image[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    image[16..20].copy_from_slice(&1u32.to_be_bytes());
+    image[20..24].copy_from_slice(&1u32.to_be_bytes());
     let (sandbox, result, model) =
         run_with_sandbox("describe the image", image.clone(), "logo.png", "image/png").await;
 

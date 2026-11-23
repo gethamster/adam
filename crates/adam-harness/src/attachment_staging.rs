@@ -12,8 +12,9 @@ use adam_channel::upload_policy::{
 use adam_context::key_names::CHANNEL_CONTEXT_KEY_NAME;
 use adam_context::keys::SANDBOX_KEY;
 use adam_context::sandbox_access::SandboxAccess;
-use adam_context::{ContextReader, ContextReaderExt, SharedContext, current_context};
+use adam_context::{ContextReader, ContextReaderExt, current_context};
 use adam_definitions::sandbox::SandboxSession;
+use adam_protocol::attachments::media_metadata::{MediaMetadata, read_media_metadata};
 use adam_protocol::attachments::{
     SandboxRef, decode_sandbox_ref, deserialize_url_file_part, encode_sandbox_ref,
     is_sandbox_ref_url, is_serialized_url_file_part,
@@ -27,16 +28,14 @@ use base64::Engine;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
+use crate::attachment_fetch::PublicDownloads;
 use crate::error::{HarnessError, HarnessResult};
+use adam_model::http::public_url::PublicUrlNetwork;
 
 /// Sandbox directory where inbound file attachments are staged before the model call.
 pub const ATTACHMENTS_ROOT: &str = "/workspace/attachments";
 const SHA_PREFIX_LENGTH: usize = 16;
 const DEFAULT_MEDIA_TYPE: &str = "application/octet-stream";
-const HYDRATE_IMAGE_INLINE_MAX_BYTES: u64 = 3 * 1024 * 1024;
-const HYDRATE_PDF_INLINE_MAX_BYTES: u64 = 20 * 1024 * 1024;
-const PDF_MEDIA_TYPE: &str = "application/pdf";
-const IMAGE_MEDIA_TYPE_PREFIX: &str = "image/";
 
 /// Reads the channel adapter the runtime stored under `eve.channel`, when one is bound.
 pub fn current_channel_adapter(ctx: &dyn ContextReader) -> Option<ChannelAdapter> {
@@ -79,7 +78,7 @@ fn decode_string_data(value: &str) -> Option<Vec<u8>> {
                         .ok()
                 });
         }
-        return Some(percent_decode(body).into_bytes());
+        return Some(percent_decode(body));
     }
     if value.starts_with("http://") || value.starts_with("https://") {
         return None;
@@ -94,7 +93,7 @@ fn decode_string_data(value: &str) -> Option<Vec<u8>> {
         })
 }
 
-fn percent_decode(value: &str) -> String {
+fn percent_decode(value: &str) -> Vec<u8> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -112,19 +111,32 @@ fn percent_decode(value: &str) -> String {
         out.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// Writes inbound file part bytes into the sandbox and rewrites each staged part to a compact
-/// `eve-sandbox:` ref. Remote HTTP URLs and existing refs pass through.
+/// `eve-sandbox:` ref. Unresolved links and unreadable data become explanatory notes.
 pub async fn stage_attachments_for_adapter(
     content: UserContent,
     sandbox: &Arc<dyn SandboxSession>,
     adapter: Option<&ChannelAdapter>,
 ) -> HarnessResult<UserContent> {
+    stage_attachments_with_network(content, sandbox, adapter, PublicUrlNetwork::system()).await
+}
+
+async fn stage_attachments_with_network(
+    content: UserContent,
+    sandbox: &Arc<dyn SandboxSession>,
+    adapter: Option<&ChannelAdapter>,
+    network: PublicUrlNetwork,
+) -> HarnessResult<UserContent> {
     let UserContent::Parts(parts) = content else {
         return Ok(content);
     };
+    let mut downloads = PublicDownloads::new(
+        adapter.and_then(|adapter| adapter.upload_policy.as_ref()),
+        network,
+    );
     let reconstituted = reconstitute_file_part_urls(parts);
     let mut staged = Vec::with_capacity(reconstituted.len());
     for part in reconstituted {
@@ -142,6 +154,7 @@ pub async fn stage_attachments_for_adapter(
                     provider_options,
                     sandbox,
                     adapter,
+                    &mut downloads,
                 )
                 .await?,
             ),
@@ -151,20 +164,22 @@ pub async fn stage_attachments_for_adapter(
     Ok(UserContent::Parts(staged))
 }
 
-/// Context-bound staging. Eligible inline files become safe notes when the bound sandbox is
-/// unavailable; external URLs and existing refs keep their existing routing.
+/// Context-bound staging. Unstored incoming attachments become safe notes when the bound
+/// sandbox is unavailable; existing sandbox and provider references retain their identity.
 pub async fn stage_attachments_to_sandbox(message: UserContent) -> HarnessResult<UserContent> {
     let UserContent::Parts(parts) = &message else {
         return Ok(message);
     };
-    if !parts
-        .iter()
-        .any(|part| matches!(part, UserContentPart::File { .. }))
-    {
+    if !parts.iter().any(|part| {
+        matches!(
+            part,
+            UserContentPart::File { .. } | UserContentPart::Image { .. }
+        )
+    }) {
         return Ok(message);
     }
     let Some(ctx) = current_context() else {
-        return Ok(message);
+        return Ok(note_unstored_files(message));
     };
     let (sandbox_access, adapter) = {
         let guard = ctx.lock();
@@ -174,28 +189,39 @@ pub async fn stage_attachments_to_sandbox(message: UserContent) -> HarnessResult
         )
     };
     let Some(sandbox) = attachment_sandbox(sandbox_access).await else {
-        let UserContent::Parts(parts) = message else {
-            unreachable!()
-        };
-        return Ok(UserContent::Parts(
-            reconstitute_file_part_urls(parts)
-                .into_iter()
-                .map(|part| match &part {
-                    UserContentPart::File { data, filename, .. } if is_inline_file(data) => {
-                        UserContentPart::Text {
-                            text: format!(
-                                "Attachment {} could not be stored: no sandbox is available.",
-                                attachment_name(filename.as_deref())
-                            ),
-                            provider_options: None,
-                        }
-                    }
-                    _ => part,
-                })
-                .collect(),
-        ));
+        return Ok(note_unstored_files(message));
     };
     stage_attachments_for_adapter(message, &sandbox, adapter.as_ref()).await
+}
+
+fn note_unstored_files(content: UserContent) -> UserContent {
+    let UserContent::Parts(parts) = content else {
+        return content;
+    };
+    UserContent::Parts(
+        reconstitute_file_part_urls(parts)
+            .into_iter()
+            .map(|part| match &part {
+                UserContentPart::File { data, filename, .. }
+                    if sandbox_ref_of(data).is_none()
+                        && !matches!(data, FileData::Tagged(TaggedFileData::Reference { .. })) =>
+                {
+                    attachment_note(
+                        filename.as_deref(),
+                        "could not be stored: no sandbox is available.",
+                    )
+                }
+                _ => part,
+            })
+            .collect(),
+    )
+}
+
+fn attachment_note(filename: Option<&str>, outcome: &str) -> UserContentPart {
+    UserContentPart::Text {
+        text: format!("Attachment {} {outcome}", attachment_name(filename)),
+        provider_options: None,
+    }
 }
 
 /// Acquisition degradation belongs only to attachments. Direct sandbox tools continue to call
@@ -231,25 +257,42 @@ pub(crate) async fn stage_tool_result_media(
     Ok(messages)
 }
 
-/// Hydrates historical refs for a single model call. A bound but unavailable sandbox yields
-/// missing-file notes; an absent framework sandbox binding remains an installation error.
+/// Hydrates historical refs for one model call. Unresolved data and unavailable sandbox files
+/// become notes so an old attachment cannot repeatedly fail otherwise valid model requests.
 pub async fn hydrate_sandbox_attachments(
     mut messages: Vec<ModelMessage>,
 ) -> HarnessResult<Vec<ModelMessage>> {
+    for message in &mut messages {
+        if let ModelMessage::User {
+            content: UserMessageContent::Parts(parts),
+            ..
+        } = message
+        {
+            *parts = std::mem::take(parts)
+                .into_iter()
+                .map(|part| {
+                    let (data, filename) = match &part {
+                        UserContentPart::File { data, filename, .. } => (data, filename.as_deref()),
+                        UserContentPart::Image { image, .. } => (image, None),
+                        _ => return part,
+                    };
+                    let data = normalize_file_data(data.clone());
+                    if sandbox_ref_of(&data).is_none()
+                        && !matches!(data, FileData::Tagged(TaggedFileData::Reference { .. }))
+                        && file_data_to_bytes(&data).is_none()
+                    {
+                        return attachment_note(filename, "could not be retrieved.");
+                    }
+                    part
+                })
+                .collect();
+        }
+    }
     if !messages.iter().any(message_contains_sandbox_ref) {
         return Ok(messages);
     }
-    let ctx: SharedContext = current_context().ok_or_else(|| {
-        HarnessError::message(
-            "Cannot hydrate sandbox-ref FilePart: no SandboxKey is bound on the active eve context. Hydration must run inside a step scope with the framework sandbox provider installed.",
-        )
-    })?;
-    let access = ctx.lock().get(&SANDBOX_KEY).cloned().ok_or_else(|| {
-        HarnessError::message(
-            "Cannot hydrate sandbox-ref FilePart: no SandboxKey is bound on the active eve context. Hydration must run inside a step scope with the framework sandbox provider installed.",
-        )
-    })?;
-    let sandbox = attachment_sandbox(Some(access)).await;
+    let access = current_context().and_then(|ctx| ctx.lock().get(&SANDBOX_KEY).cloned());
+    let sandbox = attachment_sandbox(access).await;
     for message in &mut messages {
         if let ModelMessage::User {
             content: UserMessageContent::Parts(parts),
@@ -405,7 +448,17 @@ async fn stage_returned_file(
             provider_options: None,
         });
     };
-    stage_file_part(data, filename, media_type, provider_options, sandbox, None).await
+    let mut downloads = PublicDownloads::new(None, PublicUrlNetwork::system());
+    stage_file_part(
+        data,
+        filename,
+        media_type,
+        provider_options,
+        sandbox,
+        None,
+        &mut downloads,
+    )
+    .await
 }
 
 fn attachment_name(filename: Option<&str>) -> &str {
@@ -443,14 +496,17 @@ fn tool_message_matches(message: &ModelMessage, predicate: fn(&ToolResultOutput)
 }
 
 fn sandbox_ref_of(data: &FileData) -> Option<url::Url> {
-    match data {
-        FileData::Url(url) if is_sandbox_ref_url(url) => Some(url.clone()),
-        FileData::Text(text) => {
-            let url = url::Url::parse(text).ok()?;
-            is_sandbox_ref_url(&url).then_some(url)
+    let url = match data {
+        FileData::Url(url) => url.clone(),
+        FileData::Text(text) if is_serialized_url_file_part(text) => {
+            deserialize_url_file_part(text).ok()?
         }
-        _ => None,
-    }
+        FileData::Text(text) => url::Url::parse(text).ok()?,
+        FileData::Tagged(TaggedFileData::Data { data }) => return sandbox_ref_of(data),
+        FileData::Tagged(TaggedFileData::Url { url }) => url::Url::parse(url).ok()?,
+        _ => return None,
+    };
+    is_sandbox_ref_url(&url).then_some(url)
 }
 
 fn message_contains_sandbox_ref(message: &ModelMessage) -> bool {
@@ -478,7 +534,10 @@ async fn hydrate_part(
     let Some(url) = sandbox_ref_of(data) else {
         return Ok(part);
     };
-    let reference = decode_sandbox_ref(&url).map_err(|error| HarnessError::message(error.0))?;
+    let reference = match decode_sandbox_ref(&url) {
+        Ok(reference) => reference,
+        Err(_) => return Ok(attachment_note(filename.as_deref(), "could not be read.")),
+    };
     if !should_inline_sandbox_ref_as_bytes(&reference) {
         return Ok(render_sandbox_ref_as_text_part(&reference));
     }
@@ -486,7 +545,8 @@ async fn hydrate_part(
         Some(sandbox) => sandbox
             .read_binary_file(&reference.path)
             .await
-            .map_err(HarnessError::from_box)?,
+            .ok()
+            .flatten(),
         None => None,
     };
     let Some(bytes) = bytes else {
@@ -514,11 +574,15 @@ async fn hydrate_part(
         );
         return Ok(missing_sandbox_ref_part(&reference));
     }
+    let metadata = read_media_metadata(&bytes, verify_media_type(&bytes, &reference.media_type));
+    if !metadata.can_inline() {
+        return Ok(render_sandbox_ref_as_text_part(&reference));
+    }
     let _ = media_type;
     Ok(UserContentPart::File {
         data: FileData::Bytes(bytes.to_vec()),
         filename: filename.clone(),
-        media_type: reference.media_type,
+        media_type: metadata.media_type,
         provider_options: provider_options.clone(),
     })
 }
@@ -534,13 +598,14 @@ fn missing_sandbox_ref_part(reference: &SandboxRef) -> UserContentPart {
 }
 
 fn should_inline_sandbox_ref_as_bytes(reference: &SandboxRef) -> bool {
-    if reference.media_type.starts_with(IMAGE_MEDIA_TYPE_PREFIX) {
-        return reference.size <= HYDRATE_IMAGE_INLINE_MAX_BYTES;
+    MediaMetadata {
+        media_type: reference.media_type.clone(),
+        size: reference.size,
+        width: None,
+        height: None,
+        pages: None,
     }
-    if reference.media_type == PDF_MEDIA_TYPE {
-        return reference.size <= HYDRATE_PDF_INLINE_MAX_BYTES;
-    }
-    false
+    .can_inline()
 }
 
 /// Renders a sandbox-resident attachment as the text the model uses to reach it through
@@ -562,8 +627,12 @@ async fn stage_file_part(
     provider_options: Option<adam_protocol::JsonObject>,
     sandbox: &Arc<dyn SandboxSession>,
     adapter: Option<&ChannelAdapter>,
+    downloads: &mut PublicDownloads,
 ) -> HarnessResult<UserContentPart> {
-    if sandbox_ref_of(&data).is_some() {
+    if let Some(reference) = sandbox_ref_of(&data) {
+        if decode_sandbox_ref(&reference).is_err() {
+            return Ok(attachment_note(filename.as_deref(), "could not be read."));
+        }
         return Ok(UserContentPart::File {
             data,
             filename,
@@ -575,6 +644,15 @@ async fn stage_file_part(
         && url.scheme() != "data"
     {
         let resolved = match try_fetch_file(url.as_str(), adapter).await {
+            Ok(Some(resolved)) => Ok(resolved),
+            Ok(None) => {
+                downloads
+                    .fetch(url, adapter.map(get_adapter_kind).unwrap_or("none"))
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        let resolved = match resolved {
             Ok(resolved) => resolved,
             Err(error) => {
                 let name = filename
@@ -586,7 +664,6 @@ async fn stage_file_part(
                 tracing::warn!(
                     adapter_kind = error.adapter_kind.as_deref().unwrap_or(""),
                     filename = %name,
-                    error = ?error.cause,
                     kind = ?error.kind,
                     "attachment resolver failed — degrading to text part"
                 );
@@ -595,14 +672,6 @@ async fn stage_file_part(
                     provider_options: None,
                 });
             }
-        };
-        let Some(resolved) = resolved else {
-            return Ok(UserContentPart::File {
-                data,
-                filename,
-                media_type,
-                provider_options,
-            });
         };
         return stage_resolved_bytes(
             resolved,
@@ -614,13 +683,16 @@ async fn stage_file_part(
         )
         .await;
     }
-    let Some(bytes) = file_data_to_bytes(&data) else {
+    if matches!(data, FileData::Tagged(TaggedFileData::Reference { .. })) {
         return Ok(UserContentPart::File {
             data,
             filename,
             media_type,
             provider_options,
         });
+    }
+    let Some(bytes) = file_data_to_bytes(&data) else {
+        return Ok(attachment_note(filename.as_deref(), "could not be read."));
     };
     stage_resolved_bytes(
         FetchFileResult {
@@ -676,10 +748,14 @@ async fn stage_resolved_bytes(
     let name = safe_filename(resolved.filename.as_deref().or(filename.as_deref()), &sha);
     let authored = format!("{ATTACHMENTS_ROOT}/{sha}/{name}");
     let size = resolved.bytes.len() as u64;
-    sandbox
+    if sandbox
         .write_binary_file(&authored, resolved.bytes)
         .await
-        .map_err(HarnessError::from_box)?;
+        .is_err()
+    {
+        tracing::warn!("attachment sandbox write failed; degrading to a stored note");
+        return Ok(attachment_note(filename.as_deref(), "could not be stored."));
+    }
     let resolved_path = sandbox.resolve_path(&authored);
     let reference = encode_sandbox_ref(&SandboxRef {
         media_type: media_type.clone(),
@@ -729,50 +805,47 @@ async fn try_fetch_file(
 }
 
 /// Reconstitutes `URL` values from `eve-url:` serialized strings in file part data.
+fn normalize_file_data(data: FileData) -> FileData {
+    match data {
+        FileData::Tagged(TaggedFileData::Data { data }) => normalize_file_data(*data),
+        FileData::Tagged(TaggedFileData::Url { url }) => normalize_file_data(FileData::Text(url)),
+        FileData::Text(text) if is_serialized_url_file_part(&text) => {
+            deserialize_url_file_part(&text)
+                .map(FileData::Url)
+                .unwrap_or(FileData::Text(text))
+        }
+        FileData::Text(text) => url::Url::parse(&text)
+            .map(FileData::Url)
+            .unwrap_or(FileData::Text(text)),
+        other => other,
+    }
+}
+
 fn reconstitute_file_part_urls(parts: Vec<UserContentPart>) -> Vec<UserContentPart> {
     parts
         .into_iter()
         .map(|part| match part {
             UserContentPart::File {
-                data: FileData::Text(text),
+                data,
                 filename,
                 media_type,
                 provider_options,
-            } if is_serialized_url_file_part(&text) => match deserialize_url_file_part(&text) {
-                Ok(url) => UserContentPart::File {
-                    data: FileData::Url(url),
-                    filename,
-                    media_type,
-                    provider_options,
-                },
-                Err(_) => UserContentPart::File {
-                    data: FileData::Text(text),
-                    filename,
-                    media_type,
-                    provider_options,
-                },
+            } => UserContentPart::File {
+                data: normalize_file_data(data),
+                filename,
+                media_type,
+                provider_options,
             },
-            UserContentPart::File {
-                data: FileData::Text(text),
-                filename,
+            UserContentPart::Image {
+                image,
                 media_type,
                 provider_options,
-            } if text.starts_with("http://") || text.starts_with("https://") => {
-                match url::Url::parse(&text) {
-                    Ok(url) => UserContentPart::File {
-                        data: FileData::Url(url),
-                        filename,
-                        media_type,
-                        provider_options,
-                    },
-                    Err(_) => UserContentPart::File {
-                        data: FileData::Text(text),
-                        filename,
-                        media_type,
-                        provider_options,
-                    },
-                }
-            }
+            } => UserContentPart::File {
+                data: normalize_file_data(image),
+                filename: None,
+                media_type: media_type.unwrap_or_else(|| DEFAULT_MEDIA_TYPE.into()),
+                provider_options,
+            },
             other => other,
         })
         .collect()
@@ -813,6 +886,10 @@ fn safe_filename(provided: Option<&str>, sha: &str) -> String {
 pub fn json_file_data(value: &JsonValue) -> Option<FileData> {
     serde_json::from_value(value.clone()).ok()
 }
+
+#[cfg(test)]
+#[path = "attachment_ingestion_tests.rs"]
+mod ingestion_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -952,9 +1029,11 @@ pub(crate) mod tests {
 
     async fn stage(parts: Vec<UserContentPart>) -> (Vec<UserContentPart>, Arc<MockSandbox>) {
         let (session, mock) = mock_sandbox();
-        let staged = stage_attachments_for_adapter(UserContent::Parts(parts), &session, None)
-            .await
-            .expect("staged");
+        let (network, _) = super::ingestion_tests::network(b"downloaded file", "text/plain");
+        let staged =
+            stage_attachments_with_network(UserContent::Parts(parts), &session, None, network)
+                .await
+                .expect("staged");
         let UserContent::Parts(parts) = staged else {
             panic!("expected content parts");
         };
@@ -1160,8 +1239,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn leaves_remote_url_parts_unchanged() {
-        // The provider fetches them at call time.
+    async fn stages_public_urls_before_the_provider_receives_history() {
         let remote = url::Url::parse("https://example.com/chart.png").expect("valid URL");
         let (staged, mock) = stage(vec![file_part(
             FileData::Url(remote.clone()),
@@ -1171,10 +1249,9 @@ pub(crate) mod tests {
         .await;
 
         let (file_data, filename, _) = as_file(&staged[0]);
-        assert_eq!(filename, Some("chart.png"));
-        assert_eq!(as_url(file_data), &remote);
-        assert_eq!(as_url(file_data).scheme(), "https");
-        assert!(mock.writes().is_empty());
+        assert!(filename.unwrap().ends_with("chart.png"));
+        assert!(is_sandbox_ref_url(as_url(file_data)));
+        assert_eq!(mock.writes()[0].content, b"downloaded file");
     }
 
     #[tokio::test]
@@ -1219,7 +1296,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn passes_non_file_parts_through_untouched() {
+    async fn preserves_text_and_stages_image_inputs_without_trusting_declared_media() {
         let image = UserContentPart::Image {
             image: FileData::Bytes(vec![1, 2, 3]),
             media_type: Some("image/png".into()),
@@ -1241,8 +1318,11 @@ pub(crate) mod tests {
                 provider_options: None,
             }
         );
-        assert_eq!(staged[1], image);
-        assert!(mock.writes().is_empty());
+        let (data, _, media_type) = as_file(&staged[1]);
+        let reference = decode_sandbox_ref(as_url(data)).unwrap();
+        assert_eq!(reference.size, 3);
+        assert_eq!(media_type, "application/octet-stream");
+        assert_eq!(mock.writes().len(), 1);
     }
 
     #[tokio::test]

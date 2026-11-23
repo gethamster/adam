@@ -21,6 +21,7 @@ sha2.workspace = true
 url = { version = "2", features = ["serde"] }
 ipnet = "2"
 futures-core = "0.3"
+flate2 = "1"
 
 [target.'cfg(any(unix, windows))'.dependencies]
 if-addrs = "0.15"

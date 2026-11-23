@@ -1168,9 +1168,25 @@ fn project_file_like_part(
     media_type: &str,
     filename: Option<&str>,
 ) -> MessageReceivedPart {
-    if let FileData::Url(url) = data
-        && is_sandbox_ref_url(url)
-        && let Ok(reference) = decode_sandbox_ref(url)
+    match data {
+        FileData::Tagged(TaggedFileData::Data { data }) => {
+            return project_file_like_part(data, media_type, filename);
+        }
+        FileData::Tagged(TaggedFileData::Url { url }) => {
+            return project_file_like_part(&FileData::Text(url.clone()), media_type, filename);
+        }
+        _ => {}
+    }
+    let url = match data {
+        FileData::Url(url) => Some(url.clone()),
+        FileData::Text(text) if is_serialized_url_file_part(text) => {
+            deserialize_url_file_part(text).ok()
+        }
+        FileData::Text(text) => Url::parse(text).ok(),
+        _ => None,
+    };
+    if let Some(url) = url.filter(is_sandbox_ref_url)
+        && let Ok(reference) = decode_sandbox_ref(&url)
     {
         return MessageReceivedPart::File {
             media_type: reference.media_type,
@@ -1179,48 +1195,21 @@ fn project_file_like_part(
             url: None,
         };
     }
-    if let FileData::Tagged(tagged) = data {
-        return match tagged {
-            TaggedFileData::Data { data } => MessageReceivedPart::File {
-                media_type: media_type.to_string(),
-                filename: filename.map(str::to_string),
-                size: data.byte_length(),
-                url: None,
-            },
-            TaggedFileData::Reference { .. } | TaggedFileData::Text { .. } => {
-                MessageReceivedPart::File {
-                    media_type: media_type.to_string(),
-                    filename: filename.map(str::to_string),
-                    size: None,
-                    url: None,
-                }
-            }
-            TaggedFileData::Url { url } => MessageReceivedPart::File {
-                media_type: media_type.to_string(),
-                filename: filename.map(str::to_string),
-                size: None,
-                url: client_url_fragment(&FileData::Text(url.clone())),
-            },
-        };
-    }
-    if let Some(size) = data.byte_length() {
-        return MessageReceivedPart::File {
-            media_type: media_type.to_string(),
-            filename: filename.map(str::to_string),
-            size: Some(size),
-            url: None,
-        };
-    }
+    let size = data.byte_length();
     MessageReceivedPart::File {
         media_type: media_type.to_string(),
         filename: filename.map(str::to_string),
-        size: None,
-        url: client_url_fragment(data),
+        size,
+        url: if size.is_some() {
+            None
+        } else {
+            client_url_fragment(data)
+        },
     }
 }
 
 fn is_client_resolvable_url(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https" | "data")
+    matches!(url.scheme(), "http" | "https")
 }
 
 fn client_url_fragment(data: &FileData) -> Option<String> {
@@ -1235,9 +1224,6 @@ fn client_url_fragment(data: &FileData) -> Option<String> {
         FileData::Text(text) => {
             if has_internal_ref_scheme(text) {
                 return None;
-            }
-            if text.starts_with("data:") {
-                return Some(text.clone());
             }
             Url::parse(text)
                 .ok()
@@ -1428,6 +1414,34 @@ mod tests {
     use crate::event_id::is_event_id;
     use crate::routes::create_eve_connection_callback_route_path;
     use serde_json::json;
+
+    #[test]
+    fn queued_inline_bytes_have_public_size_without_payload_or_data_url() {
+        use base64::Engine;
+        let bytes = b"private-inline-attachment-payload";
+        let content = UserContent::Parts(vec![UserContentPart::File {
+            data: FileData::Bytes(bytes.to_vec()),
+            filename: Some("queued.bin".into()),
+            media_type: "application/octet-stream".into(),
+            provider_options: None,
+        }]);
+        let queued: UserContent =
+            serde_json::from_value(serde_json::to_value(content).unwrap()).unwrap();
+        let event = create_message_received_event(None, &queued, 0, "turn");
+        let encoded = serde_json::to_string(&event).unwrap();
+        assert!(!encoded.contains(&base64::engine::general_purpose::STANDARD.encode(bytes)));
+        assert!(!encoded.contains("private-inline-attachment-payload"));
+        let StreamEventBody::MessageReceived(received) = event else {
+            panic!("received")
+        };
+        assert!(
+            matches!(&received.parts.unwrap()[0], MessageReceivedPart::File { size: Some(size), url: None, .. } if *size == bytes.len() as u64)
+        );
+        assert_eq!(
+            FileData::Text("data:application/octet-stream,%FF%00x".into()).byte_length(),
+            Some(3)
+        );
+    }
 
     #[test]
     fn runtime_trace_context_carries_is_remote_only_when_present() {
@@ -1935,7 +1949,7 @@ mod tests {
                 None,
                 "text/plain"
             )])),
-            vec![expect_file(None, "text/plain", None, Some(data_url))]
+            vec![expect_file(None, "text/plain", Some(5), None)]
         );
         assert_eq!(
             project(UserContent::Parts(vec![file(
@@ -1943,7 +1957,7 @@ mod tests {
                 Some("note.txt"),
                 "text/plain"
             )])),
-            vec![expect_file(Some("note.txt"), "text/plain", None, None)]
+            vec![expect_file(Some("note.txt"), "text/plain", Some(5), None)]
         );
         assert_eq!(
             project(UserContent::Parts(vec![file(
@@ -1984,7 +1998,7 @@ mod tests {
                 None,
                 "image/png"
             )])),
-            vec![expect_file(None, "image/png", None, None)]
+            vec![expect_file(Some("secret.png"), "image/png", Some(10), None)]
         );
         let reference = encode_sandbox_ref(&SandboxRef {
             media_type: "image/png".into(),

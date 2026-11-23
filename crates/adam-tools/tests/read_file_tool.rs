@@ -314,3 +314,70 @@ async fn canonicalizes_paths_with_dot_segments() {
     // The stamp is keyed by the normalized path.
     assert!(state(&ctx).by_target.contains_key("/workspace/foo.ts"));
 }
+
+#[tokio::test]
+async fn supported_media_is_metadata_until_verified_model_projection() {
+    use adam_definitions::tool::ToolModelOutput;
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n";
+    let gif = "GIF89a\x02\0\x03\0";
+    let sandbox = sandbox(&[
+        ("/workspace/document.pdf", pdf),
+        ("/workspace/image.gif", gif),
+    ]);
+    let context = scope_with_sandbox(sandbox.clone());
+    let definition = adam_tools::tools::read_file();
+    for (path, media_type) in [
+        ("/workspace/document.pdf", "application/pdf"),
+        ("/workspace/image.gif", "image/gif"),
+    ] {
+        let result = scoped(
+            context.clone(),
+            execute_read_file_on_sandbox(&*sandbox, &input(path)),
+        )
+        .await
+        .unwrap();
+        let metadata = result.file.as_ref().expect("identified binary media");
+        assert_eq!(metadata.media_type, media_type);
+        assert!(metadata.can_inline());
+        assert_eq!(result.total_lines, 0);
+        let output = serde_json::to_value(&result).unwrap();
+        assert!(
+            output["file"].get("data").is_none(),
+            "public raw tool output contains metadata only"
+        );
+        let projected = scoped(
+            context.clone(),
+            definition.to_model_output.as_ref().unwrap()(output.clone()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(projected, ToolModelOutput::Content { ref value } if value.len() == 2));
+        let unbound = definition.to_model_output.as_ref().unwrap()(output)
+            .await
+            .unwrap();
+        assert!(
+            matches!(unbound, ToolModelOutput::Text { value } if value.contains("could not be loaded"))
+        );
+    }
+    let output = scoped(
+        context.clone(),
+        execute_read_file_on_sandbox(&*sandbox, &input("/workspace/document.pdf")),
+    )
+    .await
+    .unwrap();
+    let replacement = "x".repeat(pdf.len());
+    sandbox
+        .files
+        .lock()
+        .insert("/workspace/document.pdf".into(), replacement);
+    let projected = scoped(
+        context,
+        definition.to_model_output.as_ref().unwrap()(serde_json::to_value(output).unwrap()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(projected, ToolModelOutput::Text { value } if value.contains("changed after it was read")),
+        "same-size invalid replacement is never sent to the model"
+    );
+}

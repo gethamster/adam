@@ -33,6 +33,7 @@ pub mod approval_delivery_coordinator;
 pub mod approval_memory;
 #[doc(hidden)]
 pub mod approval_tool_bindings;
+mod attachment_fetch;
 pub mod attachment_staging;
 mod attempt_usage;
 pub mod authorization;

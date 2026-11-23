@@ -405,8 +405,7 @@ async fn preserves_file_part_media_type_when_fetch_file_returns_a_bare_buffer() 
 }
 
 #[tokio::test]
-async fn passes_url_file_parts_through_unchanged_when_the_active_adapter_has_no_fetch_file_function()
- {
+async fn unresolved_non_https_files_become_notes_before_history_without_a_channel_resolver() {
     let adapter = ChannelAdapter::new(
         "custom-channel",
         Some(JsonObject::new()),
@@ -418,17 +417,16 @@ async fn passes_url_file_parts_through_unchanged_when_the_active_adapter_has_no_
         &sandbox,
         Some(adapter),
         vec![url_file(
-            "https://example.com/a.bin",
+            "custom:file-not-resolved",
             "a.bin",
             "application/octet-stream",
         )],
     )
     .await;
 
-    match file_fields(&staged[0]).0 {
-        FileData::Url(url) => assert_eq!(url.as_str(), "https://example.com/a.bin"),
-        other => panic!("expected the URL to pass through, got {other:?}"),
-    }
+    assert!(
+        matches!(&staged[0], UserContentPart::Text { text, .. } if text.contains("Only public https://"))
+    );
     assert!(mock.writes().is_empty());
 }
 
@@ -534,7 +532,7 @@ async fn stages_sibling_attachments_when_one_resolver_call_fails() {
 }
 
 #[tokio::test]
-async fn works_alongside_non_file_parts_in_the_same_user_message() {
+async fn stages_images_and_files_alongside_text_in_the_same_user_message() {
     let (sandbox, mock) = fresh();
     let image = UserContentPart::Image {
         image: FileData::Bytes(vec![137, 80, 78, 71]),
@@ -555,13 +553,15 @@ async fn works_alongside_non_file_parts_in_the_same_user_message() {
 
     assert_eq!(staged.len(), 3);
     assert_eq!(staged[0], text("what do you see?"));
-    assert_eq!(staged[1], image);
+    let image_ref = sandbox_ref(file_fields(&staged[1]).0);
+    assert_eq!(image_ref.size, 4);
+    assert_eq!(image_ref.media_type, "application/octet-stream");
     assert!(
         Regex::new("/attachments/[0-9a-f]{16}/notes\\.txt$")
             .unwrap()
             .is_match(file_fields(&staged[2]).1)
     );
-    assert_eq!(mock.writes().len(), 1);
+    assert_eq!(mock.writes().len(), 2);
 }
 
 // --- hydrateSandboxAttachments (integration) ---------------------------------------------------
@@ -569,6 +569,8 @@ async fn works_alongside_non_file_parts_in_the_same_user_message() {
 fn small_image() -> Vec<u8> {
     let mut bytes = vec![0x89; 1024];
     bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    bytes[16..20].copy_from_slice(&1_u32.to_be_bytes());
+    bytes[20..24].copy_from_slice(&1_u32.to_be_bytes());
     bytes
 }
 
@@ -833,3 +835,73 @@ mod staged_integrity;
 
 #[path = "attachment_acquisition.rs"]
 mod sandbox_acquisition;
+
+#[tokio::test]
+async fn cancelled_preamble_preserves_staged_attachment_in_recoverable_input_or_history() {
+    for cancel in [true, false] {
+        let (sandbox, written) = fresh();
+        let context = bound_context(Some(sandbox), None);
+        let collector = EventCollector::new();
+        let model =
+            ScriptedModel::new(|_, _| panic!("a preamble cancellation must precede the model"));
+        let mut config = scripted_config(
+            RunMode::Conversation,
+            HarnessToolMap::new(),
+            &model,
+            &collector,
+        );
+        config.handle_event = Some(hooked_emit(&collector, move |event| {
+            if event.event_type() == "turn.started" {
+                return Err(if cancel {
+                    HarnessError::turn_cancelled()
+                } else {
+                    boundary_denied("stop before model")
+                });
+            }
+            Ok(())
+        }));
+        let input = StepInput {
+            message: Some(UserContent::Parts(vec![
+                text("Keep my attachment."),
+                file(FileData::Bytes(small_image()), "keep.png", "image/png"),
+            ])),
+            ..Default::default()
+        };
+        let result = adam_context::scoped(
+            context.clone(),
+            ToolLoopHarness::new(config).run_step(test_session(), Some(input)),
+        )
+        .await;
+        assert_eq!(model.calls(), 0);
+        assert_eq!(
+            written.writes().len(),
+            1,
+            "the real file was staged before the preamble"
+        );
+        if cancel {
+            assert!(matches!(result, Err(HarnessError::TurnCancelled { .. })));
+            let (_, pending) =
+                crate::applied_session::read(&context).expect("applied cancellation state");
+            let pending = pending.expect("input cancelled before admission remains recoverable");
+            let encoded = serde_json::to_string(&pending).unwrap();
+            assert!(
+                encoded.contains("eve-sandbox:"),
+                "recovery must retain the staged reference, not only the old inline payload"
+            );
+            let restored: StepInput = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(
+                serde_json::to_value(restored).unwrap(),
+                serde_json::to_value(pending).unwrap()
+            );
+        } else {
+            let result = result.unwrap();
+            assert!(result.next.is_park());
+            let encoded = serde_json::to_string(&result.session).unwrap();
+            assert!(
+                encoded.contains("eve-sandbox:"),
+                "a handled boundary failure must retain the uploaded message"
+            );
+            let _: HarnessSession = serde_json::from_str(&encoded).unwrap();
+        }
+    }
+}

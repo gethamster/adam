@@ -2213,6 +2213,17 @@ impl<'a> StepExecution<'a> {
             }
             _ => None,
         };
+        if let Some(content) = &staged_turn_content {
+            // The upload has already been stored. Cancellation before a model checkpoint must
+            // recover this reference rather than replaying the original inline bytes or URL.
+            crate::applied_session::record(
+                pending.session.with_history(pending.messages.clone()),
+                Some(StepInput {
+                    message: Some(content.clone()),
+                    ..effective_step_input.clone().unwrap_or_default()
+                }),
+            );
+        }
         let has_user_message = staged_turn_content.is_some() && framework_message_kind.is_none();
         if let Some(content) = staged_turn_content {
             prepared_turn_input.push(match framework_message_kind {
@@ -2274,6 +2285,7 @@ impl<'a> StepExecution<'a> {
                         history.extend(commit.recalled_messages.iter().cloned());
                     }
                     history.extend(instruction_messages);
+                    history.extend(prepared_turn_input.iter().cloned());
                     let failed_session = HarnessSession {
                         history: validate_harness_model_messages(history)?,
                         state: memory_commit

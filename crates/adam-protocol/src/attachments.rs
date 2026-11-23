@@ -4,6 +4,8 @@
 //! These markers belong to trusted native attachment routing, so public channels reject them at
 //! their input boundary (see [`has_internal_ref_scheme`]).
 
+pub mod media_metadata;
+
 use base64::Engine;
 use url::Url;
 
