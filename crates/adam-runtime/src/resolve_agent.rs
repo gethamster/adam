@@ -230,6 +230,7 @@ fn resolve_channel(
     .map_err(|error| {
         ResolveAgentError::at(error.message.clone(), &error.logical_path, &error.source_id)
     })?;
+    let extension_scope = channel.extension_config_scope();
     let channel = adam_channel::compiled_channel::into_compiled_channel(channel).map_err(|_| {
         ResolveAgentError::at(
             "Expected a compiled channel.",
@@ -237,6 +238,10 @@ fn resolve_channel(
             &entry.source_id,
         )
     })?;
+    let channel = match extension_scope {
+        Some(scope) => channel.with_extension_config_scope(&scope),
+        None => channel,
+    };
     resolve_channel_definition(entry, channel).map_err(|error| {
         ResolveAgentError::at(error.message, &error.logical_path, &error.source_id)
     })

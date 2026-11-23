@@ -46,6 +46,25 @@ macro_rules! sync_callback {
     }};
 }
 
+struct ScopedChannelExport {
+    inner: Arc<dyn crate::channel::ChannelExport>,
+    scope: ExtensionConfigScope,
+}
+impl crate::channel::ChannelExport for ScopedChannelExport {
+    fn describe(&self) -> crate::channel::ChannelDescriptor {
+        self.scope.run(|| self.inner.describe())
+    }
+    fn extension_config_scope(&self) -> Option<ExtensionConfigScope> {
+        Some(self.scope.clone())
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self.inner.as_any()
+    }
+    fn into_any_arc(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+        self.inner.clone().into_any_arc()
+    }
+}
+
 fn approval(approval: &Approval, scope: &ExtensionConfigScope) -> Approval {
     Approval::Configured {
         request: async_callback!(scope, approval.request_policy(), ApprovalPolicy, context),
@@ -478,6 +497,10 @@ pub fn scope_export(export: Export, scope: &ExtensionConfigScope) -> Export {
             // Provider identity is a configured binding, not a callback wrapper or serialized ID.
             Export::DynamicSchedules(Arc::new(result))
         }
+        Export::Channel(value) => Export::Channel(Arc::new(ScopedChannelExport {
+            inner: value,
+            scope: scope.clone(),
+        })),
         Export::Schedule(value) => {
             let mut result = value.as_ref().clone();
             if let crate::schedule::ScheduleBody::Run(callback) = &value.body {

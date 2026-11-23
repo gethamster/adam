@@ -24656,12 +24656,14 @@
     },
     "native_mounted_channel_config_scope": {
       "outside_frozen_review": true,
-      "status": "open",
+      "status": "implemented_and_verified",
       "baseline": "1916d704b9142c267b506a6521fbe7e3c443862b",
       "candidate": "02c75bdb7fd36cac4e06128686bd6ac0a2e10475",
       "evidence": "docs/upstream/integration/eve-extension-distribution-20261122.json",
       "finding": "The broader installed-package Runtime test calls resolved channel fetch and loses retained mount config ancestry. Same panic on canonical main and manifest candidate; direct raw schedule callback in this old fixture also needs the supported scoped loader path. No distribution regression or extra gap credit.",
-      "verification": "Candidate and canonical exact images/backtrace/source retained; source203 passes exclude this failed target. Following Native fix."
+      "verification": "778 distinct passes:316 Channel +80 Definitions +378 Runtime libraries and four complete mounted Runtime scenarios. Interleaved mounts, deferred route work, later WebSocket and adapter callbacks retain owner scope and restore caller; delivery source coordinates preserved. Two strict groups/eight-file formatting pass. Root verified69 sealed artifacts/six images; zero whole-gap credit, durable mount state remains open. Component publication pending.",
+      "qualified_native_source": "520179cbe1b7224c4ee61727ab4743109eece4e1",
+      "fix_evidence": "docs/upstream/integration/eve-mounted-channel-config-scope-20261122.json"
     }
   }
 }

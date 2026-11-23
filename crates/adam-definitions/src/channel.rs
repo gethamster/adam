@@ -356,6 +356,10 @@ pub struct ChannelDescriptor {
 /// Type-erased channel value produced by `define_channel`; `adam-channel` downcasts it.
 pub trait ChannelExport: Send + Sync + Any {
     fn describe(&self) -> ChannelDescriptor;
+    /// Framework-retained mount ancestry; never reconstructed from a request or wire field.
+    fn extension_config_scope(&self) -> Option<crate::extension_scope::ExtensionConfigScope> {
+        None
+    }
     fn as_any(&self) -> &dyn Any;
     /// Converts the shared handle into an `Any` handle so callers can downcast without cloning.
     fn into_any_arc(self: std::sync::Arc<Self>) -> std::sync::Arc<dyn Any + Send + Sync>;

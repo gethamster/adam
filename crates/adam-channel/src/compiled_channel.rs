@@ -104,6 +104,29 @@ impl CompiledChannel {
         }
     }
 
+    /// Creates a separate immutable callback binding for one retained extension mount.
+    pub fn with_extension_config_scope(
+        &self,
+        scope: &adam_definitions::extension_scope::ExtensionConfigScope,
+    ) -> Channel {
+        Arc::new(Self {
+            routes: crate::extension_scope::routes(&self.routes, scope),
+            adapter: crate::extension_scope::adapter(&self.adapter, scope),
+            cors: self.cors.clone(),
+            receive: self.receive.as_ref().map(|callback| {
+                let callback = callback.clone();
+                let scope = scope.clone();
+                Arc::new(move |input, context| scope.call_future(|| callback(input, context)))
+                    as ReceiveFn
+            }),
+            turn_policy: self.turn_policy,
+            metadata: self.metadata.clone(),
+            has_state: self.has_state,
+            event_names: self.event_names.clone(),
+            stamped_instrumentation_kind: Mutex::new(None),
+        })
+    }
+
     pub fn with_metadata(mut self, metadata: JsonObject) -> Self {
         self.metadata = metadata;
         self

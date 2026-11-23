@@ -452,9 +452,25 @@ async fn call(
     }
 }
 
-fn resolve_context() -> DynamicResolveContext {
+fn resolve_context(graph: &ResolvedAgentGraphBundle) -> DynamicResolveContext {
     let mut context = adam_context::ContextContainer::new();
     context.set(&adam_context::keys::SESSION_ID_KEY, "session_1".into());
+    let definition = graph
+        .root
+        .agent
+        .config
+        .as_ref()
+        .expect("fixture agent definition");
+    let model = match &definition.model {
+        adam_runtime::types::ResolvedAgentModel::Static(model) => {
+            Some(adam_context::keys::RuntimeModelReference {
+                model: model.clone(),
+                reasoning: definition.reasoning,
+            })
+        }
+        adam_runtime::types::ResolvedAgentModel::Dynamic(_) => None,
+    };
+    context.set(&adam_context::keys::STATIC_MODEL_REFERENCE_KEY, model);
     adam_context::dynamic_resolve_context::build_resolve_context(&context, Vec::new(), None)
         .unwrap()
 }
@@ -732,10 +748,24 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         "sk-installed"
     );
 
-    // Invoke the schedule's `run` handler directly (`app.resolve` doesn't resolve schedules --
-    // they come straight off the compiled manifest, not `graph.root.agent` -- see
-    // `adam-runtime/src/schedules.rs::resolve_schedules`).
-    let ScheduleBody::Run(run) = &sync_schedule.body else {
+    // Use the same retained, source-scoped export loader as host schedule dispatch.
+    let schedule_source = adam_runtime::resolve_helpers::create_resolved_module_source_ref(
+        &sync.source_id,
+        &sync.logical_path,
+        None,
+    );
+    let Export::Schedule(bound_schedule) =
+        adam_runtime::resolve_helpers::load_resolved_module_export(
+            &graph.module_map,
+            None,
+            &schedule_source,
+            "schedule",
+        )
+        .unwrap()
+    else {
+        panic!("expected a retained schedule export");
+    };
+    let ScheduleBody::Run(run) = &bound_schedule.body else {
         panic!("expected a run-form schedule");
     };
     let captured_task = Arc::new(Mutex::new(None));
@@ -893,7 +923,7 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         .iter()
         .find(|resolver| resolver.slug == "crm__dynamic")
         .unwrap_or_else(|| panic!("no composed dynamic tool resolver"));
-    let produced_tools = (dynamic_tools.definition.evaluate)(resolve_context())
+    let produced_tools = (dynamic_tools.definition.evaluate)(resolve_context(&graph))
         .await
         .unwrap();
     let DynamicToolResult::Map(produced_tools) = produced_tools else {
@@ -915,7 +945,7 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         .iter()
         .find(|resolver| resolver.slug == "crm__oncall")
         .unwrap_or_else(|| panic!("no composed dynamic skill resolver"));
-    let produced_skills = (dynamic_skills.definition.evaluate)(resolve_context())
+    let produced_skills = (dynamic_skills.definition.evaluate)(resolve_context(&graph))
         .await
         .unwrap();
     let DynamicSkillResult::Map(produced_skills) = produced_skills else {
@@ -936,7 +966,7 @@ async fn loads_every_supported_contribution_form_from_a_dist_only_package() {
         .iter()
         .find(|resolver| resolver.slug == "crm__dynamic")
         .unwrap_or_else(|| panic!("no composed dynamic instructions resolver"));
-    let produced_instructions = (dynamic_instructions.definition.evaluate)(resolve_context())
+    let produced_instructions = (dynamic_instructions.definition.evaluate)(resolve_context(&graph))
         .await
         .unwrap()
         .expect("a produced instructions prompt");

@@ -35,6 +35,7 @@ pub mod cross_channel_receive;
 pub mod define_channel;
 pub mod delivery;
 pub mod delivery_metadata;
+mod extension_scope;
 pub mod forwarded_principal;
 pub mod http;
 pub mod http_adapter;
