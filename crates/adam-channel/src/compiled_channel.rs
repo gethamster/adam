@@ -25,6 +25,8 @@ use crate::routes::RouteDefinition;
 /// routes a message to it (`GenericReceiveInput`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReceiveInput {
+    /// Prior plain user/assistant conversation, validated before receiver effects.
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// Durable caller context forwarded into the receiving native delivery.
     pub context: Option<Vec<String>>,
     /// Explicit workflow title for a newly started session.

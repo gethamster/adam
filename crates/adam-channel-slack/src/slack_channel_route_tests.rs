@@ -1250,6 +1250,7 @@ async fn can_start_multiple_turns_through_ctx_send() {
                 ctx.send(
                     format!("turn {index}"),
                     SlackEventSendOptions {
+                        history: Some(receive_imported_history()),
                         context: None,
                         idempotency_key: None,
                         task_delivery_policy: None,
@@ -1297,6 +1298,7 @@ async fn keeps_detached_send_calls_alive_through_the_handler_wait_until() {
                     .send(
                         "detached",
                         SlackEventSendOptions {
+                            history: Some(receive_imported_history()),
                             context: None,
                             idempotency_key: None,
                             task_delivery_policy: None,
@@ -1576,6 +1578,7 @@ async fn receive_with_schema(
     let receive = channel.receive.clone().expect("slack declares receive()");
     let outcome = receive(
         adam_channel::compiled_channel::ReceiveInput {
+            history: Some(receive_imported_history()),
             context: output_schema
                 .as_ref()
                 .map(|_| vec!["receiver caller context".into()]),
@@ -2321,6 +2324,7 @@ async fn forwards_generic_event_context_title_state_and_policy_through_receive()
             ctx.send(
                 "follow up",
                 SlackEventSendOptions {
+                    history: Some(receive_imported_history()),
                     context: Some(vec!["event caller context".into()]),
                     idempotency_key: None,
                     auth: None,
@@ -2358,6 +2362,7 @@ async fn forwards_generic_event_context_title_state_and_policy_through_receive()
     );
     assert_eq!(created[0].auth, None);
     assert_eq!(created[0].title.as_deref(), Some("Reaction follow-up"));
+    assert_eq!(created[0].input.history, Some(receive_imported_history()));
     assert_eq!(
         created[0].task_delivery_policy,
         Some(adam_protocol::TaskDeliveryPolicy::Cohort)
@@ -2943,5 +2948,61 @@ async fn proactive_receive_preserves_an_explicit_turn_schema() {
             runtime.create_calls.lock()[0].input.output_schema,
             expected.as_object().cloned()
         );
+        assert_eq!(
+            runtime.create_calls.lock()[0].input.history,
+            Some(receive_imported_history())
+        );
     }
+}
+
+fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("receiver-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "prior receiver user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "prior receiver assistant".into(),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn receive_rejects_invalid_history_before_address_lookup_or_initial_message_post() {
+    let server = MockServer::start().await;
+    let history = vec![adam_protocol::SessionHistoryMessage {
+        id: None,
+        role: adam_protocol::SessionHistoryRole::User,
+        text: " ".into(),
+    }];
+    let result = crate::slack_channel::receive_on_slack(
+        crate::slack_channel::ReceiveOnSlackInput {
+            history: Some(history),
+            context: None,
+            idempotency_key: None,
+            auth: None,
+            message: "work".into(),
+            target: serde_json::from_value(
+                json!({"channelId":"C_BAD","initialMessage":{"card":{"children":[]}}}),
+            )
+            .unwrap(),
+            title: None,
+            task_delivery_policy: None,
+        },
+        crate::slack_channel::ReceiveOnSlackDeps {
+            credentials: credentials(),
+            from: Arc::new(|_| panic!("invalid imported history reached address lookup")),
+            installation_team_id: None,
+            team_id: None,
+            transport: test_transport(&server),
+            triggering_user_id: None,
+        },
+    )
+    .await
+    .expect_err("invalid history");
+    assert!(result.to_string().contains("history["));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

@@ -552,6 +552,7 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         &channel,
         "teams",
         ReceiveInput {
+ history: Some(receive_imported_history()),
             context: Some(vec!["receiver caller context".into()]),
             title: Some("Receiver caller title".into()),
             output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
@@ -582,6 +583,7 @@ async fn receive_starts_proactive_sessions_and_anchors_initial_channel_messages(
         Some(vec!["receiver caller context".into()])
     );
     assert_eq!(created[0].title.as_deref(), Some("Receiver caller title"));
+    assert_eq!(created[0].input.history, Some(receive_imported_history()));
     assert_eq!(created.len(), 1);
     assert_eq!(created[0].input.output_schema, serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().cloned());
     assert_eq!(
@@ -1218,3 +1220,18 @@ mod teams_pending_authorization_tests;
 
 #[path = "inactive_prompt_tests.rs"]
 mod inactive_prompt_tests;
+
+fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("receiver-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "prior receiver user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "prior receiver assistant".into(),
+        },
+    ]
+}

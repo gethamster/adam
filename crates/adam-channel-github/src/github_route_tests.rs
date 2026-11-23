@@ -1572,6 +1572,7 @@ async fn proactive_receive_returns_delivery_and_forwards_schema_key_and_identity
         let runtime = Arc::new(RecordingRuntime::default());
         let auth: adam_protocol::SessionAuthContext = serde_json::from_value(json!({"attributes":{},"authenticator":"fixture","principalType":"user","principalId":"octocat"})).unwrap();
         let input = adam_channel::compiled_channel::ReceiveInput {
+            history: Some(receive_imported_history()),
             context: Some(vec!["receiver caller context".into()]),
             title: Some("Receiver caller title".into()),
             message: "work".into(),
@@ -1591,9 +1592,25 @@ async fn proactive_receive_returns_delivery_and_forwards_schema_key_and_identity
             Some(vec!["receiver caller context".into()])
         );
         assert_eq!(created[0].title.as_deref(), Some("Receiver caller title"));
+        assert_eq!(created[0].input.history, Some(receive_imported_history()));
         assert_eq!(created[0].input.output_schema, output_schema);
         assert_eq!(created[0].idempotency_key.as_deref(), Some("proactive-key"));
         assert_eq!(created[0].auth, Some(auth));
         assert!(runtime.commands.lock().is_empty());
     }
+}
+
+fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("receiver-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "prior receiver user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "prior receiver assistant".into(),
+        },
+    ]
 }

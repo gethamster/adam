@@ -327,6 +327,11 @@ impl<C: Send + Sync + 'static> ChannelDefinition<C> {
             if let Err(error) = ctx.require_delivery_publication() {
                 return Box::pin(async move { Err(error) });
             }
+            if let Err(error) = adam_protocol::validate_session_history(
+                input.history.as_deref().unwrap_or_default(),
+            ) {
+                return Box::pin(async move { Err(Box::new(error) as BoxError) });
+            }
             Box::pin(f(input, ctx))
         });
         self.receive = Some(receive);

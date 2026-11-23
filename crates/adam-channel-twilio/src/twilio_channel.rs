@@ -662,6 +662,7 @@ async fn handle_twilio_receive(
             input.message,
             ChannelSendOptions {
                 context: input.context,
+                history: input.history,
                 title: input.title,
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,
@@ -974,6 +975,21 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+        vec![
+            adam_protocol::SessionHistoryMessage {
+                id: Some("receiver-user".into()),
+                role: adam_protocol::SessionHistoryRole::User,
+                text: "prior receiver user".into(),
+            },
+            adam_protocol::SessionHistoryMessage {
+                id: None,
+                role: adam_protocol::SessionHistoryRole::Assistant,
+                text: "prior receiver assistant".into(),
+            },
+        ]
+    }
+
     use super::*;
     use adam_channel::{
         AudienceContext, ChannelAdapter, ChannelAddressInput, GetEventStreamOptions,
@@ -1732,6 +1748,7 @@ mod tests {
 
         let session = receive(
             ReceiveInput {
+ history: Some(receive_imported_history()),
                 context: Some(vec!["receiver caller context".into()]),
                 title: Some("Receiver caller title".into()),
                 output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
@@ -1752,6 +1769,7 @@ mod tests {
             Some(vec!["receiver caller context".into()])
         );
         assert_eq!(calls[0].title.as_deref(), Some("Receiver caller title"));
+        assert_eq!(calls[0].input.history, Some(receive_imported_history()));
         assert_eq!(calls[0].input.output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
         assert_eq!(calls.len(), 1);
         assert_eq!(

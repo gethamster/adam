@@ -83,6 +83,7 @@ async fn delegates_to_the_target_channel_s_receive_with_a_per_target_send() {
         .send(
             "hello",
             CrossChannelSendOptions {
+                history: None,
                 context: None,
                 title: None,
                 output_schema: None,
@@ -226,6 +227,7 @@ async fn forwards_auth_to_the_target_receive_verbatim() {
         .send(
             "go",
             CrossChannelSendOptions {
+                history: None,
                 context: None,
                 title: None,
                 output_schema: None,
@@ -255,6 +257,7 @@ fn forwarding_channel(name: &str) -> (CrossChannelTarget, Channel) {
                     input.message,
                     crate::channel_operations::ChannelSendOptions {
                         context: input.context,
+                        history: input.history,
                         title: input.title,
                         idempotency_key: input.idempotency_key,
                         auth: input.auth,
@@ -375,6 +378,7 @@ async fn layer_neutral_send_options_use_the_same_registered_receiver_and_key_val
     let registered = make_channel("native-options");
     let to = to_fn(vec![registered.target.clone()]);
     let options = adam_definitions::channel::CrossChannelSendOptions {
+        history: None,
         context: None,
         title: None,
         output_schema: None,
@@ -457,6 +461,7 @@ async fn unsupported_profile_rejects_before_authored_receive_effects() {
     let ctx = crate::testing::receive_context(&channel.definition, "target", runtime);
     let hook = channel.definition.receive.as_ref().unwrap();
     let input = ReceiveInput {
+        history: None,
         context: None,
         title: None,
         target: json!({}),
@@ -502,5 +507,91 @@ async fn preserves_missing_empty_and_populated_caller_context_and_explicit_title
         assert_eq!(created.len(), 1);
         assert_eq!(created[0].input.context, context);
         assert_eq!(created[0].title, title);
+    }
+}
+
+#[tokio::test]
+async fn proactive_history_preserves_missing_empty_and_plain_roles() {
+    let entries = vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("app-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "prior user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "prior assistant".into(),
+        },
+    ];
+    for history in [None, Some(vec![]), Some(entries)] {
+        let runtime = Arc::new(RecordingRuntime::default());
+        let (target, definition) = forwarding_channel("history");
+        create_cross_channel_to_fn(runtime.clone(), vec![target])(&*definition, json!({}))
+            .unwrap()
+            .send(
+                "work",
+                CrossChannelSendOptions {
+                    history: history.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(runtime.created.lock()[0].input.history, history);
+    }
+}
+#[tokio::test]
+async fn malformed_proactive_history_refuses_before_any_authored_receive_effect() {
+    let duplicate = adam_protocol::SessionHistoryMessage {
+        id: Some("same".into()),
+        role: adam_protocol::SessionHistoryRole::User,
+        text: "prior".into(),
+    };
+    for history in [
+        vec![adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::User,
+            text: " ".into(),
+        }],
+        vec![duplicate.clone(), duplicate],
+    ] {
+        let channel = make_channel("history");
+        let runtime = Arc::new(RecordingRuntime::default());
+        let error = create_cross_channel_to_fn(runtime.clone(), vec![channel.target.clone()])(
+            &*channel.definition,
+            json!({}),
+        )
+        .unwrap()
+        .send(
+            "work",
+            CrossChannelSendOptions {
+                history: Some(history.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("invalid imported history");
+        assert!(error.to_string().contains("history["));
+        assert!(channel.calls.lock().is_empty());
+        let ctx = crate::testing::receive_context(&channel.definition, "history", runtime.clone());
+        let error = channel.definition.receive.as_ref().unwrap()(
+            ReceiveInput {
+                history: Some(history),
+                context: None,
+                title: None,
+                output_schema: None,
+                idempotency_key: None,
+                message: "work".into(),
+                target: json!({}),
+                auth: None,
+            },
+            ctx,
+        )
+        .await
+        .expect_err("direct receive validates before f is invoked");
+        assert!(error.to_string().contains("history["));
+        assert!(channel.calls.lock().is_empty());
+        assert!(runtime.created.lock().is_empty());
     }
 }

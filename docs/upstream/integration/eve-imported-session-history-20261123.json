@@ -31,8 +31,7 @@
   "unresolved": [
     "public imported-history consumption facts and current-client projections",
     "proactive and schedule history forwarding",
-    "remaining current-client/public-access and remote caller/input/failure contracts",
-    "original component publication for this source increment"
+    "remaining current-client/public-access and remote caller/input/failure contracts"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
@@ -41,6 +40,33 @@
   },
   "verification": "Native imported-history increment under persistent-session-turn-contract; zero whole credit. Pinned Eve6fcd4658 primary includes strict history contract/tests, intake, pending history, interrupted-step and server onMessage type/support, verified by Git blob and SHA256. Protocol history accepts only plain user/assistant text and optional app-owned ids; rejects explicit null, unknown fields, system/tool roles, blank text, invalid ids and duplicate ids within one send. Internal coalesced histories retain order and allow distinct deliveries to reuse app ids; these ids never become native delivery or approval identities. Fixed Session send/send_delivery, ChannelSource sends, address normalization, runtime creation/continuation fallback and durable StepInput carry history through the existing native admission path. Public authored delivery/replacement and default adapter keep it; the Telegram replacement retains it. No new receipt construction, caller override, credential or approval capability is added. The real harness imports ordinary classified user messages with eve.imported data metadata and plain assistant messages, before durable context/current message. Native prewarmed history is journaled in session state until the first real message. Approval deferral, steering and cancellation preserve or consume it with the owning input. A foreign active responder cannot inject history into another caller's turn. Server EveMessageResult.history is validated before create/send and follows hook auth; browser request fields cannot inject this server-resolved value. Existing route ownership and responder controls stay intact. Native Engine/MemoryStore model-dependent creation/prewarm/later-send receipts and the HTTP route harness are separate evidence. 886 distinct final cases across the recorded owning suites; zero ignored. Actual provider prompts establish imported roles/order and exactly-once retained history on a later turn. Invalid authored imports make no provider call. The existing approval continuation case now verifies history is absent from the provider tool-result continuation and present on the next model call. Actual native receipts remain stable after later delivery. Direct modern typed Runtime send/respond also validates before owner lookup or durable admission. The final real native case submits blank and duplicate-id histories through that low-level API and verifies the complete event count stays unchanged. Initial unchanged-path suites are explicitly reconciled against this validation-only addition; it deletes no runtime behavior. A pre-existing attachment test assertion is changed mechanically from get/is_none to contains_key to pass the owning strict lint gate, alongside the new test expect_err cleanup. Earlier passed images and failed lint/fixture attempts are retained but excluded from final distinct counts. Strict eight production libraries, with the final Session validation rechecked, owning native entry, Harness test targets and Eve route target pass; Adam facade and CLI consumers compile after the full Chat send literal explicitly migrates to absent history and Adam re-exports the native history types. These final caller/export changes do not change prior checked owning implementations. The earlier consumer compile failure is preserved and excluded. Earlier full affected-package tests compilation passes with its pre-existing unrelated unused BTreeMap warning; final owning executables compile their exact final source. Checks are native SDK/controlled model evidence, not a deployed SDK or live provider qualification. Initial entry verification used create_delivery for a prewarm with no message, which has no delivery receipt to return; the fixture now uses supported create_session and then sends its first message. A separate normal current-delivery history case already passed. The combined fixture also exceeded the default stack with its large unboxed native driver future; boxing that test helper keeps default stacks and no product stack limit change. Exact failed image and focused diagnostic observations are retained and excluded from final counts. Public delivery.consumed imported-history facts, app-id annotations in current-client history projection, proactive/schedule option forwarding and full current-client/public-access contracts remain open. Full persistent-session, protocol migration, Task/current-client compatibility and remote caller/input/failure settlement are not claimed. One bounded44GiB shared target and one Cargo lane, default stacks, no source edits during Cargo; passed executable images are gzip/byte-verified before raw retirement. No dependency/lock, vendored sources, product model/provider, new service/worktree, System/tenant/Hamster deployment. Fresh original component publication and CLI smoke remain separate from native behavior.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "b3b1fc5dc16bd75dc5137de1f82accc1bfba4d82",
+    "original_build_id": "b2457b37f17604bddcf6388f71c5f522e0540c00fead64458b13c0ccdc2f998a",
+    "signed_generation": 7744,
+    "artifact": {
+      "bytes": 23164797,
+      "sha256": "48b61936f6c8351059fd77c72735eb3a08eb985b1a331a8bafa49b476932cfbd",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/b3b1fc5dc16bd75dc5137de1f82accc1bfba4d82/48b61936f6c8351059fd77c72735eb3a08eb985b1a331a8bafa49b476932cfbd/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T21:45:14+00:00",
+      "queued": "2026-11-23T21:45:30+00:00",
+      "started": "2026-11-23T21:48:17+00:00",
+      "finished": "2026-11-23T21:51:36+00:00",
+      "independent_publication_observed": "2026-11-23T21:51:59.230665+00:00",
+      "fresh_cli_smoke": "2026-11-23T21:52:05.521278+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 411.521278,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-imported-session-history/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "1d28c85f5f8458df41db5bce43f0bc03af6bbc90c2e5b23525caa119021cf559",
+    "packet_manifest_sha256": "a067253a745cd99ebc5a49e6c42222f24f25892750864bedce6274fb869b2bd8",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

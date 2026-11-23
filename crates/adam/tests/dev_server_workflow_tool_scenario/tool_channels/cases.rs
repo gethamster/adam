@@ -161,6 +161,27 @@ async fn authored_inline_and_workflow_tools_reach_a_fresh_native_recipient_with_
             "{command}: actual admitted context"
         );
         assert_eq!(target[0]["title"], "Caller-owned recipient");
+        assert_eq!(
+            admission.input["input"]["history"],
+            serde_json::to_value(tool_imported_history()).unwrap()
+        );
+        let imported: Vec<_> = target[0]["modelHistory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| {
+                [
+                    "tool prior user",
+                    "tool prior assistant",
+                    "tool caller context",
+                    "recipient native handoff",
+                ]
+                .contains(&entry["text"].as_str().unwrap_or_default())
+            })
+            .cloned()
+            .collect();
+        assert_eq!(imported,json!([{"role":"user","text":"tool prior user"},{"role":"assistant","text":"tool prior assistant"},{"role":"user","text":"tool caller context"},{"role":"user","text":"recipient native handoff"}]).as_array().unwrap().clone(),"{command}: actual recipient history");
+
         assert!(
             target[0]["modelContext"]
                 .as_array()

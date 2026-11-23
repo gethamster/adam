@@ -70,9 +70,13 @@ The agent does not have to deliver a message on every run. When a prompt makes d
 - `args.wait_until(future)`: extends the cron task's lifetime so the parked session and any in-flight work settle before the task ends. Wrap the `send` call in it.
 - `args.app_auth()`: the app principal. Pass it as the `auth` option to `send(..)` for work the agent does on its own behalf.
 
+`ProactiveSendOptions.history` supplies prior plain user/assistant conversation. It reaches
+the receiving session before the send's context and message, with the same validation as
+native channel sends. Imported history does not change schedule provenance or caller identity.
+
 The `auth` option controls which principal the session runs as. A handler may instead supply a user principal when scheduled work needs that user's grants; a session created by that dispatch still retains schedule provenance and conditional delivery behavior.
 
-A handler-form session runs on the same durable runtime engine as any other session, so it can park (durably suspend), for instance when the channel handoff is waiting for a Slack reply. Only markdown task mode is barred from waiting.
+A handler-form session runs on the same durable runtime engine as any other session, so it can park (durably suspend), for instance when the channel handoff is waiting for a Slack reply. The default unattended markdown schedule has no human-input capability.
 
 ## Session continuity
 

@@ -259,6 +259,7 @@ async fn proactive_group_messages_keep_the_conversation_address_after_an_initial
         &channel,
         "teams",
         ReceiveInput {
+            history: None,
             context: None,
             title: None,
             output_schema: None,

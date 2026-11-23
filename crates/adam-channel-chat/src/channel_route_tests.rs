@@ -365,6 +365,7 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
         &bridge.channel,
         "chat",
         ReceiveInput {
+ history: Some(receive_imported_history()),
             context: Some(vec!["receiver caller context".into()]),
             title: Some("Receiver caller title".into()),
             output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
@@ -386,6 +387,7 @@ async fn supports_proactive_receive_with_a_thread_id_target() {
         Some(vec!["receiver caller context".into()])
     );
     assert_eq!(input.title.as_deref(), Some("Receiver caller title"));
+    assert_eq!(input.input.history, Some(receive_imported_history()));
     assert_eq!(input.input.output_schema, serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().cloned());
     assert_eq!(
         input.continuation_token.as_deref(),
@@ -705,4 +707,19 @@ fn ignores_unrelated_errors_and_non_errors() {
     assert!(!crate::not_implemented::is_not_implemented(
         &crate::not_implemented::ChatAdapterError::Other("boom".into())
     ));
+}
+
+fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("receiver-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "prior receiver user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "prior receiver assistant".into(),
+        },
+    ]
 }

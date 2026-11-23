@@ -1059,6 +1059,7 @@ async fn fire_receive_with_schema(
     let receive = channel.receive.clone().expect("telegram defines receive");
     receive(
         adam_channel::compiled_channel::ReceiveInput {
+            history: Some(receive_imported_history()),
             context: output_schema
                 .as_ref()
                 .map(|_| vec!["receiver caller context".into()]),
@@ -1256,5 +1257,21 @@ async fn proactive_receive_preserves_an_explicit_turn_schema() {
             expected.as_object().map(|_| "Receiver caller title".into())
         );
         assert_eq!(sends[0].input.output_schema, expected.as_object().cloned());
+        assert_eq!(sends[0].input.history, Some(receive_imported_history()));
     }
+}
+
+fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("receiver-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "prior receiver user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "prior receiver assistant".into(),
+        },
+    ]
 }

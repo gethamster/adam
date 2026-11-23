@@ -530,6 +530,7 @@ async fn handle_receive(
             input.message,
             ChannelSendOptions {
                 context: input.context,
+                history: input.history,
                 title: input.title,
                 auth: input.auth,
                 idempotency_key: input.idempotency_key,

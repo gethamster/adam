@@ -818,6 +818,8 @@ pub fn constrain_authorization_required(
 /// Options for one turn requested by a generic Slack event handler.
 #[derive(Clone, Debug, Default)]
 pub struct SlackEventSendOptions {
+    /// Prior plain user/assistant conversation, validated before receiver effects.
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// Durable caller context inserted before this delivery message.
     pub context: Option<Vec<String>>,
     /// Stable send key, remembered within the destination Session's recent-key window.
@@ -889,6 +891,7 @@ impl SlackInboundEventContext {
         receive_on_slack(
             ReceiveOnSlackInput {
                 context: options.context,
+                history: options.history,
                 idempotency_key: options.idempotency_key,
                 auth: options.auth,
                 message: message.into(),
@@ -1167,6 +1170,8 @@ pub fn default_on_input_response(ctx: &SlackInputResponseContext) -> SlackInputR
 /// Arguments for [`receive_on_slack`].
 #[derive(Clone, Debug)]
 pub struct ReceiveOnSlackInput {
+    /// Prior plain user/assistant conversation, validated before receiver effects.
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// Durable caller context inserted before this delivery message.
     pub context: Option<Vec<String>>,
     /// Optional validated recent-window delivery key forwarded to the native Session.
@@ -1215,6 +1220,7 @@ async fn receive_on_slack_with_schema(
     output_schema: Option<adam_protocol::JsonObject>,
 ) -> Result<adam_channel::Delivery, BoxError> {
     adam_protocol::session::validate_delivery_idempotency_key(input.idempotency_key.as_deref())?;
+    adam_protocol::validate_session_history(input.history.as_deref().unwrap_or_default())?;
     let channel_id = input.target.channel_id.clone();
     if channel_id.is_empty() {
         return Err("slack_channel().receive requires target.channel_id.".into());
@@ -1311,6 +1317,7 @@ async fn receive_on_slack_with_schema(
         input.message,
         adam_channel::channel_operations::ChannelSendOptions {
             context: input.context,
+            history: input.history,
             idempotency_key: input.idempotency_key,
             auth: input.auth,
             output_schema,
@@ -1532,6 +1539,7 @@ pub fn try_slack_channel(config: SlackChannelConfig) -> Result<SlackChannel, Box
                 receive_on_slack_with_schema(
                     ReceiveOnSlackInput {
                         context: input.context,
+                        history: input.history,
                         idempotency_key: input.idempotency_key,
                         task_delivery_policy: None,
                         auth: input.auth,

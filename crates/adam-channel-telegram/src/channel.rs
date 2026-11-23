@@ -729,6 +729,7 @@ async fn receive_telegram(
             input.message,
             ChannelSendOptions {
                 context: input.context,
+                history: input.history,
                 title: input.title,
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,

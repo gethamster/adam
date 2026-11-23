@@ -297,8 +297,12 @@ session-scoped sandbox. Reset returns a status of `reset` (with the previous ses
 Use `on_event` for subscribed events such as `reaction_added`, `team_join`, or `channel_created`.
 It receives the raw, open-ended `SlackEventEnvelope` and owns control flow. Call
 `ctx.send(message, options)` zero, one, or many times to start turns, using
-`SlackEventSendOptions` for `target`, `auth`, `title`, `task_delivery_policy`, and
-`idempotency_key`.
+`SlackEventSendOptions` for `target`, `auth`, `context`, `history`, `title`,
+`task_delivery_policy`, and `idempotency_key`.
+
+The optional `history` imports plain user/assistant conversation before caller context and
+the new message. Both generic event sends and `receive_on_slack` validate it before address
+lookup or an external `initial_message` post. App-owned history IDs remain data.
 
 Use a stable `idempotency_key` for retries of the same intended send. Prefix it
 with its source so independent senders do not accidentally reuse it. A threadless

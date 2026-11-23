@@ -42,6 +42,7 @@ static CHANNEL: LazyLock<Channel> = LazyLock::new(|| {
                     input.message.clone(),
                     ChannelSendOptions {
                         context: input.context,
+ history: input.history,
                         title: input.title,
                         auth: input.auth.clone(),
                         idempotency_key: input.idempotency_key,

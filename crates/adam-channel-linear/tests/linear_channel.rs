@@ -50,6 +50,7 @@ struct CapturedRun {
     auth: Option<adam_protocol::SessionAuthContext>,
     message: Option<UserContent>,
     context: Option<Vec<String>>,
+    history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     title: Option<String>,
 }
 
@@ -76,6 +77,7 @@ impl Runtime for MockRuntime {
             auth: input.auth.clone(),
             message: input.input.message.clone(),
             context: input.input.context.clone(),
+            history: input.input.history.clone(),
             title: input.title.clone(),
         });
         let session_id = "session_1".to_string();
@@ -97,6 +99,7 @@ impl Runtime for MockRuntime {
             auth: input.auth.clone(),
             message: input.input.message.clone(),
             context: input.input.context.clone(),
+            history: input.input.history.clone(),
             title: input.title.clone(),
         });
         Ok(RunHandle {
@@ -444,6 +447,7 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
 
     let session = receive(
         ReceiveInput {
+ history: Some(receive_imported_history()),
             context: Some(vec!["receiver caller context".into()]),
             title: Some("Receiver caller title".into()),
             output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
@@ -464,6 +468,7 @@ async fn receive_starts_a_session_from_an_existing_agent_session_id() {
         Some(vec!["receiver caller context".into()])
     );
     assert_eq!(runs[0].title.as_deref(), Some("Receiver caller title"));
+    assert_eq!(runs[0].history, Some(receive_imported_history()));
     assert_eq!(runs[0].output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
     assert_eq!(runs.len(), 1);
     assert_eq!(
@@ -527,6 +532,7 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
 
     let session = receive(
         ReceiveInput {
+            history: Some(receive_imported_history()),
             context: Some(vec!["receiver caller context".into()]),
             title: Some("Receiver caller title".into()),
             output_schema: None,
@@ -554,6 +560,7 @@ async fn receive_can_create_a_linear_agent_session_on_an_issue() {
         Some(vec!["receiver caller context".into()])
     );
     assert_eq!(runs[0].title.as_deref(), Some("Receiver caller title"));
+    assert_eq!(runs[0].history, Some(receive_imported_history()));
     let state = runs[0].state.as_ref().unwrap();
     assert_eq!(
         state["agentSessionId"],
@@ -642,4 +649,19 @@ async fn attaches_authenticated_linear_upload_images_to_prompted_messages() {
         }
         other => panic!("expected a file part, got {other:?}"),
     }
+}
+
+fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("receiver-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "prior receiver user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "prior receiver assistant".into(),
+        },
+    ]
 }

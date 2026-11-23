@@ -48,6 +48,7 @@ fn slack_like_channel() -> Channel {
                         input.message,
                         ChannelSendOptions {
                             context: input.context,
+                            history: input.history,
                             title: input.title,
                             idempotency_key: input.idempotency_key,
 

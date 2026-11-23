@@ -54,7 +54,8 @@ impl CrossChannelTargetHandle {
             runtime: self.runtime.clone(),
             target: self.target.clone(),
             input: ReceiveInput {
-                context: options.context,
+                history: options.history,
+                        context: options.context,
                 title: options.title,
                 output_schema: options.output_schema,
                 idempotency_key: options.idempotency_key,
@@ -135,6 +136,7 @@ pub struct InvokeChannelReceiveInput {
 
 /// Shared authored `receive(input, ctx)` invocation used by route and schedule delivery.
 pub async fn invoke_channel_receive(args: InvokeChannelReceiveInput) -> Result<Delivery, BoxError> {
+    adam_protocol::validate_session_history(args.input.history.as_deref().unwrap_or_default())?;
     let Some(receive) = args.target.receive.clone() else {
         return Err((args.describe_missing_receive)().into());
     };

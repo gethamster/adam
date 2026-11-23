@@ -1014,6 +1014,7 @@ async fn discord_receive(
             input.message,
             ChannelSendOptions {
                 context: input.context,
+                history: input.history,
                 title: input.title,
                 idempotency_key: input.idempotency_key,
                 auth: input.auth,
@@ -1040,6 +1041,21 @@ async fn discord_receive(
 
 #[cfg(test)]
 mod tests {
+    fn receive_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+        vec![
+            adam_protocol::SessionHistoryMessage {
+                id: Some("receiver-user".into()),
+                role: adam_protocol::SessionHistoryRole::User,
+                text: "prior receiver user".into(),
+            },
+            adam_protocol::SessionHistoryMessage {
+                id: None,
+                role: adam_protocol::SessionHistoryRole::Assistant,
+                text: "prior receiver assistant".into(),
+            },
+        ]
+    }
+
     use super::*;
     use crate::clock::DiscordClock;
     use crate::defaults::default_discord_auth;
@@ -2413,6 +2429,7 @@ mod tests {
         );
         let session = receive(
             ReceiveInput {
+ history: Some(receive_imported_history()),
                 context: Some(vec!["receiver caller context".into()]),
                 title: Some("Receiver caller title".into()),
                 output_schema: Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
@@ -2433,6 +2450,7 @@ mod tests {
             Some(vec!["receiver caller context".into()])
         );
         assert_eq!(creates[0].title.as_deref(), Some("Receiver caller title"));
+        assert_eq!(creates[0].input.history, Some(receive_imported_history()));
         assert_eq!(creates[0].input.output_schema, Some(serde_json::json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()));
         assert_eq!(creates.len(), 1);
         assert_eq!(

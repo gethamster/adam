@@ -19,6 +19,8 @@ pub fn schedules_disabled_value(value: Option<&str>) -> bool {
 /// Options for a proactive `to(channel, target).send(message, options)`.
 #[derive(Default)]
 pub struct ProactiveSendOptions {
+    /// Prior plain user/assistant conversation, validated before receiver effects.
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// Stable send key; dynamic occurrences derive a key when this is omitted.
     pub idempotency_key: Option<String>,
     pub auth: Option<SessionAuthContext>,

@@ -43,10 +43,11 @@ fn handoff_channel(observed: Arc<HandoffObserved>) -> adam_channel::compiled_cha
                         && ctx.get(&adam_harness::tool_auth::TOOL_AUTHORIZATION_FACTORY_KEY).is_none()
                 });
                 observed.receives.lock().unwrap().push(json!({"fresh":fresh,"target":input.target,
-                    "auth":input.auth,"key":input.idempotency_key,"context":input.context,"title":input.title}));
+                    "auth":input.auth,"key":input.idempotency_key,"context":input.context,"history":input.history,"title":input.title}));
                 let address = input.target["sessionRef"].as_str().ok_or("receiver requires its sessionRef")?;
                 let session=channel.from(address)?.send_delivery(input.message, adam_channel::channel_operations::ChannelSendOptions {
                             context: input.context,
+ history: input.history,
                             title: input.title,
                             output_schema: input.output_schema,
 
@@ -108,6 +109,7 @@ fn handoff_tool(
                 let auth = (input["anonymous"] != true).then(|| handoff_actor(if ctx.tool_name() == "handoff_approved" {"dana"} else {"bob"}));
                 let options = || adam_definitions::channel::CrossChannelSendOptions {
                     context: Some(vec!["tool caller context".into()]),
+ history: Some(tool_imported_history()),
                     title: Some("Caller-owned recipient".into()),
                     idempotency_key:Some(key.clone()), auth:auth.clone(), ..Default::default()
                 };
@@ -161,7 +163,7 @@ fn handoff_workflow(
                                 adam_definitions::tool::ToolError::message(error.to_string())
                             })?;
                             let auth=(input["anonymous"] != true).then(||handoff_actor("bob"));
-                            let options=||adam_definitions::channel::CrossChannelSendOptions{context:Some(vec!["tool caller context".into()]),title:Some("Caller-owned recipient".into()),idempotency_key:Some(key.clone()),auth:auth.clone(),..Default::default()};
+                            let options=||adam_definitions::channel::CrossChannelSendOptions{context:Some(vec!["tool caller context".into()]),history:Some(tool_imported_history()),title:Some("Caller-owned recipient".into()),idempotency_key:Some(key.clone()),auth:auth.clone(),..Default::default()};
                             let first=bound.send("recipient native handoff".into(),options()).await.map_err(|error|adam_definitions::tool::ToolError::message(error.to_string()))?;
                             let repeated=bound.send("recipient native handoff".into(),options()).await.map_err(|error|adam_definitions::tool::ToolError::message(error.to_string()))?;
                             assert_eq!(first.receipt().session_id,repeated.receipt().session_id);
@@ -201,7 +203,7 @@ fn handoff_response(
         observed.recipients.lock().unwrap().push(json!({"session":ctx.get(&adam_context::keys::SESSION_ID_KEY),
                 "auth":ctx.get(&adam_context::keys::AUTH_KEY),"initiator":ctx.get(&adam_context::keys::INITIATOR_AUTH_KEY),
                 "metadata":ctx.get(&adam_context::keys::CHANNEL_INSTRUMENTATION_KEY),
-                "title":ctx.get(&adam_context::keys::SESSION_TITLE_KEY),"modelContext":request.messages.iter().filter(|message|message.role=="user").map(|message|message.text.clone()).collect::<Vec<_>>(),
+                "title":ctx.get(&adam_context::keys::SESSION_TITLE_KEY),"modelHistory":request.messages.iter().map(|message|json!({"role":message.role,"text":message.text})).collect::<Vec<_>>(),"modelContext":request.messages.iter().filter(|message|message.role=="user").map(|message|message.text.clone()).collect::<Vec<_>>(),
                 "parent":ctx.get(&adam_context::keys::PARENT_SESSION_KEY),"schedule":ctx.get(&adam_context::keys::SCHEDULE_ID_KEY),
                 "approved":ctx.get(&adam_context::approved_call::APPROVED_CALL_BINDING_KEY).is_some()}));
         return MockModelResponse::from("RECIPIENT_READY");
@@ -403,4 +405,19 @@ async fn handoff_adapter() -> adam_channel::ChannelAdapter {
         .adapter
         .clone()
         .unwrap()
+}
+
+fn tool_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("tool-app-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "tool prior user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "tool prior assistant".into(),
+        },
+    ]
 }

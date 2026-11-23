@@ -55,10 +55,31 @@ use serde_json::{Value, json};
 fn test_model() -> MockModel {
     MockModel::respond(|request: MockModelRequest| {
         // The mock's authored-user view filters ContextInstruction; inspect the full provider prompt.
-        let has_report_context = request
+        let scheduled_history: Vec<_> = request
             .messages
             .iter()
-            .any(|message| message.role == "user" && message.text == "report")
+            .filter(|m| {
+                [
+                    "scheduled prior user",
+                    "scheduled prior assistant",
+                    "scheduled caller context",
+                    "report",
+                ]
+                .contains(&m.text.as_str())
+            })
+            .map(|m| (m.role.as_str(), m.text.as_str()))
+            .collect();
+        let has_report_context = scheduled_history
+            == [
+                ("user", "scheduled prior user"),
+                ("assistant", "scheduled prior assistant"),
+                ("user", "scheduled caller context"),
+                ("user", "report"),
+            ]
+            && request
+                .messages
+                .iter()
+                .any(|message| message.role == "user" && message.text == "report")
             && request.messages.iter().any(|message| {
                 message.role == "user" && message.text.contains("scheduled caller context")
             });

@@ -33,6 +33,7 @@ pub fn channel() -> Channel {
                     input.message.clone(),
                     ChannelSendOptions {
                         context: input.context,
+ history: input.history,
                         title: input.title,
                         output_schema: input.output_schema,
                         idempotency_key: input.idempotency_key,

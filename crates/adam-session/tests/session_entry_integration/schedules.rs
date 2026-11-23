@@ -139,6 +139,7 @@ async fn authored_schedule_schema_turns() {
                         input.message,
                         ChannelSendOptions {
                             context: input.context,
+                            history: input.history,
                             title: input.title,
                             auth: input.auth,
                             idempotency_key: input.idempotency_key,
@@ -175,6 +176,7 @@ async fn authored_schedule_schema_turns() {
             args.to(&*channel, json!({})).send(UserContent::text("report"), ProactiveSendOptions {
                         auth: Some(args.app_auth()),
                 context: Some(vec!["scheduled caller context".into()]),
+ history: Some(scheduled_imported_history()),
                 title: Some("Caller-owned report".into()),
                 idempotency_key: Some("report-1".into()),
                 output_schema: Some(json!({"type":"object","properties":{"count":{"type":"number"},"title":{"type":"string"}},"required":["count","title"]}).as_object().unwrap().clone()),
@@ -200,6 +202,10 @@ async fn authored_schedule_schema_turns() {
         Default::default(),
     );
     let stored = h.engine.store().get_run(&session.id).await.unwrap();
+    assert_eq!(
+        stored.input["input"]["history"],
+        serde_json::to_value(scheduled_imported_history()).unwrap()
+    );
     assert_eq!(
         stored.input["input"]["context"],
         json!(["scheduled caller context"])
@@ -306,4 +312,19 @@ async fn an_authored_schedule_schema_reaches_a_real_native_turn_and_clears_on_ne
         Box::pin(authored_schedule_schema_turns()),
     )
     .await;
+}
+
+fn scheduled_imported_history() -> Vec<adam_protocol::SessionHistoryMessage> {
+    vec![
+        adam_protocol::SessionHistoryMessage {
+            id: Some("scheduled-app-user".into()),
+            role: adam_protocol::SessionHistoryRole::User,
+            text: "scheduled prior user".into(),
+        },
+        adam_protocol::SessionHistoryMessage {
+            id: None,
+            role: adam_protocol::SessionHistoryRole::Assistant,
+            text: "scheduled prior assistant".into(),
+        },
+    ]
 }

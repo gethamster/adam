@@ -174,6 +174,11 @@ They never answer a prompt, identify a caller, or grant tool approval. Prewarmed
 wait for the first real message. Authored delivery hooks receive history and can retain it through
 `payload.into_replacement()`.
 
+Cross-channel `CrossChannelSendOptions.history` and scheduled `ProactiveSendOptions.history`
+forward the same plain conversation through authored receivers and all built-in receivers.
+Adam validates it before invoking an authored receiver, including effects performed while
+constructing its future. It preserves missing and explicitly empty history separately.
+
 The public `delivery.consumed` imported-history facts and current-client history projection are
 still being ported; native model-history support does not establish complete stream-27 parity.
 

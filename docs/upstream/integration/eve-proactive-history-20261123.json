@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "source_commit": "a6d4cb4ba28f4359f69c0d237ce1a13daf76b775",
+  "gap_keys": [
+    "persistent-session-turn-contract"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/proactive-history-native/qualification-receipt.json",
+  "worker_receipt_sha256": "49121bcfb8aa8acd337c316b2cd1fc6a4b65ab7d40ef904c0b6ef1f76af9ad0d",
+  "artifact_manifest_sha256": "375b2fc0b1f0ef29219ed24929c1bf99edd33f156a04865bcd2443667e4837c7",
+  "source_manifest_sha256": "c0f050d3486d56d74145bc2f4e0e76165e3d178320b17d9695b239d094940654",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/proactive-history-native/source/source.patch",
+  "source_patch_sha256": "9a6cefe94caed78526b6811bca85adef95c46fef1c6eb2f286cdcea60ee4cf3d",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-proactive-history-verification.json",
+  "root_verification_sha256": "9a3d80e6a19e53356411b25a69f8192392fc1d0a1360eaf4d9a5e4c711ea9dd2",
+  "acceptance_and_limits": [
+    "Proactive and scheduled imported-history increment under persistent-session-turn-contract; zero whole credit. Five pinned Eve 6fcd4658 primary files are verified by Git blob and SHA256, including the strict history contract and current toSessionSendOptions/cross-channel receive behavior.",
+    "CrossChannelSendOptions, ProactiveSendOptions and ReceiveInput carry optional history through collecting schedule targets, authored receivers, all eight built-ins and public Slack event/helper sends. Existing native Session/ChannelSource admission imports the plain user/assistant messages. Missing versus explicit empty history stays distinct. Four authored fixture receivers and native tool/collection receivers forward the complete options.",
+    "Shared cross-channel invocation and the authored receive wrapper validate history before invoking the receiver, including synchronous authored effects. Public receive_on_slack validates before address lookup or an external initial-message post. Plain roles/text and per-send app-id constraints are reused from the qualified native import; history supplies no principal, caller, credential, responder or approval authority.",
+    "Actual Engine/MemoryStore scheduled execution returns its structured result only when the full provider prompt contains prior user, prior assistant, durable context and current message in order. Admitted history and requested title match; first Delivery results remain stable after a later schema-free turn. Existing native creation/prewarm/history and failure/input policy cases also remain passing.",
+    "The actual SQLite inline/workflow tool handoff observes admitted history and the full recipient provider prompt with user/assistant/context/current-message order for explicit, anonymous and approved callers. Existing independent recipient auth/initiator, false origin approval, duplicate-key once-effect, durable step, body refusal and delegated/root-copy checks remain assertions in the same native case.",
+    "523 distinct final cases: Channel 343, Definitions 83, actual entry 13, Host 49 plus dispatch 10, Runtime 5, eight receiver/public Slack event/helper checks 19, actual inline/workflow tool handoff 1. Zero ignored. Filters qualify their named scope, not complete receiver or Adam suites. Strict 13 libraries, entry/tool and native collection compile lint pass; four fixtures and Adam/CLI consumers compile. Broader affected-package tests compilation passes with its pre-existing unrelated unused BTreeMap warning.",
+    "Seven native authority/admission/receipt paths and four native history validation/preparation paths match Source b3b1fc5d byte-for-byte. Fresh actual schedule/tool checks qualify this new forwarding. Prior four SQLite creator/retry/reopen cases and Source b3 native 886 are retained separate evidence and are not freshly counted. No public history facts or deployed SDK parity is claimed.",
+    "The first affected compilation found the Linear fixture uses a flat CapturedRun. Its observation now explicitly retains history; the corrected compiled source and final checks are retained, while the earlier compile failure is excluded. Product behavior was not relaxed. Sixteen final executables are gzip/byte-verified before raw cache retirement; any heavy-image relocation is manifest-linked and independently verified by Root.",
+    "One Cargo lane, default stacks and one bounded 44GiB target. Two exact inactive derived cache images, with both lsof probes empty, were gzip/byte-verified before retirement. The separate unqualified cache packet records target 45289020 to 44952152 KiB and measured physical free delta 86892544 bytes. It carries no native test or release credit; no runtime state, credentials, active process, upstream ledger or required evidence was removed.",
+    "Public delivery.consumed imported-history facts, app-id annotations and current-client projection/access remain open, alongside full current session/protocol migration and remote caller/input/failure settlement. No dependency/lock, vendored source, product model/provider/default, new service/worktree, SDK consumer, System, tenant or Hamster deployment. Original component publication and fresh CLI smoke for this source increment remain separate."
+  ],
+  "external_evidence": [
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/proactive-history-heavy-images",
+      "manifest_sha256": "d913e0e16e42fb663ebe0cf2204841b2519249b84d7d7f8373091d2ca9d885ad",
+      "files": 2,
+      "bytes": 47847029
+    }
+  ],
+  "cache_retirement_evidence": {
+    "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/proactive-history-cache-headroom",
+    "manifest_sha256": "d931ec75495e28dcc3fa04b369dc68a3cb529ad12ec17f45a6046acd695b3996",
+    "files": 4,
+    "bytes": 79127765,
+    "qualified_native_or_release_credit": 0,
+    "retirement": {
+      "at": "2026-11-23T21:54:53.491308+00:00",
+      "reason": "Inactive task-owned derived executables retained and byte-verified before retirement to provide headroom for the next native links under the shared44GiB bound",
+      "before_kib": 45289020,
+      "after_kib": 44952152,
+      "physical_free_delta_bytes": 86892544,
+      "images": [
+        {
+          "path": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/shared-target/debug/deps/adam-8acf000c3b9de34e",
+          "bytes": 177756672,
+          "sha256": "8a32f23b6f488159b82292095428391823b48c75d65818589ab5a3b9fa80d078",
+          "mtime": 1795184458.8965526,
+          "lsof_returncode": 1,
+          "lsof_stdout_empty": true,
+          "lsof_stderr_empty": true,
+          "gzip": "adam-8acf000c3b9de34e.gz",
+          "gzip_sha256": "5bce70ce33b6ccfdfa8aa2d038ab56164e1f18e94c6e76d2cebfa791728e1efe",
+          "qualified": false
+        },
+        {
+          "path": "/var/folders/62/mqlh748s4cjb702v4vn2g4300000gn/T/adam-p1-approval-20261118-1pjwps6_/shared-target/debug/deps/chat_sdk_reply_delivery-c9bc0667764965d2",
+          "bytes": 167190928,
+          "sha256": "1395beafc28666a26c6011e4c31a2c8723d1774dce4ffb9cdb93177cda0dbc7f",
+          "mtime": 1795186582.8581223,
+          "lsof_returncode": 1,
+          "lsof_stdout_empty": true,
+          "lsof_stderr_empty": true,
+          "gzip": "chat_sdk_reply_delivery-c9bc0667764965d2.gz",
+          "gzip_sha256": "4ab500beeb99ed429b7621cbc5f98d0f095d5781a3dbb43ef1d155d111c1518f",
+          "qualified": false
+        }
+      ],
+      "release_or_native_test_credit": 0
+    }
+  },
+  "unresolved": [
+    "public imported-history consumption facts and app-id annotations",
+    "remaining current-client history projection/public access and remote caller/input/failure contracts",
+    "original component publication for this source increment"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Proactive and scheduled imported-history increment under persistent-session-turn-contract; zero whole credit. Five pinned Eve 6fcd4658 primary files are verified by Git blob and SHA256, including the strict history contract and current toSessionSendOptions/cross-channel receive behavior. CrossChannelSendOptions, ProactiveSendOptions and ReceiveInput carry optional history through collecting schedule targets, authored receivers, all eight built-ins and public Slack event/helper sends. Existing native Session/ChannelSource admission imports the plain user/assistant messages. Missing versus explicit empty history stays distinct. Four authored fixture receivers and native tool/collection receivers forward the complete options. Shared cross-channel invocation and the authored receive wrapper validate history before invoking the receiver, including synchronous authored effects. Public receive_on_slack validates before address lookup or an external initial-message post. Plain roles/text and per-send app-id constraints are reused from the qualified native import; history supplies no principal, caller, credential, responder or approval authority. Actual Engine/MemoryStore scheduled execution returns its structured result only when the full provider prompt contains prior user, prior assistant, durable context and current message in order. Admitted history and requested title match; first Delivery results remain stable after a later schema-free turn. Existing native creation/prewarm/history and failure/input policy cases also remain passing. The actual SQLite inline/workflow tool handoff observes admitted history and the full recipient provider prompt with user/assistant/context/current-message order for explicit, anonymous and approved callers. Existing independent recipient auth/initiator, false origin approval, duplicate-key once-effect, durable step, body refusal and delegated/root-copy checks remain assertions in the same native case. 523 distinct final cases: Channel 343, Definitions 83, actual entry 13, Host 49 plus dispatch 10, Runtime 5, eight receiver/public Slack event/helper checks 19, actual inline/workflow tool handoff 1. Zero ignored. Filters qualify their named scope, not complete receiver or Adam suites. Strict 13 libraries, entry/tool and native collection compile lint pass; four fixtures and Adam/CLI consumers compile. Broader affected-package tests compilation passes with its pre-existing unrelated unused BTreeMap warning. Seven native authority/admission/receipt paths and four native history validation/preparation paths match Source b3b1fc5d byte-for-byte. Fresh actual schedule/tool checks qualify this new forwarding. Prior four SQLite creator/retry/reopen cases and Source b3 native 886 are retained separate evidence and are not freshly counted. No public history facts or deployed SDK parity is claimed. The first affected compilation found the Linear fixture uses a flat CapturedRun. Its observation now explicitly retains history; the corrected compiled source and final checks are retained, while the earlier compile failure is excluded. Product behavior was not relaxed. Sixteen final executables are gzip/byte-verified before raw cache retirement; any heavy-image relocation is manifest-linked and independently verified by Root. One Cargo lane, default stacks and one bounded 44GiB target. Two exact inactive derived cache images, with both lsof probes empty, were gzip/byte-verified before retirement. The separate unqualified cache packet records target 45289020 to 44952152 KiB and measured physical free delta 86892544 bytes. It carries no native test or release credit; no runtime state, credentials, active process, upstream ledger or required evidence was removed. Public delivery.consumed imported-history facts, app-id annotations and current-client projection/access remain open, alongside full current session/protocol migration and remote caller/input/failure settlement. No dependency/lock, vendored source, product model/provider/default, new service/worktree, SDK consumer, System, tenant or Hamster deployment. Original component publication and fresh CLI smoke for this source increment remain separate.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

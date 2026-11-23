@@ -436,6 +436,8 @@ impl Default for ToolChannelInfo {
 /// Existing native cross-channel options, shared by routes and authored tools.
 #[derive(Clone, Debug, Default)]
 pub struct CrossChannelSendOptions {
+    /// Prior plain user/assistant conversation, validated before receiver effects.
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
     /// Durable caller context inserted before this delivery message.
     pub context: Option<Vec<String>>,
     /// Workflow title for work started by this send.
