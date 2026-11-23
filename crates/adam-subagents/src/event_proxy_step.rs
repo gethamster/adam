@@ -189,6 +189,21 @@ async fn proxy_event(
     let emission_state =
         adam_context::emission_state::get_harness_emission_state(durable.state.as_ref());
     let mut next_state = durable.state.clone();
+    let call_id = match payload {
+        HookPayload::SubagentInteraction(event) => &event.call_id,
+        HookPayload::SubagentAuthorizationEvent(event) => &event.call_id,
+        HookPayload::SubagentInputRequest(event) => &event.call_id,
+        _ => return Err("Only subagent proxy payloads can be re-emitted.".into()),
+    };
+    let receiving_call_is_open = holds_receiving_call(
+        &HarnessSession {
+            state: next_state.clone(),
+            ..Default::default()
+        },
+        &emission_state,
+        call_id,
+        task_id,
+    )?;
 
     match payload {
         HookPayload::SubagentInteraction(payload) => {
@@ -300,6 +315,7 @@ async fn proxy_event(
                 }
             }
             if mode == RunMode::Conversation
+                && !receiving_call_is_open
                 && !holds_published_question(
                     &HarnessSession {
                         session_id: durable.session_id.clone(),
@@ -405,6 +421,7 @@ async fn proxy_event(
                 next_state = crate::answer_receipts::retire_interaction(next_state.as_ref(), scope);
             }
             if mode == RunMode::Conversation
+                && !receiving_call_is_open
                 && matches!(
                     event.event,
                     SubagentAuthorizationEvent::AuthorizationRequired(_)
@@ -498,6 +515,7 @@ async fn proxy_event(
                 .map(|request| request.request_id.clone())
                 .collect();
             if mode == RunMode::Conversation
+                && !receiving_call_is_open
                 && !request.event.requests.is_empty()
                 && !holds_published_question(
                     &HarnessSession {
@@ -835,6 +853,36 @@ pub fn task_input_request_payload(
         kind: Default::default(),
         subagent_name: request.task_id.clone(),
     })
+}
+
+// A selector only: child admission and callback routing still own authority. An interaction
+// cannot finish the parent while its exact admitted receiving call remains unresolved.
+fn holds_receiving_call(
+    session: &HarnessSession,
+    emission: &adam_context::emission_state::HarnessEmissionState,
+    call_id: &str,
+    task_id: Option<&str>,
+) -> Result<bool, String> {
+    if task_id.is_some() || emission.turn_id.is_empty() {
+        return Ok(false);
+    }
+    let batch = adam_harness::coordination::get_pending_coordination_batch(session.state.as_ref());
+    let Some(batch) = batch else {
+        if session
+            .state_value(adam_harness::coordination::PENDING_COORDINATION_BATCH_KEY)
+            .is_some()
+        {
+            return Err("The receiving call ownership could not be confirmed.".into());
+        }
+        return Ok(false);
+    };
+    Ok(batch.event.turn_id == emission.turn_id
+        && batch.event.sequence == emission.sequence
+        && (batch.tasks.iter().any(|call| call.call_id == call_id)
+            || batch
+                .runtime_actions
+                .iter()
+                .any(|call| call.call_id == call_id)))
 }
 
 // A selector only: Session retains the actual ActiveTurn and verifies native publication cuts.

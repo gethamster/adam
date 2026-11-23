@@ -107,7 +107,8 @@ impl SessionStateCursor {
                         },false,Some(source)).await?;
                         if let Some(next)=published.transition.serialized_context{context=next;}
                     }
-                    if !routing.parent_turn_id.is_empty()&&!routing.remaining.is_empty()&&!routing.has_parent_work&&!routing.cancelled{
+                    let receiving_call_open = relay_receiving_call_is_open(&state, &routing)?;
+                    if !routing.parent_turn_id.is_empty()&&!routing.remaining.is_empty()&&!routing.has_parent_work&&!routing.cancelled&&!receiving_call_open{
                         let published=publish_session_events_with_source(&step,&bound,crate::child_session_runtime::SessionEventPublicationInput{
                             serialized_context:context.clone(),session_state:state.clone(),events:vec![adam_protocol::create_session_waiting_event(&state.continuation_token)],turn_id:routing.parent_turn_id.clone(),
                         },false,None).await?;
@@ -634,4 +635,32 @@ mod publication_tests {
             assert!(decode_report_publication(output).is_err());
         }
     }
+}
+
+// Remaining questions pause delivery, but cannot publish a completed-session boundary while
+// their exact parent receiving call is still part of the current native coordination batch.
+fn relay_receiving_call_is_open(
+    state: &DurableSessionState,
+    routing: &crate::child_session_runtime::NativeRelayRouting,
+) -> SessionResult<bool> {
+    let batch = adam_harness::coordination::get_pending_coordination_batch(state.session_state());
+    let Some(batch) = batch else {
+        if state.session_state().is_some_and(|state| {
+            state.contains_key(adam_harness::coordination::PENDING_COORDINATION_BATCH_KEY)
+        }) {
+            return Err(super::delivery_state::invalid());
+        }
+        return Ok(false);
+    };
+    Ok(batch.event.turn_id == routing.parent_turn_id
+        && batch.event.sequence == state.emission_state.sequence
+        && routing.remaining.iter().any(|request| {
+            request.route.request_owner.as_ref().is_some_and(|owner| {
+                batch.tasks.iter().any(|call| call.call_id == owner.call_id)
+                    || batch
+                        .runtime_actions
+                        .iter()
+                        .any(|call| call.call_id == owner.call_id)
+            })
+        }))
 }

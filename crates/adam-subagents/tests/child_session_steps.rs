@@ -276,6 +276,10 @@ fn install_bundle_snapshot() {
         bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
         bindings.insert("ask_person".into(), binding("tools/ask_person.rs", true));
         bindings.insert(
+            "signin_person".into(),
+            binding("tools/signin_person.rs", true),
+        );
+        bindings.insert(
             "approve_person".into(),
             binding("tools/approve_person.rs", true),
         );
@@ -287,6 +291,7 @@ fn install_bundle_snapshot() {
                 tools: vec![
                     workflow_ask::compiled_tool(),
                     workflow_ask::compiled_approval_tool(),
+                    workflow_ask::compiled_signin_tool(),
                 ],
                 sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
                     backend_name: None,
@@ -310,6 +315,12 @@ fn install_bundle_snapshot() {
             "ask_person".into(),
             adam_compiler::namespace::ModuleNamespace::default_export(
                 adam_definitions::Export::Tool(Arc::new(workflow_ask::tool())),
+            ),
+        );
+        modules.insert(
+            "signin_person".into(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Tool(Arc::new(workflow_ask::signin_tool())),
             ),
         );
         modules.insert(

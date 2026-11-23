@@ -1,0 +1,222 @@
+//! Native authored workflow sign-ins keep their original receiving call and turn.
+use super::*;
+use adam_definitions::connection::{
+    Authorization, ConnectionAuthError, InteractiveAuthorizationDefinition, StartedAuthorization,
+    TokenResult, ToolAuthOptions, define_interactive_authorization,
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const SIGNIN_WORKFLOW: &str = "workflow//session-channel//signin-person";
+static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
+
+fn provider(name: &'static str) -> Arc<dyn Authorization> {
+    define_interactive_authorization(InteractiveAuthorizationDefinition {
+        display_name: Some(name.into()),
+        connector: Some(name.into()),
+        evict: None,
+        get_token: Arc::new(move |_| {
+            Box::pin(async move {
+                // The body must replay its recorded sign-in before its callback token can
+                // be consumed by the native authorization context.
+                Err(ConnectionAuthError::required(name))
+            })
+        }),
+        start_authorization: Arc::new(move |_, _| {
+            Box::pin(async move {
+                Ok(StartedAuthorization {
+                    challenge: serde_json::from_value(
+                        json!({"url":format!("https://idp.example/{name}")}),
+                    )
+                    .unwrap(),
+                    resume: Some(json!({"scope":name})),
+                })
+            })
+        }),
+        complete_authorization: Arc::new(move |_| {
+            Box::pin(async move {
+                COMPLETIONS.fetch_add(1, Ordering::SeqCst);
+                Ok(token())
+            })
+        }),
+    })
+}
+fn token() -> TokenResult {
+    TokenResult {
+        token: "private-workflow-fixture-token".into(),
+        expires_at: None,
+        provider_subject: None,
+    }
+}
+pub(super) fn compiled_tool() -> adam_compiler::manifest::CompiledToolDefinition {
+    adam_compiler::manifest::CompiledToolDefinition {
+        name: "signin_person".into(),
+        source_id: "signin_person".into(),
+        logical_path: "tools/signin_person.rs".into(),
+        behavior: Some(CompiledToolBehavior {
+            handling: Some(CompiledToolHandling::WorkflowTool {
+                workflow_id: SIGNIN_WORKFLOW.into(),
+            }),
+            ..Default::default()
+        }),
+        ..super::compiled_tool()
+    }
+}
+pub(super) fn tool() -> ToolDefinition {
+    let body: WorkflowToolExecuteFn = Arc::new(|_, ctx| {
+        Box::pin(async move {
+            for name in ["workflow-first", "workflow-second"] {
+                let result = ctx
+                    .get_token(
+                        provider(name),
+                        Some(ToolAuthOptions {
+                            auth_key: Some(name.into()),
+                            ..Default::default()
+                        }),
+                    )
+                    .await?;
+                assert_eq!(result.token, "private-workflow-fixture-token");
+            }
+            let request = |prompt: &str| ToolInputRequest {
+                prompt: prompt.into(),
+                allow_freeform: Some(true),
+                display: None,
+                options: None,
+            };
+            let (a, b) = futures::future::join(
+                ctx.ask(request("Workflow first question")),
+                ctx.ask(request("Workflow second question")),
+            )
+            .await;
+            Ok(ToolOutcome::Value(json!({"first":a?,"second":b?})))
+        })
+    });
+    adam_session::tools::registry::register_workflow(SIGNIN_WORKFLOW, body.clone());
+    let mut tool = super::tool();
+    tool.execution = ToolExecution::Workflow {
+        workflow_id: SIGNIN_WORKFLOW.into(),
+        execute: body,
+    };
+    tool.behavior = Some(CompiledToolBehavior {
+        handling: Some(CompiledToolHandling::WorkflowTool {
+            workflow_id: SIGNIN_WORKFLOW.into(),
+        }),
+        ..Default::default()
+    });
+    tool
+}
+fn required(events: &[JsonValue], name: &str) -> JsonValue {
+    events
+        .iter()
+        .find(|e| e["type"] == "authorization.required" && e["data"]["name"] == name)
+        .unwrap_or_else(|| panic!("missing {name}: {events:?}"))["data"]
+        .clone()
+}
+async fn callback(engine: &Arc<Engine>, request: &JsonValue) {
+    let url = url::Url::parse(request["webhookUrl"].as_str().unwrap()).unwrap();
+    let encoded = url.path_segments().unwrap().next_back().unwrap();
+    let field = format!("token={encoded}");
+    let token = url::form_urlencoded::parse(field.as_bytes())
+        .next()
+        .unwrap()
+        .1
+        .into_owned();
+    engine.resume_hook_for_purpose(&token,json!({"kind":"authorization-callback","payloads":[{"authorizationCallback":{"attemptId":request["attemptId"],"connectionName":request["name"],"callback":{"method":"GET","params":{"code":"private-workflow-callback"}}}}]}),&[adam_workflow::HookPurpose::ConnectionAuthorization]).await.unwrap();
+}
+fn assert_held(events: &[JsonValue], turn: &JsonValue) {
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "turn.started")
+            .count(),
+        1
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e["type"] == "turn.completed" || e["type"] == "session.waiting"),
+        "receiving turn must stay open: {events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .filter(|e| e["type"] == "authorization.required"
+                || e["type"] == "authorization.completed"
+                || e["type"] == "input.requested")
+            .all(|e| &e["data"]["turnId"] == turn)
+    );
+}
+#[tokio::test]
+async fn workflow_signins_and_partial_questions_hold_one_receiving_turn_until_result() {
+    let _serial = SERIAL.lock().await;
+    COMPLETIONS.store(0, Ordering::SeqCst);
+    adam_session::workflow_callback_url::install_deployment_origin("https://fixture.example");
+    let (engine, runtime, prompts, session) = setup_named(Some(true), true, "signin_person").await;
+    let initial = events(&runtime, &session).await;
+    let first = required(&initial, "workflow-first");
+    let turn = first["turnId"].clone();
+    assert_held(&initial, &turn);
+    callback(&engine, &first).await;
+    quiesce(&engine).await;
+    let partial = events(&runtime, &session).await;
+    assert_held(&partial, &turn);
+    let second = required(&partial, "workflow-second");
+    assert!(COMPLETIONS.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        partial
+            .iter()
+            .filter(
+                |e| e["type"] == "authorization.completed" && e["data"]["name"] == "workflow-first"
+            )
+            .count(),
+        1
+    );
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+    callback(&engine, &second).await;
+    quiesce(&engine).await;
+    let asking = events(&runtime, &session).await;
+    assert_held(&asking, &turn);
+    let a = question(&asking, "Workflow first question");
+    let b = question(&asking, "Workflow second question");
+    answer(&runtime, &session, &a, "first workflow answer").await;
+    quiesce(&engine).await;
+    assert_held(&events(&runtime, &session).await, &turn);
+    assert_eq!(prompts.lock().unwrap().len(), 1);
+    answer(&runtime, &session, &b, "second workflow answer").await;
+    quiesce(&engine).await;
+    let final_events = events(&runtime, &session).await;
+    assert_eq!(
+        final_events
+            .iter()
+            .filter(|e| e["type"] == "turn.completed" && e["data"]["turnId"] == turn)
+            .count(),
+        1
+    );
+    assert_eq!(
+        final_events
+            .iter()
+            .filter(|e| e["type"] == "turn.started")
+            .count(),
+        1
+    );
+    assert_eq!(prompts.lock().unwrap().len(), 2);
+    assert_eq!(
+        final_events
+            .iter()
+            .filter(|e| e["type"] == "authorization.completed")
+            .count(),
+        2
+    );
+    // This provider is a pure stub. The runtime currently re-enters completion on body
+    // replay; this journey qualifies turn ownership, not once-only provider I/O.
+    eprintln!(
+        "workflow_provider_completion_entries={}",
+        COMPLETIONS.load(Ordering::SeqCst)
+    );
+    let public = serde_json::to_string(&final_events).unwrap();
+    assert!(
+        !public.contains("private-workflow-fixture-token")
+            && !public.contains("private-workflow-callback")
+    );
+    quiesce(&engine).await;
+    assert_eq!(prompts.lock().unwrap().len(), 2);
+}

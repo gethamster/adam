@@ -597,3 +597,12 @@ async fn session_channel_without_input_capability_returns_unavailable_without_qu
 
 #[path = "approval_hold.rs"]
 mod approval_hold;
+
+#[path = "workflow_signin.rs"]
+mod workflow_signin;
+pub(super) fn compiled_signin_tool() -> adam_compiler::manifest::CompiledToolDefinition {
+    workflow_signin::compiled_tool()
+}
+pub(super) fn signin_tool() -> ToolDefinition {
+    workflow_signin::tool()
+}

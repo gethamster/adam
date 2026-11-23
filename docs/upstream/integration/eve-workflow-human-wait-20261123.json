@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "source_commit": "46afbcc5f370a1d0b0325a3d382abb5f980ece48",
+  "gap_keys": [
+    "same-turn-workflow-human-wait"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/workflow-human-wait-native/qualification-receipt.json",
+  "worker_receipt_sha256": "be9e8c74fb35216939bf460c260656e139bbb24bba056312dff35494dd83cfb6",
+  "artifact_manifest_sha256": "689ae00440c2faa4e9cf9de2b92b712729c60a1382273aa9b6cc34ddd685332a",
+  "source_manifest_sha256": "183676b3792709c98c4285cf52af9278a73d11f7270714e1b7b5408a01661f4f",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/workflow-human-wait-native/source/source.patch",
+  "source_patch_sha256": "bf4508f0c1988c2f06f4c4161e5294369286a3707fc2fb0f75f22c5e1b3001a6",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-workflow-human-wait-verification.json",
+  "root_verification_sha256": "d235e0272b1933c23d52a45dc9d7be4116c701e4857f1e2b1845f73d73cb7985",
+  "acceptance_and_limits": [
+    "Partial same-turn-workflow-human-wait P1 increment; zero whole credit. An exact native pending coordination batch at the current parent turn/sequence keeps its matching unresolved receiving call open across child/workflow question, authorization and current remote interaction projections. Child admission and callback authority remain unchanged; malformed private coordination refuses progression. Background/standalone legacy behavior is not promoted to the current contract.",
+    "The owning Session no longer emits a session.waiting boundary after a partial relayed answer while the exact parent receiving call remains in its current native coordination batch. Existing source-bound input.resolved publication, current turn.paused/awaiting-input delivery facts, exact answer provenance and callback ACK behavior remain intact. No obsolete turn.waiting event is added.",
+    "Actual compiled authored WorkflowTool, SessionRuntime, installed SubagentChildRuntime, WorkflowBodyContext/Delegate, Engine/MemoryStore, native channel, purpose-checked ConnectionAuthorization hook callbacks and authenticated public answers prove two sequential sign-ins followed by two questions keep the original receiving call/turn. Partial first answer leaves the second live, model stays at one request until completion, final model result uses one turn.started/turn.completed, public authorization settlement facts occur once and secrets stay absent. Model/provider are synthetic; no HTTP, SQLite/OS restart, live-provider or consumer proof is claimed.",
+    "The new real journey also demonstrates an existing unresolved provider-completion replay limitation: two callbacks re-enter the pure provider completion stub20 times across native Workflow body activations. Original source/logs retain the stricter failed count and the global-cache stub replay-divergence probe. The successful lifecycle test intentionally reports that count, qualifies only turn/call ownership and public settlement facts, and does not claim once-only provider exchange or general credential replay safety. This limitation, nested-child sign-in and current client-response/work projection keep the whole gap open.",
+    "869 distinct final passes: Session454 with two existing ignored probes, Subagents404, complete actual child-session/channel11 including the new workflow sign-in/partial-answer journey and all prior approval/question/steering/cancellation/foreign-message/replay cases. Strict two production libraries and actual integration target pass; all five changed Rust paths pass format/diff. Earlier failed and one-case setup probes are retained but excluded from counts. Three final images are compressed and byte-verified before raw retirement in the bounded shared44GiB cache.",
+    "Frozen639-record review is unchanged. No Core operation/schema, dependency/lock, product model/provider selection, SDK consumer, System, tenant or Hamster deployment. Source publication and CLI packaging follow their original automatic build separately."
+  ],
+  "unresolved": {
+    "workflow_provider_completion_entries_for_two_callbacks": 20,
+    "nested_child_signin": "not yet verified",
+    "client_response_and_current_work_projection": "open"
+  },
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "869 distinct passes: Session454 (two existing ignored), Subagents404 and full actual child-session/channel11. Compiled WorkflowTool/Session/Delegate/Engine/channel, purpose-checked authorization callbacks and authenticated answers keep two sign-ins and two partially answered questions inside one receiving call/turn. No model continuation before actual completion; original coordinates and public settlement facts retained, private callback/token absent. Exact native coordination selects current receiving call; partial answers keep current delivery facts without premature session.waiting. Strict owning libraries/integration target and five-path format/diff pass. The pure provider stub re-enters completion20 times for two callbacks on workflow replay; this existing limitation is recorded, not fixed or counted as once-only exchange proof. Nested-child sign-in and client response/work projection remain open. Partial P1, zero whole credit. No SDK consumer or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

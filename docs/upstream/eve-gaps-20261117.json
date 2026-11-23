@@ -3476,7 +3476,20 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/waiting.ts#L11",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/transitions.ts#L385",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/client/delivery.ts#L1"
-      ]
+      ],
+      "receiving_call_resolution": {
+        "source_commit": "46afbcc5f370a1d0b0325a3d382abb5f980ece48",
+        "verification": "869 distinct passes: Session454 (two existing ignored), Subagents404 and full actual child-session/channel11. Compiled WorkflowTool/Session/Delegate/Engine/channel, purpose-checked authorization callbacks and authenticated answers keep two sign-ins and two partially answered questions inside one receiving call/turn. No model continuation before actual completion; original coordinates and public settlement facts retained, private callback/token absent. Exact native coordination selects current receiving call; partial answers keep current delivery facts without premature session.waiting. Strict owning libraries/integration target and five-path format/diff pass. The pure provider stub re-enters completion20 times for two callbacks on workflow replay; this existing limitation is recorded, not fixed or counted as once-only exchange proof. Nested-child sign-in and client response/work projection remain open. Partial P1, zero whole credit. No SDK consumer or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-workflow-human-wait-20261123.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": false,
+        "hamster_deployment": "excluded_by_user"
+      },
+      "remaining_verification": {
+        "workflow_provider_completion_entries_for_two_callbacks": 20,
+        "nested_child_signin": "not yet verified",
+        "client_response_and_current_work_projection": "open"
+      }
     },
     {
       "key": "session-delivery-outcomes",
@@ -23425,7 +23438,8 @@
       "brokered-github-shell",
       "eve-4511-80",
       "sandbox-session-key-stable-upsert",
-      "exhausted-turn-step-recovery"
+      "exhausted-turn-step-recovery",
+      "same-turn-workflow-human-wait"
     ],
     "batches": [
       {
@@ -24929,6 +24943,16 @@
         },
         "publication_generation": 7594,
         "publication_source_commit": "4d735846107b53d10171ac69dc44940158718eef"
+      },
+      {
+        "source_commit": "46afbcc5f370a1d0b0325a3d382abb5f980ece48",
+        "gap_keys": [
+          "same-turn-workflow-human-wait"
+        ],
+        "evidence": "docs/upstream/integration/eve-workflow-human-wait-20261123.json",
+        "status": "verified_receiving_call_lifecycle_prerequisite",
+        "closed_gap_entries": 0,
+        "note": "869 distinct passes: Session454 (two existing ignored), Subagents404 and full actual child-session/channel11. Compiled WorkflowTool/Session/Delegate/Engine/channel, purpose-checked authorization callbacks and authenticated answers keep two sign-ins and two partially answered questions inside one receiving call/turn. No model continuation before actual completion; original coordinates and public settlement facts retained, private callback/token absent. Exact native coordination selects current receiving call; partial answers keep current delivery facts without premature session.waiting. Strict owning libraries/integration target and five-path format/diff pass. The pure provider stub re-enters completion20 times for two callbacks on workflow replay; this existing limitation is recorded, not fixed or counted as once-only exchange proof. Nested-child sign-in and client response/work projection remain open. Partial P1, zero whole credit. No SDK consumer or Hamster deployment."
       }
     ],
     "git_working_directory_in_progress": {

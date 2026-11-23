@@ -2239,8 +2239,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: workflow-ordered-ask-withdrawal-and-steering shipped at bd065ad6b9c3d867f24d2088e454a9176ed4fb5d, with focused behavior verification in docs/upstream/integration/eve-session-question-routing-20261123.json. This source still contributes open gaps: current-remote-agent-protocol, same-turn-workflow-human-wait, run-owned-agent-session-handles, workflow-progress-session-publication. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial receiving-call lifecycle verified with869 tests. Original workflow sign-ins and partially answered questions remain inside one parent turn/call. Provider completion re-entry across workflow replay, nested-child sign-in and current client response/work projection remain unresolved. See docs/upstream/integration/eve-workflow-human-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-workflow-human-wait-20261123.json",
           "docs/upstream/integration/eve-session-question-routing-20261123.json",
           "docs/upstream/integration/eve-session-workflow-steering-20261123.json",
           "docs/upstream/integration/eve-workflow-ask-options-20261123.json",
