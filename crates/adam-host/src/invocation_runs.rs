@@ -327,4 +327,57 @@ mod tests {
         assert_eq!(current.status(), AgentInvocationStatus::Working);
         assert_eq!(current.result(), None);
     }
+
+    #[tokio::test]
+    async fn native_invocation_history_keeps_a_new_sign_in_after_the_old_attempt_completes() {
+        use adam_channel::invocation::{
+            AgentInvocationState, WorkflowAgentInvocationExecution,
+            WorkflowAgentInvocationExecutionInput,
+        };
+        use adam_channel::route_context::RouteSessionCreator;
+        let (engine, writer, id) = native_history().await;
+        let required = |attempt: &str| json!({"type":"authorization.required","data":{"name":"linear","attemptId":attempt,"description":attempt,"turnId":"turn-native","sequence":0,"stepIndex":0}});
+        let completed = |attempt: &str| json!({"type":"authorization.completed","data":{"name":"linear","attemptId":attempt,"outcome":"authorized","turnId":"turn-native","sequence":0,"stepIndex":0}});
+        let opening = json!({"type":"turn.started","data":{"turnId":"turn-native","sequence":0}});
+        let old = required("old");
+        let new = required("new");
+        let old_done = completed("old");
+        writer
+            .write(format!("{opening}\n{old}\n{new}\n{old_done}\n"))
+            .await
+            .unwrap();
+        let execution =
+            WorkflowAgentInvocationExecution::new(WorkflowAgentInvocationExecutionInput {
+                create_session: Arc::new(RouteSessionCreator::new(|_| async {
+                    Err("unexpected create".into())
+                })),
+                from: Arc::new(|_| Err("unexpected dispatch".into())),
+                runs: Arc::new(EngineInvocationRuns::new(engine)),
+            });
+        let current = execution.read(Some(&caller()), &id).await.unwrap().unwrap();
+        let AgentInvocationState::AuthorizationRequired { authorizations, .. } = current.state
+        else {
+            panic!("active native sign-in disappeared")
+        };
+        assert_eq!(authorizations.len(), 1);
+        assert_eq!(authorizations[0].description, "new");
+        let other = SessionAuthContext {
+            principal_id: "bob".into(),
+            ..caller()
+        };
+        assert!(execution.read(Some(&other), &id).await.unwrap().is_none());
+        writer
+            .write(format!("{}\n", completed("new")))
+            .await
+            .unwrap();
+        assert!(matches!(
+            execution
+                .read(Some(&caller()), &id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            AgentInvocationState::Working { .. }
+        ));
+    }
 }

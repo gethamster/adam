@@ -37,6 +37,34 @@
   },
   "verification": "Partial persistent-session-turn-contract P1 increment; zero whole credit. Current pinned Eve6fcd4658 invocation eeef13e0 projects the latest session turn independently of workflow lifetime. This increment aligns the existing native event consumer with settled latest-turn outcomes; current v26/v27 fact rendering and wire migration remain open. Native invocation polls now read every physical chunk through one captured tail from absolute start0, rather than dropping all but64 trailing chunks. Packed/split/trailing framing, saved-tail termination, invalid-tail/overflow/short-prefix refusals and owner authorization remain in place. A long turn cannot lose its opening identity or early structured output merely by emitting more steps. Existing unreadable-event-shape policy and legacy partial text behavior are preserved; this is not strict validation of all historical shapes. Exact latest turn ID and sequence gate completion, failure, cancellation, structured/prose results and interaction mutation. Completed/failed/cancelled observations do not imply that the workflow ended. A later native turn resets its outcome/output and stale earlier turn events cannot settle or answer it. Typed JSON result, including explicit null, takes precedence over prose. Shared existing failure sanitization preserves the public JSON-RPC-shaped failure. Root session end takes precedence over open input, while a foreign session failure is ignored. A known interaction answered after settlement resumes work. Actual Engine/MemoryStore/RunReadable test writes the native opening and structured output before130 additional chunks, then completes the turn while the actual run remains pending. Its invocation reads completed output, cancellation is a no-op, Bob sees opaque not-found, and a later actual stored turn reopens without inheriting old output or old settlement. The workflow fixture is deliberately not executed and no model/provider is called; current source is not a deployed SDK smoke. 382 distinct final cases: full Channel332, Host48 and actual Session cancellation2. Strict owning Channel/Host library lint and formatting pass. Three final executable images are compressed and byte-verified before raw retirement under the existing shared44GiB target. Source proof is exact; only documentation follows final source compilation. Case sets overlap earlier batches and are not additive. Valid native RED: four of five new Channel projection cases reported working instead of completed/cancelled; the foreign-identity positive already passed. Initial focus compilation omitted SessionFailedData.session_id and was corrected before any pass. Full Channel then exposed a preexisting second-turn fixture stamped with first-turn input coordinates; those fixture coordinates now match its existing second turn, with stale-answer refusal assertions retained. Read and update folds both use the exact current tuple; a new stale old-turn request cannot replace a real current batch. All prior failed/focused groups are retained and excluded. Task-selected invocation creation and mode-driven lifetime, caller usage/results across scheduled/delegated consumers, per-turn schema reset, capability-based unattended input, current physical-line facts and full legacy source/lifecycle projection remain open. The existing native public wire/status and store trait signatures are retained. No dependency/lock, product model/provider, SDK consumer, System, tenant or Hamster deployment. Automatic CLI component publication is separate from native source behavior.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "44ff55673064290b2ce50c2e688643220328bb95",
+    "original_build_id": "33488888837bb7b7b2b65bad3ef4e1e477ba77f3f6efde4fc715160aa2856a98",
+    "signed_generation": 7642,
+    "artifact": {
+      "bytes": 23166169,
+      "sha256": "5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/44ff55673064290b2ce50c2e688643220328bb95/5e3c9704ee02fbeef90985e08460a9832aebe0ff445de91b163a4605c0ae48a7/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T17:28:55+00:00",
+      "queued": "2026-11-23T17:29:27+00:00",
+      "started": "2026-11-23T17:29:48+00:00",
+      "finished": "2026-11-23T17:34:23+00:00",
+      "independent_publication_observed": "2026-11-23T17:35:05.070217+00:00",
+      "fresh_cli_smoke": "2026-11-23T17:35:14.263666+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 379.263666,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-invocation-latest-turn/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "c3a9ebb78cab8c40c1b6022271fc549cd7dd901caa83b4fdab3fd6d0c24c0034",
+    "packet_manifest_sha256": "faafcd4128e4bdf15dbca7ebed92df5d46452983f94939ab178d9a42705b0c38",
+    "packet_files": 19,
+    "observer": "24091 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "382 native source cases qualify scoped invocation behavior. CLI publication does not establish a deployed SDK consumer."
   }
 }

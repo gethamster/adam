@@ -1,5 +1,6 @@
 //! Latest-turn projection of the existing native event stream.
 use super::*;
+use adam_protocol::AuthorizationRequiredData;
 
 enum Settlement {
     Completed,
@@ -15,7 +16,7 @@ impl WorkflowAgentInvocationExecution {
         expires_at: Option<String>,
         events: &[StreamEvent],
     ) -> AgentInvocation {
-        let mut authorizations: Vec<AgentInvocationAuthorizationRequest> = Vec::new();
+        let mut authorizations: Vec<AuthorizationRequiredData> = Vec::new();
         let mut input_batch: Option<PendingInputBatch> = None;
         let mut latest_turn: Option<(String, u64)> = None;
         let mut result: Option<JsonValue> = None;
@@ -61,30 +62,24 @@ impl WorkflowAgentInvocationExecution {
                 StreamEventBody::AuthorizationRequired(data)
                     if compatible(&data.turn_id, data.sequence) =>
                 {
-                    let authorization = AgentInvocationAuthorizationRequest {
-                        authorization: data.authorization.clone(),
-                        description: data.description.clone(),
-                        name: data.name.clone(),
-                        webhook_url: data.webhook_url.clone(),
-                    };
-                    match authorizations
-                        .iter_mut()
-                        .find(|existing| existing.name == data.name)
-                    {
-                        Some(existing) => *existing = authorization,
-                        None => authorizations.push(authorization),
+                    match authorizations.iter_mut().find(|existing| {
+                        existing.name == data.name && existing.attempt_id == data.attempt_id
+                    }) {
+                        Some(existing) => *existing = data.clone(),
+                        None => authorizations.push(data.clone()),
                     }
                 }
                 StreamEventBody::AuthorizationCompleted(data)
                     if compatible(&data.turn_id, data.sequence) =>
                 {
-                    if authorizations
-                        .iter()
-                        .any(|existing| existing.name == data.name)
-                    {
+                    if authorizations.iter().any(|existing| {
+                        existing.name == data.name && existing.attempt_id == data.attempt_id
+                    }) {
                         settled = None;
                     }
-                    authorizations.retain(|existing| existing.name != data.name);
+                    authorizations.retain(|existing| {
+                        existing.name != data.name || existing.attempt_id != data.attempt_id
+                    });
                 }
                 StreamEventBody::MessageCompleted(data)
                     if compatible(&data.turn_id, data.sequence)
@@ -142,7 +137,15 @@ impl WorkflowAgentInvocationExecution {
         }
         let state = if !session_ended && !authorizations.is_empty() {
             AgentInvocationState::AuthorizationRequired {
-                authorizations,
+                authorizations: authorizations
+                    .into_iter()
+                    .map(|data| AgentInvocationAuthorizationRequest {
+                        authorization: data.authorization,
+                        description: data.description,
+                        name: data.name,
+                        webhook_url: data.webhook_url,
+                    })
+                    .collect(),
                 poll_after_ms: INVOCATION_POLL_AFTER_MS,
                 result,
             }

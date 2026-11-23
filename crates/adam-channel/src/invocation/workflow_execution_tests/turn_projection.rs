@@ -256,3 +256,96 @@ async fn an_old_turn_request_cannot_replace_the_current_batch_in_reads_or_update
         vec![json!([{"requestId":"current","optionId":"yes"}])]
     );
 }
+
+fn sign_in(name: &str, attempt: Option<&str>, label: &str) -> JsonValue {
+    json!({"type":"authorization.required","data":{"name":name,"attemptId":attempt,"description":label,"sequence":0,"stepIndex":0,"turnId":"turn_1"},"meta":meta(label,"2026-07-20T00:00:01.000Z")})
+}
+
+fn sign_in_completed(name: &str, attempt: Option<&str>, outcome: &str) -> JsonValue {
+    json!({"type":"authorization.completed","data":{"name":name,"attemptId":attempt,"outcome":outcome,"sequence":0,"stepIndex":0,"turnId":"turn_1"},"meta":meta("completion","2026-07-20T00:00:02.000Z")})
+}
+
+#[tokio::test]
+async fn a_completed_old_sign_in_attempt_cannot_hide_the_new_attempt() {
+    for (old, new) in [
+        (None, Some("new")),
+        (Some("old"), None),
+        (Some("old"), Some("new")),
+    ] {
+        for outcome in ["authorized", "declined", "failed", "timed-out"] {
+            let h = Harness::new();
+            h.runs.resolve_run(run(InvocationRunStatus::Running));
+            h.runs.set_events(vec![
+                turn_started("opening", 0, "turn_1"),
+                sign_in("linear", old, "old request"),
+                sign_in("linear", new, "new request"),
+                sign_in_completed("linear", old, outcome),
+            ]);
+            let current = h
+                .execution()
+                .read(Some(&auth()), "wrun_invocation")
+                .await
+                .unwrap()
+                .unwrap();
+            let AgentInvocationState::AuthorizationRequired { authorizations, .. } = current.state
+            else {
+                panic!("stale {old:?} {outcome} hid active {new:?}: {current:?}")
+            };
+            assert_eq!(authorizations.len(), 1);
+            assert_eq!(authorizations[0].description, "new request");
+        }
+    }
+}
+
+#[tokio::test]
+async fn parallel_sign_in_attempts_keep_their_order_and_only_exact_repetitions_replace() {
+    let h = Harness::new();
+    h.runs.resolve_run(run(InvocationRunStatus::Running));
+    h.runs.set_events(vec![
+        turn_started("opening", 0, "turn_1"),
+        sign_in("linear", Some("a"), "first A"),
+        sign_in("linear", Some("b"), "B"),
+        sign_in("linear", Some("a"), "new A"),
+        sign_in_completed("other", Some("b"), "authorized"),
+    ]);
+    let current = h
+        .execution()
+        .read(Some(&auth()), "wrun_invocation")
+        .await
+        .unwrap()
+        .unwrap();
+    let AgentInvocationState::AuthorizationRequired { authorizations, .. } = current.state else {
+        panic!("expected active attempts")
+    };
+    assert_eq!(
+        authorizations
+            .iter()
+            .map(|entry| entry.description.as_str())
+            .collect::<Vec<_>>(),
+        vec!["new A", "B"]
+    );
+}
+
+#[tokio::test]
+async fn every_exact_sign_in_completion_retires_its_attempt_including_legacy_none() {
+    for attempt in [None, Some("a")] {
+        for outcome in ["authorized", "declined", "failed", "timed-out"] {
+            let h = Harness::new();
+            h.runs.resolve_run(run(InvocationRunStatus::Running));
+            h.runs.set_events(vec![
+                turn_started("opening", 0, "turn_1"),
+                sign_in("linear", attempt, "request"),
+                sign_in_completed("linear", attempt, outcome),
+            ]);
+            assert_eq!(
+                h.execution()
+                    .read(Some(&auth()), "wrun_invocation")
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status(),
+                AgentInvocationStatus::Working
+            );
+        }
+    }
+}
