@@ -4329,7 +4329,58 @@
         "evidence": "docs/upstream/integration/eve-attachment-history-boundary-20261122.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "verified",
+          "accepted_source_commit": "157cfd72542b5053a7c3920024dfc36844251302",
+          "qualified_native_source": "3e8d863f747e4e6f3b6bad0ee910126718f4ca60",
+          "source_tree": "38539bf1417ebf218fe6de0a6d81918c56e495a2",
+          "original_build_id": "054341e2ebbe9cb038e2eaf1eab62332ba2d1fefca6bee2ba09f88ba6391b65a",
+          "signed_generation": 7382,
+          "artifact": {
+            "bytes": 23104986,
+            "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/157cfd72542b5053a7c3920024dfc36844251302/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "new_archive_vs_prior7311": true,
+          "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+          "source_tree_recipe_archive_binding_verified": true,
+          "remote_and_saved_local_signatures_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T04:53:15+00:00",
+            "queued": "2026-11-23T04:53:21+00:00",
+            "started": "2026-11-23T05:15:55+00:00",
+            "finished": "2026-11-23T05:19:25+00:00",
+            "independent_publication_observed": "2026-11-23T05:19:41.957959+00:00",
+            "fresh_cli_smoke": "2026-11-23T05:19:47.660474+00:00"
+          },
+          "queue_wait_seconds": 1354,
+          "build_execution_seconds": 210,
+          "commit_to_cli_packaging_smoke_seconds": 1592.660474,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-mounted-state-layout/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "cf7bbfc4ad472c216a58864af94950602f308b4ffad365e2264eb5b8777a325b",
+          "packet_manifest_sha256": "d34e892484a4c6250e4b132e36c5cbade955f788ccb3340b841c45714a4b9c51",
+          "root_verification_sha256": "26328092f0b687dc3b2e7f243086a8ae44b5a02cf833dfb5f32db8a1e2ec60e3",
+          "packet_files": 20,
+          "observer": "82214 completed exit0; never poll",
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Earlier accepted attachment source is qualified through current157cfd72, with all24 changed paths exact and current1327-case Harness proof. Original8eef build was superseded without an artifact. No earlier-source artifact, SDK consumer, System or tenant deployment claim.",
+          "original_accepted_source_commit": "8eefc38ebc7658969fbe6c2410713e1642b407a4",
+          "qualified_through_descendant": true,
+          "preserved_original_source_paths": 24,
+          "forward_source_bridge": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/forward-attachment-source-to-mounted-state.json",
+          "forward_source_bridge_sha256": "9774c212bd005e25609adec7a05aa421d369286c3b4df061d09856cdf8d683b8",
+          "supplemental_current_native_source": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+          "supplemental_full_harness_passes": 1327,
+          "superseded_original": {
+            "build_id": "5ec6da128eaa810ec5102d05f123ac6c5cd4f1b0798a7a246dc330a5af4aa303",
+            "state": "superseded",
+            "own_artifact": false,
+            "observer": "36708 stopped/completed143; never poll"
+          },
+          "original_source_commit_to_current_cli_seconds": 3763.660474
+        }
       }
     },
     {
@@ -4936,7 +4987,44 @@
         "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "verified",
+          "accepted_source_commit": "157cfd72542b5053a7c3920024dfc36844251302",
+          "qualified_native_source": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+          "source_tree": "38539bf1417ebf218fe6de0a6d81918c56e495a2",
+          "original_build_id": "054341e2ebbe9cb038e2eaf1eab62332ba2d1fefca6bee2ba09f88ba6391b65a",
+          "signed_generation": 7382,
+          "artifact": {
+            "bytes": 23104986,
+            "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/157cfd72542b5053a7c3920024dfc36844251302/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "new_archive_vs_prior7311": true,
+          "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+          "source_tree_recipe_archive_binding_verified": true,
+          "remote_and_saved_local_signatures_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T04:53:15+00:00",
+            "queued": "2026-11-23T04:53:21+00:00",
+            "started": "2026-11-23T05:15:55+00:00",
+            "finished": "2026-11-23T05:19:25+00:00",
+            "independent_publication_observed": "2026-11-23T05:19:41.957959+00:00",
+            "fresh_cli_smoke": "2026-11-23T05:19:47.660474+00:00"
+          },
+          "queue_wait_seconds": 1354,
+          "build_execution_seconds": 210,
+          "commit_to_cli_packaging_smoke_seconds": 1592.660474,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-mounted-state-layout/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "cf7bbfc4ad472c216a58864af94950602f308b4ffad365e2264eb5b8777a325b",
+          "packet_manifest_sha256": "d34e892484a4c6250e4b132e36c5cbade955f788ccb3340b841c45714a4b9c51",
+          "root_verification_sha256": "26328092f0b687dc3b2e7f243086a8ae44b5a02cf833dfb5f32db8a1e2ec60e3",
+          "packet_files": 20,
+          "observer": "82214 completed exit0; never poll",
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic current component publication and fresh Linux CLI version/help. Native SDK semantics are separate; no SDK consumer, System or tenant deployment."
+        }
       }
     },
     {
@@ -6458,7 +6546,44 @@
         "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
-        "hamster_deployment": "excluded_by_user"
+        "hamster_deployment": "excluded_by_user",
+        "cli_component_publication": {
+          "status": "verified",
+          "accepted_source_commit": "157cfd72542b5053a7c3920024dfc36844251302",
+          "qualified_native_source": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+          "source_tree": "38539bf1417ebf218fe6de0a6d81918c56e495a2",
+          "original_build_id": "054341e2ebbe9cb038e2eaf1eab62332ba2d1fefca6bee2ba09f88ba6391b65a",
+          "signed_generation": 7382,
+          "artifact": {
+            "bytes": 23104986,
+            "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/157cfd72542b5053a7c3920024dfc36844251302/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "new_archive_vs_prior7311": true,
+          "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+          "source_tree_recipe_archive_binding_verified": true,
+          "remote_and_saved_local_signatures_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T04:53:15+00:00",
+            "queued": "2026-11-23T04:53:21+00:00",
+            "started": "2026-11-23T05:15:55+00:00",
+            "finished": "2026-11-23T05:19:25+00:00",
+            "independent_publication_observed": "2026-11-23T05:19:41.957959+00:00",
+            "fresh_cli_smoke": "2026-11-23T05:19:47.660474+00:00"
+          },
+          "queue_wait_seconds": 1354,
+          "build_execution_seconds": 210,
+          "commit_to_cli_packaging_smoke_seconds": 1592.660474,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-mounted-state-layout/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "cf7bbfc4ad472c216a58864af94950602f308b4ffad365e2264eb5b8777a325b",
+          "packet_manifest_sha256": "d34e892484a4c6250e4b132e36c5cbade955f788ccb3340b841c45714a4b9c51",
+          "root_verification_sha256": "26328092f0b687dc3b2e7f243086a8ae44b5a02cf833dfb5f32db8a1e2ec60e3",
+          "packet_files": 20,
+          "observer": "82214 completed exit0; never poll",
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Original automatic current component publication and fresh Linux CLI version/help. Native SDK semantics are separate; no SDK consumer, System or tenant deployment."
+        }
       }
     },
     {

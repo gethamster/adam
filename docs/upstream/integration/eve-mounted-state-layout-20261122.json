@@ -20,7 +20,7 @@
     "Five actual compiled SDK scenarios pass: previous mounted config and concurrent warm/cold scope journeys, new repeated root/child counters through fresh RuntimeSession and JSON restore, unique legacy adoption/removed authored state, and an authored mount override. Actual factory/schema/graph/BundleCodec and tool execution paths run; this is in-process fresh-bundle restoration, not an OS-process-kill, disk workflow store or tenant restart proof.",
     "1971 distinct native tests pass: Context32 plus key serialization23, Compiler126 across four complete targets, Runtime378, Harness1327, Definitions80, and five complete authored-mounted SDK cases. Intermediate repeats are excluded. Two strict groups and13-file formatting pass. The final source adds only two rustdoc comments after the main behavior checks; exact comment-only bridge retained. No dependency or Cargo.lock change.",
     "Earlier fixture module-path/discovery/namespace expectation failures and one overlapping-source draft run remain private and excluded. Inactive superseded adam-session compiler libraries were reclaimed within the44GiB bound; no state, credential, executable evidence or other contributor work was removed. All final passing executable images are preserved with hashes.",
-    "Both P1 scopes are locally qualified and ready for canonical source acceptance. No gap ledger credit has been applied for this draft. Attachment/history source8eefc38e is already accepted; its original automatic component publication is still being followed separately. No SDK consumer, System, tenant or Hamster deployment."
+    "Both whole P1 scopes accepted at157cfd72 and component-qualified through original054341e2/signed7382 with fresh Linux CLI verification. Native in-process SDK proof and component packaging are separate. No SDK consumer, System, tenant or Hamster deployment."
   ],
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
@@ -28,5 +28,42 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "1971 distinct native tests pass: Context32+keys23, Compiler126/four targets, Runtime378, Harness1327, Definitions80, authored-mounted SDK5. Actual compiled repeated root/child mounts and authored overrides retain isolated counters across fresh RuntimeSession and JSON restore; unique package legacy state adopts, removed authored state drops, ambiguous/framework/unknown-current-owner/wrong-marker/type cases refuse. Two strict groups and13-file formatting pass; no dependencies or lock change. Two added rustdoc lines are explicitly bridged from behavior-tested source. Root verified113 sealed files/ten passing images and14 source paths; images preserved before inactive raw copies retired. No OS-process-kill, disk workflow restart or SDK consumer deployment claim. Source and original automatic CLI component publication are tracked separately. No System, tenant or Hamster deployment."
+  "verification": "1971 distinct native tests pass: Context32+keys23, Compiler126/four targets, Runtime378, Harness1327, Definitions80, authored-mounted SDK5. Actual compiled repeated root/child mounts and authored overrides retain isolated counters across fresh RuntimeSession and JSON restore; unique package legacy state adopts, removed authored state drops, ambiguous/framework/unknown-current-owner/wrong-marker/type cases refuse. Two strict groups and13-file formatting pass; no dependencies or lock change. Two added rustdoc lines are explicitly bridged from behavior-tested source. Root verified113 sealed files/ten passing images and14 source paths; images preserved before inactive raw copies retired. No OS-process-kill, disk workflow restart or SDK consumer deployment claim. Canonical157cfd72 component qualified by original054341e2, signed7382, new c7a743df archive and fresh Linux CLI1592.660474s after source commit. Source and CLI verification remain separate from SDK semantics. No System, tenant or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "verified",
+    "accepted_source_commit": "157cfd72542b5053a7c3920024dfc36844251302",
+    "qualified_native_source": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+    "source_tree": "38539bf1417ebf218fe6de0a6d81918c56e495a2",
+    "original_build_id": "054341e2ebbe9cb038e2eaf1eab62332ba2d1fefca6bee2ba09f88ba6391b65a",
+    "signed_generation": 7382,
+    "artifact": {
+      "bytes": 23104986,
+      "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/157cfd72542b5053a7c3920024dfc36844251302/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "new_archive_vs_prior7311": true,
+    "trusted_prior_key_sha256": "9d4665a8c4032c278c6e77871779c52e610cf32dc2f8e3b16e2519f7f19dc1d0",
+    "source_tree_recipe_archive_binding_verified": true,
+    "remote_and_saved_local_signatures_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T04:53:15+00:00",
+      "queued": "2026-11-23T04:53:21+00:00",
+      "started": "2026-11-23T05:15:55+00:00",
+      "finished": "2026-11-23T05:19:25+00:00",
+      "independent_publication_observed": "2026-11-23T05:19:41.957959+00:00",
+      "fresh_cli_smoke": "2026-11-23T05:19:47.660474+00:00"
+    },
+    "queue_wait_seconds": 1354,
+    "build_execution_seconds": 210,
+    "commit_to_cli_packaging_smoke_seconds": 1592.660474,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-mounted-state-layout/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "cf7bbfc4ad472c216a58864af94950602f308b4ffad365e2264eb5b8777a325b",
+    "packet_manifest_sha256": "d34e892484a4c6250e4b132e36c5cbade955f788ccb3340b841c45714a4b9c51",
+    "root_verification_sha256": "26328092f0b687dc3b2e7f243086a8ae44b5a02cf833dfb5f32db8a1e2ec60e3",
+    "packet_files": 20,
+    "observer": "82214 completed exit0; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic current component publication and fresh Linux CLI version/help. Native SDK semantics are separate; no SDK consumer, System or tenant deployment."
+  }
 }
