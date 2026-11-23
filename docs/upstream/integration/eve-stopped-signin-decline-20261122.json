@@ -27,5 +27,37 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "564 distinct native passes: Session454 plus complete step68 (including nine actual sign-in cases) and scoped provider42; two existing fresh-process-only probes ignored,404 unrelated provider cases filtered. Baseline reproduced access_denied reported failed. Shared actual denial now reports one declined/access_denied completion with two stopped executors never called and completed sibling retained once. Original call/input/requester/source coordinates resume before next model request; shared and duplicate callbacks execute once; steering/cancel/unknown private handler ACK and late token/callback guards pass with secret-free events/history. Both Session and workflow completion producers share the canonical classifier. Strict owning library/step target and format3/diff pass at exact884f467d. Existing captured-call machinery is verified against current frozen Eve; no duplicate credit for the earlier session-signin-callback-settlement-and-call-resume key. No schema, dependency/lock/model/provider choice or deployment change. Whole stopped-call P1 complete; persistent same-turn and remote protocol gaps remain separate. CLI component publication follows canonical acceptance."
+  "verification": "564 distinct native passes: Session454 plus complete step68 (including nine actual sign-in cases) and scoped provider42; two existing fresh-process-only probes ignored,404 unrelated provider cases filtered. Baseline reproduced access_denied reported failed. Shared actual denial now reports one declined/access_denied completion with two stopped executors never called and completed sibling retained once. Original call/input/requester/source coordinates resume before next model request; shared and duplicate callbacks execute once; steering/cancel/unknown private handler ACK and late token/callback guards pass with secret-free events/history. Both Session and workflow completion producers share the canonical classifier. Strict owning library/step target and format3/diff pass at exact884f467d. Existing captured-call machinery is verified against current frozen Eve; no duplicate credit for the earlier session-signin-callback-settlement-and-call-resume key. No schema, dependency/lock/model/provider choice or deployment change. Whole stopped-call P1 complete; persistent same-turn and remote protocol gaps remain separate. Original automatic build cbe1e764 published signed7445; remote and saved-local signatures, source/tree/recipe/archive bindings and fresh Linux CLI passed in413.100839s. Archive equals prior7432; Native SDK semantics remain separate from packaging.",
+  "cli_component_publication": {
+    "status": "qualified",
+    "accepted_source_commit": "18d101ba107ca6c2608d16c3413b31dfb6cdaa88",
+    "original_build_id": "cbe1e764ee2e2253d0cb23331ff81b1dee6a08073be590169a7f88a887160fff",
+    "signed_generation": 7445,
+    "artifact": {
+      "bytes": 23104986,
+      "sha256": "c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/18d101ba107ca6c2608d16c3413b31dfb6cdaa88/c7a743df068e2931622fd7c1f605e5f2fc9832f1609bb55dd2321e8da1eba311/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T06:34:17+00:00",
+      "queued": "2026-11-23T06:34:22+00:00",
+      "started": "2026-11-23T06:36:25+00:00",
+      "finished": "2026-11-23T06:40:27+00:00",
+      "independent_publication_observed": "2026-11-23T06:41:04.024329+00:00",
+      "fresh_cli_smoke": "2026-11-23T06:41:10.100839+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 413.100839,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-stopped-signin-decline/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "8aaef5f1ed96624883c8aa050fc45d7c7c0110709256cca6953d17d9b836418f",
+    "packet_manifest_sha256": "eff06f01bd882a396c26fabb7c095d1492641720c9c49e514728fe108521b0e9",
+    "packet_files": 17,
+    "observer": "38392 completed0; never poll",
+    "whole_gap_credit": 1,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Stopped sign-in call P1 source behavior has564 focused Native passes. Original automatic component and fresh CLI packaging qualified. Archive bytes equal7432; source binding advances. No SDK consumer or tenant deployment.",
+    "archive_differs_from_last_verified_7432": false
+  }
 }

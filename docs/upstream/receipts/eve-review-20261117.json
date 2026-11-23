@@ -10568,7 +10568,7 @@
       "coverage": "complete",
       "review": {
         "status": "implemented",
-        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-stopped-signin-decline-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-stopped-signin-decline-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded. Original automatic CLI component cbe1e764 is qualified at signed7445 with fresh Linux CLI; no SDK consumer deployment.",
         "evidence": [
           "docs/upstream/integration/eve-stopped-signin-decline-20261122.json",
           "docs/upstream/eve-review-20261117.json",
