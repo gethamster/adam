@@ -8,8 +8,9 @@ use crate::context::DiscoverContext;
 use crate::diagnostics::{DiscoverDiagnostic, create_discover_error_diagnostic};
 use crate::error::DiscoverResult;
 use crate::extension_compatibility::{
-    EXTENSION_COMPATIBILITY_MANIFEST_FILENAME, extension_capability_support,
-    find_unsupported_extension_capabilities, parse_extension_compatibility_manifest,
+    EXTENSION_COMPATIBILITY_MANIFEST_FILENAME, ExtensionManifestError,
+    ExtensionVersionIncompatibility, SUPPORTED_EXTENSION_DISTRIBUTION_CONTRACT_MAJORS,
+    check_extension_version_compatibility, parse_extension_compatibility_manifest,
 };
 use crate::extension_specifier::parse_extension_mount_specifier;
 use crate::manifest::ExtensionSourceRef;
@@ -36,8 +37,7 @@ pub const DISCOVER_EXTENSION_PACKAGE_INVALID: &str = "discover/extension-package
 pub const DISCOVER_EXTENSION_COMPATIBILITY_INVALID: &str =
     "discover/extension-compatibility-invalid";
 /// Emitted when this framework cannot consume one of the capabilities the distribution requires.
-pub const DISCOVER_EXTENSION_CAPABILITY_INCOMPATIBLE: &str =
-    "discover/extension-capability-incompatible";
+pub const DISCOVER_EXTENSION_VERSION_INCOMPATIBLE: &str = "discover/extension-version-incompatible";
 /// Emitted when an extension source tree declares agent-level config.
 pub const DISCOVER_EXTENSION_AGENT_CONFIG_UNSUPPORTED: &str =
     "discover/extension-agent-config-unsupported";
@@ -157,20 +157,30 @@ pub fn locate_extension_mount(
         &location.dist_root,
         EXTENSION_COMPATIBILITY_MANIFEST_FILENAME,
     );
-    let compatibility = match cx
+    let text = cx
         .source
         .read_text_file(&compatibility_path)
-        .map_err(|error| error.message())
-        .and_then(|text| parse_extension_compatibility_manifest(&text, &compatibility_path))
-    {
+        .map_err(|error| error.message());
+    let compatibility = match text {
+        Ok(text) => parse_extension_compatibility_manifest(&text, &compatibility_path),
+        Err(detail) => Err(ExtensionManifestError::Invalid {
+            manifest_path: compatibility_path.clone(),
+            detail,
+        }),
+    };
+    let compatibility = match compatibility {
         Ok(compatibility) => compatibility,
         Err(error) => {
             return Ok(LocateExtensionMountResult {
                 location: None,
                 diagnostics: vec![create_discover_error_diagnostic(
-                    DISCOVER_EXTENSION_COMPATIBILITY_INVALID,
+                    if matches!(error, ExtensionManifestError::UnsupportedFormat { .. }) {
+                        DISCOVER_EXTENSION_VERSION_INCOMPATIBLE
+                    } else {
+                        DISCOVER_EXTENSION_COMPATIBILITY_INVALID
+                    },
                     format!(
-                        "Extension \"{}\" has no valid compatibility manifest at \"{compatibility_path}\". Rebuild or reinstall the extension. {error}",
+                        "Extension \"{}\" has no compatible distribution at \"{compatibility_path}\". Rebuild with this Adam release or install a compatible extension. {error}",
                         location.package_name
                     ),
                     compatibility_path,
@@ -178,30 +188,26 @@ pub fn locate_extension_mount(
             });
         }
     };
-
-    let unsupported_capabilities =
-        find_unsupported_extension_capabilities(&compatibility, &extension_capability_support());
-    if !unsupported_capabilities.is_empty() {
+    if let Some(incompatible) = check_extension_version_compatibility(
+        &compatibility,
+        env!("CARGO_PKG_VERSION"),
+        SUPPORTED_EXTENSION_DISTRIBUTION_CONTRACT_MAJORS,
+    ) {
+        let detail = match incompatible {
+            ExtensionVersionIncompatibility::NewerProducer { minimum_version } => format!(
+                "was built with Adam {minimum_version}. Upgrade Adam to {minimum_version} or later, or install an extension built with your Adam version."
+            ),
+            ExtensionVersionIncompatibility::UnsupportedContract { contract_major } => format!(
+                "requires distribution contract {contract_major}, which this Adam does not support. Rebuild with this Adam release or install a compatible extension."
+            ),
+        };
         return Ok(LocateExtensionMountResult {
             location: None,
-            diagnostics: unsupported_capabilities
-                .into_iter()
-                .map(|unsupported| {
-                    create_discover_error_diagnostic(
-                        DISCOVER_EXTENSION_CAPABILITY_INCOMPATIBLE,
-                        format!(
-                            "Extension \"{}\" requires {} contract v{}, but this eve supports {} contract {}. Upgrade eve or install an extension release that requires a supported {} contract.",
-                            location.package_name,
-                            unsupported.capability,
-                            unsupported.required_version,
-                            unsupported.capability,
-                            format_supported_versions(&unsupported.supported_versions),
-                            unsupported.capability
-                        ),
-                        compatibility_path.clone(),
-                    )
-                })
-                .collect(),
+            diagnostics: vec![create_discover_error_diagnostic(
+                DISCOVER_EXTENSION_VERSION_INCOMPATIBLE,
+                format!("Extension \"{}\" {detail}", location.package_name),
+                compatibility_path,
+            )],
         });
     }
 
@@ -346,21 +352,6 @@ pub fn locate_extension_mount_package(
         }),
         diagnostics: vec![],
     })
-}
-
-fn format_supported_versions(versions: &[u32]) -> String {
-    if versions.is_empty() {
-        "versions: none".to_string()
-    } else {
-        format!(
-            "versions: {}",
-            versions
-                .iter()
-                .map(|v| format!("v{v}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    }
 }
 
 fn resolve_package_root(

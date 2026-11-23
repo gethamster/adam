@@ -4532,7 +4532,7 @@
       "coverage": "complete",
       "review": {
         "status": "already_present",
-        "reason": "The source replaces an emoji-width speed marker with single-column \u21af and adds full-width build-status assertions. Native Theme already uses \u21af (ASCII fallback >>) and its status rendering uses terminal display widths, so the changed marker behavior exists.",
+        "reason": "The source replaces an emoji-width speed marker with single-column ↯ and adds full-width build-status assertions. Native Theme already uses ↯ (ASCII fallback >>) and its status rendering uses terminal display widths, so the changed marker behavior exists.",
         "evidence": [
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-tui/src/theme.rs:190",
@@ -13046,7 +13046,7 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Entire history compatibility change is reviewed. Native has older-version normalization but no v26/v27 fact-line protocol foundation; history conversion and its current stream consumers are missing, independently of whether a native session currently writes v26. Confirmed remaining behavior: Native normalizes v21\u201324 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion.",
+        "reason": "Entire history compatibility change is reviewed. Native has older-version normalization but no v26/v27 fact-line protocol foundation; history conversion and its current stream consumers are missing, independently of whether a native session currently writes v26. Confirmed remaining behavior: Native normalizes v21–24 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion.",
         "evidence": [
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-protocol/src/stream_version.rs:6",
@@ -13127,9 +13127,10 @@
       "source_merge_commit": "b946b87c73f3f54c9f891ba69fbab62affb4ca76",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Format3 distribution compatibility is missing in native producer and discovery. The 1,047 removed contract-history/fixture files are all deletion-only and are retired epoch tooling, not 1,047 independent runtime features. Rust packaging is source-backed, but its deliberately Eve-shaped _manifest.json is still format2, so the new admission contract is applicable. Confirmed remaining behavior: Native extension builds emit format2 capability epochs and discovery accepts formats1/2; it neither emits nor validates format3 builtWithEve minimum version and contractMajor before loading.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-extension-distribution-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-extension-distribution-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-discover/src/extension_compatibility.rs:13",
           "crates/adam-discover/src/extension_compatibility.rs:344",
@@ -13140,7 +13141,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/nitro/host/build-extension.ts#L85",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/CONTRIBUTING.md#L120"
         ],
-        "adam_commit": null,
+        "adam_commit": "02c75bdb7fd36cac4e06128686bd6ac0a2e10475",
         "release": null
       }
     },
@@ -13916,8 +13917,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: session-delivery-outcomes shipped at c6fb362dc8221f5d907ff579e55e382e1d639cd0, with focused behavior verification in docs/upstream/integration/eve-session-delivery-outcomes-20261120.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, extension-distribution-version-contract, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial implementation update: extension-distribution-version-contract implemented at qualified source 02c75bdb7fd36cac4e06128686bd6ac0a2e10475, with focused behavior verification in docs/upstream/integration/eve-extension-distribution-20261122.json. This source still contributes open gaps: current-remote-agent-protocol, exhausted-turn-step-recovery, sign-in-stopped-call-resume, legacy-history-current-origin-and-descendant-read, v27-delivery-line-facts, authored-committed-event-context, authored-tool-ends-turn, bounded-recursive-session-observation, cumulative-session-usage-reporting, independent-sign-in-attempt-projection, monotonic-client-interaction-projection, remote-session-stream-response-validation, reusable-workflow-agent-sessions, session-fact-write-validation, session-step-state-deltas, stable-dynamic-turn-input, strict-session-http-envelope, twilio-sign-in-prompts, sandbox-file-operation-cancellation, announcement-history-retention, current-conversation-lineage-and-strict-history, auto-model-selection-settings, audience-projector-only-classification, canonical-client-conversation-state, direct-tool-invocation-outcomes, grep-output-modes-and-defaults, hook-failure-isolation, remote-final-text-print, retired-selfmod-layout-preservation, stable-client-content-lifecycle, standalone-typed-decision-api, canonical-public-channel-identity, chat-sdk-event-principal-private-sign-in, memory-recall-outside-durable-history, slack-instruction-only-sign-in, delivery-aware-eval-and-invocation-results, sandbox-connection-workspace-roots, tui-task-lifecycle-projection, decision-public-metadata-isolation, native-channel-conformance-matrix. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-extension-distribution-20261122.json",
           "docs/upstream/integration/eve-session-delivery-outcomes-20261120.json",
           "docs/upstream/integration/eve-budget-held-turn-20261120.json",
           "docs/upstream/integration/eve-provider-call-identities-20261120.json",

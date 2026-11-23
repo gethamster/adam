@@ -99,7 +99,7 @@ fn discovers_extension_mounts_inside_local_subagent_packages() {
                 ("node_modules/@acme/research/package.json", r#"{"name":"@acme/research","eve":{"extension":{"dist":"extension"}}}"#),
                 (
                     "node_modules/@acme/research/extension/_manifest.json",
-                    r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"test","requires":{"extension":1,"tool":1}}"#,
+                    r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#,
                 ),
                 ("node_modules/@acme/research/extension/tools/search.ts", "export default {};"),
             ])

@@ -247,7 +247,9 @@ You can also place an override in the corresponding agent-root slot by using the
 
 ### Compatibility
 
-At build time, adam checks the extension's generated compatibility manifest (`_manifest.json`, produced by `adam_extension::build_extension`) against `ExtensionCapabilityRequirements` — currently `{ extension: 1, tool: 1 }` format versions. If the extension needs an unsupported capability contract, upgrade adam or install a compatible extension release.
+`adam extension build` records the exact Adam producer version and distribution generation in format 3 of `_manifest.json`. The published `builtWithEve` field carries that native producer version; `contractMajor` is currently 0. A consuming Adam release must be at least as new by semantic version precedence and explicitly support that generation. Build against the oldest release you support, then test the same distribution on newer consumers.
+
+Discovery checks this metadata before loading authored extension code. Epoch-based formats 1 and 2 require rebuilding and republishing; unsupported generations or newer producers report upgrade/rebuild guidance. Package peer ranges do not override this admission. `build.externalDependencies` remains part of the distribution contract.
 
 ## What to read next
 

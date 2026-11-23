@@ -6,9 +6,7 @@
 mod common;
 
 use adam_discover::diagnostics::DiscoverDiagnosticSeverity;
-use adam_discover::extension_compatibility::{
-    extension_capability_support, extension_capability_versions,
-};
+use adam_discover::extension_compatibility::EXTENSION_DISTRIBUTION_CONTRACT_MAJOR;
 use adam_discover::extensions::*;
 use adam_discover::grammar::*;
 use adam_discover::lib_sources::{DISCOVER_LIB_DIRECTORY_INVALID, DISCOVER_LIB_ENTRY_UNSUPPORTED};
@@ -1157,8 +1155,8 @@ fn allows_agent_root_contributions_to_override_a_mounted_extensions_qualified_sl
 }
 
 #[test]
-fn rejects_a_mounted_extension_that_requires_an_unsupported_capability_version() {
-    let unsupported_tool_version = extension_capability_versions()["tool"] + 1;
+fn rejects_a_mounted_extension_from_an_unsupported_distribution_generation() {
+    let unsupported_major = EXTENSION_DISTRIBUTION_CONTRACT_MAJOR + 1;
     let project = project(
         MemoryAgentProjectInput::default()
             .app_files([
@@ -1169,7 +1167,7 @@ fn rejects_a_mounted_extension_that_requires_an_unsupported_capability_version()
                 (
                     "node_modules/@acme/crm/extension/_manifest.json",
                     format!(
-                        r#"{{"kind":"eve-extension","formatVersion":1,"builtWithEve":"9.0.0","requires":{{"extension":1,"tool":{unsupported_tool_version}}}}}"#
+                        r#"{{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":{unsupported_major}}}"#
                     ),
                 ),
                 ("node_modules/@acme/crm/extension/extension.ts", "export default {};\n".to_string()),
@@ -1184,23 +1182,14 @@ fn rejects_a_mounted_extension_that_requires_an_unsupported_capability_version()
     let incompatible = result
         .diagnostics
         .iter()
-        .find(|d| d.code == DISCOVER_EXTENSION_CAPABILITY_INCOMPATIBLE)
+        .find(|d| d.code == DISCOVER_EXTENSION_VERSION_INCOMPATIBLE)
         .expect("incompatible diagnostic");
     assert!(
         incompatible
             .message
-            .contains(&format!("tool contract v{unsupported_tool_version}"))
+            .contains(&format!("distribution contract {unsupported_major}"))
     );
-    let supported = extension_capability_support()["tool"]
-        .iter()
-        .map(|v| format!("v{v}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    assert!(
-        incompatible
-            .message
-            .contains(&format!("versions: {supported}"))
-    );
+    assert!(incompatible.message.contains("Rebuild"));
     assert!(result.manifest.resolved_extensions.is_empty());
 }
 
@@ -1227,7 +1216,7 @@ fn does_not_use_the_npm_peer_range_as_the_runtime_compatibility_authority() {
         !result
             .diagnostics
             .iter()
-            .any(|d| d.code == DISCOVER_EXTENSION_CAPABILITY_INCOMPATIBLE)
+            .any(|d| d.code == DISCOVER_EXTENSION_VERSION_INCOMPATIBLE)
     );
     assert_eq!(result.manifest.resolved_extensions.len(), 1);
 }

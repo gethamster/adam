@@ -99,7 +99,7 @@ fn app(values: [&str; 3]) -> App {
     ];
     let mut app = App::new(&files, &[
         ("node_modules/@acme/crm/package.json", r#"{"name":"@acme/crm","type":"module","eve":{"extension":{"source":"source","dist":"extension"}},"exports":{".":"./extension/extension.mjs"}}"#),
-        ("node_modules/@acme/crm/extension/_manifest.json", r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"config":1}}"#),
+        ("node_modules/@acme/crm/extension/_manifest.json", r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#),
         ("node_modules/@acme/crm/extension/extension.mjs", ""),
         ("node_modules/@acme/crm/extension/tools/crm_echo.mjs", ""),
         ("node_modules/@acme/crm/extension/tools/dynamic.mjs", ""),
@@ -110,7 +110,7 @@ fn app(values: [&str; 3]) -> App {
         ("node_modules/@acme/crm/extension/subagents/helper/tools/inherited.mjs", ""),
         ("node_modules/@acme/crm/extension/extensions/inner.mjs", "import inner from '@acme/inner'; export default inner({apiKey:'inner'});"),
         ("node_modules/@acme/inner/package.json", r#"{"name":"@acme/inner","type":"module","eve":{"extension":{"source":"source","dist":"extension"}},"exports":{".":"./extension/extension.mjs"}}"#),
-        ("node_modules/@acme/inner/extension/_manifest.json", r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"config":1}}"#),
+        ("node_modules/@acme/inner/extension/_manifest.json", r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#),
         ("node_modules/@acme/inner/extension/extension.mjs", ""),
         ("node_modules/@acme/inner/extension/tools/crm_echo.mjs", ""),
         ("node_modules/@acme/inner/extension/tools/dynamic.mjs", ""),

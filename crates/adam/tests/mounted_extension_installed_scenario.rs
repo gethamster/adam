@@ -469,7 +469,7 @@ fn extension_files() -> Vec<(&'static str, &'static str)> {
         ),
         (
             "node_modules/@acme/installed-crm/dist/_manifest.json",
-            r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1}}"#,
+            r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#,
         ),
         ("node_modules/@acme/installed-crm/dist/index.mjs", ""),
         ("node_modules/@acme/installed-crm/dist/tools/echo.mjs", ""),

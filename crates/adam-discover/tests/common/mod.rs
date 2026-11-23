@@ -7,7 +7,8 @@ use adam_discover::testing::{
 };
 use serde_json::Value;
 
-pub const EXTENSION_COMPATIBILITY_MANIFEST: &str = r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1}}"#;
+pub const EXTENSION_COMPATIBILITY_MANIFEST: &str =
+    r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#;
 
 pub fn project(input: MemoryAgentProjectInput) -> MemoryAgentProject {
     build_memory_agent_project(input)

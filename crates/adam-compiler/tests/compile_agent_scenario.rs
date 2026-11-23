@@ -925,7 +925,7 @@ fn composes_a_mounted_extensions_tools_into_the_consuming_agent() {
             ),
             (
                 "node_modules/@acme/crm/extension/_manifest.json",
-                r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"instructions":1}}"#,
+                r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#,
             ),
             ("node_modules/@acme/crm/extension/index.mjs", ""),
             (
@@ -1006,7 +1006,7 @@ fn binds_a_directory_mounted_extension_and_lets_a_co_located_override_shadow_or_
             ),
             (
                 "node_modules/@acme/crm/extension/_manifest.json",
-                r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"dynamicTool":1}}"#,
+                r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#,
             ),
             ("node_modules/@acme/crm/extension/extension.ts", ""),
             ("node_modules/@acme/crm/extension/tools/crm_echo.ts", ""),
@@ -1117,7 +1117,7 @@ fn a_co_located_override_replaces_an_extensions_local_and_remote_subagents() {
             ),
             (
                 "node_modules/@acme/crm/extension/_manifest.json",
-                r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"subagent":6}}"#,
+                r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#,
             ),
             ("node_modules/@acme/crm/extension/extension.ts", ""),
             ("node_modules/@acme/crm/extension/subagents/weather.ts", ""),

@@ -12,7 +12,7 @@ use adam_compiler::{
 };
 use adam_definitions::{Export, agent::AgentDefinition};
 use adam_discover::{
-    extension_compatibility::extension_capability_versions, module_grammar::ModuleGrammar,
+    extension_compatibility::EXTENSION_DISTRIBUTION_CONTRACT_MAJOR, module_grammar::ModuleGrammar,
     project_source::DiskProjectSource,
 };
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ impl Fixture {
             &format!("node_modules/@acme/crm/extension/extension.{suffix}"),
             "",
         );
-        fixture.compatibility(extension_capability_versions()["tool"]);
+        fixture.compatibility(EXTENSION_DISTRIBUTION_CONTRACT_MAJOR);
         fixture.export(&format!("agent/agent.{suffix}"), None);
         fixture.export(
             &format!("node_modules/@acme/crm/extension/subagents/reviewer/agent.{suffix}"),
@@ -106,10 +106,10 @@ impl Fixture {
         );
     }
 
-    fn compatibility(&self, tool_version: u32) {
+    fn compatibility(&self, contract_major: u64) {
         self.write(
             "node_modules/@acme/crm/extension/_manifest.json",
-            &json!({"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"subagent":6,"tool":tool_version}}).to_string(),
+            &json!({"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":contract_major}).to_string(),
         );
     }
 
@@ -161,27 +161,27 @@ fn diagnostic_failure(fixture: &Fixture, expected: &str) {
     );
 }
 
-fn unresolved_mount_preserves_capability_diagnostic_through_actual_compiler(rust: bool) {
+fn unresolved_mount_preserves_distribution_diagnostic_through_actual_compiler(rust: bool) {
     let fixture = Fixture::new(rust);
-    let unsupported = extension_capability_versions()["tool"] + 1;
+    let unsupported = EXTENSION_DISTRIBUTION_CONTRACT_MAJOR + 1;
     fixture.compatibility(unsupported);
     diagnostic_failure(
         &fixture,
         &format!(
-            "Extension \"{}\" requires tool contract v{unsupported}",
+            "Extension \"{}\" requires distribution contract {unsupported}",
             fixture.package_name
         ),
     );
 }
 
 #[test]
-fn eve_unresolved_mount_preserves_capability_diagnostic_through_actual_compiler() {
-    unresolved_mount_preserves_capability_diagnostic_through_actual_compiler(false);
+fn eve_unresolved_mount_preserves_distribution_diagnostic_through_actual_compiler() {
+    unresolved_mount_preserves_distribution_diagnostic_through_actual_compiler(false);
 }
 
 #[test]
-fn rust_unresolved_mount_preserves_capability_diagnostic_through_actual_compiler() {
-    unresolved_mount_preserves_capability_diagnostic_through_actual_compiler(true);
+fn rust_unresolved_mount_preserves_distribution_diagnostic_through_actual_compiler() {
+    unresolved_mount_preserves_distribution_diagnostic_through_actual_compiler(true);
 }
 
 fn unresolved_mount_preserves_missing_package_diagnostic(rust: bool) {
@@ -393,4 +393,28 @@ fn oversized_resource_segment_fails_without_replacing_the_last_good_tree() {
             .to_string_lossy()
             .starts_with("workspace-resources.staging-")
     }));
+}
+
+#[test]
+fn incompatible_distributions_never_load_authored_extension_code() {
+    for rust in [false, true] {
+        for (format, producer, generation, diagnostic) in [
+            (1, "0.1.0", 0, "Rebuild"),
+            (2, "0.1.0", 0, "Rebuild"),
+            (3, "999.0.0", 0, "Upgrade Adam to 999.0.0"),
+            (3, "0.1.0", 99, "distribution contract 99"),
+        ] {
+            let fixture = Fixture::new(rust);
+            fixture.write("node_modules/@acme/crm/extension/_manifest.json", &json!({"kind":"eve-extension","formatVersion":format,"builtWithEve":producer,"contractMajor":generation}).to_string());
+            diagnostic_failure(&fixture, diagnostic);
+            assert!(
+                !fixture
+                    .loader
+                    .calls()
+                    .iter()
+                    .any(|(path, _)| path.contains("/node_modules/")),
+                "rejected distribution reached authored loader"
+            );
+        }
+    }
 }

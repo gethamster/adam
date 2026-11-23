@@ -271,7 +271,7 @@ async fn binds_mounted_config_so_a_composed_tool_reads_it() {
             ),
             (
                 "node_modules/@acme/crm/extension/_manifest.json",
-                r#"{"kind":"eve-extension","formatVersion":1,"builtWithEve":"0.0.0-test","requires":{"extension":1,"tool":1,"config":1}}"#,
+                r#"{"kind":"eve-extension","formatVersion":3,"builtWithEve":"0.1.0","contractMajor":0}"#,
             ),
             ("node_modules/@acme/crm/extension/extension.mjs", ""),
             ("node_modules/@acme/crm/extension/tools/crm_echo.mjs", ""),

@@ -1,5 +1,5 @@
-//! Producer-side extension packaging for adam: init scaffolding, capability-requirements
-//! derivation, and `_manifest.json` distribution build (port of eve's `internal/nitro/host/
+//! Producer-side extension packaging for adam: init scaffolding and `_manifest.json`
+//! distribution generation/minimum-version admission (port of eve's `internal/nitro/host/
 //! build-extension.ts`, `extension-capability-requirements.ts`, `extension-distribution.ts`,
 //! `compiler/extension-compatibility.ts`'s producer half, and `cli/commands/extension-init.ts`/
 //! `extension-build.ts`).
@@ -14,9 +14,7 @@
 
 #![forbid(unsafe_code)]
 
-pub mod ast_scan;
 pub mod build_extension;
-pub mod capability_requirements;
 pub mod config_access;
 pub mod contract;
 pub mod error;
@@ -24,7 +22,6 @@ pub mod init;
 pub mod namespacing;
 
 pub use build_extension::{BuildExtensionOutcome, build_extension, build_extension_with};
-pub use capability_requirements::derive_extension_capability_requirements;
 pub use config_access::{ExtensionConfigAccess, set_extension_config};
 pub use contract::{
     ExtensionPackageRoots, read_extension_roots, validate_extension_roots, write_extension_roots,

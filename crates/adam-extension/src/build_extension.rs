@@ -17,16 +17,15 @@ use adam_discover::diagnostics::DiscoverDiagnosticSeverity;
 use adam_discover::discover_agent::{DiscoverAgentInput, DiscoverRole, discover_agent};
 use adam_discover::extension_compatibility::{
     EXTENSION_COMPATIBILITY_MANIFEST_FILENAME, EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
-    EXTENSION_COMPATIBILITY_MANIFEST_KIND, ExtensionCompatibilityBuild,
-    ExtensionCompatibilityManifest, serialize_extension_compatibility_manifest,
+    EXTENSION_COMPATIBILITY_MANIFEST_KIND, EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
+    ExtensionCompatibilityBuild, ExtensionCompatibilityManifest,
+    parse_extension_compatibility_manifest, serialize_extension_compatibility_manifest,
 };
 use adam_discover::module_grammar::ModuleGrammar;
 use adam_discover::named_source_directory::read_sorted_directory_entries;
 use adam_discover::package_manifest::PackageManifest;
 use adam_discover::project_source::DiskProjectSource;
-use indexmap::IndexMap;
 
-use crate::capability_requirements::derive_extension_capability_requirements;
 use crate::contract::{read_extension_roots, validate_extension_roots};
 use crate::error::BuildExtensionError;
 
@@ -43,7 +42,8 @@ const DISCOVERY_MANIFEST_FILENAME: &str = "discovery-manifest.json";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuildExtensionOutcome {
     pub dist_root: PathBuf,
-    pub requires: IndexMap<String, u64>,
+    pub built_with_adam: String,
+    pub contract_major: u64,
     pub package_name: String,
 }
 
@@ -124,14 +124,11 @@ pub fn build_extension_with(
         )));
     }
 
-    let requires =
-        derive_extension_capability_requirements(&source, &crate_root_text, &result.manifest);
-
     let manifest = ExtensionCompatibilityManifest {
         kind: EXTENSION_COMPATIBILITY_MANIFEST_KIND.to_string(),
         format_version: EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
         built_with_eve: built_with_adam_version.to_string(),
-        requires: requires.clone(),
+        contract_major: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
         build: roots
             .external_dependencies
             .filter(|dependencies| !dependencies.is_empty())
@@ -139,6 +136,10 @@ pub fn build_extension_with(
                 external_dependencies,
             }),
     };
+
+    let serialized = serialize_extension_compatibility_manifest(&manifest);
+    parse_extension_compatibility_manifest(&serialized, "generated _manifest.json")
+        .map_err(|error| BuildExtensionError::message(error.to_string()))?;
 
     // Mirror the discoverable module tree (`extension.rs`, `instructions.md`, `tools/*.rs`, ...)
     // from `source` into `dist`: unlike eve, there is no transpile/bundle step to produce a
@@ -152,7 +153,7 @@ pub fn build_extension_with(
 
     atomic_write(
         &dist_root.join(EXTENSION_COMPATIBILITY_MANIFEST_FILENAME),
-        serialize_extension_compatibility_manifest(&manifest).as_bytes(),
+        serialized.as_bytes(),
     )?;
     let discovery_json = serde_json::to_string_pretty(&result.manifest)?;
     atomic_write(
@@ -162,7 +163,8 @@ pub fn build_extension_with(
 
     Ok(BuildExtensionOutcome {
         dist_root,
-        requires,
+        built_with_adam: built_with_adam_version.into(),
+        contract_major: EXTENSION_DISTRIBUTION_CONTRACT_MAJOR,
         package_name,
     })
 }
@@ -243,12 +245,40 @@ mod tests {
 
         let outcome = build_extension(root).unwrap();
         assert_eq!(outcome.dist_root, root.join("dist/extension"));
-        assert!(outcome.requires.contains_key("extension"));
-        assert!(outcome.requires.contains_key("tool"));
+        assert_eq!(outcome.built_with_adam, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            outcome.contract_major,
+            EXTENSION_DISTRIBUTION_CONTRACT_MAJOR
+        );
 
         let manifest_path = outcome.dist_root.join("_manifest.json");
         let manifest_text = std::fs::read_to_string(&manifest_path).unwrap();
         assert!(manifest_text.contains("\"kind\": \"eve-extension\""));
+        let produced =
+            parse_extension_compatibility_manifest(&manifest_text, "_manifest.json").unwrap();
+        assert_eq!(produced.built_with_eve, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            produced.contract_major,
+            EXTENSION_DISTRIBUTION_CONTRACT_MAJOR
+        );
+        let older = build_extension_with(root, "0.1.0").unwrap();
+        let older_text = std::fs::read_to_string(older.dist_root.join("_manifest.json")).unwrap();
+        let distribution =
+            parse_extension_compatibility_manifest(&older_text, "_manifest.json").unwrap();
+        assert_eq!(
+            adam_discover::extension_compatibility::check_extension_version_compatibility(
+                &distribution,
+                env!("CARGO_PKG_VERSION"),
+                &[EXTENSION_DISTRIBUTION_CONTRACT_MAJOR]
+            ),
+            None
+        );
+        assert!(build_extension_with(root, "not-a-version").is_err());
+        assert_eq!(
+            std::fs::read_to_string(&manifest_path).unwrap(),
+            older_text,
+            "invalid producer must not clobber a valid distribution"
+        );
         assert!(outcome.dist_root.join("discovery-manifest.json").exists());
     }
 

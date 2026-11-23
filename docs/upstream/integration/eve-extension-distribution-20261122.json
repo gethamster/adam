@@ -1,0 +1,47 @@
+{
+  "source_commit": "02c75bdb7fd36cac4e06128686bd6ac0a2e10475",
+  "gap_keys": [
+    "extension-distribution-version-contract"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/extension-distribution-native/qualification-receipt.json",
+  "worker_receipt_sha256": "6c75572655eeee832787ebed5c590c2de3b240ee4f7f351bf2366076b2f915ad",
+  "source_manifest_sha256": "87cceedc3cbf5c2215ac55d5ad213e48fed4cd9bc34e2e4eba7c391790ca48a4",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/extension-distribution-native/frozen-source-02c75bdb/source.patch",
+  "source_patch_sha256": "7c4dc5606e4e88799a3fe868f7c2e76442d8b89ad912d90b16360821c51fc488",
+  "artifact_manifest_sha256": "d4bdb63432168b6ca628fb41358ad223ff674d1b5ec570e09e6f388f622edd6d",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-extension-distribution-final-verification.json",
+  "root_verification_sha256": "b7818acc2d73433e0f757eb75706f445ba5abd8897dca64116950dfaf4d9ad05",
+  "acceptance_and_limits": [
+    "Complete extension-distribution-version-contract scope only: format3 generation0, exact semantic producer floor and externalDependencies preserved. No other gap credit.",
+    "203 distinct passing tests:88 Discover+19 Extension library tests,54 agent+8 subagent discovery integrations,22 compile-agent+9 compiler diagnostics, two authored-scope Runtime cases and one no-config Runtime case. The separate five manifest unit cases overlap the full Discover target and are not added. Eight refusal flows inside one compiler test are not eight extra tests.",
+    "Actual producer creates distribution metadata, current/newer consumer admission accepts compatible generation/version and invalid producer stamping preserves previous valid output. The real compiler rejects obsolete formats/newer producers/unknown generations before its authored loader is called. Numeric/prerelease precedence and build-metadata equality pass.",
+    "Retired epoch tables and scanner-only AST/dependency surface removed; format1/2 distributions require rebuild. Existing semver1.0.28 workspace dependency is added to Discover; scanner-only dependencies removed from Extension. Cargo.lock changes only these owning dependency edges, no package version update.",
+    "The broader installed-package Runtime scenario fails at crm_channel retained config scope in both candidate02c75bdb and canonical1916d704. Exact failing images and canonical source/backtrace retained; it is not counted as passing and is a following native callback-scope issue, not a manifest candidate regression. No claim that all contribution callbacks are fixed.",
+    "Three strict groups and14 present Rust-file formatting pass. Two obsolete Rust scanner files are deleted, not formatted. No actual model/provider calls, SDK consumer or Hamster deployment. CLI component publication not yet qualified; previous sandbox original builds failed in provider transport."
+  ],
+  "known_canonical_failure": {
+    "candidate": "02c75bdb",
+    "baseline": "1916d704b9142c267b506a6521fbe7e3c443862b",
+    "target": "mounted_extension_installed_scenario",
+    "candidate_receipt": "installed-runtime-failure/receipt.json",
+    "baseline_receipt": "installed-runtime-failure/baseline-receipt.json",
+    "counted_as_pass": false
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build",
+    "hamster_deployment": "excluded_by_user",
+    "carries_forward_sources": [
+      "911ccdc7bfdff073224247c80cd90c1f8722c4c7",
+      "83635dfc9ec5089a8057ff2abd953b592394815e"
+    ]
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "203 distinct passes across eight complete targets:88 Discover+19 Extension library,54 agent+8 subagent discovery,22 compile-agent+9 compiler diagnostics, two authored-mounted Runtime cases and one no-config Runtime case. Actual producer artifacts carry exact native version, format3/generation0 and externalDependencies; invalid producer stamping preserves prior distribution. Real compiler refuses old formats1/2, newer producers and unknown generations before authored loader calls. Semantic/prerelease precedence and build-metadata equality pass. Three strict groups and14-file formatting pass; two retired scanner files deleted. Existing semver workspace dependency added to Discover, scanner-only dependency edges removed; no package version/model/provider change. Broader dist-only installed Runtime scenario fails at mounted channel config scope on both exact candidate and canonical1916d704; both exact images/source/backtrace preserved and excluded from passes, following Native issue. Root verified93 sealed artifacts, eight passing/two failing images and exact source/deletions. Gap scope complete; component publication pending. Prior sandbox originals failed in provider transport; direct same-engine SSH query45s passes but managed route not repaired. No SDK consumer or Hamster deployment."
+}

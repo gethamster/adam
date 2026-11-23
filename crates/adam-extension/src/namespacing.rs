@@ -1,5 +1,5 @@
 //! Small extension-slug/namespacing helpers used by this crate's own scaffolding and validation
-//! (`init.rs`, `capability_requirements.rs`). Not a reimplementation of adam-compiler's
+//! (`init.rs`). Not a reimplementation of adam-compiler's
 //! runtime composition-time namespacing (`compiler/source-graph.ts`'s `tools/crm__search`), which
 //! already exists per the plan's `adam-compiler` row.
 

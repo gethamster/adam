@@ -1,10 +1,6 @@
 {
   "kind": "eve-extension",
-  "formatVersion": 2,
+  "formatVersion": 3,
   "builtWithEve": "0.1.0",
-  "requires": {
-    "extension": 1,
-    "instructions": 2,
-    "tool": 53
-  }
+  "contractMajor": 0
 }
