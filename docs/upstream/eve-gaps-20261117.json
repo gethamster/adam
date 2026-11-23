@@ -24643,7 +24643,39 @@
         "gap_keys": [
           "held-human-input-turn-lifecycle"
         ],
-        "evidence": "docs/upstream/integration/eve-held-signin-turn-20261123.json"
+        "evidence": "docs/upstream/integration/eve-held-signin-turn-20261123.json",
+        "cli_component_publication": {
+          "status": "qualified",
+          "accepted_source_commit": "45dac7bf4980822f5da705cbab8bca0aedaef627",
+          "original_build_id": "562a5043eca9c1863c873a6364977de5d39f4e3eae5b537fcaa00a747484e42b",
+          "signed_generation": 7597,
+          "artifact": {
+            "bytes": 23105368,
+            "sha256": "bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/45dac7bf4980822f5da705cbab8bca0aedaef627/bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T11:03:54+00:00",
+            "queued": "2026-11-23T11:03:59+00:00",
+            "started": "2026-11-23T11:04:11+00:00",
+            "finished": "2026-11-23T11:22:12+00:00",
+            "independent_publication_observed": "2026-11-23T11:22:30.374483+00:00",
+            "fresh_cli_smoke": "2026-11-23T11:22:35.710199+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 1121.710199,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-held-signin-turn/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "5723750093f3efaa737da68c3eac0113a57e6d3d9f041f539db3a152808486d6",
+          "packet_manifest_sha256": "ec5e8a83ffa09fb8ca2c34871be15e4db1e7d63881c3cda2fb28dae6dcb2961a",
+          "packet_files": 17,
+          "observer": "79496 completed0; never poll",
+          "whole_gap_credit": 1,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Whole held approval/sign-in owning-turn Source publication and fresh CLI packaging. Native2345 SDK behavior and separately published approval prerequisite qualified; no consumer or tenant deployment.",
+          "archive_differs_from_last_verified_7594": false
+        }
       }
     ],
     "partial_batches": [
