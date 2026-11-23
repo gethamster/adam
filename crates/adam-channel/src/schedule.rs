@@ -91,7 +91,7 @@ impl ScheduleDispatchResult {
 ///
 /// For handler schedules: builds the [`ScheduleHandlerArgs`] against the request-scoped channel
 /// bundle and invokes the author's `run`. For markdown schedules: synthesizes a channel-less run
-/// that starts a session with the schedule adapter in task mode and the markdown body as the
+/// that starts a persistent session with the schedule adapter and the markdown body as the
 /// message.
 pub struct ScheduleDispatcher {
     runtime: SharedRuntime,
@@ -263,7 +263,7 @@ impl ScheduleDispatcher {
                     client_context: None,
                     state: None,
                 },
-                RunMode::Task,
+                RunMode::Conversation,
             ))
             .await?;
         Ok(create_session(

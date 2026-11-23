@@ -214,7 +214,7 @@ mod markdown_form_tests {
         assert_eq!(created.len(), 1);
         assert_eq!(created[0].adapter.kind, SCHEDULE_ADAPTER_KIND);
         assert_eq!(created[0].auth, Some(SCHEDULE_APP_AUTH.clone()));
-        assert_eq!(created[0].mode, RunMode::Task);
+        assert_eq!(created[0].mode, RunMode::Conversation);
         assert_eq!(
             created[0].input.message,
             Some(UserContent::text("Run heartbeat task."))

@@ -14,6 +14,9 @@
 #[path = "session_entry_integration/invocations.rs"]
 mod invocations;
 
+#[path = "session_entry_integration/schedules.rs"]
+mod schedules;
+
 use std::sync::Arc;
 
 use adam_channel::adapter::ChannelAdapter;
