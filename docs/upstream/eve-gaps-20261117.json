@@ -3183,6 +3183,15 @@
         "runtime_sdk_deployed": false,
         "requested_scope_complete": false,
         "hamster_deployment": "excluded_by_user"
+      },
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "1d4e102d07c9f5d202d4ed0509441576ecb8ec3d",
+        "verification": "2345 distinct passes: Harness1328, Session454 (two existing ignored), actual SQLite/channel1, Session owner31, cancelled settlement6, SQLite budget-answer1, full Session turn-step68, Subagents404, actual child-session/channel10, scoped provider completion42. Approval prerequisite4d735846/signed7594 plus sign-in owning-turn continuation complete one held-human P1. Partial/refused answers and callbacks retain exact original turn/owner; steering/cancel/reset retire own requests and captured not_run calls, preserve standing approvals and completed history, ignore late input and queue foreign speakers. SQLite reopen, follow-up/duplicate callbacks, original requester, credential isolation and budget-deferred once-only work pass. Private captured-call B-tree boxing fixes observed default-stack insert overflow without serialized state/schema changes. Strict production/owning fixtures and19-path format/diff pass. Historical completed-checkpoint preambles remain covered separately. No OS restart/live-provider, persistent mode/protocol27, SDK consumer or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-held-signin-turn-20261123.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
       }
     },
     {
@@ -23404,10 +23413,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "bd065ad6b9c3d867f24d2088e454a9176ed4fb5d",
-    "implemented_gap_entries": 166,
-    "open_gap_entries": 482,
-    "evidence": "docs/upstream/integration/eve-session-question-routing-20261123.json",
+    "source_commit": "1d4e102d07c9f5d202d4ed0509441576ecb8ec3d",
+    "implemented_gap_entries": 167,
+    "open_gap_entries": 481,
+    "evidence": "docs/upstream/integration/eve-held-signin-turn-20261123.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -23416,8 +23425,7 @@
       "brokered-github-shell",
       "eve-4511-80",
       "sandbox-session-key-stable-upsert",
-      "exhausted-turn-step-recovery",
-      "held-human-input-turn-lifecycle"
+      "exhausted-turn-step-recovery"
     ],
     "batches": [
       {
@@ -24628,6 +24636,14 @@
           "scope": "Whole ordered-question P1 Source/test publication and fresh CLI packaging. Native1102 SDK behavior separately qualified; no consumer or tenant deployment.",
           "archive_differs_from_last_verified_7555": false
         }
+      },
+      {
+        "source_commit": "1d4e102d07c9f5d202d4ed0509441576ecb8ec3d",
+        "gap_entries": 1,
+        "gap_keys": [
+          "held-human-input-turn-lifecycle"
+        ],
+        "evidence": "docs/upstream/integration/eve-held-signin-turn-20261123.json"
       }
     ],
     "partial_batches": [

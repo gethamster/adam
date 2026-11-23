@@ -1462,12 +1462,10 @@ struct ResumeAuthorizationTurn<'a> {
     session: HarnessSession,
 }
 
-/// Announces authorization callbacks on the first model call of the turn. A callback that lands
-/// after the authorization park closed its turn opens the next turn (`turn.started`), and the
-/// completion belongs to it (eve's `turnStep`: `emitTurnPreamble` when `isHarnessBetweenTurns`).
-/// That preamble runs eve's instruction and memory preambles: the turn's input (current or
-/// deferred) is what memory recall and `turn.started` resolvers see over the projected history,
-/// and the memory commit and user-role instruction results land on the session the harness runs.
+/// Announces matched callbacks on the actual execution owner. A current held sign-in keeps
+/// its original turn; an older completed checkpoint opens the normal next-turn preamble.
+/// That preamble still supplies current/deferred input to instruction and memory recall,
+/// and commits their results before the retained call resumes.
 async fn resume_authorization_turn(
     input: ResumeAuthorizationTurn<'_>,
 ) -> SessionResult<HarnessSession> {

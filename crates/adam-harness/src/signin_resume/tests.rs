@@ -174,7 +174,9 @@ async fn changed_definition_has_no_name_fallback_and_retired_calls_cannot_resume
         let prepared = prepare(Some(&ctx), &saved, &config(changed)).await.unwrap();
         assert_eq!(prepared.calls.len(), 1);
         assert!(prepared.tools.is_empty());
-        let retired = retire_attempts(&saved, &["native-attempt".into()]).unwrap();
+        let retired = retire_attempts(&saved, &["native-attempt".into()], None)
+            .await
+            .unwrap();
         assert!(read(&retired).unwrap().is_empty());
         assert!(retired.state_value(CALLS).is_none());
     })
@@ -319,13 +321,21 @@ async fn cancellation_uses_rebound_execution_owner_preserves_historical_signin_a
     assert!(
         matches!(&events.lock()[0], adam_protocol::StreamEventBody::AuthorizationCompleted(data) if data.outcome == adam_protocol::AuthorizationOutcome::Failed && data.attempt_id.as_deref() == Some("selected-attempt") && data.turn_id == "original")
     );
-    assert_eq!(events.lock().len(), 1);
+    assert_eq!(events.lock().len(), 2);
+    let result = serde_json::to_value(&events.lock()[1]).unwrap();
+    assert_eq!(result["type"], "action.result");
+    assert_eq!(result["data"]["turnId"], "original");
+    assert_eq!(result["data"]["result"]["callId"], "selected");
+    assert_eq!(
+        result["data"]["result"]["output"]["tool"]["result"],
+        "not_run"
+    );
     assert!(
         crate::clear_context::retire_cancelled_signins(&retired, "resumed", &emit)
             .await
             .is_ok()
     );
-    assert_eq!(events.lock().len(), 1);
+    assert_eq!(events.lock().len(), 2);
 }
 #[tokio::test]
 async fn legacy_refusal_preserves_a_different_captured_attempt_and_its_original_requester() {

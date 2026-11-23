@@ -261,7 +261,7 @@ async fn genuine_steering_ends_only_the_actual_t2_signins_and_missing_or_stale_o
             session=session.with_state_entry(crate::held_turn::KEY,json!({"kind":"running","event":{"sequence":9,"stepIndex":0,"turnId":"foreign-turn"}}));
         }
         collector.clear();
-        let steered = adam_context::scoped(
+        let outcome = adam_context::scoped(
             ctx.clone(),
             Box::pin(harness.run_step(
                 reopen(&session),
@@ -272,9 +272,20 @@ async fn genuine_steering_ends_only_the_actual_t2_signins_and_missing_or_stale_o
                 }),
             )),
         )
-        .await
-        .unwrap();
-        let steered = settle(&harness, &ctx, steered).await;
+        .await;
+        if matches!(variant, "missing" | "stale") {
+            assert!(
+                matches!(outcome, Err(crate::HarnessError::Type(_))),
+                "unknown current authorization owner must refuse progression"
+            );
+            assert!(events_of(&collector, "authorization.completed").is_empty());
+            assert!(names(&session).contains(&"old-t1".into()));
+            assert!(names(&session).contains(&"new-t2".into()));
+            assert_eq!(effects.load(Ordering::SeqCst), 0);
+            assert!(policies.lock().is_empty());
+            continue;
+        }
+        let steered = settle(&harness, &ctx, outcome.unwrap()).await;
         assert_eq!(effects.load(Ordering::SeqCst), 0);
         assert!(policies.lock().is_empty());
         let completions = events_of(&collector, "authorization.completed");

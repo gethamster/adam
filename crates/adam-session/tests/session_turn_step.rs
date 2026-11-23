@@ -3252,7 +3252,15 @@ async fn session_parked_for_tool_authorization(
         adam_session::session::hydrate_durable_session(&durable, &bundle.node.turn_agent(), None)
             .unwrap();
     let (parked, serialized) = if turn_id.is_empty() {
-        (final_parked, seed.fields.serialized_context)
+        // Load the historical pre-hold checkpoint shape. Current Conversation sign-ins
+        // stay open; this case still protects old completed-turn callback preambles.
+        let current =
+            adam_harness::emission_state::get_harness_emission_state(final_parked.state.as_ref());
+        let historical = set_harness_emission_state(
+            &final_parked,
+            &emission(current.sequence + 1, current.session_started, 0, ""),
+        );
+        (historical, seed.fields.serialized_context)
     } else {
         let (active, context) = active_snapshot
             .lock()

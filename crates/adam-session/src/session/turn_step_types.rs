@@ -152,6 +152,12 @@ pub enum DurableStepAction {
         request_ids: Vec<String>,
         owners: Vec<String>,
     },
+    /// Current sign-in attempts retain their original native turn and publication cuts.
+    HeldAuthorization {
+        turn_id: String,
+        attempt_ids: Vec<String>,
+        owners: Vec<String>,
+    },
     Park {
         #[serde(flatten)]
         pending: PendingTurnState,

@@ -1,0 +1,42 @@
+{
+  "source_commit": "1d4e102d07c9f5d202d4ed0509441576ecb8ec3d",
+  "gap_keys": [
+    "held-human-input-turn-lifecycle"
+  ],
+  "whole_gap_credit": 1,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/held-signin-turn-native/qualification-receipt.json",
+  "worker_receipt_sha256": "7112ed3033ff05ad78e5a9c7a937429a5aea91e13b9518b1279d1e2b8341e384",
+  "artifact_manifest_sha256": "e01dab2eca0ee196ac5de659995c1b8687da04da7b6563c02ab0317c41c36aea",
+  "source_manifest_sha256": "29ab1d959d2785130ba1fbbf7e67bfe46233d5f1fcbcfba382af61a110b74906",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/held-signin-turn-native/source/source.patch",
+  "source_patch_sha256": "09a2fdd4199901a0fd328dd8148d3f29f77ac328c055c49ea556ef2b22faa270",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-held-signin-turn-verification.json",
+  "root_verification_sha256": "b708a1b17d44ae6479bf8d2622a7bf1b82d58f5daab62336c0c44155ffbcfe46",
+  "acceptance_and_limits": [
+    "Whole held-human-input-turn-lifecycle P1 is qualified by this sign-in increment plus the accepted approval prerequisite4d735846/Native04bd3284, published by original42c270c9/signed7594. This closes one grouped gap, not another approval prerequisite. Native Conversation approval and sign-in waits retain their owning turn across partial/refused answers and multiple callbacks.",
+    "AuthorizationHold selects exact current pending attempts with remembered original coordinates and private owner fingerprints; actual Session independently revalidates native publication cuts. Callbacks use the existing callback matcher, completion journal, provider and captured original call. IDs are selectors, not consent. Existing full callback-group admission and original requester/call/arguments remain unchanged. No new credential path is introduced.",
+    "Actual SessionRuntime/Engine/SqliteStore, compiled authored ToolAuth, native channel adapter and public authenticated commands prove two captured calls, partial callback/follow-up challenge, duplicate callback, SQLite close/reopen and remaining callbacks keep one turn and protected effects execute once. A completed sibling cannot fund model progression past a live sign-in. Foreign speaker text queues until the owner settles, then reaches its own model turn once. Only model/provider are synthetic; the fixture provider retains its synthetic completed-token state across reopening the Session database. This is not OS-process or live-provider/token-persistence proof.",
+    "Owner steering withdraws unanswered authorization and records captured not_run at original call coordinates. Cancel/reset settle exact own challenges, preserve original successful history and unrelated historical sign-ins, retire unstarted captured calls and ignore late callbacks without model/provider/executor work. Unknown/attempted-unconfirmed publication is refused before withdrawal facts. The actual reset fixture reads native observed channel facts captured before RunExpired; it does not pretend the expired runtime snapshot stays readable.",
+    "Private suspended-call B-tree values are boxed without changing serialized state, fingerprints or wire behavior. This fixes the observed default-stack BTreeMap insert overflow confirmed by native macOS crash frames. No stack enlargement or Core change is used. The separate earlier approval SQLite deferred-workflow probe was not fixed or counted; successful real approval workflows use the existing native MemoryStore/channel path, and successful sign-in journeys use SQLite.",
+    "2345 distinct current composed passes: Harness1328, Session454 with two existing ignored probes, actual SQLite/channel1, owner31, cancelled settlement6, SQLite budget-answer1, full Session turn-step68, Subagents404, actual full child-session/channel10, scoped provider completion42. Selected eight lossless test images plus exact source/log/hash records for two additional unit images are retained within bounded evidence/cache. Earlier failed/setup/capacity probes and earlier positive drafts are excluded from counts.16ba/456b/245c gate bridges cross only unrelated integration edits and one byte-verified host-only Clippy expectation; linked production and executable owning behavior remain exact.",
+    "Budget-deferred input is restored from SQLite, rejected anonymous/foreign/stale/framework/delegated answers grant no progress, a fresh owner answer runs queued work once, and a known closed native answer starts no model call or token increment. Deferred sign-in metadata including context/clientContext/output schema survives while waiting. Existing standing approval answer audit, not_run sibling retirement, questions and queued-message behavior are rechecked by the full real child-session target. Historical completed sign-in checkpoints explicitly retain their old shape to verify callback preambles; current rejected completion remains on its original turn with safe failed outcome and no protected call.",
+    "Strict Harness/Session/Subagents production libraries and actual sign-in/child-session integration targets pass; all19 changed Rust paths pass format/diff. Frozen639-record review remains unchanged. Persistent session mode, current remote protocol, work/wait client projection and nested workflow sign-in acceptance remain separate open gaps. No dependency/lock, Core operation/schema, product model/provider selection, SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "approval_prerequisite": {
+    "source": "4d735846107b53d10171ac69dc44940158718eef",
+    "packet": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/held-human-turn-native",
+    "qualification_sha256": "5f0e9abc6042b5caab0c599ee065ed4761027d8362642a9fb7bf38c1271d7b10",
+    "manifest_sha256": "f7a4318bee5ae15f0140a8cc5c55429e49637e0895953c8f99fb760a2811bf86"
+  },
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "2345 distinct passes: Harness1328, Session454 (two existing ignored), actual SQLite/channel1, Session owner31, cancelled settlement6, SQLite budget-answer1, full Session turn-step68, Subagents404, actual child-session/channel10, scoped provider completion42. Approval prerequisite4d735846/signed7594 plus sign-in owning-turn continuation complete one held-human P1. Partial/refused answers and callbacks retain exact original turn/owner; steering/cancel/reset retire own requests and captured not_run calls, preserve standing approvals and completed history, ignore late input and queue foreign speakers. SQLite reopen, follow-up/duplicate callbacks, original requester, credential isolation and budget-deferred once-only work pass. Private captured-call B-tree boxing fixes observed default-stack insert overflow without serialized state/schema changes. Strict production/owning fixtures and19-path format/diff pass. Historical completed-checkpoint preambles remain covered separately. No OS restart/live-provider, persistent mode/protocol27, SDK consumer or Hamster deployment."
+}

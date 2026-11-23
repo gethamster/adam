@@ -455,13 +455,13 @@ async fn a_fresh_native_budget_answer_releases_sqlite_reopened_work_once() {
         .await
         .unwrap();
     assert!(repeated.next.is_park());
-    // With no pending request, this explicit Harness invocation can open an ordinary model
-    // call; the stale answer must neither settle a request nor grant another budget window.
-    assert_eq!(requests.lock().len(), 3);
+    // A known closed native request is an ignored late answer. It cannot open another
+    // model call, repeat queued work, settle again or grant another budget window.
+    assert_eq!(requests.lock().len(), 2);
     assert_eq!(resolutions.load(Ordering::SeqCst), refused_resolutions + 1);
     assert_eq!(
         get_session_token_usage(&repeated.session).input_tokens,
-        settled_usage.input_tokens + 1
+        settled_usage.input_tokens
     );
     assert_eq!(effects.load(Ordering::SeqCst), 1);
     assert_eq!(

@@ -2163,6 +2163,40 @@ impl<'a> StepExecution<'a> {
         }
         let signin =
             crate::signin_resume::prepare(store.as_ref(), &pending.session, config).await?;
+        if config.mode == RunMode::Conversation
+            && signin.calls.is_empty()
+            && find_approval_resumes(&pending.messages).is_empty()
+            && crate::prompt_selection::current_authorization_hold(&pending.session)?.is_some()
+        {
+            // A completed callback may finish one captured call while siblings still wait.
+            // Keep its actual result, then let the remaining native sign-in own progression.
+            let mut parked = pending
+                .session
+                .with_history(validate_harness_model_messages(pending.messages)?);
+            if let Some(input) = effective_step_input.as_mut() {
+                let mut steering = take_steering_input(input);
+                steering.output_schema = input.output_schema.take();
+                if pending.consumed_message || pending.deferred_message {
+                    steering.message = None;
+                    steering.message_auth = None;
+                    steering.input_text = None;
+                    steering.message_source_delivery_id = None;
+                    steering.framework_message_kind = None;
+                }
+                if pending.deferred_context {
+                    steering.context = None;
+                    steering.client_context = None;
+                }
+                if has_step_input(Some(&steering))
+                    || steering.context.is_some()
+                    || steering.client_context.is_some()
+                    || steering.output_schema.is_some()
+                {
+                    parked = queue_deferred_step_input(&parked, &steering);
+                }
+            }
+            return Ok(StepResult::park(parked));
+        }
         let mut approval_replay_tools = crate::approval_tool_bindings::prepare(
             store.as_ref(),
             &pending.session,
@@ -5028,16 +5062,6 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 )
                 .await?;
             }
-            if config.mode == RunMode::Conversation {
-                emission_state = emit_turn_epilogue_with_history(
-                    emit,
-                    &emission_state,
-                    config.mode,
-                    &base_session.continuation_token,
-                    &interrupt.history,
-                )
-                .await?;
-            }
         }
         let base_session = crate::signin_resume::capture(
             &base_session,
@@ -5056,8 +5080,23 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
             )?),
             ..base_session
         };
+        let scoped = set_harness_emission_state(&parked, &emission_state);
+        if config.mode == RunMode::Conversation {
+            if crate::prompt_selection::current_authorization_hold(&scoped)?.is_some() {
+                emission_state = advance_step(&emission_state);
+            } else if let Some(emit) = emit {
+                emission_state = emit_turn_epilogue_with_history(
+                    emit,
+                    &emission_state,
+                    config.mode,
+                    &parked.continuation_token,
+                    &parked.history,
+                )
+                .await?;
+            }
+        }
         return Ok(StepResult::park(set_harness_emission_state(
-            &parked,
+            &scoped,
             &emission_state,
         )));
     }

@@ -385,6 +385,38 @@ impl SessionExecution {
                     session_state: Some(session_state),
                 })
                 .await?;
+            if let DurableStepAction::HeldAuthorization {
+                turn_id,
+                attempt_ids,
+                owners,
+            } = &result.action
+            {
+                let durable = read_durable_session(cursor.session_state())?;
+                let session = adam_harness::types::HarnessSession {
+                    session_id: durable.session_id,
+                    state: durable.state,
+                    ..Default::default()
+                };
+                let live =
+                    adam_harness::prompt_selection::authorization_hold_for_turn(&session, turn_id)?
+                        .ok_or_else(|| {
+                            SessionError::message("The held sign-in is no longer live.")
+                        })?;
+                if turn.maintenance
+                    || turn.expected_turn_id != *turn_id
+                    || live.attempt_ids != *attempt_ids
+                    || live.owners != *owners
+                    || !super::held_request_admission::request_owners_verified(
+                        &session,
+                        owners,
+                        &self.ctx.run_id(),
+                    )
+                {
+                    return Err(SessionError::message(
+                        "Sign-in hold requires its exact native publication owner.",
+                    ));
+                }
+            }
             // A journaled hold carries selectors, not authority. Check the exact live owner and
             // every native publication cut before admitting/forwarding any queued answer.
             if let DurableStepAction::HeldQuestion {
@@ -445,11 +477,14 @@ impl SessionExecution {
                         usage_delta: usage_delta.clone(),
                     });
                 }
-                DurableStepAction::HeldQuestion { .. } | DurableStepAction::HeldApproval { .. } => {
-                    if !self
-                        .capabilities
-                        .as_ref()
-                        .is_some_and(SessionCapabilities::can_request_input)
+                DurableStepAction::HeldQuestion { .. }
+                | DurableStepAction::HeldApproval { .. }
+                | DurableStepAction::HeldAuthorization { .. } => {
+                    if !matches!(result.action, DurableStepAction::HeldAuthorization { .. })
+                        && !self
+                            .capabilities
+                            .as_ref()
+                            .is_some_and(SessionCapabilities::can_request_input)
                         && !has_delegated_caller_context(cursor.serialized_context())
                     {
                         return Err(SessionError::message(NO_INPUT_CAPABILITY_ERROR_MESSAGE));
@@ -587,6 +622,19 @@ impl SessionExecution {
             self.route_admitted_to_children(turn, cursor, queue).await?;
             if turn.abort.is_cancelled() {
                 return Ok(None);
+            }
+            queue.bind_current_hold(&adam_harness::types::HarnessSession {
+                session_id: cursor.session_state().session_id.clone(),
+                state: cursor.session_state().session().state.clone(),
+                ..Default::default()
+            });
+            if let Some(payloads) = queue.take_bound_authorizations() {
+                return Ok(Some(TurnStepPayload::delivery(
+                    adam_protocol::DeliverHookPayload {
+                        payloads,
+                        ..Default::default()
+                    },
+                )));
             }
             if let Some(input) = self.take_steering(turn, cursor, queue).await? {
                 return Ok(Some(input));

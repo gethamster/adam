@@ -300,7 +300,9 @@ fn live_transition(
     }
     let paused = matches!(
         result.action,
-        DurableStepAction::HeldQuestion { .. } | DurableStepAction::HeldApproval { .. }
+        DurableStepAction::HeldQuestion { .. }
+            | DurableStepAction::HeldApproval { .. }
+            | DurableStepAction::HeldAuthorization { .. }
     ) || matches!(&result.action,DurableStepAction::Park{pending,settled:None} if pending.has_pending_input_batch || pending.has_pending_authorization);
     let mut cancelled = matches!(result.action, DurableStepAction::Cancelled);
     let mut delta = SessionTerminalDelta::default();
@@ -828,7 +830,9 @@ fn interaction_facts(
         .is_empty()
         && !matches!(
             result.action,
-            DurableStepAction::HeldQuestion { .. } | DurableStepAction::HeldApproval { .. }
+            DurableStepAction::HeldQuestion { .. }
+                | DurableStepAction::HeldApproval { .. }
+                | DurableStepAction::HeldAuthorization { .. }
         );
     if clears {
         for interaction in state

@@ -285,6 +285,8 @@ pub(crate) async fn withdraw_held_authorizations(
     if selected.is_empty() {
         return Ok(session.clone());
     }
+    // Refuse uncertain native completion before publishing any withdrawal fact.
+    crate::signin_resume::cancelled(session, &held.turn_id)?;
     if let Some(emit) = emit {
         for (_, challenge, origin) in &selected {
             emit(
@@ -314,7 +316,9 @@ pub(crate) async fn withdraw_held_authorizations(
             Some(&ids),
         )),
         &ids,
-    )?;
+        emit,
+    )
+    .await?;
     Ok(next
         .with_state(prune_authorization_coordinates(next.state.clone()))
         .without_state_entry(crate::held_turn::KEY))
@@ -378,7 +382,13 @@ pub async fn retire_cancelled_signins(
         .iter()
         .map(|(challenge, _)| authorization_attempt_key(challenge))
         .collect::<Vec<_>>();
-    let retired = crate::signin_resume::retire_calls(session, &selected.calls)?;
+    let retired = Box::pin(crate::signin_resume::retire_calls(
+        session,
+        &selected.calls,
+        Some(emit),
+        "The turn was cancelled before this call finished.",
+    ))
+    .await?;
     Ok(retired.with_state(clear_pending_authorization(
         retired.state.as_ref(),
         Some(&attempts),

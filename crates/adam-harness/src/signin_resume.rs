@@ -64,8 +64,8 @@ impl Requester {
     }
 }
 
-fn read(session: &HarnessSession) -> HarnessResult<BTreeMap<String, SuspendedCall>> {
-    let calls: BTreeMap<String, SuspendedCall> = session
+fn read(session: &HarnessSession) -> HarnessResult<BTreeMap<String, Box<SuspendedCall>>> {
+    let calls: BTreeMap<String, Box<SuspendedCall>> = session
         .state_value(CALLS)
         .map(|value| {
             serde_json::from_value(value.clone())
@@ -170,7 +170,7 @@ fn definition(tool: &HarnessToolDefinition) -> JsonValue {
     })
 }
 
-fn write(session: &HarnessSession, calls: BTreeMap<String, SuspendedCall>) -> HarnessSession {
+fn write(session: &HarnessSession, calls: BTreeMap<String, Box<SuspendedCall>>) -> HarnessSession {
     if calls.is_empty() {
         session.without_state_entry(CALLS)
     } else {
@@ -273,7 +273,7 @@ pub(crate) fn capture(
             };
         calls.insert(
             result.tool_call_id.clone(),
-            SuspendedCall {
+            Box::new(SuspendedCall {
                 call_id: result.tool_call_id.clone(),
                 tool_name: result.tool_name.clone(),
                 input: result.input.clone(),
@@ -286,7 +286,7 @@ pub(crate) fn capture(
                 metadata,
                 definition: selected_definition,
                 challenges: signal.challenges,
-            },
+            }),
         );
     }
     Ok(write(session, calls))
@@ -623,26 +623,117 @@ pub(crate) fn cancelled_publications(
         .collect()
 }
 
-pub(crate) fn retire_calls(
-    session: &HarnessSession,
-    ids: &HashSet<String>,
-) -> HarnessResult<HarnessSession> {
-    let mut calls = read(session)?;
-    calls.retain(|id, _| !ids.contains(id));
-    Ok(write(session, calls))
+struct RetiredCalls {
+    session: HarnessSession,
+    events: Vec<adam_protocol::StreamEventBody>,
 }
 
-pub(crate) fn retire_attempts(
+fn prepare_retired_calls(
+    session: &HarnessSession,
+    ids: &HashSet<String>,
+    reason: &str,
+) -> HarnessResult<RetiredCalls> {
+    use adam_protocol::{
+        AssistantContentPart, AssistantMessageContent, ModelMessage, ToolContentPart,
+        ToolResultOutput,
+    };
+    let mut calls = read(session)?;
+    let completed = crate::tool_loop::extract_tool_result_call_ids(&session.history);
+    let mut history = session.history.clone();
+    let mut events = Vec::new();
+    for call in calls
+        .values()
+        .filter(|call| ids.contains(&call.call_id) && !completed.contains(&call.call_id))
+    {
+        if call
+            .publications
+            .values()
+            .any(|status| *status == Publication::AttemptedUnknown)
+        {
+            return Err(HarnessError::boundary_hook(HarnessError::message(
+                "The stopped sign-in settlement could not be confirmed.",
+            )));
+        }
+        let already_recorded = history.iter().any(|message| matches!(message,
+            ModelMessage::Assistant { content: AssistantMessageContent::Parts(parts), .. }
+            if parts.iter().any(|part| matches!(part, AssistantContentPart::ToolCall { tool_call_id, .. } if tool_call_id == &call.call_id))
+        ));
+        if !already_recorded {
+            history.push(ModelMessage::Assistant {
+                content: AssistantMessageContent::Parts(vec![AssistantContentPart::ToolCall {
+                    tool_call_id: call.call_id.clone(),
+                    tool_name: call.tool_name.clone(),
+                    input: call.input.clone(),
+                    provider_executed: None,
+                    provider_options: None,
+                }]),
+                provider_options: None,
+            });
+        }
+        history.push(ModelMessage::Tool {
+            content: vec![ToolContentPart::ToolResult {
+                tool_call_id: call.call_id.clone(),
+                tool_name: call.tool_name.clone(),
+                output: ToolResultOutput::ErrorText {
+                    value: reason.into(),
+                },
+                provider_options: None,
+            }],
+            provider_options: None,
+        });
+        events.push(adam_protocol::create_action_result_event(
+            None, true, adam_protocol::RuntimeActionResult::ToolResult(adam_protocol::ToolResultActionResult {
+                parent_call_id: None, call_id: call.call_id.clone(), is_error: Some(true), kind: Default::default(),
+                output: serde_json::json!({"code":"TOOL_EXECUTION_CANCELLED","message":reason,"tool":{"result":"not_run"}}),
+                tool_name: call.tool_name.clone(),
+            }), call.origin.sequence, call.origin.step_index, call.origin.turn_id.clone(),
+        ));
+    }
+    calls.retain(|id, _| !ids.contains(id));
+    let next = write(session, calls)
+        .with_history(crate::messages::validate_harness_model_messages(history)?);
+    Ok(RetiredCalls {
+        session: next,
+        events,
+    })
+}
+
+pub(crate) async fn retire_calls(
+    session: &HarnessSession,
+    ids: &HashSet<String>,
+    emit: Option<&crate::types::HarnessEmitFn>,
+    reason: &str,
+) -> HarnessResult<HarnessSession> {
+    let retired = prepare_retired_calls(session, ids, reason)?;
+    if let Some(emit) = emit {
+        for event in retired.events {
+            emit(event, None).await?;
+        }
+    }
+    Ok(retired.session)
+}
+
+pub(crate) async fn retire_attempts(
     session: &HarnessSession,
     attempts: &[String],
+    emit: Option<&crate::types::HarnessEmitFn>,
 ) -> HarnessResult<HarnessSession> {
-    let mut calls = read(session)?;
-    calls.retain(|_, call| {
-        !call.challenges.iter().any(|challenge| {
-            attempts.contains(&crate::authorization::authorization_attempt_key(challenge))
+    let ids = read(session)?
+        .values()
+        .filter(|call| {
+            call.challenges.iter().any(|challenge| {
+                attempts.contains(&crate::authorization::authorization_attempt_key(challenge))
+            })
         })
-    });
-    Ok(write(session, calls))
+        .map(|call| call.call_id.clone())
+        .collect();
+    retire_calls(
+        session,
+        &ids,
+        emit,
+        "The request changed before this call finished.",
+    )
+    .await
 }
 
 pub(crate) fn retire(session: &HarnessSession) -> HarnessSession {

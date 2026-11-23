@@ -50,10 +50,14 @@ use std::{
     },
     time::Duration,
 };
+#[path = "held_signin_cancel/held_turn.rs"]
+mod held_turn;
 const TOKEN: &str = "http:held-signin-cancel";
 #[derive(Default)]
 struct Audit {
     models: AtomicUsize,
+    model_inputs: Mutex<Vec<Vec<String>>>,
+    channel_events: Mutex<Vec<adam_protocol::StreamEventBody>>,
     starts: AtomicUsize,
     completions: AtomicUsize,
     effects: AtomicUsize,
@@ -62,6 +66,36 @@ struct Audit {
     completed: Mutex<Vec<String>>,
     executed: Mutex<Vec<String>>,
 }
+struct ObservedChannel(Arc<Audit>);
+impl adam_channel::adapter::AdapterBehavior for ObservedChannel {
+    fn event_types(&self) -> Vec<&'static str> {
+        vec![
+            "authorization.required",
+            "authorization.completed",
+            "action.result",
+            "turn.started",
+            "turn.completed",
+            "turn.cancelled",
+        ]
+    }
+    fn on_event<'a>(
+        &'a self,
+        event: &'a adam_protocol::StreamEventBody,
+        _: &'a adam_channel::adapter_context::AdapterContext,
+    ) -> adam_channel::BoxFuture<'a, Result<(), adam_channel::BoxError>> {
+        Box::pin(async move {
+            self.0.channel_events.lock().unwrap().push(event.clone());
+            Ok(())
+        })
+    }
+}
+fn observed_channel(audit: Arc<Audit>) -> ChannelAdapter {
+    ChannelAdapter {
+        behavior: Arc::new(ObservedChannel(audit)),
+        ..ChannelAdapter::bare("held-signin-fixture")
+    }
+}
+
 fn actor(id: &str) -> SessionAuthContext {
     serde_json::from_value(json!({"attributes":{},"authenticator":"verified-fixture","issuer":"https://issuer.test","principalId":id,"principalType":"user","subject":format!("subject-{id}")})).unwrap()
 }
@@ -73,12 +107,30 @@ fn schema() -> JsonObject {
 }
 fn provider(audit: Arc<Audit>, key: &'static str) -> Arc<dyn Authorization> {
     let started = audit.clone();
+    let token_store = audit.clone();
     define_interactive_authorization(InteractiveAuthorizationDefinition {
         display_name: Some(key.into()),
         connector: Some(key.into()),
         evict: None,
         get_token: Arc::new(move |_| {
-            Box::pin(async move { Err(ConnectionAuthError::required(key)) })
+            // The provider's synthetic token store lives outside the reopened Session DB.
+            let authorized = token_store
+                .completed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|name| name == key);
+            Box::pin(async move {
+                if authorized {
+                    Ok(TokenResult {
+                        token: "synthetic-private-token".into(),
+                        expires_at: None,
+                        provider_subject: None,
+                    })
+                } else {
+                    Err(ConnectionAuthError::required(key))
+                }
+            })
         }),
         start_authorization: Arc::new(move |_, _| {
             started.starts.fetch_add(1, Ordering::SeqCst);
@@ -167,7 +219,12 @@ impl ModelResolver for MockResolver {
     }
 }
 fn model(audit: Arc<Audit>) -> MockModel {
-    MockModel::respond(move |_| {
+    MockModel::respond(move |request| {
+        audit
+            .model_inputs
+            .lock()
+            .unwrap()
+            .push(request.user_messages.clone());
         if audit.models.fetch_add(1, Ordering::SeqCst) == 0 {
             let names: &[&str] = if audit.two_calls.load(Ordering::SeqCst) {
                 &["guarded", "sibling"]
@@ -190,6 +247,7 @@ fn model(audit: Arc<Audit>) -> MockModel {
     })
 }
 async fn install_bundle(audit: Arc<Audit>) {
+    adam_runtime::compiled_agent_cache::register_framework_adapter(observed_channel(audit.clone()));
     {
         let config = CompiledAgentDefinition {
             has_approval: false,
@@ -333,12 +391,13 @@ async fn install_bundle(audit: Arc<Audit>) {
     .expect("the bundled agent resolves");
 }
 struct Fixture {
+    audit: Arc<Audit>,
     runtime: Arc<SessionRuntime>,
     engine: Arc<Engine>,
     store: Arc<SqliteStore>,
 }
 impl Fixture {
-    async fn open(path: &Path) -> Self {
+    async fn open(path: &Path, audit: Arc<Audit>) -> Self {
         let store = Arc::new(SqliteStore::open(path).await.unwrap());
         let registry = WorkflowRegistry::new();
         register_session_workflows(&registry);
@@ -359,6 +418,7 @@ impl Fixture {
             },
         );
         Self {
+            audit,
             runtime,
             engine,
             store,
@@ -369,6 +429,7 @@ impl Fixture {
             runtime,
             engine,
             store,
+            ..
         } = self;
         drop(runtime);
         drop(engine);
@@ -382,7 +443,7 @@ impl Fixture {
                     request_input: Some(true),
                 }),
                 ..RunInput::new(
-                    ChannelAdapter::bare("http"),
+                    observed_channel(self.audit.clone()),
                     Some(actor("alice")),
                     RunInputMessage {
                         message: Some(UserContent::text("Start protected work")),
@@ -403,7 +464,7 @@ impl Fixture {
 )]
 async fn drive(fixture: &Fixture, id: &str) {
     assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(15), fixture.engine.drive(id))
+        tokio::time::timeout(Duration::from_secs(15), Box::pin(fixture.engine.drive(id)))
             .await
             .expect("bounded native owner")
             .unwrap(),
@@ -446,13 +507,13 @@ async fn exact_held_signin_cancel_through_session_inbox_survives_sqlite_reopen_a
     install_default_model_resolver(Arc::new(MockResolver(model(audit.clone()))));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("held-signin.sqlite");
-    let fixture = Fixture::open(&path).await;
+    let fixture = Fixture::open(&path, audit.clone()).await;
     let id = fixture.start().await;
     drive(&fixture, &id).await;
     let before = events(&fixture, &id).await;
     assert!(
-        before.iter().any(|event| event["type"] == "turn.completed"),
-        "exercise the epilogued original turn, not only active-turn cancellation"
+        !before.iter().any(|event| event["type"] == "turn.completed"),
+        "a live sign-in must keep its original owning turn"
     );
     let required = before
         .iter()
@@ -514,6 +575,15 @@ async fn exact_held_signin_cancel_through_session_inbox_survives_sqlite_reopen_a
     assert_eq!(
         after
             .iter()
+            .filter(|event| event["type"] == "action.result"
+                && event["data"]["result"]["output"]["tool"]["result"] == "not_run")
+            .count(),
+        1,
+        "cancellation settles the exact captured call as not_run"
+    );
+    assert_eq!(
+        after
+            .iter()
             .filter(|event| event["type"] == "turn.completed")
             .count(),
         before
@@ -524,7 +594,7 @@ async fn exact_held_signin_cancel_through_session_inbox_survives_sqlite_reopen_a
     assert_eq!(audit.completions.load(Ordering::SeqCst), 0);
     assert_eq!(audit.effects.load(Ordering::SeqCst), 0);
     fixture.close().await;
-    let reopened = Fixture::open(&path).await;
+    let reopened = Fixture::open(&path, audit.clone()).await;
     reopened.runtime.dispatch_continuation(TOKEN,SessionCommand::Send(SendCommand {payload:serde_json::from_value::<DeliverPayload>(json!({"authorizationCallback":{"attemptId":attempt,"connectionName":required["name"],"callback":{"method":"GET","params":{"code":"synthetic-late-code"}}}} )).unwrap(),..Default::default()})).await.unwrap();
     drive(&reopened, &id).await;
     assert_eq!(
@@ -571,7 +641,7 @@ async fn deliver_callback(fixture: &Fixture, required: &Value) {
         .await
         .unwrap();
 }
-async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_reopen() {
+async fn cancelling_one_held_turn_retires_followup_and_sibling_callbacks_across_sqlite_reopen() {
     let audit = Arc::new(Audit::default());
     audit.two_calls.store(true, Ordering::SeqCst);
     adam_session::workflow_callback_url::install_deployment_origin("https://fixture.example");
@@ -579,7 +649,7 @@ async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_
     install_default_model_resolver(Arc::new(MockResolver(model(audit.clone()))));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sibling-held-signin.sqlite");
-    let fixture = Fixture::open(&path).await;
+    let fixture = Fixture::open(&path, audit.clone()).await;
     let id = fixture.start().await;
     drive(&fixture, &id).await;
     let initial = events(&fixture, &id).await;
@@ -604,10 +674,11 @@ async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_
         })
         .expect("first call resumes into a new held sign-in")["data"]
         .clone();
-    assert_ne!(
+    assert_eq!(
         followup["turnId"], sibling["turnId"],
-        "actual native execution owners differ"
+        "callbacks retain their one original turn"
     );
+    assert_eq!(audit.models.load(Ordering::SeqCst), 1);
     fixture
         .runtime
         .dispatch_continuation(
@@ -629,22 +700,21 @@ async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_
         .filter_map(|value| serde_json::from_value::<DurableSessionState>(value).ok())
         .next_back()
         .unwrap();
-    let pending = get_pending_authorization(state.session_state())
-        .expect("unrelated older owner remains pending");
     assert!(
-        pending
-            .challenges
-            .iter()
-            .any(|challenge| challenge.attempt_id.as_deref() == sibling["attemptId"].as_str())
+        get_pending_authorization(state.session_state()).is_none(),
+        "all pending callbacks belong to the cancelled turn"
     );
-    assert!(
-        !pending
-            .challenges
+    let cancelled_events = events(&fixture, &id).await;
+    assert_eq!(
+        cancelled_events
             .iter()
-            .any(|challenge| challenge.attempt_id.as_deref() == followup["attemptId"].as_str())
+            .filter(|event| event["type"] == "action.result"
+                && event["data"]["result"]["output"]["tool"]["result"] == "not_run")
+            .count(),
+        2
     );
     fixture.close().await;
-    let reopened = Fixture::open(&path).await;
+    let reopened = Fixture::open(&path, audit.clone()).await;
     deliver_callback(&reopened, &followup).await;
     drive(&reopened, &id).await;
     assert_eq!(
@@ -659,12 +729,10 @@ async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_
     drive(&reopened, &id).await;
     assert_eq!(
         audit.completed.lock().unwrap().as_slice(),
-        &["example".to_string(), "unrelated".to_string()]
+        &["example".to_string()]
     );
-    assert_eq!(
-        audit.executed.lock().unwrap().as_slice(),
-        &["sibling".to_string()]
-    );
+    assert!(audit.executed.lock().unwrap().is_empty());
+    assert_eq!(audit.models.load(Ordering::SeqCst), 1);
     let completed = events(&reopened, &id).await;
     assert_eq!(
         completed
@@ -679,7 +747,7 @@ async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_
             .iter()
             .filter(|event| event["type"] == "authorization.completed"
                 && event["data"]["attemptId"] == sibling["attemptId"]
-                && event["data"]["outcome"] == "authorized")
+                && event["data"]["outcome"] == "failed")
             .count(),
         1
     );
@@ -688,6 +756,19 @@ async fn cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_
 
 #[tokio::test]
 async fn held_signin_cancellation_and_sibling_callbacks_use_one_sequential_native_fixture() {
-    exact_held_signin_cancel_through_session_inbox_survives_sqlite_reopen_and_late_callback().await;
-    cancel_newer_held_owner_preserves_older_sibling_callback_across_sqlite_reopen().await;
+    Box::pin(
+        exact_held_signin_cancel_through_session_inbox_survives_sqlite_reopen_and_late_callback(),
+    )
+    .await;
+    Box::pin(
+        held_turn::partial_callbacks_and_followup_signin_complete_once_inside_one_turn_after_reopen(
+        ),
+    )
+    .await;
+    Box::pin(
+        cancelling_one_held_turn_retires_followup_and_sibling_callbacks_across_sqlite_reopen(),
+    )
+    .await;
+    Box::pin(held_turn::foreign_text_waits_for_signin_owner()).await;
+    Box::pin(held_turn::steering_and_reset_retire_the_signin_and_captured_call()).await;
 }

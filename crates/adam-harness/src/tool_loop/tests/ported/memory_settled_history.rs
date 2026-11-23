@@ -454,7 +454,16 @@ async fn inline_authorization_interrupt_captures_interrupt_history_including_com
     )
     .await
     .unwrap();
-    let captured = assert_completion(&observed, &result);
+    assert!(
+        completions(&observed).is_empty(),
+        "an unresolved sign-in has not completed owning history"
+    );
+    assert!(
+        crate::prompt_selection::current_authorization_hold(&result.session)
+            .unwrap()
+            .is_some()
+    );
+    let captured = result.session.history.clone();
     assert!(
         text_of(&captured).contains("completed-sibling-marker"),
         "the base session is stale: interrupt.history owns this completed sibling result"

@@ -348,7 +348,7 @@ async fn refused_and_accepted_old_approval_answers_do_not_settle_the_fresh_quest
 }
 
 #[tokio::test]
-async fn real_signin_producer_keeps_its_existing_conversation_epilogue() {
+async fn real_signin_producer_retains_its_original_conversation_turn() {
     let attempts = StdArc::new(AtomicUsize::new(0));
     let mut tool =
         HarnessToolDefinition::new("signin", "Sign in", object(json!({"type":"object"})));
@@ -391,18 +391,46 @@ async fn real_signin_producer_keeps_its_existing_conversation_epilogue() {
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
     assert_eq!(model.calls(), 1);
     assert_eq!(count(&collector, "authorization.required"), 1);
-    assert_eq!(count(&collector, "turn.completed"), 1);
-    assert_eq!(count(&collector, "session.waiting"), 1);
+    assert_eq!(count(&collector, "turn.completed"), 0);
+    assert_eq!(count(&collector, "session.waiting"), 0);
     assert!(
         crate::prompt_selection::current_question_hold(&parked.session)
             .unwrap()
             .is_none()
     );
-    assert!(
-        get_harness_emission_state(parked.session.state.as_ref())
-            .turn_id
-            .is_empty()
+    assert_eq!(
+        get_harness_emission_state(parked.session.state.as_ref()).turn_id,
+        "turn_0"
     );
+    assert_eq!(
+        crate::prompt_selection::current_authorization_hold(&parked.session)
+            .unwrap()
+            .unwrap()
+            .turn_id,
+        "turn_0"
+    );
+    let schema = object(json!({"type":"object","properties":{"result":{"type":"string"}}}));
+    let waiting = harness
+        .run_step(
+            parked.session,
+            Some(StepInput {
+                context: Some(vec!["pending context".into()]),
+                client_context: Some(vec!["pending client context".into()]),
+                output_schema: Some(schema.clone()),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(waiting.next.is_park());
+    assert_eq!(model.calls(), 1, "metadata cannot advance a held sign-in");
+    let deferred = crate::pending_input_batches::get_deferred_step_input(&waiting.session).unwrap();
+    assert_eq!(deferred.context, Some(vec!["pending context".into()]));
+    assert_eq!(
+        deferred.client_context,
+        Some(vec!["pending client context".into()])
+    );
+    assert_eq!(deferred.output_schema, Some(schema));
 }
 
 #[tokio::test]

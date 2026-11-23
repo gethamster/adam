@@ -4154,8 +4154,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial approval owning-turn implementation verified with2233 distinct tests. Exact original publication holds, partial/refused answers, owner steering/cancel/reset, accepted audit/unstarted not_run calls, queued foreign text and ignored late answers are qualified. Sign-in owning-turn lifetime and full held-human acceptance remain open. See docs/upstream/integration/eve-held-approval-turn-20261123.json. No whole gap credit, SDK consumer or Hamster deployment.",
+        "reason": "Partial implementation update: held-human-input-turn-lifecycle shipped at 1d4e102d07c9f5d202d4ed0509441576ecb8ec3d, with focused behavior verification in docs/upstream/integration/eve-held-signin-turn-20261123.json. This source still contributes open gaps: single-grant-sign-in-deduplication, deferred-callable-catalog, slack-human-input-control-retirement. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-held-signin-turn-20261123.json",
           "docs/upstream/integration/eve-held-approval-turn-20261123.json",
           "docs/upstream/integration/eve-signin-requester-20261118.json",
           "docs/upstream/integration/eve-slack-installation-principal-20261118.json",

@@ -130,6 +130,7 @@ pub struct TakeNextOptions {
 /// The owner's ordered input queue.
 #[derive(Debug, Default)]
 pub struct SessionInputQueue {
+    pending_authorization_ids: BTreeSet<String>,
     native_positions: BTreeMap<u64, InboxPosition>,
     native_origins: BTreeMap<u64, Vec<super::delivery_state::DeliveryOrigin>>,
     control_origins: BTreeMap<SessionControl, Vec<super::delivery_state::DeliveryOrigin>>,
@@ -213,6 +214,12 @@ impl SessionInputQueue {
     }
     pub(crate) fn bind_current_hold(&mut self, session: &adam_harness::types::HarnessSession) {
         self.held_admission = HeldAdmission::for_session(session);
+        self.pending_authorization_ids =
+            adam_harness::authorization::get_pending_authorization(session.state.as_ref())
+                .into_iter()
+                .flat_map(|pending| pending.challenges)
+                .map(|challenge| adam_harness::authorization::authorization_attempt_key(&challenge))
+                .collect();
         let live = self
             .entries
             .iter()
@@ -559,6 +566,8 @@ impl SessionInputQueue {
                     .input_responses
                     .as_ref()
                     .is_some_and(|responses| !responses.is_empty())
+                    || authorization_attempt_id(payload)
+                        .is_some_and(|id| self.pending_authorization_ids.contains(&id))
             });
             let held_later = self.held_admission.is_held()
                 && self
@@ -689,13 +698,11 @@ impl SessionInputQueue {
         })
     }
 
-    fn take_next_eligible(
-        &mut self,
-        cohorts: &TaskCohorts,
-        options: &TakeNextOptions,
-        eligible: Option<&BTreeSet<u64>>,
-    ) -> SessionResult<Option<SessionInputSelection>> {
-        let expected = &options.expected_attempt_ids;
+    pub(super) fn take_bound_authorizations(&mut self) -> Option<Vec<DeliverPayload>> {
+        self.take_authorizations(&self.pending_authorization_ids.clone())
+    }
+
+    fn take_authorizations(&mut self, expected: &BTreeSet<String>) -> Option<Vec<DeliverPayload>> {
         self.entries.retain(|entry| match entry {
             QueuedSessionInput::Authorization { attempt_id, .. } => expected.contains(attempt_id),
             _ => true,
@@ -723,10 +730,22 @@ impl SessionInputQueue {
                     .collect();
                 self.entries
                     .retain(|entry| !matches!(entry, QueuedSessionInput::Authorization { .. }));
-                return Ok(Some(SessionInputSelection::AuthorizationResume {
-                    payloads,
-                }));
+                return Some(payloads);
             }
+        }
+        None
+    }
+
+    fn take_next_eligible(
+        &mut self,
+        cohorts: &TaskCohorts,
+        options: &TakeNextOptions,
+        eligible: Option<&BTreeSet<u64>>,
+    ) -> SessionResult<Option<SessionInputSelection>> {
+        if let Some(payloads) = self.take_authorizations(&options.expected_attempt_ids) {
+            return Ok(Some(SessionInputSelection::AuthorizationResume {
+                payloads,
+            }));
         }
         let Some(index) = self.next_actionable_index(
             cohorts,

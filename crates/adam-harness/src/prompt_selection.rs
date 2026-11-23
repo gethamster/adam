@@ -328,6 +328,61 @@ pub fn current_approval_hold(session: &HarnessSession) -> HarnessResult<Option<A
     approval_hold_for_turn(session, &emission.turn_id)
 }
 
+/// Original authorization publications keeping the current turn open. Selectors are not consent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorizationHold {
+    pub turn_id: String,
+    pub attempt_ids: Vec<String>,
+    pub owners: Vec<String>,
+}
+
+pub fn authorization_hold_for_turn(
+    session: &HarnessSession,
+    turn_id: &str,
+) -> HarnessResult<Option<AuthorizationHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    if turn_id.is_empty() || emission.turn_id != turn_id {
+        return Ok(None);
+    }
+    let Some(pending) = crate::authorization::get_pending_authorization(session.state.as_ref())
+    else {
+        if session
+            .state_value(crate::authorization::PENDING_AUTHORIZATION_KEY)
+            .is_some()
+        {
+            return Err(invalid());
+        }
+        return Ok(None);
+    };
+    let mut attempts = BTreeSet::new();
+    for challenge in &pending.challenges {
+        if crate::clear_context::authorization_coordinates(session.state.as_ref(), challenge)?
+            .is_some_and(|event| event.turn_id == turn_id && event.sequence == emission.sequence)
+        {
+            attempts.insert(crate::authorization::authorization_attempt_key(challenge));
+        }
+    }
+    if attempts.is_empty() {
+        return Ok(None);
+    }
+    let owners = crate::clear_context::authorization_publication_owners(session, None)?;
+    if owners.len() != attempts.len() {
+        return Err(invalid());
+    }
+    Ok(Some(AuthorizationHold {
+        turn_id: turn_id.into(),
+        attempt_ids: attempts.into_iter().collect(),
+        owners,
+    }))
+}
+
+pub fn current_authorization_hold(
+    session: &HarnessSession,
+) -> HarnessResult<Option<AuthorizationHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    authorization_hold_for_turn(session, &emission.turn_id)
+}
+
 /// Selectors for a captured budget prompt on the actual unfinished turn. These values are
 /// read-only: Session must verify their persisted native publication before cancellation.
 #[derive(Clone, Debug, PartialEq, Eq)]

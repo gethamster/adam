@@ -530,11 +530,11 @@ async fn signin_rejected_completion_reports_failed_and_never_authorized_or_execu
     assert_eq!(completed[0]["data"]["outcome"], "failed");
     assert_eq!(completed[0]["data"]["reason"], "invalid_grant");
     let execution_turn = completed[0]["data"]["turnId"].as_str().unwrap().to_string();
-    assert_ne!(original_turn, execution_turn);
+    assert_eq!(original_turn, execution_turn);
     assert_eq!(
         audit.starts.load(Ordering::SeqCst),
         1,
-        "terminal failure cannot start the same grant again in the rebound execution turn"
+        "terminal failure cannot start the same grant again in the owning turn"
     );
     assert_eq!(audit.completions.load(Ordering::SeqCst), 1);
     assert!(audit.executions.lock().is_empty());
@@ -569,7 +569,7 @@ async fn signin_rejected_completion_reports_failed_and_never_authorized_or_execu
             original_turn.clone(),
             execution_turn.clone()
         ],
-        "the resumed authored callback keeps its original context, while a fresh call belongs to the current execution turn"
+        "the resumed callback and fresh call retain the same original owning turn"
     );
     assert!(
         !events
