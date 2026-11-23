@@ -97,7 +97,36 @@
     ]
   },
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "827703d05faa87ca7a46a2850ffab284cc220a17",
+    "original_build_id": "35f851323ace24cde1faf075c04986ee0151eaedae550cad830a2862e4a69064",
+    "signed_generation": 7583,
+    "artifact": {
+      "bytes": 23105368,
+      "sha256": "bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/827703d05faa87ca7a46a2850ffab284cc220a17/bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T09:17:19+00:00",
+      "queued": "2026-11-23T09:17:25+00:00",
+      "started": "2026-11-23T09:32:57+00:00",
+      "finished": "2026-11-23T09:38:36+00:00",
+      "independent_publication_observed": "2026-11-23T09:39:09.548627+00:00",
+      "fresh_cli_smoke": "2026-11-23T09:39:14.735073+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1315.735073,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-session-question-routing/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "212bc8fe0e1cbce05e23a1f9b01eb480bee1d6becfc58c31d2c6e827a93ce7b1",
+    "packet_manifest_sha256": "39ac29ebb3588f619f11118a36d56d9964fd029064d089a4a56f43f56549eeac",
+    "packet_files": 17,
+    "observer": "32240 completed0; never poll",
+    "whole_gap_credit": 1,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Whole ordered-question P1 Source/test publication and fresh CLI packaging. Native1102 SDK behavior separately qualified; no consumer or tenant deployment.",
+    "archive_differs_from_last_verified_7555": false
   },
   "schema_version": 1,
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",

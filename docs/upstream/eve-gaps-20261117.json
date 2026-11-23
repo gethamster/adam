@@ -69,7 +69,7 @@
     },
     "integrations": {
       "title": "Installable integrations and registry resources",
-      "consequence": "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+      "consequence": "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
     }
   },
   "priority_counts": {
@@ -1728,7 +1728,7 @@
         "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
         "verification": "Passed381 distinct outer native tests: fullSubagents376, actual compiled task_activity4, existing dynamic SQLite OS-process driver1 over7 children/6restore branches (children not added). Static actualEngine/SQLite before-after commit, concurrent one-POST, warm/cold owner replay and modern create/cancel/reset owner consumers pass; real loopback redirect/credential and dynamic restart are separate layers. Strict production and actual task/cold native targets,11-path fmt/diff pass. Root verified11 source hashes,57 artifacts,exact full patch and381 raw distinct PASS names.",
         "requested_scope_complete": false,
-        "scope": "Durable static dispatch uncertainty/reservation guard and receipt consumers; accepted-version/current2–3 negotiation/callback contract remains unimplemented.",
+        "scope": "Durable static dispatch uncertainty/reservation guard and receipt consumers; accepted-version/current2\u20133 negotiation/callback contract remains unimplemented.",
         "runtime_sdk_deployed": false,
         "hamster_deployment": "excluded_by_user"
       },
@@ -1781,7 +1781,7 @@
         "evidence": "docs/upstream/integration/eve-remote-start-disposition-20261119.json",
         "verification": "Passed381 distinct outer native tests: fullSubagents376, actual compiled task_activity4, existing dynamic SQLite OS-process driver1 over7 children/6restore branches (children not added). Static actualEngine/SQLite before-after commit, concurrent one-POST, warm/cold owner replay and modern create/cancel/reset owner consumers pass; real loopback redirect/credential and dynamic restart are separate layers. Strict production and actual task/cold native targets,11-path fmt/diff pass. Root verified11 source hashes,57 artifacts,exact full patch and381 raw distinct PASS names.",
         "requested_scope_complete": false,
-        "scope": "Durable static dispatch uncertainty/reservation guard and receipt consumers; accepted-version/current2–3 negotiation/callback contract remains unimplemented.",
+        "scope": "Durable static dispatch uncertainty/reservation guard and receipt consumers; accepted-version/current2\u20133 negotiation/callback contract remains unimplemented.",
         "runtime_sdk_deployed": false,
         "hamster_deployment": "excluded_by_user"
       },
@@ -1910,7 +1910,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "56dab0b57651840e30fee8a35e3c2a3ee0df4ae7",
-        "verification": "675 distinct named tests across five complete targets: Protocol166, Session439 (two pre-existing ignored), Workflow39, unfiltered actual Session/SQLite target28 in263.37s, and Workflow receipt integration3. Two scoped strict commands and formatting12 Rust files/fullpatch/Markdown whitespace pass. Root verified13 exact Git/worktree/archive/full-index patch paths,84 nonoutput artifacts,137 retained external files and lossless logical readback of three executables plus119 SQLite/WAL/support database files, without creating derived database copies. Initial failed Session subset, two27/1 actual runs, focused repeats and internal journeys add no count. Strict decoding remains strict; presentation recognizer uses existing identifier bounds and public-metadata identity precedence without transport fallback on malformed metadata. Only backend-registered original HookReceived source/principal/ordinal/kind can admit; store guards reject consumption and any unsupported settlement other than Failed/turnNone/exact original reason/errorNone. Shared admission handles idle/active paths; immutable prewarm and real native terminal transactions retain ordered start/admission/failure across normal end, RunFailed and RunCancelled. Internal/reserved or unrecognized-ID input receives no fabricated receipt; invalid controls cannot eagerly interrupt the live provider. Actual SQLite verifies original approval and effect once, no steering/policy change, named failure and live session, deferred unknown with known controls, end-before-first-message, admin faults, physical postcommit ACK loss, cold exact receipt reads and source negatives. Qualification corrected the test fault matcher to target typed CommitLine facts instead of an empty ownership probe, preserving legacy matching. It also fixed a test-only Fixture lifetime gap: process setup now remains exclusive through HTTP/server/runtime/database cleanup; old successor receipt tests additionally require Default retention and no expiry. Production retention and TestRuntime API remain unchanged. Final actual source729→56 differs only by three mechanically equivalent Clippy guards in two files, explicitly bridged without executable relabelling. Required failures and final proof remain within the unchanged256MiB output class (259433117B);117 exact verified disposable original directories retired, sealed copies and protected runtime128/eval12/lock/financial/xtask/6257 preserved. Original automatic build 20926eec is publication-qualified through signed generation 6976. Fresh actual Linux CLI version/help passed at 2026-11-21T04:30:07.888213Z, 1004.888213 seconds after commit (15 seconds queued, 942 seconds building). Root verified 18 sealed artifacts, both saved signatures against the established prior key, and exact source/tree/recipe/descriptor/retained-public archive bindings. New archive 35fb1e62 is verified. Native SDK behavior remains separately proven by 675 tests; no SDK consumer, System, tenant or Hamster deployment.",
+        "verification": "675 distinct named tests across five complete targets: Protocol166, Session439 (two pre-existing ignored), Workflow39, unfiltered actual Session/SQLite target28 in263.37s, and Workflow receipt integration3. Two scoped strict commands and formatting12 Rust files/fullpatch/Markdown whitespace pass. Root verified13 exact Git/worktree/archive/full-index patch paths,84 nonoutput artifacts,137 retained external files and lossless logical readback of three executables plus119 SQLite/WAL/support database files, without creating derived database copies. Initial failed Session subset, two27/1 actual runs, focused repeats and internal journeys add no count. Strict decoding remains strict; presentation recognizer uses existing identifier bounds and public-metadata identity precedence without transport fallback on malformed metadata. Only backend-registered original HookReceived source/principal/ordinal/kind can admit; store guards reject consumption and any unsupported settlement other than Failed/turnNone/exact original reason/errorNone. Shared admission handles idle/active paths; immutable prewarm and real native terminal transactions retain ordered start/admission/failure across normal end, RunFailed and RunCancelled. Internal/reserved or unrecognized-ID input receives no fabricated receipt; invalid controls cannot eagerly interrupt the live provider. Actual SQLite verifies original approval and effect once, no steering/policy change, named failure and live session, deferred unknown with known controls, end-before-first-message, admin faults, physical postcommit ACK loss, cold exact receipt reads and source negatives. Qualification corrected the test fault matcher to target typed CommitLine facts instead of an empty ownership probe, preserving legacy matching. It also fixed a test-only Fixture lifetime gap: process setup now remains exclusive through HTTP/server/runtime/database cleanup; old successor receipt tests additionally require Default retention and no expiry. Production retention and TestRuntime API remain unchanged. Final actual source729\u219256 differs only by three mechanically equivalent Clippy guards in two files, explicitly bridged without executable relabelling. Required failures and final proof remain within the unchanged256MiB output class (259433117B);117 exact verified disposable original directories retired, sealed copies and protected runtime128/eval12/lock/financial/xtask/6257 preserved. Original automatic build 20926eec is publication-qualified through signed generation 6976. Fresh actual Linux CLI version/help passed at 2026-11-21T04:30:07.888213Z, 1004.888213 seconds after commit (15 seconds queued, 942 seconds building). Root verified 18 sealed artifacts, both saved signatures against the established prior key, and exact source/tree/recipe/descriptor/retained-public archive bindings. New archive 35fb1e62 is verified. Native SDK behavior remains separately proven by 675 tests; no SDK consumer, System, tenant or Hamster deployment.",
         "evidence": "docs/upstream/integration/eve-unsupported-controls-20261120.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -1926,7 +1926,7 @@
         "Independently deployed remote callers require compatible negotiation and callbacks."
       ],
       "requirements": [
-        "Delegated remote creates must negotiate and persist supported protocols 2–3. Missing/1/unsupported numeric versions receive a clean pre-admission 409 mismatch; malformed supplied types receive 400. Callback and authenticated child-answer transport use the agreed protocol and original parent-owned child/source coordinates. Supported protocol-2 interactions translate without granting the parent authority over child approvals or sign-ins. Existing native client paths remain until their owning consumers migrate coherently."
+        "Delegated remote creates must negotiate and persist supported protocols 2\u20133. Missing/1/unsupported numeric versions receive a clean pre-admission 409 mismatch; malformed supplied types receive 400. Callback and authenticated child-answer transport use the agreed protocol and original parent-owned child/source coordinates. Supported protocol-2 interactions translate without granting the parent authority over child approvals or sign-ins. Existing native client paths remain until their owning consumers migrate coherently."
       ],
       "consequences": [
         "Legacy/current caller differences are not validated and routed explicitly, risking rejection or wrong callback shape."
@@ -2595,7 +2595,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "6e480e01b3158119dfa04b73cc0604b09bf45594",
-        "verification": "1,291 distinct current native tests pass: coherent full Harness 1,271, Session usage handoff 17, actual steered SQLite outer 1 (4.32 seconds), full instrumentation consumer 1 (67.22 seconds), and prior streamed-input actual 1. Focused subsets and internal journeys are unadded. Three strict commands, formatting seven files and whitespace pass. Root verified 147 artifacts, 89 external references and seven exact Git source paths/full-index patch/tar; every final gate binds the final source bytes. An actually announced current open step interrupted by steering emits one existing StepCompleted/Other on its original instrumented sink before correction/advance. Only generation admission is bypassed; native caller, hooks, fencing and explicit abort remain. Optional usage copies the latest actual typed observation, preserving absent dimensions without aggregate inference or another charge. Real SQLite journeys cover no Finish, observed Finish, later no Finish on the same session and explicit cancellation. A genuine normal-terminal hook-error/steering race first reproduced duplicate Stop+Other; the retained regression now preserves the original error and prevents retry, continuation and duplicate terminal without claiming failed sink ACK. The new asynchronous publication returns Unit before existing synchronous result construction, avoiding this batch’s stack regression. Existing consumer fault fixtures now target actual JSON event types rather than counting three legitimate empty ownership probes per event; retry, prefix, paid usage, native facts, exhaustion and reopen assertions remain. Four failed stack candidates, canonical count failure, initial preamble oracle and RED are preserved and excluded; no canonical baseline PASS/exception or generic proxy/MemoryStore/SQLite stack closure. Inherited lock d34 and protected state remain unchanged. No v27, provider identity, sign-in lifetime, live provider, VM or deployment claim. Original automatic build 066e964d published signed 6894; fresh Linux CLI version/help passed at 16:43:20 UTC, 253.615172 seconds from commit (16 seconds queue/195 seconds build). Root verified 18 sealed artifacts and both saved signatures/trusted key/source-tree/recipe/archive. Same prior archive bytes have fresh execution and a new signed source binding. No deployment.",
+        "verification": "1,291 distinct current native tests pass: coherent full Harness 1,271, Session usage handoff 17, actual steered SQLite outer 1 (4.32 seconds), full instrumentation consumer 1 (67.22 seconds), and prior streamed-input actual 1. Focused subsets and internal journeys are unadded. Three strict commands, formatting seven files and whitespace pass. Root verified 147 artifacts, 89 external references and seven exact Git source paths/full-index patch/tar; every final gate binds the final source bytes. An actually announced current open step interrupted by steering emits one existing StepCompleted/Other on its original instrumented sink before correction/advance. Only generation admission is bypassed; native caller, hooks, fencing and explicit abort remain. Optional usage copies the latest actual typed observation, preserving absent dimensions without aggregate inference or another charge. Real SQLite journeys cover no Finish, observed Finish, later no Finish on the same session and explicit cancellation. A genuine normal-terminal hook-error/steering race first reproduced duplicate Stop+Other; the retained regression now preserves the original error and prevents retry, continuation and duplicate terminal without claiming failed sink ACK. The new asynchronous publication returns Unit before existing synchronous result construction, avoiding this batch\u2019s stack regression. Existing consumer fault fixtures now target actual JSON event types rather than counting three legitimate empty ownership probes per event; retry, prefix, paid usage, native facts, exhaustion and reopen assertions remain. Four failed stack candidates, canonical count failure, initial preamble oracle and RED are preserved and excluded; no canonical baseline PASS/exception or generic proxy/MemoryStore/SQLite stack closure. Inherited lock d34 and protected state remain unchanged. No v27, provider identity, sign-in lifetime, live provider, VM or deployment claim. Original automatic build 066e964d published signed 6894; fresh Linux CLI version/help passed at 16:43:20 UTC, 253.615172 seconds from commit (16 seconds queue/195 seconds build). Root verified 18 sealed artifacts and both saved signatures/trusted key/source-tree/recipe/archive. Same prior archive bytes have fresh execution and a new signed source binding. No deployment.",
         "evidence": "docs/upstream/integration/eve-steered-step-completion-20261120.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -2943,7 +2943,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "44bc9f4e32597f4ade99f97769140752df9e42f1",
-        "verification": "Passed304 distinct native tests: fullChannel302 includes4newregistry tests, actualRuntime ChannelCodec2 includes1newrestoration-to-context journey. Missing top-level seed fields restored through existing shallowmerge; stored null/falsy/scalar/array/nested values override, live exactsnapshot replacement/noSeed/nestedisolation/deletion→JSON restoration preserved. StrictChannel+Runtimeproduction andChannel owninglib-tests,2-path fmt/diff pass. Rootverified2sources,27artifacts,exactfullpatch and304rawPASSnames. Runtimeproduction byte-identical. Firstresource guard stoppedbeforetests; scoped4inactiveexecutable reclamations preservedproof/hardlimit. NoDB/OS/fullSession/provider/deployment claim.",
+        "verification": "Passed304 distinct native tests: fullChannel302 includes4newregistry tests, actualRuntime ChannelCodec2 includes1newrestoration-to-context journey. Missing top-level seed fields restored through existing shallowmerge; stored null/falsy/scalar/array/nested values override, live exactsnapshot replacement/noSeed/nestedisolation/deletion\u2192JSON restoration preserved. StrictChannel+Runtimeproduction andChannel owninglib-tests,2-path fmt/diff pass. Rootverified2sources,27artifacts,exactfullpatch and304rawPASSnames. Runtimeproduction byte-identical. Firstresource guard stoppedbeforetests; scoped4inactiveexecutable reclamations preservedproof/hardlimit. NoDB/OS/fullSession/provider/deployment claim.",
         "evidence": "docs/upstream/integration/eve-channel-seed-restoration-20261119.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -3330,7 +3330,7 @@
         "An old completed Telegram challenge can be reshown and long histories require unbounded scans; Teams can name the wrong sign-in participant."
       ],
       "acceptance": [
-        "Required→completed yields no pending reveal; interleaved attempts preserve only active matches; long history remains bounded and approval responder labels identify that responder."
+        "Required\u2192completed yields no pending reveal; interleaved attempts preserve only active matches; long history remains bounded and approval responder labels identify that responder."
       ],
       "depends_on": [],
       "source_records": [
@@ -4872,7 +4872,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "2629bd749b262f57c63f5799c77841b04c8bf984",
-        "verification": "1280 distinct tests pass: fullHarness1232, Memory47 and actualSession existingouter1. Eleven new Harness functions and all original/new Session subjourneys are included, not added. Four strict gates and rustfmt8/diff pass. Root verified73 artifacts,two durable executables/preservation receipt,eight exact Git/file/tar source paths/full patch and compiled7895→final2629 metadata-only bridge. Three frozen production paths retain exact accepted3971 intake/3893 terminal composition. Every native owning completion supplies settled history out of band to TurnCompleted; wire and existing public four-argument helper stay compatible. Actual prose/structured Conversation/Task, approval/resolved coordination/question/authorization, deferredTask, usage-limit and quietStop matrices prove correct owner snapshots, structured persistence before capture, interrupt sibling results, unchanged pending work/effects and no synthetic output. Actual Session producer→lifecycle→scoped versioned in-memory backend→same-session next actual model request recalls one capture with user+assistant marker/stable operation ID. Bob remains isolated; failing capture provider cannot suppress healthy sibling or successful turn. Original tool-authored memory journey retained. Three fixtures needed real scoped approval context; Memory helper only initializes canonical static-model-reference None, preserving all assertions. Initial8/3,diagnostic0/1 and35/12 failures retained/unadded. No OSrestart/durablecaptureACK/arbitrary lost-ACK exactly-once/backfill/trace4720 claim. Original automatic CLI publication is qualified through signed6819 and fresh Linux CLI in1121.853996s (queue15s/build1060s). Root verified20 artifacts and both saved signatures/trustedkey/source-tree-recipe/archive. Same prior CLI archive has fresh actual execution and a new signed source binding; native SDK behavior and CLI packaging remain separate. No liveprovider/SDKconsumer/Hamster deployment.",
+        "verification": "1280 distinct tests pass: fullHarness1232, Memory47 and actualSession existingouter1. Eleven new Harness functions and all original/new Session subjourneys are included, not added. Four strict gates and rustfmt8/diff pass. Root verified73 artifacts,two durable executables/preservation receipt,eight exact Git/file/tar source paths/full patch and compiled7895\u2192final2629 metadata-only bridge. Three frozen production paths retain exact accepted3971 intake/3893 terminal composition. Every native owning completion supplies settled history out of band to TurnCompleted; wire and existing public four-argument helper stay compatible. Actual prose/structured Conversation/Task, approval/resolved coordination/question/authorization, deferredTask, usage-limit and quietStop matrices prove correct owner snapshots, structured persistence before capture, interrupt sibling results, unchanged pending work/effects and no synthetic output. Actual Session producer\u2192lifecycle\u2192scoped versioned in-memory backend\u2192same-session next actual model request recalls one capture with user+assistant marker/stable operation ID. Bob remains isolated; failing capture provider cannot suppress healthy sibling or successful turn. Original tool-authored memory journey retained. Three fixtures needed real scoped approval context; Memory helper only initializes canonical static-model-reference None, preserving all assertions. Initial8/3,diagnostic0/1 and35/12 failures retained/unadded. No OSrestart/durablecaptureACK/arbitrary lost-ACK exactly-once/backfill/trace4720 claim. Original automatic CLI publication is qualified through signed6819 and fresh Linux CLI in1121.853996s (queue15s/build1060s). Root verified20 artifacts and both saved signatures/trustedkey/source-tree-recipe/archive. Same prior CLI archive has fresh actual execution and a new signed source binding; native SDK behavior and CLI packaging remain separate. No liveprovider/SDKconsumer/Hamster deployment.",
         "evidence": "docs/upstream/integration/eve-settled-memory-history-20261120.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -5086,7 +5086,7 @@
         "Primary session correctness or client compatibility"
       ],
       "requirements": [
-        "Native normalizes v21–24 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion."
+        "Native normalizes v21\u201324 into v25 and rejects26/27. It lacks current fact-line rendering of prior stored session events, stateful prefix reconstruction with stored-line cursor markers, lifecycle closure and saved-array conversion."
       ],
       "consequences": [
         "A current v27 client cannot attach to native older history; a protocol upgrade without this history path loses readable conversations and interactions."
@@ -6175,7 +6175,7 @@
       "status": "implemented",
       "resolution": {
         "source_commit": "3769e281a8a677325c766b4ca8d87617ca51bdd8",
-        "verification": "70 focused native checks passed across real MCP HTTP/SSE/MRTR/concurrency/cancel/401, OpenAPI arguments/headers/Required/anonymous, same-provider/authKey principal cache isolation, no authorization memo/signal, private winning capture, off-wire forgery, lifetime and full SQLite partial Bob/Carol winners→actual headers. Strict five owning libraries/Connections tests/SQLite target Clippy and formatting passed.",
+        "verification": "70 focused native checks passed across real MCP HTTP/SSE/MRTR/concurrency/cancel/401, OpenAPI arguments/headers/Required/anonymous, same-provider/authKey principal cache isolation, no authorization memo/signal, private winning capture, off-wire forgery, lifetime and full SQLite partial Bob/Carol winners\u2192actual headers. Strict five owning libraries/Connections tests/SQLite target Clippy and formatting passed.",
         "evidence": "docs/upstream/integration/eve-connection-approver-20261118.json",
         "runtime_sdk_deployed": false,
         "requested_scope_complete": true,
@@ -8159,7 +8159,7 @@
         "A failed or cancelled operation can remain running or appear successful in client and ACP views."
       ],
       "acceptance": [
-        "Replay receipt→partial→task settlement, withdrawn approval, isError-only result, failed turn and disconnected stream through clients/ACP; states and final output agree without extra output events."
+        "Replay receipt\u2192partial\u2192task settlement, withdrawn approval, isError-only result, failed turn and disconnected stream through clients/ACP; states and final output agree without extra output events."
       ],
       "depends_on": [
         "v27-delivery-line-facts"
@@ -10834,7 +10834,7 @@
         "Start idempotent sandbox/skill preparation at turn start and optionally while waiting for first input; distinguish raw open from fully prepared get, drain before teardown, and guard concurrent state-delta adoption."
       ],
       "consequences": [
-        "Sandbox startup and skill hydration add avoidable first-tool latency; naïve background work could race teardown or overwrite newer durable state."
+        "Sandbox startup and skill hydration add avoidable first-tool latency; na\u00efve background work could race teardown or overwrite newer durable state."
       ],
       "acceptance": [
         "Use blocked sandbox startup and a model stub: model starts immediately, first tool waits for preparation, attachments use raw open, teardown drains work and concurrent turn state is not overwritten."
@@ -20302,7 +20302,7 @@
         "Provide a separately mountable desktop computer-use tool and its install/start helpers."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Provide a separately mountable desktop computer-use tool and its install/start helpers."
@@ -20332,7 +20332,7 @@
         "Installable Sanity MCP definition with initialize-only protocol mode and OAuth setup is missing."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Installable Sanity MCP definition with initialize-only protocol mode and OAuth setup is missing."
@@ -20362,7 +20362,7 @@
         "Installable, principal-scoped Hindsight memory provider is absent."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Provide an installable native Hindsight memory integration and verify the authored agent builds.",
@@ -20393,7 +20393,7 @@
         "Native registry/catalog adaptation for FLORA MCP registry connection with OAuth identity and always-approval at agents.flora.ai/mcp."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for FLORA MCP registry connection with OAuth identity and always-approval at agents.flora.ai/mcp."
@@ -20422,7 +20422,7 @@
         "Native registry/catalog adaptation for Oodle OTLP instrumentation registry entry with redacted inputs/outputs and instance/API-key headers; generic native OTLP primitives already exist."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Oodle OTLP instrumentation registry entry with redacted inputs/outputs and instance/API-key headers; generic native OTLP primitives already exist."
@@ -20451,7 +20451,7 @@
         "Native registry/catalog adaptation for Firecrawl MCP registry connection with server-side bearer API key and always-approval at mcp.firecrawl.dev/v2/mcp."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Firecrawl MCP registry connection with server-side bearer API key and always-approval at mcp.firecrawl.dev/v2/mcp."
@@ -20480,7 +20480,7 @@
         "Native registry/catalog adaptation for Sent MCP registry connection with user OAuth, reviewed tool allowlist, and per-operation write approval."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Sent MCP registry connection with user OAuth, reviewed tool allowlist, and per-operation write approval."
@@ -20509,7 +20509,7 @@
         "Native registry/catalog adaptation for Memanto external memory-provider integration and registry entry, scoped by principal with automatic capture explicitly disabled; the upstream adapter implementation is external to this patch."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Memanto external memory-provider integration and registry entry, scoped by principal with automatic capture explicitly disabled; the upstream adapter implementation is external to this patch."
@@ -20538,7 +20538,7 @@
         "Native registry/catalog adaptation for Waydock MCP registry connection with scoped bearer key, known read-only exceptions, and approval for writes/unknown tools."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Waydock MCP registry connection with scoped bearer key, known read-only exceptions, and approval for writes/unknown tools."
@@ -20567,7 +20567,7 @@
         "Native registry/catalog adaptation for Nimble external search/extraction/research extension registry mount with approval required for every billable agent_start; external extension implementation is not in this patch."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Native registry/catalog adaptation for Nimble external search/extraction/research extension registry mount with approval required for every billable agent_start; external extension implementation is not in this patch."
@@ -20598,7 +20598,7 @@
         "No native curated Link extension supplies wallet tools/skills and application-owned per-user authorization setup."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog.",
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog.",
         "Users cannot discover/install the documented integration with its scoped configuration."
       ],
       "acceptance": [
@@ -23146,7 +23146,7 @@
         "Computer-use Firefox profile, including ESR153 address-bar styling"
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Computer-use extension and maintained Firefox ESR bootstrap/profile",
@@ -23177,7 +23177,7 @@
         "Installable code-extension registry item and corresponding discovery policy."
       ],
       "consequences": [
-        "A reusable integration available upstream cannot be installed or used through Adam’s supported catalog."
+        "A reusable integration available upstream cannot be installed or used through Adam\u2019s supported catalog."
       ],
       "acceptance": [
         "Verify the supported native path satisfies: Installable code-extension registry item and corresponding discovery policy."
@@ -24586,7 +24586,39 @@
         "gap_keys": [
           "workflow-ordered-ask-withdrawal-and-steering"
         ],
-        "evidence": "docs/upstream/integration/eve-session-question-routing-20261123.json"
+        "evidence": "docs/upstream/integration/eve-session-question-routing-20261123.json",
+        "cli_component_publication": {
+          "status": "qualified",
+          "accepted_source_commit": "827703d05faa87ca7a46a2850ffab284cc220a17",
+          "original_build_id": "35f851323ace24cde1faf075c04986ee0151eaedae550cad830a2862e4a69064",
+          "signed_generation": 7583,
+          "artifact": {
+            "bytes": 23105368,
+            "sha256": "bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9",
+            "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/827703d05faa87ca7a46a2850ffab284cc220a17/bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+          },
+          "remote_and_saved_local_signatures_verified": true,
+          "source_tree_recipe_archive_binding_verified": true,
+          "fresh_actual_linux_cli_smoke": true,
+          "timeline_utc": {
+            "commit": "2026-11-23T09:17:19+00:00",
+            "queued": "2026-11-23T09:17:25+00:00",
+            "started": "2026-11-23T09:32:57+00:00",
+            "finished": "2026-11-23T09:38:36+00:00",
+            "independent_publication_observed": "2026-11-23T09:39:09.548627+00:00",
+            "fresh_cli_smoke": "2026-11-23T09:39:14.735073+00:00"
+          },
+          "commit_to_cli_packaging_smoke_seconds": 1315.735073,
+          "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-session-question-routing/managed-adam-publication-proof.json",
+          "publication_proof_sha256": "212bc8fe0e1cbce05e23a1f9b01eb480bee1d6becfc58c31d2c6e827a93ce7b1",
+          "packet_manifest_sha256": "39ac29ebb3588f619f11118a36d56d9964fd029064d089a4a56f43f56549eeac",
+          "packet_files": 17,
+          "observer": "32240 completed0; never poll",
+          "whole_gap_credit": 1,
+          "hamster_deployment": "excluded_by_user",
+          "scope": "Whole ordered-question P1 Source/test publication and fresh CLI packaging. Native1102 SDK behavior separately qualified; no consumer or tenant deployment.",
+          "archive_differs_from_last_verified_7555": false
+        }
       }
     ],
     "partial_batches": [
