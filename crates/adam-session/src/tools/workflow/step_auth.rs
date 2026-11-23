@@ -23,6 +23,7 @@
 //! (`PENDING_AUTHORIZATION_RESULT_KEY`) and the per-body bearer cache.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use adam_connections::authorization_context::AuthorizationContext;
 use adam_connections::callback_route::AuthorizationCallbackPayload;
@@ -49,7 +50,7 @@ use indexmap::IndexMap;
 use parking_lot::Mutex;
 
 use crate::tools::workflow::types::WorkflowToolRunSession;
-use crate::tools::workflow::workflow::send_owner_message;
+use crate::tools::workflow::workflow::RESUME_OWNER_HOOK_STEP;
 
 /// The requester-authorization capability of one workflow tool body.
 pub struct WorkflowBodyAuthorization {
@@ -61,6 +62,9 @@ pub struct WorkflowBodyAuthorization {
     context: SharedContext,
     tool_name: String,
     requester: Option<adam_protocol::SessionAuthContext>,
+    owner_report_failed: AtomicBool,
+    // Hold the report barrier through ACK before any caller can receive its resolved bearer.
+    completion_gate: tokio::sync::Mutex<()>,
     /// The capability of the current body run. eve builds one per `"use step"` invocation
     /// (`withWorkflowStepAuthorization`), so a re-run body that constructs a fresh inline
     /// provider object is not mistaken for a second anonymous provider; the run-wide state that
@@ -116,6 +120,8 @@ impl WorkflowBodyAuthorization {
             context: share(container),
             tool_name: tool_name.to_string(),
             requester: session.auth.current.clone(),
+            owner_report_failed: AtomicBool::new(false),
+            completion_gate: tokio::sync::Mutex::new(()),
             auth: Mutex::new(Arc::new(AuthorizationContext::with_principal_snapshot(
                 tool_name,
                 session.auth.current.clone(),
@@ -133,13 +139,18 @@ impl WorkflowBodyAuthorization {
         options: Option<ToolAuthOptions>,
     ) -> Result<TokenResult, ConnectionAuthError> {
         loop {
+            self.check_available()?;
             let auth = self.auth.lock().clone();
             let attempt = scoped(
                 self.context.clone(),
                 auth.get_token(provider.clone(), options.clone()),
             )
             .await;
-            self.report_completed_authorizations().await;
+            {
+                let _report = self.completion_gate.lock().await;
+                self.check_available()?;
+                self.report_completed_authorizations().await?;
+            }
             match attempt {
                 Ok(token) => return Ok(token),
                 Err(error) if is_connection_authorization_required_error(&error) => {
@@ -148,6 +159,18 @@ impl WorkflowBodyAuthorization {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    fn check_available(&self) -> Result<(), ConnectionAuthError> {
+        if self.abort.is_cancelled() {
+            return Err(ConnectionAuthError::Other(
+                "Workflow authorization cancelled.".into(),
+            ));
+        }
+        if self.owner_report_failed.load(Ordering::Acquire) {
+            return Err(owner_report_error());
+        }
+        Ok(())
     }
 
     /// `ctx.require_auth(provider, options)`: records the scope and returns the error the body
@@ -184,7 +207,10 @@ impl WorkflowBodyAuthorization {
     /// were authorized (`reconcileCompletedAuthorizations`), everything else failed
     /// (`reportPendingAsFailed`).
     pub async fn settle(&self, succeeded: bool) {
-        self.report_completed_authorizations().await;
+        let _report = self.completion_gate.lock().await;
+        if self.report_completed_authorizations().await.is_err() {
+            tracing::warn!("Workflow authorization settlement was not acknowledged by its owner");
+        }
         if succeeded {
             let remaining: Vec<String> = {
                 let guard = self.context.lock();
@@ -218,6 +244,7 @@ impl WorkflowBodyAuthorization {
     /// Mints the challenge for a recorded `Required` error, reports it, waits for the sign-in
     /// callback and records the result for the next `get_token`.
     async fn sign_in(&self, error: ConnectionAuthError) -> Result<(), ConnectionAuthError> {
+        self.check_available()?;
         let hook = self.ctx.create_hook(HookOptions {
             purpose: Some(HookPurpose::ConnectionAuthorization),
             ..Default::default()
@@ -306,7 +333,7 @@ impl WorkflowBodyAuthorization {
             self.pending
                 .lock()
                 .insert(attempt_id.clone(), challenge.clone());
-            self.report(&challenge, None).await;
+            self.report_with_reason(&challenge, None, None).await?;
 
             match self.wait_for_callback(hook, &challenge).await {
                 Ok(callback) => {
@@ -366,28 +393,31 @@ impl WorkflowBodyAuthorization {
         }
     }
 
-    async fn report_completed_authorizations(&self) {
+    async fn report_completed_authorizations(&self) -> Result<(), ConnectionAuthError> {
         let completions = std::mem::take(&mut *self.completions.lock());
         for (result, outcome) in completions {
             let challenge = {
-                let mut pending = self.pending.lock();
+                let pending = self.pending.lock();
                 result.attempt_id.as_ref().and_then(|id| {
                     let challenge = pending.get(id)?;
                     (challenge.instance_id == result.instance_id
                         && challenge.principal == result.principal
                         && challenge.hook_url == result.hook_url
                         && challenge.resume == result.resume)
-                        .then(|| pending.shift_remove(id))
-                        .flatten()
+                        .then(|| challenge.clone())
                 })
             };
             if let Some(challenge) = challenge {
                 let (outcome, reason) =
                     crate::authorization_callback_match::authorization_completion_outcome(outcome);
                 self.report_with_reason(&challenge, Some(outcome), reason)
-                    .await;
+                    .await?;
+                if let Some(id) = &challenge.attempt_id {
+                    self.pending.lock().shift_remove(id);
+                }
             }
         }
+        Ok(())
     }
 
     /// Reports every still-open challenge with `outcome` and forgets them.
@@ -400,14 +430,20 @@ impl WorkflowBodyAuthorization {
     }
 
     /// `reportAuthorization`: sends one `authorization.required` / `authorization.completed`
-    /// event to the owner and waits for its acknowledgement. A failure to report is not the
-    /// body's failure (the owner may already have ended), so it is logged and dropped.
+    /// event to the owner and waits for its acknowledgement. Terminal cleanup is best effort;
+    /// required and completed authorization reports propagate failure before waiting or token use.
     async fn report(
         &self,
         challenge: &AuthorizationChallenge,
         outcome: Option<AuthorizationOutcome>,
     ) {
-        self.report_with_reason(challenge, outcome, None).await;
+        if self
+            .report_with_reason(challenge, outcome, None)
+            .await
+            .is_err()
+        {
+            tracing::warn!("Workflow authorization cleanup was not acknowledged by its owner");
+        }
     }
 
     async fn report_with_reason(
@@ -415,7 +451,10 @@ impl WorkflowBodyAuthorization {
         challenge: &AuthorizationChallenge,
         outcome: Option<AuthorizationOutcome>,
         reason: Option<String>,
-    ) {
+    ) -> Result<(), ConnectionAuthError> {
+        if self.owner_report_failed.load(Ordering::Acquire) {
+            return Err(owner_report_error());
+        }
         let event = match outcome {
             None => SubagentAuthorizationEvent::AuthorizationRequired(required_authorization_data(
                 challenge, &self.from,
@@ -451,20 +490,56 @@ impl WorkflowBodyAuthorization {
             "replyTo": acknowledged.token(),
             "request": request,
         });
-        let delivered = send_owner_message(&self.ctx, &self.owner_inbox, message).await;
-        match delivered {
-            Err(error) => {
-                tracing::warn!(%error, tool_name = %self.from.tool_name, "workflow authorization report was not delivered");
-            }
-            Ok(()) => {
-                futures::select_biased! {
-                    () = self.abort.cancelled().fuse() => {}
-                    _ = acknowledged.next().fuse() => {}
-                }
-            }
-        }
+        let delivered = send_authorization_report(&self.ctx, &self.owner_inbox, message).await;
+        let result = match delivered {
+            Err(_) => Err(owner_report_error()),
+            Ok(()) => futures::select_biased! {
+                () = self.abort.cancelled().fuse() => Err(owner_report_error()),
+                reply = acknowledged.next().fuse() => reply.map(|_| ()).map_err(|_| owner_report_error()),
+            },
+        };
         acknowledged.dispose();
+        if result.is_err() {
+            self.owner_report_failed.store(true, Ordering::Release);
+        }
+        result
     }
+}
+
+fn owner_report_error() -> ConnectionAuthError {
+    ConnectionAuthError::Other(
+        "Workflow authorization could not be acknowledged by its owner.".into(),
+    )
+}
+
+/// Required reports cannot discard a failed owner resume and then wait forever for its ACK.
+/// Keep the native step/input/Null-success contract; only new writes acquire these guarantees.
+async fn send_authorization_report(
+    ctx: &WorkflowCtx,
+    inbox: &str,
+    message: JsonValue,
+) -> Result<(), adam_workflow::WorkflowError> {
+    let input = serde_json::json!({"inbox":inbox,"message":message});
+    ctx.step(RESUME_OWNER_HOOK_STEP, input, |step, input| async move {
+        let inbox = input["inbox"].as_str().ok_or_else(|| {
+            adam_workflow::StepError::fatal("The authorization owner report is invalid.")
+        })?;
+        let resume_id = format!("workflow-authorization:{}:{}", step.run_id, step.step_id);
+        step.engine()
+            .resume_hook_with_id(inbox, input["message"].clone(), Some(resume_id))
+            .await
+            .map_err(|error| match error {
+                adam_workflow::WorldError::ExecutionOwnershipLost => {
+                    adam_workflow::StepError::OwnershipLost
+                }
+                _ => adam_workflow::StepError::failed(
+                    "The workflow authorization owner report could not be delivered.",
+                ),
+            })?;
+        Ok(JsonValue::Null)
+    })
+    .await?;
+    Ok(())
 }
 
 /// `readCallback`: the callback out of a `{ payloads: [{ authorizationCallback }] }` delivery

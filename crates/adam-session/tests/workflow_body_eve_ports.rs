@@ -576,3 +576,6 @@ async fn copied_call_identity_and_unavailable_sources_refuse_before_the_channel_
     }
     assert_eq!(entered.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
+
+#[path = "workflow_body_eve_ports/authorization_owner.rs"]
+mod authorization_owner;

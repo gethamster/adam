@@ -3609,6 +3609,14 @@
         "workflow_provider_completion_entries_for_two_callbacks": 20,
         "nested_child_signin": "not yet verified",
         "client_response_and_current_work_projection": "open"
+      },
+      "workflow_authorization_owner_resolution": {
+        "source_commit": "da82b8e2bfe736814c8f5a6a911ed8aab5fd901c",
+        "verification": "505 distinct final passes: Session454 (two existing fresh-process probes ignored), Workflow body11, Workflow run24 and actual compiled child/session16. Required owner reports now retry delivery with one native run/step resume identity; a lost acknowledgement after a real HookReceived commit yields exactly one actual delivery. Absent owner fails before callback/provider exchange instead of parking indefinitely. Completion-report failure returns a fixed error before releasing a bearer; a failure latch and shared report barrier prevent a caught error from exposing the cached bearer on retry. Known abort refuses further resolution; pending challenges retire after acknowledged completion. Terminal cleanup remains best effort. Strict owning libraries/integration and four-file format/diff pass; four final images retained. Already-journaled swallowed reports, nested-child sign-in and provider-completion replay remain open; no once-only provider exchange claim. Existing native step/input/Null-success shape preserved. No wire/Core/private authority schema/dependency/lock/model/provider change or SDK consumer, System, tenant or Hamster deployment. Partial P1, zero whole credit.",
+        "evidence": "docs/upstream/integration/eve-workflow-authorization-owner-20261123.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": false,
+        "hamster_deployment": "excluded_by_user"
       }
     },
     {
@@ -25196,6 +25204,16 @@
         "status": "verified_exact_authorization_transport_and_card_identity",
         "closed_gap_entries": 0,
         "note": "395 distinct final passes: client library271, public Session integration60 and AgentStore integration64. Correlated accepted responses, saved tails and actual controlled live Store retain independent native sign-in attempts. Provider, exact optional attempt ID, original turn and sequence select settlement; unidentified/stale completion cannot close a remaining identified attempt. Authorization cards retain attempt/source identity, preserve same-provider same-step siblings and settle only the original card; unrelated challenge URLs remain intact. Structured part identity and all owning constructors are coordinated. EveAuthorizationPart adds attempt_id and sequence and MessagePartIdentity adds Authorization; Rust literal/exhaustive callers need source updates. Server event wire types/status strings remain unchanged. Strict owning library and integration targets, format/diff and three retained final images pass. Browser/deployed SDK consumer, current runtime work/fact projection, complete history, nested-child sign-in and provider completion replay are not claimed. Partial P1, zero whole credit; no Hamster deployment."
+      },
+      {
+        "source_commit": "da82b8e2bfe736814c8f5a6a911ed8aab5fd901c",
+        "gap_keys": [
+          "same-turn-workflow-human-wait"
+        ],
+        "evidence": "docs/upstream/integration/eve-workflow-authorization-owner-20261123.json",
+        "status": "verified_checked_workflow_authorization_owner_ack",
+        "closed_gap_entries": 0,
+        "note": "505 distinct final passes: Session454 (two existing fresh-process probes ignored), Workflow body11, Workflow run24 and actual compiled child/session16. Required owner reports now retry delivery with one native run/step resume identity; a lost acknowledgement after a real HookReceived commit yields exactly one actual delivery. Absent owner fails before callback/provider exchange instead of parking indefinitely. Completion-report failure returns a fixed error before releasing a bearer; a failure latch and shared report barrier prevent a caught error from exposing the cached bearer on retry. Known abort refuses further resolution; pending challenges retire after acknowledged completion. Terminal cleanup remains best effort. Strict owning libraries/integration and four-file format/diff pass; four final images retained. Already-journaled swallowed reports, nested-child sign-in and provider-completion replay remain open; no once-only provider exchange claim. Existing native step/input/Null-success shape preserved. No wire/Core/private authority schema/dependency/lock/model/provider change or SDK consumer, System, tenant or Hamster deployment. Partial P1, zero whole credit."
       }
     ],
     "git_working_directory_in_progress": {
