@@ -112,6 +112,8 @@ fn finish_turn_step_result<'a>(
     step: &'a adam_workflow::StepCtx,
     handoff: &'a crate::usage_handoff::UsageHandoff,
     checkpoint: &'a super::turn_step_checkpoint::TurnStepCheckpoint,
+    progress: &'a super::turn_step_progress::ProgressJournal,
+    capture: &'a super::turn_step_progress::ProgressCapture,
     publication: Option<&'a super::delivery_publication::DeliveryCapture>,
     prior_title: Option<JsonValue>,
     mut result: SessionResult<DurableStepResult>,
@@ -141,6 +143,14 @@ fn finish_turn_step_result<'a>(
             return Err(adam_workflow::StepError::fatal(
                 "The failed Session step's usage handoff could not be verified.",
             ));
+        }
+        if result.is_err()
+            && let Some(snapshot) = capture.snapshot()
+        {
+            progress
+                .persist(snapshot)
+                .await
+                .map_err(|error| retained_result_failure(&error))?;
         }
         if result.is_ok()
             && let Err(error) = handoff.persist_known_completion().await
@@ -286,7 +296,38 @@ impl SessionExecution {
                 Some(turn.steering.lock().clone()),
             );
             let (result, completed_source): (DurableStepResult, _) =
-                self.run_turn_step(step_input).await?;
+                match self.run_turn_step(step_input.clone()).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let failed_id = match &error {
+                            SessionError::Other(inner) => match inner
+                                .downcast_ref::<adam_workflow::WorkflowError>()
+                            {
+                                Some(adam_workflow::WorkflowError::StepFailed {
+                                    step_id,
+                                    error,
+                                }) if error.code.as_deref() == Some("STEP_RETRIES_EXHAUSTED") => {
+                                    Some(step_id.clone())
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let Some(failed_id) = failed_id else {
+                            return Err(error);
+                        };
+                        if self.deps.step_runner.is_some()
+                            || self.mode != adam_protocol::RunMode::Conversation
+                            || step_input
+                                .input
+                                .as_ref()
+                                .is_some_and(|input| input.control.is_some())
+                        {
+                            return Err(error);
+                        }
+                        super::interrupted_turn::recover(self, step_input, failed_id).await?
+                    }
+                };
 
             let pending_call_ids = result.pending_coordination_call_ids().cloned();
             let has_background_tasks = result.has_background_tasks();
@@ -671,6 +712,10 @@ impl SessionExecution {
                     )
                     .await
                     .map_err(super::delivery_publication::step_error)?;
+                    let progress = super::turn_step_progress::ProgressJournal::open(&step, &payload)
+                        .await.map_err(|error| retained_result_failure(&error))?;
+                    let resumed = progress.resume().await.map_err(|error| retained_result_failure(&error))?;
+                    let capture = super::turn_step_progress::ProgressCapture::default();
                     let original_session =
                         read_durable_session(&journal.session_state).map_err(|_| {
                             adam_workflow::StepError::fatal(
@@ -689,11 +734,17 @@ impl SessionExecution {
                     // open verified the immutable native payload; bind its baseline BEFORE failed
                     // attempts are adopted. This hint grants nothing until owned Continue resolves.
                     let handoff = handoff.with_usage_window(approved_window);
-                    journal.session_state = handoff.adopt(&journal.session_state).map_err(|_| {
-                    adam_workflow::StepError::fatal(
-                        "The prior Session usage handoff does not belong to this checkpoint.",
-                    )
-                })?;
+                    if let Some(resumed) = resumed {
+                        journal.session_state = resumed.fields.session_state;
+                        journal.serialized_context = resumed.fields.serialized_context;
+                        // The private applied projection already retained the adapted/staged
+                        // input and paid usage. Never invoke delivery or credit those twice.
+                        journal.input = None;
+                    } else {
+                        journal.session_state = handoff.adopt(&journal.session_state).map_err(|_| {
+                            adam_workflow::StepError::fatal("The prior Session usage handoff does not belong to this checkpoint.")
+                        })?;
+                    }
                     let prior_title = journal
                         .serialized_context
                         .get(SESSION_TITLE_CONTEXT_KEY)
@@ -718,11 +769,13 @@ impl SessionExecution {
                             None => Box::pin(run_session_step(&input, &deps, &workflow_ctx)).await,
                         }
                     };
-                    let result = usage_capture.scope(run).await;
+                    let result = capture.scope(usage_capture.scope(run)).await;
                     finish_turn_step_result(
                         &step,
                         &handoff,
                         &checkpoint,
+                        &progress,
+                        &capture,
                         publication.as_ref(),
                         prior_title,
                         result,

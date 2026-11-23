@@ -24,5 +24,18 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "484 passes: Session library454 (two existing fresh-process-only probes ignored) plus full turn owner30. Strict owning library and owner target, four-file formatting and diff checks pass. Actual native completion pre-commit interruption re-enters attempt2 while completed body runs once; post-commit ACK loss remains attempt1/body once. Exact receipt after-commit reconciliation and unknown-receipt fatal refusal pass. No full exhaustion, next-message, stop-during-retry or partial-progress acceptance is claimed."
+  "verification": "484 passes: Session library454 (two existing fresh-process-only probes ignored) plus full turn owner30. Strict owning library and owner target, four-file formatting and diff checks pass. Actual native completion pre-commit interruption re-enters attempt2 while completed body runs once; post-commit ACK loss remains attempt1/body once. Exact receipt after-commit reconciliation and unknown-receipt fatal refusal pass. No full exhaustion, next-message, stop-during-retry or partial-progress acceptance is claimed. Original automatic build916dd9d1 failed in Dagger health/query transport (2751-byte log SHA256bf0a4cdc392bd678f5c9b08822eb11cf019aa018cf3fb6fbf4cc6dd4a8f966a1); no compiler diagnostic, artifact or qualified publication. Exact ten-file failure packet is sealed and root verified. No manual rebuild.",
+  "cli_component_publication": {
+    "source_commit": "252922941f1cf129cd217aef190f462d8a0b1c20",
+    "original_build_id": "916dd9d187737d1f46b88f1a0a000dd4ccd5d3acff1e37863859e3e9467265dc",
+    "status": "failed",
+    "own_artifact": false,
+    "publication_verified": false,
+    "build_log": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-completed-turn-receipt/original-build.log",
+    "build_log_sha256": "bf0a4cdc392bd678f5c9b08822eb11cf019aa018cf3fb6fbf4cc6dd4a8f966a1",
+    "observer": "67003 completed1; never poll",
+    "whole_gap_credit": 0,
+    "cause": "Dagger health/query unexpected EOF; no compiler diagnostic or artifact",
+    "at": "2026-11-23T05:57:55.856557+00:00"
+  }
 }

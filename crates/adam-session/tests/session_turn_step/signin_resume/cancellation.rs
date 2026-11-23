@@ -3,7 +3,7 @@ use super::*;
 
 /// Keeps the actual stream store alive until the detached native executor has finished.
 async fn cancelled_step_with_store(step: Step) -> (DurableStepResult, Arc<Engine>, String) {
-    let run_id = "signin-resume-cancellation".to_string();
+    let run_id = step.session_state.session_id.clone();
     let slot: Arc<Mutex<Option<DurableStepResult>>> = Arc::new(Mutex::new(None));
     let step = Arc::new(step);
     let result = slot.clone();

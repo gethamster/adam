@@ -12,6 +12,8 @@
 
 #[path = "session_turn_step/connection_recovery.rs"]
 mod connection_recovery;
+#[path = "session_turn_step/interrupted_retry.rs"]
+mod interrupted_retry;
 #[path = "session_turn_step/signin_requester.rs"]
 mod signin_requester;
 #[path = "session_turn_step/signin_resume.rs"]
@@ -580,7 +582,7 @@ impl Step {
             input: None,
             serialized_context,
             session_state,
-            abort: None,
+            abort: Some(adam_definitions::context::CancelToken::new()),
             model_calls_per_step: 1,
             harness_step,
             bundle_override: None,
@@ -598,8 +600,10 @@ async fn turn_step(step: Step) -> SessionResult<DurableStepResult> {
 /// Like [`turn_step`], also returning every event the step wrote to its session stream (eve:
 /// `workflowWritesByNamespace`).
 async fn turn_step_with_events(step: Step) -> (SessionResult<DurableStepResult>, Vec<JsonValue>) {
-    static RUNS: AtomicUsize = AtomicUsize::new(0);
-    let run_id = format!("turn-step-{}", RUNS.fetch_add(1, Ordering::SeqCst));
+    // Each invocation has an independent store. The real native owner is the session whose
+    // checkpoint is being exercised; an invented run ID fails provider identity admission.
+    let run_id = step.session_state.session_id.clone();
+    assert!(!run_id.is_empty());
     let result: Arc<Mutex<Option<SessionResult<DurableStepResult>>>> = Arc::new(Mutex::new(None));
     let step = Arc::new(step);
     let slot = result.clone();
@@ -1406,8 +1410,16 @@ async fn preserves_a_cancelled_turn_message_that_carries_an_attachment() {
         history[0]["content"][0],
         json!({ "text": "thread=unset; user=look at this", "type": "text" })
     );
-    assert_eq!(history[0]["content"][1]["filename"], "diagram.png");
-    assert_eq!(history[0]["content"][1]["type"], "file");
+    assert_eq!(history[0]["content"][1]["type"], "text");
+    let note = history[0]["content"][1]["text"]
+        .as_str()
+        .expect("unstored attachment note");
+    assert!(note.contains("diagram.png") && note.contains("no sandbox"));
+    assert!(
+        !serde_json::to_string(&history)
+            .unwrap()
+            .contains("https://files.example")
+    );
 }
 
 /// eve: "rejects task completion while input requests remain pending".
@@ -2465,76 +2477,50 @@ fn final_report_step() -> HarnessStepRunner {
 /// fixed-namespace stream addressed independently of this run, standing in for eve's shared task
 /// stream that outlives any one `turnStep` call). Returns its durable result.
 async fn run_one_scheduled_turn_step(
-    engine: &Arc<adam_workflow::Engine>,
-    workflow_run_id: &str,
-    writable: adam_workflow::RunWritable,
+    ctx: &adam_workflow::WorkflowCtx,
     serialized_context: JsonObject,
     session_state: DurableSessionState,
     harness_step: HarnessStepRunner,
     payload: JsonValue,
 ) -> SessionResult<DurableStepResult> {
-    let result: Arc<Mutex<Option<SessionResult<DurableStepResult>>>> = Arc::new(Mutex::new(None));
-    let slot = result.clone();
-    let (_, outcome) = support::run_ctx_on(engine, workflow_run_id, move |ctx| {
-        let (slot, writable, serialized_context, session_state, harness_step, payload) = (
-            slot.clone(),
-            writable.clone(),
-            serialized_context.clone(),
-            session_state.clone(),
-            harness_step.clone(),
-            payload.clone(),
-        );
-        async move {
-            let workflow_ctx = ctx.clone();
-            ctx.step("turnStep", JsonValue::Null, move |_step, _payload| {
-                    let (
-                        ctx,
-                        slot,
-                        writable,
-                        serialized_context,
-                        session_state,
-                        harness_step,
-                        payload,
-                    ) = (
-                        workflow_ctx.clone(),
-                        slot.clone(),
-                        writable.clone(),
-                        serialized_context.clone(),
-                        session_state.clone(),
-                        harness_step.clone(),
-                        payload.clone(),
-                    );
-                    async move {
-                        let mut deps = TurnStepDependencies::new(writable);
-                        deps.harness_step = Some(harness_step);
-                        let input = TurnStepInput {
-                            abort: None,
-                            steering: None,
-                            input: Some(TurnStepPayload::delivery(
-                                serde_json::from_value(payload).expect("deliver payload"),
-                            )),
-                            serialized_context,
-                            session_state,
-                        };
-                        let outcome = run_session_step(&input, &deps, &ctx).await;
-                        *slot.lock() = Some(outcome);
-                        Ok(JsonValue::Null)
-                    }
-                })
-                .await?;
-            Ok(JsonValue::Null)
-        }
-    })
-    .await;
-    outcome.expect("the harness run completes");
-    result.lock().take().expect("the step ran")
+    let workflow = ctx.clone();
+    let value = ctx
+        .step("turnStep", JsonValue::Null, move |step, _| {
+            let (ctx, serialized_context, session_state, harness_step, payload) = (
+                workflow.clone(),
+                serialized_context.clone(),
+                session_state.clone(),
+                harness_step.clone(),
+                payload.clone(),
+            );
+            async move {
+                let mut deps = TurnStepDependencies::new(step.writable(None)?);
+                deps.harness_step = Some(harness_step);
+                let input = TurnStepInput {
+                    abort: Some(adam_definitions::context::CancelToken::new()),
+                    steering: None,
+                    input: Some(TurnStepPayload::delivery(
+                        serde_json::from_value(payload).unwrap(),
+                    )),
+                    serialized_context,
+                    session_state,
+                };
+                let result = run_session_step(&input, &deps, &ctx)
+                    .await
+                    .map_err(|e| adam_workflow::StepError::fatal(e.to_string()))?;
+                serde_json::to_value(result)
+                    .map_err(|e| adam_workflow::StepError::fatal(e.to_string()))
+            }
+        })
+        .await?;
+    Ok(serde_json::from_value(value)?)
 }
 
 async fn scheduled_stream_events(engine: &adam_workflow::Engine, run_id: &str) -> Vec<JsonValue> {
     let mut events = Vec::new();
     let chunks = engine
         .store()
-        .stream_chunks(run_id, "scheduled-task", 0, 10_000)
+        .stream_chunks(run_id, "default", 0, 10_000)
         .await
         .expect("chunks");
     for chunk in chunks.chunks {
@@ -2556,45 +2542,33 @@ async fn keeps_one_task_stream_open_while_hiding_a_scheduled_fallback_from_deliv
 
     let serialized_context = scheduled_serialized_context().await;
     let pending_state = create_durable_session_state(&scheduled_session(scheduled_pending_state()));
-    // One task stream, addressed independently of either `turnStep` call's own workflow run: the
-    // launch turn and the later task-completion-delivery turn write to it across a durable-step
-    // boundary, exactly as eve's two `turnStep()` calls share one `sessionWritable`.
-    let task_stream_run_id = "scheduled-task-stream";
-    let engine = support::build_engine();
-    let task_writable = engine.writable(task_stream_run_id, Some("scheduled-task"));
-
-    let launch = run_one_scheduled_turn_step(
-        &engine,
-        "scheduled-launch",
-        task_writable.clone(),
-        serialized_context,
-        pending_state,
-        premature_fallback_step(),
-        json!({
-            "payloads": [{
-                "message": "Run the daily report",
-                "outputSchema": {
-                    "properties": { "report": { "type": "string" } },
-                    "required": ["report"],
-                    "type": "object",
-                },
-            }],
-        }),
-    )
-    .await
-    .expect("the launch turn completes");
-
+    // Both durable turns run inside their real Session owner and its default stream.
+    let task_stream_run_id = "session-1";
+    let launch_payload = json!({"payloads":[{"message":"Run the daily report","outputSchema":{"properties":{"report":{"type":"string"}},"required":["report"],"type":"object"}}]});
+    let (engine,finished)=support::run_ctx(task_stream_run_id,move|ctx| {
+        let serialized_context=serialized_context.clone();let pending_state=pending_state.clone();let payload=launch_payload.clone();
+        async move {
+            let launch=run_one_scheduled_turn_step(&ctx,serialized_context,pending_state,premature_fallback_step(),payload).await.map_err(|e|adam_workflow::WorkflowError::failed(e.to_string()))?;
+            let first=json!({"appended":SCHEDULED_OUTPUT_CAPTURE.appended.lock().clone(),"delivered":SCHEDULED_OUTPUT_CAPTURE.delivered.lock().clone(),"hooks":SCHEDULED_HOOK_EVENTS.lock().join("\n")});
+            let launch_events=ctx.step("captureScheduledLaunch",JsonValue::Null,|step,_|async move {
+                let page=step.writable(None)?.read_chunks(0,128).await?;
+                let events=page.chunks.iter().flat_map(|bytes|String::from_utf8_lossy(bytes).lines().map(|line|serde_json::from_str::<JsonValue>(line).unwrap()).collect::<Vec<_>>()).collect::<Vec<_>>();
+                Ok(json!(events))
+            }).await?;
+            let settled_state=create_durable_session_state(&scheduled_session(scheduled_settled_state()));
+            run_one_scheduled_turn_step(&ctx,launch.fields.serialized_context,settled_state,final_report_step(),json!({"payloads":[{"message":"Background task task_report is completed."}],"taskDeliveryId":"task_report:ready:completed"})).await.map_err(|e|adam_workflow::WorkflowError::failed(e.to_string()))?;
+            Ok(json!({"first":first,"launch_events":launch_events}))
+        }
+    }).await;
+    let finished = finished.expect("both scheduled turns complete on their actual native owner");
     // The launch turn's own text is a premature fallback: hidden from the channel adapter
     // entirely and blanked (not withheld) on the durable `message.completed` boundary.
-    assert_eq!(
-        *SCHEDULED_OUTPUT_CAPTURE.appended.lock(),
-        Vec::<String>::new()
-    );
-    assert_eq!(*SCHEDULED_OUTPUT_CAPTURE.delivered.lock(), vec![None]);
-    let hook_events = SCHEDULED_HOOK_EVENTS.lock().join("\n");
+    assert_eq!(finished["first"]["appended"], json!([]));
+    assert_eq!(finished["first"]["delivered"], json!([null]));
+    let hook_events = finished["first"]["hooks"].as_str().unwrap();
     assert!(!hook_events.contains("Premature fallback"), "{hook_events}");
 
-    let launch_events = scheduled_stream_events(&engine, task_stream_run_id).await;
+    let launch_events = finished["launch_events"].as_array().unwrap();
     assert_eq!(launch_events.len(), 1, "{launch_events:?}");
     assert_eq!(launch_events[0]["type"], "message.completed");
     assert_eq!(launch_events[0]["data"]["message"], JsonValue::Null);
@@ -2603,22 +2577,6 @@ async fn keeps_one_task_stream_open_while_hiding_a_scheduled_fallback_from_deliv
             .expect("serializes")
             .contains("Premature fallback")
     );
-
-    let settled_state = create_durable_session_state(&scheduled_session(scheduled_settled_state()));
-    run_one_scheduled_turn_step(
-        &engine,
-        "scheduled-settle",
-        task_writable,
-        launch.fields.serialized_context.clone(),
-        settled_state,
-        final_report_step(),
-        json!({
-            "payloads": [{ "message": "Background task task_report is completed." }],
-            "taskDeliveryId": "task_report:ready:completed",
-        }),
-    )
-    .await
-    .expect("the settlement turn completes");
 
     // The task-completion turn delivers on the same stream: its own text is not withheld.
     assert_eq!(

@@ -1357,17 +1357,19 @@ fn run_session_step_with_completion_journal<'a>(
                     return Err(error);
                 }
                 // A trusted cleanup failure must never become cancellation rollback of effects.
-                if error.is_boundary_hook()
-                    || (!error.is_turn_cancellation()
-                        && !input
-                            .abort
-                            .as_ref()
-                            .is_some_and(|abort| abort.is_cancelled()))
-                {
+                if error.is_boundary_hook() {
+                    return Err(error);
+                }
+                let cancelled = error.is_turn_cancellation()
+                    || input
+                        .abort
+                        .as_ref()
+                        .is_some_and(|abort| abort.is_cancelled());
+                if !cancelled && !super::turn_step_progress::active() {
                     return Err(error);
                 }
                 let checkpoint = completed_model_call.lock().clone();
-                let mut cancelled = create_cancelled_model_call_batch_result(
+                let mut cancelled_result = create_cancelled_model_call_batch_result(
                     &input.serialized_context,
                     checkpoint.as_ref(),
                     &ctx,
@@ -1375,8 +1377,8 @@ fn run_session_step_with_completion_journal<'a>(
                     resolved.as_ref(),
                 )
                 .await?;
-                for state in std::iter::once(&mut cancelled.fields.session_state)
-                    .chain(cancelled.fields.background_task_state.iter_mut())
+                for state in std::iter::once(&mut cancelled_result.fields.session_state)
+                    .chain(cancelled_result.fields.background_task_state.iter_mut())
                 {
                     state.snapshot.session.state =
                         adam_harness::authorization::fold_completion_reports(
@@ -1385,7 +1387,11 @@ fn run_session_step_with_completion_journal<'a>(
                             &authorization_reports.lock(),
                         )?;
                 }
-                return Ok(cancelled);
+                if !cancelled {
+                    super::turn_step_progress::retain(cancelled_result);
+                    return Err(error);
+                }
+                return Ok(cancelled_result);
             }
         };
 

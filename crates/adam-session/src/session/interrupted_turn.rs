@@ -1,0 +1,232 @@
+//! Turn-local exhaustion settlement from the failed step's private applied-state receipt.
+
+use super::turn::SessionExecution;
+use super::turn_step_types::{DurableStepResult, TurnStepInput, TurnStepJournalInput};
+use crate::error::{SessionError, SessionResult};
+use adam_context::{ContextReaderExt, deserialize_context, serialize_context, share};
+use adam_harness::emission_state::set_harness_emission_state;
+use adam_harness::types::{SettledTurn, StepResult};
+use adam_protocol::RunMode;
+use adam_workflow::store::SessionCompletedSource;
+use std::sync::Arc;
+
+const MESSAGE: &str = "This turn failed before it finished. Send another message to continue.";
+
+fn fatal(error: impl Into<SessionError>) -> adam_workflow::StepError {
+    let error = error.into();
+    if error.is_execution_ownership_lost() {
+        adam_workflow::StepError::OwnershipLost
+    } else {
+        adam_workflow::StepError::fatal("The interrupted turn could not be settled safely.")
+    }
+}
+
+pub(crate) async fn recover(
+    execution: &SessionExecution,
+    input: TurnStepInput,
+    failed_id: String,
+) -> SessionResult<(DurableStepResult, SessionCompletedSource)> {
+    let original = serde_json::to_value(TurnStepJournalInput::from(&input))?;
+    let mut payload = original.clone();
+    payload
+        .as_object_mut()
+        .ok_or(SessionError::UnsupportedCheckpoint)?
+        .insert(
+            "interruptedStep".into(),
+            serde_json::json!({"stepId":failed_id,"originalInput":original}),
+        );
+    let original_payload = payload.clone();
+    let deps = execution.deps.clone();
+    let abort = input.abort;
+    let workflow = execution.ctx.clone();
+    let step = execution
+        .ctx
+        .step("turnStep", payload, move |step, payload| {
+            let (deps, abort, workflow) = (deps.clone(), abort.clone(), workflow.clone());
+            async move {
+                let complete =
+                    super::turn_step_checkpoint::TurnStepCheckpoint::open(&step, &payload)
+                        .await
+                        .map_err(fatal)?;
+                if let Some(value) = complete.load_complete().await.map_err(fatal)? {
+                    return Ok(value);
+                }
+                let descriptor = &payload["interruptedStep"];
+                let failed_id = descriptor["stepId"]
+                    .as_str()
+                    .ok_or_else(|| fatal(SessionError::UnsupportedCheckpoint))?;
+                let retained = super::turn_step_progress::ProgressJournal::failed(
+                    &step,
+                    failed_id,
+                    &descriptor["originalInput"],
+                )
+                .await
+                .map_err(fatal)?;
+                let writable = step
+                    .bind_writable(&deps.session_writable)
+                    .map_err(adam_workflow::StepError::from)?;
+                writable
+                    .write_many(Vec::new())
+                    .await
+                    .map_err(adam_workflow::StepError::from)?;
+                // The private completion log remains authoritative over uncertain effects. Recovery
+                // may preserve their state but cannot clear a begin or grant a new model admission.
+                let log = crate::inline_completion::CompletionLog::for_workflow(&workflow);
+                log.validate().await.map_err(fatal)?;
+                crate::inline_completion::authorization::validate_session(&log, Some(&step.run_id))
+                    .await
+                    .map_err(fatal)?;
+                let publication = super::delivery_publication::DeliveryCapture::prepare(
+                    &step,
+                    &payload,
+                    &[],
+                    false,
+                )
+                .await
+                .map_err(fatal)?;
+                let handoff = crate::usage_handoff::UsageHandoff::open(
+                    &workflow,
+                    &step,
+                    &payload,
+                    &step.run_id,
+                )
+                .await
+                .map_err(fatal)?;
+                let usage_capture = match &publication {
+                    Some(publication) => handoff
+                        .capture()
+                        .clone()
+                        .with_delivery_decision_sink(Arc::new(publication.clone())),
+                    None => handoff.capture().clone(),
+                };
+                let result = usage_capture
+                    .scope(async {
+                        if abort.as_ref().is_some_and(|abort| abort.is_cancelled()) {
+                            return Ok(retained);
+                        }
+                        settle(&retained, &deps, &writable, &log).await
+                    })
+                    .await
+                    .map_err(fatal)?;
+                if let Some(publication) = publication {
+                    publication.finish().await.map_err(fatal)?;
+                }
+                handoff.persist_known_completion().await.map_err(fatal)?;
+                let value = serde_json::to_value(result)
+                    .map_err(|_| fatal(SessionError::UnsupportedCheckpoint))?;
+                complete.save_complete(value.clone()).await.map_err(fatal)?;
+                Ok(value)
+            }
+        });
+    let step_id = step.step_id().to_string();
+    let value = execution.inbox.with_pump(step).await?;
+    Ok((
+        serde_json::from_value(value.clone())?,
+        SessionCompletedSource {
+            step_id,
+            input: original_payload,
+            output: value,
+        },
+    ))
+}
+
+async fn settle(
+    retained: &DurableStepResult,
+    deps: &super::turn_step::TurnStepDependencies,
+    writable: &adam_workflow::RunWritable,
+    log: &crate::inline_completion::CompletionLog,
+) -> SessionResult<DurableStepResult> {
+    log.check_admission().await?;
+    let durable =
+        crate::durable_session_store::read_durable_session(&retained.fields.session_state)?;
+    let container = deserialize_context(retained.fields.serialized_context.clone()).await?;
+    let adapter = container
+        .get(&adam_runtime::runtime_context_keys::CHANNEL_KEY)
+        .cloned()
+        .ok_or(SessionError::UnsupportedCheckpoint)?;
+    let bundle = container
+        .get(&adam_runtime::runtime_context_keys::BUNDLE_KEY)
+        .cloned()
+        .ok_or(SessionError::UnsupportedCheckpoint)?;
+    let effective =
+        crate::effective_agent_config::resolve_effective_agent_runtime(&bundle, &container)?;
+    let mut session = super::hydrate_durable_session(
+        &durable,
+        &effective.turn_agent,
+        effective.threshold_percent,
+    )?;
+    session = crate::inline_completion::authorization::fold(log, &session).await?;
+    let pending = super::pending_turn_state::derive_pending_state(&session);
+    // Open calls/consent require their own native retirement. This bounded increment refuses
+    // that incomplete case rather than replacing a held owner with an invented failure.
+    if pending.has_pending_authorization
+        || pending.has_pending_input_batch
+        || pending
+            .pending_coordination_call_ids
+            .as_ref()
+            .is_some_and(|ids| !ids.is_empty())
+    {
+        return Err(SessionError::UnsupportedCheckpoint);
+    }
+    let ctx = share(container);
+    let projection = adam_context::session_provider::derive_session(&ctx, session.state.as_ref())
+        .map_err(SessionError::Other)?;
+    ctx.lock()
+        .set_virtual_context(&adam_context::keys::SESSION_KEY, projection);
+    let sink = super::event_sink::create_session_event_sink_with_cancellation(
+        super::event_sink::SessionEventSinkInput {
+            adapter,
+            ctx: ctx.clone(),
+            agent_id: effective.turn_agent.id,
+            agent_name: bundle
+                .resolved_agent()
+                .config
+                .as_ref()
+                .map(|config| config.name.clone()),
+            hook_registry: Arc::new(bundle.hook_registry().clone()),
+            session_writable: writable.clone(),
+            session_id: session.session_id.clone(),
+            extensions: deps.extensions.clone(),
+            is_first_turn: false,
+        },
+        super::event_sink::HookTurnCancellation::Ineligible,
+    );
+    let mut emission = retained.fields.session_state.emission_state.clone();
+    emission.turn_id = adam_harness::active_turn_id::active_turn_id(&emission);
+    let id = adam_harness::error::create_error_id();
+    tracing::error!(error_name="Error",error_id=%id,session_id=%session.session_id,turn_id=%emission.turn_id,"turn failed after native step retries");
+    let details = serde_json::json!({"errorId":id})
+        .as_object()
+        .unwrap()
+        .clone();
+    let emission = adam_harness::emission::emit_recoverable_failed_turn(
+        &sink.handle_event,
+        &emission,
+        "TURN_FAILED",
+        Some(details),
+        MESSAGE,
+        &session.continuation_token,
+        None,
+    )
+    .await?;
+    session.output_schema = None;
+    session = set_harness_emission_state(&session, &emission);
+    let result = StepResult::park(session).with_settled_turn(SettledTurn {
+        output: MESSAGE.into(),
+        is_error: Some(true),
+        usage: None,
+        notify_caller: None,
+    });
+    let mut projected = super::turn_step_result::resolve_session_step_result_for_turn(
+        &result,
+        serialize_context(&ctx.lock())?,
+        RunMode::Conversation,
+        &retained.fields.serialized_context,
+        None,
+        false,
+    )?;
+    projected.fields.background_tasks = retained.fields.background_tasks.clone();
+    projected.fields.background_task_context = retained.fields.background_task_context.clone();
+    projected.fields.background_task_state = retained.fields.background_task_state.clone();
+    Ok(projected)
+}

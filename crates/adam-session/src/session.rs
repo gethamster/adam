@@ -27,6 +27,7 @@ pub(crate) mod held_request_admission;
 pub mod hook_tokens;
 pub mod input_queue;
 pub mod instrumentation;
+pub(crate) mod interrupted_turn;
 pub mod next_input;
 pub mod pending_turn_state;
 pub mod program;
@@ -42,6 +43,7 @@ pub mod turn;
 pub mod turn_principal;
 pub mod turn_step;
 pub(crate) mod turn_step_checkpoint;
+pub(crate) mod turn_step_progress;
 pub mod turn_step_result;
 pub mod turn_step_types;
 

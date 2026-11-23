@@ -41,11 +41,11 @@ fn failing_authorization_registry(failure: Arc<LoseAuthorizedAck>) -> RuntimeHoo
 
 /// Runs callback publication and cancellation with the same real owner and sealed log scope.
 async fn failed_publication_host(step: Step) -> (SessionResult<DurableStepResult>, Vec<JsonValue>) {
-    let run_id = "signin-publication-lost-ack";
+    let run_id = step.session_state.session_id.clone();
     let slot: Arc<Mutex<Option<SessionResult<DurableStepResult>>>> = Arc::new(Mutex::new(None));
     let step = Arc::new(step);
     let result = slot.clone();
-    let (engine, outcome) = support::run_ctx(run_id, move |ctx| {
+    let (engine, outcome) = support::run_ctx(&run_id, move |ctx| {
         let (step, result) = (step.clone(), result.clone());
         async move {
             let workflow_ctx = ctx.clone();
@@ -156,7 +156,7 @@ async fn failed_publication_host(step: Step) -> (SessionResult<DurableStepResult
     let mut events = Vec::new();
     let page = engine
         .store()
-        .stream_chunks(run_id, "default", 0, 10_000)
+        .stream_chunks(&run_id, "default", 0, 10_000)
         .await
         .unwrap();
     for chunk in page.chunks {
