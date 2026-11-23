@@ -105,6 +105,10 @@ pub fn bind_extension_mount_configs(
                 validate_extension_config(mounted.package.config_schema, &mounted.config_json)
                     .map_err(|error| at(error.to_string()))?;
             configs.push(MountConfig {
+                state_mount_id: adam_context::state::state_mount_id(
+                    node_id,
+                    &mount.mount_logical_path,
+                ),
                 mount: mount.clone(),
                 parent_namespace,
                 config: BoundExtensionConfig {
@@ -157,6 +161,7 @@ fn binding_namespace(binding: &CompiledModuleBinding) -> Option<&str> {
 }
 
 struct MountConfig {
+    state_mount_id: String,
     mount: CompiledExtensionMount,
     parent_namespace: Option<String>,
     config: BoundExtensionConfig,
@@ -186,7 +191,8 @@ fn scope_for_namespace(
         current = config.parent_namespace.as_deref();
     }
     lineage.into_iter().rev().fold(inherited, |scope, config| {
-        scope.with_mount(
+        scope.with_state_mount(
+            config.state_mount_id.clone(),
             config.mount.namespace.clone(),
             config.mount.package_namespace.clone(),
             config.config.clone(),
@@ -278,6 +284,7 @@ mod tests {
     fn mount_alias_prefixes_do_not_grant_an_enclosing_packages_config() {
         fn mounted(namespace: &str, package: &str, parent: Option<&str>) -> MountConfig {
             MountConfig {
+                state_mount_id: format!("root:extensions/{namespace}.rs"),
                 mount: CompiledExtensionMount {
                     external_dependencies: vec![],
                     mount_logical_path: format!("extensions/{namespace}.rs"),

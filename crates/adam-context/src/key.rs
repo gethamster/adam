@@ -46,6 +46,10 @@ impl<R: ContextReader + ?Sized> ContextReaderExt for R {}
 /// `deserialize` receives the already-hydrated durable context so codecs can depend on earlier
 /// durable keys such as the compiled runtime bundle.
 pub trait ContextKeyCodec<T>: Send + Sync {
+    /// Current compiled owners used when admitting older durable context layouts.
+    fn state_mounts(&self, _value: &T) -> Result<Vec<crate::state_layout::StateMount>, BoxError> {
+        Ok(Vec::new())
+    }
     fn serialize(&self, value: &T) -> Result<JsonValue, BoxError>;
     fn deserialize<'a>(
         &'a self,
@@ -191,6 +195,13 @@ impl<T: Send + Sync + 'static> ContextKey<T> {
 
 /// A type-erased context key, as stored in the registry.
 pub trait ErasedContextKey: Send + Sync {
+    /// Current compiled mount ownership, supplied only by the runtime bundle codec.
+    fn state_mounts(
+        &self,
+        _value: &(dyn Any + Send + Sync),
+    ) -> Result<Vec<crate::state_layout::StateMount>, BoxError> {
+        Ok(Vec::new())
+    }
     fn name(&self) -> &str;
     fn has_codec(&self) -> bool;
     fn serialize_value(&self, value: &(dyn Any + Send + Sync)) -> Result<JsonValue, BoxError>;
@@ -202,6 +213,19 @@ pub trait ErasedContextKey: Send + Sync {
 }
 
 impl<T: Send + Sync + 'static> ErasedContextKey for ContextKey<T> {
+    fn state_mounts(
+        &self,
+        value: &(dyn Any + Send + Sync),
+    ) -> Result<Vec<crate::state_layout::StateMount>, BoxError> {
+        match &self.codec {
+            KeyCodec::Custom(codec) => codec.state_mounts(
+                value
+                    .downcast_ref::<T>()
+                    .ok_or("runtime bundle has an unexpected type")?,
+            ),
+            _ => Ok(Vec::new()),
+        }
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -270,6 +294,12 @@ inventory::collect!(ContextKeyRegistration);
 struct StaticKey(&'static dyn ErasedContextKey);
 
 impl ErasedContextKey for StaticKey {
+    fn state_mounts(
+        &self,
+        value: &(dyn Any + Send + Sync),
+    ) -> Result<Vec<crate::state_layout::StateMount>, BoxError> {
+        self.0.state_mounts(value)
+    }
     fn name(&self) -> &str {
         self.0.name()
     }

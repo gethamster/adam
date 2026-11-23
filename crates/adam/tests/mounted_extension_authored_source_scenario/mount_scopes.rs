@@ -58,7 +58,7 @@ fn scope_echo_tool(read: fn() -> String) -> Arc<ToolDefinition> {
     .into()
 }
 
-fn mount(value: &str) -> Export {
+pub(super) fn mount(value: &str) -> Export {
     Export::Extension(Arc::new(adam::__private::mount_with_config(
         &CRM_PACKAGE,
         CrmConfig {

@@ -1,0 +1,32 @@
+{
+  "source_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+  "gap_keys": [
+    "mount-scoped-durable-state",
+    "legacy-context-layout-admission"
+  ],
+  "whole_gap_credit": 2,
+  "scope_complete": true,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mount-durable-state-native/qualification-receipt.json",
+  "worker_receipt_sha256": "1c660f7b9b2653552c12dc679996b567902f62b93a2fe391ab925bd7f1a8f4ec",
+  "source_manifest_sha256": "7d437507ba1d6952a1a415ace8be94fd2943bf947795b9689361e4751cc3a424",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/mount-durable-state-native/frozen-source-8d4a0686/source.patch",
+  "source_patch_sha256": "7460fb2ec764c9fd8117a0d3ca22a85de0aaa50277433d55d457ebc01f7bad83",
+  "artifact_manifest_sha256": "ef346aba85a5dcb8cc05bdfcc07614f349619999203e8285e3ce36e79f92e99c",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-mount-durable-state-final-verification.json",
+  "root_verification_sha256": "bdd1de78536ec74a1e6c2b47157b5d9be035bb1e8a4d7f5cda513fea0771074b",
+  "acceptance_and_limits": [
+    "Mounted define_state definitions bind to agent-node identity plus logical mount path plus encoded state name. Length-prefixed node identity and encoded components avoid delimiter collisions. Compiler namespaces isolate extension declarations, including authored overrides, without registering application-owned bare keys. Runtime factories create separately bound state for each actual mount. Application context_key declarations keep their explicit global identity.",
+    "Context serialization writes layout version1 for compiled bundles or mounted state. The real current bundle codec supplies compiled root/child mount ownership; legacy package keys adopt only a uniquely defining current mounted key. Removed authored keys warn/drop. Ambiguous ownership, unknown framework/mounted keys, unknown-current-owner keys even if registered by earlier process work, missing layout markers on mounted keys, wrong layout versions and incompatible typed values fail restoration.",
+    "Five actual compiled SDK scenarios pass: previous mounted config and concurrent warm/cold scope journeys, new repeated root/child counters through fresh RuntimeSession and JSON restore, unique legacy adoption/removed authored state, and an authored mount override. Actual factory/schema/graph/BundleCodec and tool execution paths run; this is in-process fresh-bundle restoration, not an OS-process-kill, disk workflow store or tenant restart proof.",
+    "1971 distinct native tests pass: Context32 plus key serialization23, Compiler126 across four complete targets, Runtime378, Harness1327, Definitions80, and five complete authored-mounted SDK cases. Intermediate repeats are excluded. Two strict groups and13-file formatting pass. The final source adds only two rustdoc comments after the main behavior checks; exact comment-only bridge retained. No dependency or Cargo.lock change.",
+    "Earlier fixture module-path/discovery/namespace expectation failures and one overlapping-source draft run remain private and excluded. Inactive superseded adam-session compiler libraries were reclaimed within the44GiB bound; no state, credential, executable evidence or other contributor work was removed. All final passing executable images are preserved with hashes.",
+    "Both P1 scopes are locally qualified and ready for canonical source acceptance. No gap ledger credit has been applied for this draft. Attachment/history source8eefc38e is already accepted; its original automatic component publication is still being followed separately. No SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "schema_version": 1,
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "1971 distinct native tests pass: Context32+keys23, Compiler126/four targets, Runtime378, Harness1327, Definitions80, authored-mounted SDK5. Actual compiled repeated root/child mounts and authored overrides retain isolated counters across fresh RuntimeSession and JSON restore; unique package legacy state adopts, removed authored state drops, ambiguous/framework/unknown-current-owner/wrong-marker/type cases refuse. Two strict groups and13-file formatting pass; no dependencies or lock change. Two added rustdoc lines are explicitly bridged from behavior-tested source. Root verified113 sealed files/ten passing images and14 source paths; images preserved before inactive raw copies retired. No OS-process-kill, disk workflow restart or SDK consumer deployment claim. Source and original automatic CLI component publication are tracked separately. No System, tenant or Hamster deployment."
+}

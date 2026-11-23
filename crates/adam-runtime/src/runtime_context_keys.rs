@@ -32,6 +32,38 @@ struct SerializedBundle {
 struct BundleCodec;
 
 impl ContextKeyCodec<CompiledBundle> for BundleCodec {
+    fn state_mounts(
+        &self,
+        bundle: &CompiledBundle,
+    ) -> Result<Vec<adam_context::state_layout::StateMount>, BoxError> {
+        let manifest = crate::loaders::load_compiled_manifest(
+            &crate::runtime_session::get_active_runtime_session(),
+            &bundle.compiled_artifacts_source,
+        )?;
+        Ok(std::iter::once((
+            adam_compiler::manifest::ROOT_COMPILED_AGENT_NODE_ID,
+            &manifest.node.resources,
+        ))
+        .chain(
+            manifest
+                .subagents
+                .iter()
+                .map(|node| (node.node_id.as_str(), node.resources())),
+        )
+        .flat_map(|(node_id, resources)| {
+            resources.extension_mounts.iter().map(move |mount| {
+                adam_context::state_layout::StateMount {
+                    mount_id: adam_context::state::state_mount_id(
+                        node_id,
+                        &mount.mount_logical_path,
+                    ),
+                    legacy_namespace: mount.package_namespace.clone(),
+                }
+            })
+        })
+        .collect())
+    }
+
     fn serialize(&self, bundle: &CompiledBundle) -> Result<JsonValue, BoxError> {
         Ok(serde_json::to_value(SerializedBundle {
             node_id: bundle.node_id.clone(),

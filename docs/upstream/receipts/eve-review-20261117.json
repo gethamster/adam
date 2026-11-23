@@ -2959,9 +2959,10 @@
       "source_merge_commit": "b34bab8eb397e47956613ee3a67fe97631c8564f",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native state identity is only an authored global key; the loader/compiler does not bind state to a logical extension mount. Current Eve also validates/adopts legacy state only when ownership is unambiguous. Original stricter checkpoint boundary evolved into current layout migration; copying its historical version number is unnecessary. Confirmed remaining behavior: Mint durable state identity from logical mount path plus state name, isolate multiple mounts of the same package in compilation and runtime loading, reserve mounted-key prefixes, reject ambiguous or incompatible restores and adopt only uniquely attributable legacy keys.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mounted-state-layout-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-context/src/state.rs:56",
           "crates/adam-context/src/serialize.rs:40",
@@ -2970,7 +2971,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/serialize.ts#L30",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/bundler/extension-scope-plugin.ts#L37"
         ],
-        "adam_commit": null,
+        "adam_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
         "release": null
       }
     },
@@ -4336,8 +4337,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Current checkpoint/context compatibility remains absent because native deliberately omits session successor handoff and reads only its native checkpoint version. The original task callback normalization is semantically adapted by typed task-event projection; modern upstream replaced the legacy callback kinds, so those old names are not independent missing runtime requirements. Confirmed remaining behavior: Implement compatible checkpoint admission and successor ownership with refusal rollback, durable identity and inbox preservation. Current Eve supports pre-v27 import plus current checkpoint upgrades; original v8/v9 support is no longer the surviving range. Adopt unambiguous package-scoped values to mount keys and reject unknown framework or ambiguous keys.",
+        "reason": "Partial implementation update: mount-scoped-durable-state, legacy-context-layout-admission shipped at 8d4a0686144d055af11703647c0e4ac1cf3a8840, with focused behavior verification in docs/upstream/integration/eve-mounted-state-layout-20261122.json. This source still contributes open gaps: atomic-session-successor-handoff. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/lib.rs:10",
           "crates/adam-session/src/durable_session_store.rs:96",
@@ -4762,9 +4764,10 @@
       "source_merge_commit": "f8ef817909e7f770b9e051759c73d9cceabab0c1",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Native unknown context keys are dropped with warnings, satisfying the removed-authored-state portion. It does not mark state layouts, remap legacy package state to the one current mount that defines it, reject ambiguous mount ownership, or refuse unknown reserved framework state before dropping. Current Eve retains all these admission rules. The missing behavior is safe legacy context-layout migration, not ordinary unknown-key cleanup. Confirmed remaining behavior: Adopt surviving package state into its unique defining mount; drop removed authored state with warning; reject ambiguous ownership and unmigrated framework/reserved layout state.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-mounted-state-layout-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-context/src/serialize.rs:36",
           "crates/adam-context/src/serialize.rs:62",
@@ -4773,7 +4776,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/serialize.ts#L77",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/serialize.test.ts#L35"
         ],
-        "adam_commit": null,
+        "adam_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
         "release": null
       }
     },

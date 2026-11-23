@@ -4928,7 +4928,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/serialize.ts#L38",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/serialize.ts#L77",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/serialize.test.ts#L35"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+        "verification": "1971 distinct native tests pass: Context32+keys23, Compiler126/four targets, Runtime378, Harness1327, Definitions80, authored-mounted SDK5. Actual compiled repeated root/child mounts and authored overrides retain isolated counters across fresh RuntimeSession and JSON restore; unique package legacy state adopts, removed authored state drops, ambiguous/framework/unknown-current-owner/wrong-marker/type cases refuse. Two strict groups and13-file formatting pass; no dependencies or lock change. Two added rustdoc lines are explicitly bridged from behavior-tested source. Root verified113 sealed files/ten passing images and14 source paths; images preserved before inactive raw copies retired. No OS-process-kill, disk workflow restart or SDK consumer deployment claim. Source and original automatic CLI component publication are tracked separately. No System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "legacy-history-current-fact-projection",
@@ -6441,7 +6450,16 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/public/definitions/state.ts#L44",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/context/serialize.ts#L30",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/internal/bundler/extension-scope-plugin.ts#L37"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+        "verification": "1971 distinct native tests pass: Context32+keys23, Compiler126/four targets, Runtime378, Harness1327, Definitions80, authored-mounted SDK5. Actual compiled repeated root/child mounts and authored overrides retain isolated counters across fresh RuntimeSession and JSON restore; unique package legacy state adopts, removed authored state drops, ambiguous/framework/unknown-current-owner/wrong-marker/type cases refuse. Two strict groups and13-file formatting pass; no dependencies or lock change. Two added rustdoc lines are explicitly bridged from behavior-tested source. Root verified113 sealed files/ten passing images and14 source paths; images preserved before inactive raw copies retired. No OS-process-kill, disk workflow restart or SDK consumer deployment claim. Source and original automatic CLI component publication are tracked separately. No System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "nested-delegation-completion",
@@ -23203,10 +23221,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "3e8d863f747e4e6f3b6bad0ee910126718f4ca60",
-    "implemented_gap_entries": 162,
-    "open_gap_entries": 486,
-    "evidence": "docs/upstream/integration/eve-attachment-history-boundary-20261122.json",
+    "source_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+    "implemented_gap_entries": 164,
+    "open_gap_entries": 484,
+    "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24336,6 +24354,15 @@
           "attachments-staged-or-noted-before-history"
         ],
         "evidence": "docs/upstream/integration/eve-attachment-history-boundary-20261122.json"
+      },
+      {
+        "source_commit": "8d4a0686144d055af11703647c0e4ac1cf3a8840",
+        "gap_entries": 2,
+        "gap_keys": [
+          "mount-scoped-durable-state",
+          "legacy-context-layout-admission"
+        ],
+        "evidence": "docs/upstream/integration/eve-mounted-state-layout-20261122.json"
       }
     ],
     "partial_batches": [

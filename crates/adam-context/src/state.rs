@@ -10,6 +10,34 @@ use crate::error::{ContextError, ContextResult};
 use crate::key::ContextKey;
 
 const RESERVED_STATE_NAME_PREFIX: &str = "eve.";
+/// Prefix reserved for versioned, framework-generated mounted state keys.
+pub const MOUNTED_STATE_PREFIX: &str = "eve:mount.";
+
+/// Stable identity shared by mount loading and legacy state adoption.
+pub fn state_mount_id(node_id: &str, logical_path: &str) -> String {
+    format!("{}:{node_id}:{logical_path}", node_id.len())
+}
+
+/// Creates an unambiguous mounted key using the wire format's encodeURIComponent alphabet.
+pub fn mounted_state_key_name(mount_id: &str, name: &str) -> String {
+    fn encode(value: &str) -> String {
+        use std::fmt::Write;
+        let mut encoded = String::new();
+        for byte in value.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+                encoded.push(char::from(byte));
+            } else {
+                write!(&mut encoded, "%{byte:02X}").expect("writing to String succeeds");
+            }
+        }
+        encoded
+    }
+    format!(
+        "{MOUNTED_STATE_PREFIX}v1:{}:{}",
+        encode(mount_id),
+        encode(name)
+    )
+}
 
 /// Typed handle returned by [`define_state`]: reads and updates a named durable context slot.
 ///
@@ -49,13 +77,24 @@ pub fn define_state<T>(
 where
     T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
 {
+    if name.starts_with(MOUNTED_STATE_PREFIX) {
+        return Err(ContextError::new(
+            "defineState() uses a reserved mounted-state prefix.",
+        ));
+    }
     if let Some(rest) = name.strip_prefix(RESERVED_STATE_NAME_PREFIX) {
         return Err(ContextError::new(format!(
             "defineState() name \"{name}\" uses the reserved \"{RESERVED_STATE_NAME_PREFIX}\" prefix, which eve reserves for its own framework context keys (e.g. \"eve.channel\", \"eve.bundle\"). Colliding with one silently corrupts context serialization. Use your own namespace, e.g. \"my-agent.{rest}\"."
         )));
     }
+    let scope = adam_definitions::extension_scope::ExtensionConfigScope::current();
+    let key_name = scope
+        .as_ref()
+        .and_then(|scope| scope.state_mount_id())
+        .map(|mount_id| mounted_state_key_name(mount_id, name))
+        .unwrap_or_else(|| name.to_string());
     Ok(StateHandle {
-        key: ContextKey::dynamic(name)?,
+        key: ContextKey::dynamic(key_name)?,
         initial: Arc::new(initial),
     })
 }
@@ -80,6 +119,60 @@ mod eve_tests {
 
     fn run_in_context<R>(f: impl FnOnce() -> R) -> R {
         with_context(&share(ContextContainer::new()), f)
+    }
+
+    #[test]
+    fn two_mount_factories_isolate_state_and_restore_without_alias_or_path_collisions() {
+        use adam_definitions::extension::BoundExtensionConfig;
+        use adam_definitions::extension_scope::ExtensionConfigScope;
+        let mount = |id: &str| {
+            ExtensionConfigScope::default().with_state_mount(
+                id.into(),
+                "same-alias".into(),
+                "same-package".into(),
+                BoundExtensionConfig {
+                    package_name: "same-package".into(),
+                    config_json: serde_json::json!({}),
+                    config: Arc::new(()),
+                },
+            )
+        };
+        let a = mount("root:extensions/a.rs")
+            .run(|| define_state("count", || 0u32))
+            .unwrap();
+        let b = mount("child:extensions/a.rs")
+            .run(|| define_state("count", || 100u32))
+            .unwrap();
+        let ctx = share(ContextContainer::new());
+        with_context(&ctx, || {
+            a.update(|value| value + 1).unwrap();
+            b.update(|value| value + 2).unwrap();
+        });
+        let raw = crate::serialize_context(&ctx.lock()).unwrap();
+        assert_eq!(raw["eve.stateLayout"], 1);
+        assert_eq!(
+            raw[&mounted_state_key_name("root:extensions/a.rs", "count")],
+            1
+        );
+        assert_eq!(
+            raw[&mounted_state_key_name("child:extensions/a.rs", "count")],
+            102
+        );
+        let restored = share(futures::executor::block_on(crate::deserialize_context(raw)).unwrap());
+        with_context(&restored, || {
+            assert_eq!(a.get().unwrap(), 1);
+            assert_eq!(b.get().unwrap(), 102);
+        });
+        assert_ne!(
+            mounted_state_key_name("a:b", "c"),
+            mounted_state_key_name("a", "b:c")
+        );
+        assert_ne!(state_mount_id("a:b", "c"), state_mount_id("a", "b:c"));
+        assert_eq!(
+            mounted_state_key_name("/å", "x y"),
+            "eve:mount.v1:%2F%C3%A5:x%20y"
+        );
+        assert!(define_state("eve:mount.v1:forged:count", || 0u32).is_err());
     }
 
     #[test]

@@ -475,7 +475,7 @@ fn uses_the_selected_semantic_revision_in_generated_programmatic_loads() {
 }
 
 #[test]
-fn loads_extension_bindings_with_their_stable_package_namespace() {
+fn loads_extension_bindings_with_their_logical_mount_namespace() {
     let test = TestEnvironment::eve();
     let mut manifest = from_memory(&test, CompileFromMemoryInput::model("openai/gpt-5.4")).manifest;
     let mut ids: Vec<String> = manifest.bindings.keys().cloned().collect();
@@ -524,7 +524,7 @@ fn loads_extension_bindings_with_their_stable_package_namespace() {
     let calls = loader.calls();
     assert!(calls.contains(&(
         "/extension/tool.ts".to_string(),
-        Some("acme-crm".to_string())
+        Some("renamed-mount".to_string())
     )));
     assert!(
         calls

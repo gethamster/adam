@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use adam_discover::extensions::package_state_namespace;
 use indexmap::IndexMap;
 
 use crate::error::CompileResult;
@@ -17,7 +16,7 @@ use crate::source_graph::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthoredModuleLoadOptions<'a> {
     pub external_dependencies: &'a [String],
-    /// Package-derived namespace when the module is owned by an extension.
+    /// Logical mount namespace when the module is owned by an extension.
     pub extension_scope_namespace: Option<String>,
 }
 
@@ -71,14 +70,19 @@ impl AuthoredModuleLoader for MapAuthoredModuleLoader {
     }
 }
 
-/// Derives the stable package-owned scope used while loading an extension module.
+/// Derives the logical mount scope used while loading an extension module.
 pub fn resolve_compiled_module_extension_scope_namespace(
     binding: &AgentModuleBinding,
 ) -> Option<String> {
+    if let AgentSourceBacking::Filesystem {
+        extension_scope: Some(scope),
+        ..
+    } = &binding.backing
+    {
+        return Some(scope.namespace.clone());
+    }
     match &binding.owner {
-        AgentSourceOwner::Extension { package_name, .. } => {
-            Some(package_state_namespace(package_name))
-        }
+        AgentSourceOwner::Extension { namespace, .. } => Some(namespace.clone()),
         _ => None,
     }
 }
@@ -170,7 +174,7 @@ impl<'a> BindingNamespaceLoader<'a> {
         binding: &AgentModuleBinding,
         lineage: &[String],
     ) -> CompileResult<ModuleNamespace> {
-        match &binding.backing {
+        let loaded = match &binding.backing {
             AgentSourceBacking::Filesystem {
                 external_dependencies,
                 source_path,
@@ -202,6 +206,16 @@ impl<'a> BindingNamespaceLoader<'a> {
                 "Resource-backed source \"{}\" has no module namespace.",
                 binding.logical_path
             )),
-        }
+        }?;
+        Ok(
+            match resolve_compiled_module_extension_scope_namespace(binding) {
+                Some(namespace) => loaded.scoped(
+                    adam_definitions::extension_scope::ExtensionConfigScope::state_only(format!(
+                        "compile:{namespace}"
+                    )),
+                ),
+                None => loaded,
+            },
+        )
     }
 }

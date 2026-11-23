@@ -140,6 +140,15 @@ impl App {
     }
 
     fn compile_and_resolve(&self) -> adam_runtime::graph::ResolvedAgentGraphBundle {
+        let artifacts = self.compile_artifacts();
+        futures::executor::block_on(resolve_runtime_agent_graph(
+            &artifacts.manifest,
+            &artifacts.module_map,
+        ))
+        .unwrap_or_else(|error| panic!("resolve failed: {error}"))
+    }
+
+    fn compile_artifacts(&self) -> adam_runtime::runtime_session::BundledCompiledArtifacts {
         let env = CompileEnvironment {
             framework_registry: &self.framework,
             source_registries: vec![],
@@ -169,8 +178,11 @@ impl App {
         )
         .unwrap_or_else(|error| panic!("module map failed: {error}"));
 
-        futures::executor::block_on(resolve_runtime_agent_graph(&result.manifest, &module_map))
-            .unwrap_or_else(|error| panic!("resolve failed: {error}"))
+        adam_runtime::runtime_session::BundledCompiledArtifacts {
+            manifest: Arc::new(result.manifest),
+            metadata: None,
+            module_map: Arc::new(module_map),
+        }
     }
 }
 
@@ -324,3 +336,6 @@ async fn binds_mounted_config_so_a_composed_tool_reads_it() {
 
 #[path = "mounted_extension_authored_source_scenario/mount_scopes.rs"]
 mod mount_scopes;
+
+#[path = "mounted_extension_authored_source_scenario/mounted_state.rs"]
+mod mounted_state;

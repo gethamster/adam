@@ -12,6 +12,7 @@ use futures_core::Stream;
 
 #[derive(Clone)]
 struct MountConfig {
+    state_mount_id: String,
     namespace: String,
     package_namespace: String,
     config: BoundExtensionConfig,
@@ -21,6 +22,7 @@ struct MountConfig {
 #[derive(Clone, Default)]
 pub struct ExtensionConfigScope {
     mounts: Arc<Vec<MountConfig>>,
+    state_owner: Option<String>,
 }
 
 thread_local! {
@@ -36,6 +38,14 @@ impl std::fmt::Debug for ExtensionConfigScope {
 }
 
 impl ExtensionConfigScope {
+    /// Isolates compiler-time state declarations before runtime configuration is available.
+    pub fn state_only(mount_id: String) -> Self {
+        Self {
+            mounts: Arc::new(Vec::new()),
+            state_owner: Some(mount_id),
+        }
+    }
+
     /// Adds one validated mount to its enclosing ancestry without changing the parent scope.
     pub fn with_mount(
         &self,
@@ -43,15 +53,36 @@ impl ExtensionConfigScope {
         package_namespace: String,
         config: BoundExtensionConfig,
     ) -> Self {
+        self.with_state_mount(namespace.clone(), namespace, package_namespace, config)
+    }
+
+    /// Adds a mount whose durable state identity is its logical path within its agent node.
+    pub fn with_state_mount(
+        &self,
+        state_mount_id: String,
+        namespace: String,
+        package_namespace: String,
+        config: BoundExtensionConfig,
+    ) -> Self {
         let mut mounts = self.mounts.as_ref().clone();
         mounts.push(MountConfig {
+            state_mount_id,
             namespace,
             package_namespace,
             config,
         });
         Self {
             mounts: Arc::new(mounts),
+            state_owner: None,
         }
+    }
+
+    /// The innermost declaring mount's durable identity.
+    pub fn state_mount_id(&self) -> Option<&str> {
+        self.mounts
+            .last()
+            .map(|mount| mount.state_mount_id.as_str())
+            .or(self.state_owner.as_deref())
     }
 
     /// Resolves the nearest enclosing mount of the requested package.

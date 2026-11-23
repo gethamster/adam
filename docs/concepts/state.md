@@ -83,6 +83,18 @@ pub async fn run_query(input: Input, _ctx: &dyn ToolContext) -> Result<Output, a
 outside tools, hooks, or framework-managed code returns an error (`adam_context::ContextError`)
 rather than panicking — check the return value, as the examples above do.
 
+## State in mounted extensions
+
+Use `adam_context::define_state` inside an extension's exported definition factory and capture
+the returned handle in its callbacks. Adam creates a separate durable key for each agent node,
+logical mount path, and state name, so mounting the same package twice keeps independent values.
+Application `context_key!` declarations retain their explicit global names.
+
+Names beginning with `eve.` or `eve:mount.` are reserved. Saved contexts carry a state-layout
+version. During restoration, surviving package-scoped legacy values move to a uniquely defining
+current mount. Removed authored state produces a warning; ambiguous ownership, unsupported layout
+versions, unknown framework keys, and mounted keys without a current owner fail restoration.
+
 ## Reset state between turns
 
 State is durable by default and does not reset between turns. If you want a clean slate every

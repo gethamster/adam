@@ -28,14 +28,23 @@ pub fn serialize_context(ctx: &ContextContainer) -> ContextResult<JsonObject> {
             }
         }
     }
+    if data.contains_key(BUNDLE_CONTEXT_KEY_NAME)
+        || data
+            .keys()
+            .any(|name| name.starts_with(crate::state::MOUNTED_STATE_PREFIX))
+    {
+        data.insert(crate::state_layout::STATE_LAYOUT_KEY.into(), 1.into());
+    }
     Ok(data)
 }
 
 /// Deserializes a plain JSON record into a fresh context container.
 ///
-/// Each entry is matched to a registered key by name. Unknown entries (no registered key) are
-/// dropped with a warning. The compiled bundle slot is hydrated first so later codecs can read it.
-pub async fn deserialize_context(data: JsonObject) -> ContextResult<ContextContainer> {
+/// The compiled bundle loads first to establish current mount ownership. Legacy authored state
+/// adopts a unique current mount; removed authored keys warn and drop. Incompatible layouts and
+/// unknown framework or mounted keys fail instead of losing state silently.
+pub async fn deserialize_context(mut data: JsonObject) -> ContextResult<ContextContainer> {
+    crate::state_layout::validate_marker(&data)?;
     let mut ctx = ContextContainer::new();
 
     if let Some(serialized_bundle) = data.get(BUNDLE_CONTEXT_KEY_NAME) {
@@ -49,15 +58,25 @@ pub async fn deserialize_context(data: JsonObject) -> ContextResult<ContextConta
             .deserialize_value(serialized_bundle.clone(), &ctx)
             .await
             .map_err(|error| ContextError::new(error.to_string()))?;
+        let mounts = key
+            .state_mounts(value.as_ref())
+            .map_err(|error| ContextError::new(error.to_string()))?;
+        if !data.contains_key(crate::state_layout::STATE_LAYOUT_KEY) {
+            data = crate::state_layout::adopt_legacy(data, &mounts)?;
+        }
+        crate::state_layout::validate_mounted_owners(&data, &mounts)?;
         ctx.set_erased(BUNDLE_CONTEXT_KEY_NAME, value);
     }
 
     for (name, raw) in data {
-        if name == BUNDLE_CONTEXT_KEY_NAME {
+        if name == BUNDLE_CONTEXT_KEY_NAME || name == crate::state_layout::STATE_LAYOUT_KEY {
             continue;
         }
         let Some(key) = resolve_key(&name) else {
-            // Unregistered key (e.g. renamed): dropping it silently loses data, so warn.
+            if name.starts_with(crate::state::MOUNTED_STATE_PREFIX) || name.starts_with("eve.") {
+                return Err(crate::state_layout::incompatible(Some(&name)));
+            }
+            // Removed authored state has no current owner.
             tracing::warn!(key = %name, "dropping unknown context key during deserialization");
             continue;
         };
