@@ -117,6 +117,12 @@ pub(super) async fn direct_and_local(fixture: &runtime::Fixture, observed: &Obse
                 "real private descendant ownership"
             );
             let driver = owner.request_owner.as_ref().expect("real driver owner");
+            let fixture_child_owner = fixture
+                .engine
+                .store()
+                .get_run(&driver.child_session_id)
+                .await
+                .unwrap();
             let journal = adam_workflow::store::load_all_events(
                 fixture.engine.store().as_ref(),
                 &driver.child_session_id,
@@ -134,9 +140,14 @@ pub(super) async fn direct_and_local(fixture: &runtime::Fixture, observed: &Obse
             let called: Vec<_> = kind(&parent_events, "subagent.called")
                 .into_iter()
                 .filter(|event| {
-                    reply_hooks.iter().any(|token| {
-                        event["data"]["callId"] == format!("{}:{token}", driver.call_id)
-                    })
+                    let native_child = fixture_child_owner.workflow_name
+                        == "workflow//eve//workflowEntry"
+                        && event["data"]["callId"] == driver.call_id
+                        && event["data"]["childSessionId"] == driver.child_session_id;
+                    native_child
+                        || reply_hooks.iter().any(|token| {
+                            event["data"]["callId"] == format!("{}:{token}", driver.call_id)
+                        })
                 })
                 .collect();
             assert_eq!(

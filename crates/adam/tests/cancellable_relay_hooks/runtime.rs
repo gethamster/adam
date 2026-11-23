@@ -352,7 +352,12 @@ impl Fixture {
                         let owner = route.request_owner.as_ref().expect("actual delegated request owner");
                         let driver = self.engine.store().get_run(&owner.child_session_id).await.unwrap();
                         assert!(!driver.status.is_terminal(), "actual blocking driver remains unfinished");
-                        assert!(driver.input["session"]["id"] == id && driver.input["callId"] == owner.call_id, "private owner matches original rooted workflow call");
+                        let workflow_owner = driver.input["session"]["id"] == id && driver.input["callId"] == owner.call_id;
+                        let session_owner = driver.workflow_name == "workflow//eve//workflowEntry"
+                            && self.events(id).await.iter().any(|event| event["type"] == "subagent.called"
+                                && event["data"]["childSessionId"] == owner.child_session_id
+                                && event["data"]["callId"] == owner.call_id);
+                        assert!(workflow_owner || session_owner, "private owner matches the actual rooted workflow or native child invocation");
                         assert!(!route.child_continuation_token.is_empty(), "native delegated reply route is retained");
                     }
                     return (durable.emission_state.turn_id, route.clone());

@@ -18,6 +18,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+static INSTALLATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[path = "cancellable_relay_hooks/proxy_answer_identity.rs"]
+mod proxy_answer_identity;
+
 type Log = Arc<Mutex<Vec<Value>>>;
 
 struct Observations {
@@ -54,6 +59,7 @@ impl Default for Observations {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn authored_cancellation_precedes_native_answer_transport_and_waiting_report_result() {
+    let _installation = INSTALLATION_LOCK.lock().await;
     let directory = tempfile::tempdir().unwrap();
     let sqlite = Arc::new(
         adam_workflow::SqliteStore::open(directory.path().join("session.sqlite"))

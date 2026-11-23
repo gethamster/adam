@@ -405,8 +405,11 @@ pub(super) fn compile(app: &TestApp) -> adam_runtime::runtime_session::BundledCo
 
     let grammar = adam_discover::module_grammar::ModuleGrammar::rust();
     let mut namespaces = BTreeMap::new();
-    let mut root = adam_definitions::agent::AgentDefinition::new(app.model.as_str());
-    root.limits = app.limits;
+    let mut root = app
+        .agent
+        .clone()
+        .unwrap_or_else(|| adam_definitions::agent::AgentDefinition::new(app.model.as_str()));
+    root.limits = app.limits.clone();
     root.output_schema = app.output_schema.clone();
     namespaces.insert(
         "agent.rs".to_string(),

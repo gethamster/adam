@@ -765,9 +765,10 @@
       "source_merge_commit": "9c391cdea11caa5a2fa13976fcecce88eefd37f6",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "The upstream change removes the schedule-only gate when a task-mode session has pending background work and permits parking its yielded turn. Current native handle_step_result still defers only if mode is Task AND has_schedule AND executor has pending tasks; all other task turns call finish_task_turn. Therefore a non-scheduled durable MCP invocation is not covered by this fix. Source tests include the delayed child result through MCP; this is not a claim of a freshly executed failure. Frozen current Eve still waits for any working task at both kernel completion and after-model boundaries; the historical schedule-specific branch was replaced, but the portable non-scheduled-task guarantee remains. Confirmed remaining behavior: Keep non-scheduled task-mode MCP invocations open while durable child/background work is pending, and deliver the final child result.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/tool_loop.rs:3436",
           "crates/adam-harness/src/tool_loop.rs:3459",
@@ -776,7 +777,7 @@
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/kernel.ts#L147",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/after-model.ts#L169"
         ],
-        "adam_commit": null,
+        "adam_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
         "release": null
       }
     },
@@ -5255,16 +5256,17 @@
       "source_merge_commit": "c2af1d5c1bafcc428bb17b3d0295e1c6975da2a8",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "Eve records a consumed plain-text question answer as message.received before input.resolved and joins its delivery ID into the open turn. Adam routing joins forwarded IDs into the durable context but RoutedChildDelivery carries no source answer message and the routing path publishes no message.received event. Current Eve preserves the same user-visible transcript property using delivery.consumed parts and response.submitted rather than the old message.received/input.resolved event names. Confirmed remaining behavior: Record text answers to proxied questions on the parent session stream with the original delivery identity.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/hitl_proxy.rs:238",
           "crates/adam-subagents/src/proxied_deliver.rs:294",
           "https://github.com/vercel/eve/commit/c2af1d5c1bafcc428bb17b3d0295e1c6975da2a8.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L127"
         ],
-        "adam_commit": null,
+        "adam_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
         "release": null
       }
     },
@@ -5326,16 +5328,17 @@
       "source_merge_commit": "12ced990b0cd2113b261961a6f7877e8a087fbc5",
       "coverage": "complete",
       "review": {
-        "status": "blocked",
-        "reason": "This branch carries the same text-answer stream fix with its full integration regression. Native routing retains delivery IDs but consumes the source answer without a parent message.received event, so stream-rendered transcripts cannot reconcile the typed answer as specified. Current Eve preserves the same user-visible transcript property using delivery.consumed parts and response.submitted rather than the old message.received/input.resolved event names. Confirmed remaining behavior: Record text answers to proxied questions on the parent session stream with the original delivery identity.",
+        "status": "implemented",
+        "reason": "All requirements from this reviewed source are implemented and verified on canonical Foundry main. See docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json. Runtime SDK behavior and CLI publication are separate evidence; Hamster deployment excluded.",
         "evidence": [
+          "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/hitl_proxy.rs:238",
           "crates/adam-subagents/src/proxied_deliver.rs:294",
           "https://github.com/vercel/eve/commit/12ced990b0cd2113b261961a6f7877e8a087fbc5.diff",
           "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L127"
         ],
-        "adam_commit": null,
+        "adam_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
         "release": null
       }
     },

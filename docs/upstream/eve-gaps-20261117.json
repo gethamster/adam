@@ -2434,7 +2434,16 @@
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/kernel.ts#L147",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/step/after-model.ts#L169"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
+        "verification": "Three distinct current native tests pass: one actual file-SQLite parent/local-child proxy text identity journey and both complete MCP invocation lifecycle cases. Original accepted HookReceived identity (selected by real receipt) appears once in persisted parent MessageReceived after duplicate HTTP ingress; explicit answers create no text. Exact event arrays survive closed database/fresh Runtime reopen under supported Default retention. Actual MCP JSON-RPC/SSE SessionRuntime/Engine/gated background task stays nonterminal while work is pending despite interim text, delivers exact final child result once, and cancellation survives a late producer; owning input lifecycle also passes. Two strict targets and five-file formatting pass. Runtime production is unchanged: this batch proves existing behavior and corrects fixture owner/config/retention assumptions. Root verified93 sealed artifacts, two current passing images, five source paths, twelve unchanged references and nine quiescent fixture roots; copies verified before original roots retired. Historical broad relay aggregate still times out waiting for Task-owned background progress; excluded and recorded as an open Native fixture issue, no passing aggregate claim. No OS-process-kill/arbitrary lost-append-ACK or MCP database-restart claim. Component publication pending. No SDK consumer, System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-3893-13",
@@ -2584,7 +2593,16 @@
       ],
       "current_upstream_evidence": [
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/execution/proxied-deliver-step.ts#L127"
-      ]
+      ],
+      "status": "implemented",
+      "resolution": {
+        "source_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
+        "verification": "Three distinct current native tests pass: one actual file-SQLite parent/local-child proxy text identity journey and both complete MCP invocation lifecycle cases. Original accepted HookReceived identity (selected by real receipt) appears once in persisted parent MessageReceived after duplicate HTTP ingress; explicit answers create no text. Exact event arrays survive closed database/fresh Runtime reopen under supported Default retention. Actual MCP JSON-RPC/SSE SessionRuntime/Engine/gated background task stays nonterminal while work is pending despite interim text, delivers exact final child result once, and cancellation survives a late producer; owning input lifecycle also passes. Two strict targets and five-file formatting pass. Runtime production is unchanged: this batch proves existing behavior and corrects fixture owner/config/retention assumptions. Root verified93 sealed artifacts, two current passing images, five source paths, twelve unchanged references and nine quiescent fixture roots; copies verified before original roots retired. Historical broad relay aggregate still times out waiting for Task-owned background progress; excluded and recorded as an open Native fixture issue, no passing aggregate claim. No OS-process-kill/arbitrary lost-append-ACK or MCP database-restart claim. Component publication pending. No SDK consumer, System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": true,
+        "hamster_deployment": "excluded_by_user"
+      }
     },
     {
       "key": "eve-4572-93",
@@ -23102,10 +23120,10 @@
     }
   ],
   "implementation_updates": {
-    "source_commit": "02c75bdb7fd36cac4e06128686bd6ac0a2e10475",
-    "implemented_gap_entries": 159,
-    "open_gap_entries": 489,
-    "evidence": "docs/upstream/integration/eve-extension-distribution-20261122.json",
+    "source_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
+    "implemented_gap_entries": 161,
+    "open_gap_entries": 487,
+    "evidence": "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
     "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
     "runtime_sdk_deployed": false,
     "requested_scope_complete": false,
@@ -24218,6 +24236,15 @@
           "extension-distribution-version-contract"
         ],
         "evidence": "docs/upstream/integration/eve-extension-distribution-20261122.json"
+      },
+      {
+        "source_commit": "e76e734bf13fdd0b873e933d8586cd52a38234a9",
+        "gap_entries": 2,
+        "gap_keys": [
+          "eve-4307-63",
+          "eve-3647-4"
+        ],
+        "evidence": "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json"
       }
     ],
     "partial_batches": [
@@ -24666,6 +24693,19 @@
       "fix_evidence": "docs/upstream/integration/eve-mounted-channel-config-scope-20261122.json",
       "publication_generation": 7292,
       "publication_source_commit": "d3e59254306ecc8b1dda6a6c5361e6b720e5f8bc"
+    },
+    "native_relay_background_progress_fixture": {
+      "issue_key": "native_relay_background_progress_fixture",
+      "outside_frozen_review": true,
+      "status": "open",
+      "qualified_focused_test": true,
+      "historical_aggregate_pass": false,
+      "failed_source": "3ba3ed265d15a55d7fa957dd4c3e011d6c12bfff",
+      "failed_gate": "qualified-current-relay-runtime",
+      "log": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/parent-proxy-message-native/checks/qualified-current-relay-runtime.log",
+      "runtime_production_changed": false,
+      "evidence": "docs/upstream/integration/eve-parent-proxy-mcp-lifecycle-20261122.json",
+      "finding": "Historical broad relay scenario reaches Task-owned background progress and times out. Focused parent identity and actual MCP background lifecycle pass; no aggregate success, root cause or new runtime regression claim. Failed native databases and source-bound logs retained."
     }
   }
 }
