@@ -7,7 +7,7 @@
   ],
   "whole_gap_credit": 0,
   "scope_complete": false,
-  "verification": "840 distinct checks pass:378 Runtime and454 Session library cases, seven terminal Session integrations and one Native outer with two independent SDK processes. Runtime owner identity hashes full IDs within current provider application namespace; templates/node/source/generator changes no longer rotate live key. Long/punctuation/Unicode identities and provider/namespace separation pass. Existing same-backend checkpoint keys and exact physical metadata remain pinned only to matching owner/nonempty identity; backend changes select new namespace. Native stop/reopen with changed derived template/node/source and nonexistent new image/template retains one immutable container, workspace file and original environment/image, then real terminal no-parent-checkpoint cleanup/checkpoint/ACK and asserted park/replay pass. Strict libraries and final Native fixture plus three-file formatting pass; unchanged owning input evidence atb5c7dbec reused after only redundant fixture Default removal. Root verified80 sealed artifacts/four images and preserved/retired two exact diagnostic roots. Partial only: nonshared/default/factory terminal lifecycle and historical uncheckpointed resources remain unsupported. Whole-gap credit0; no wire/private authority schema/dependency/lock/model change or SDK consumer/Hamster deployment. Component publication pending canonical acceptance; this source carries forward the checkpoint-free cleanup whose original23bb45db build failed in Dagger transport.",
+  "verification": "840 distinct checks pass:378 Runtime and454 Session library cases, seven terminal Session integrations and one Native outer with two independent SDK processes. Runtime owner identity hashes full IDs within current provider application namespace; templates/node/source/generator changes no longer rotate live key. Long/punctuation/Unicode identities and provider/namespace separation pass. Existing same-backend checkpoint keys and exact physical metadata remain pinned only to matching owner/nonempty identity; backend changes select new namespace. Native stop/reopen with changed derived template/node/source and nonexistent new image/template retains one immutable container, workspace file and original environment/image, then real terminal no-parent-checkpoint cleanup/checkpoint/ACK and asserted park/replay pass. Strict libraries and final Native fixture plus three-file formatting pass; unchanged owning input evidence atb5c7dbec reused after only redundant fixture Default removal. Root verified80 sealed artifacts/four images and preserved/retired two exact diagnostic roots. Partial only: nonshared/default/factory terminal lifecycle and historical uncheckpointed resources remain unsupported. Whole-gap credit0; no wire/private authority schema/dependency/lock/model change or SDK consumer/Hamster deployment. Accepted source83635dfc also carries cleanup911ccdc7, but original automatic buildd4937432 failed with the same Dagger health/session EOF signature. No own artifact or qualified publication. Exact log and provider observations retained; transport repair remains under diagnosis.",
   "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/sandbox-owner-identity-native/qualification-receipt.json",
   "worker_receipt_sha256": "7764895146d21cf0b38fe6bee7b6d012ed2ece814bc8681ae0a4f0c8cf7bf71a",
   "source_manifest_sha256": "0d342a45de7c6c4571241ed1ce9ceb89a16476f6c612f864ed08af848042d221",
@@ -28,7 +28,24 @@
     "runtime_sdk_deployed": false
   },
   "cli_component_publication": {
-    "status": "pending_canonical_acceptance"
+    "status": "failed",
+    "accepted_source_commit": "83635dfc9ec5089a8057ff2abd953b592394815e",
+    "qualified_native_source": "ea518165c97b66e5233399cafcfa9a4b7ae4710d",
+    "original_build_id": "d4937432d4ee520853b0e2118c0ea9da080ac9f076228d8ed37fae9ef2b232c6",
+    "cause": "Second original automatic build failed in Dagger session transport: health query followed by unexpected EOF while Cargo updated crates.io index. No compiler diagnostic, artifact or publication. Same capacity binding as prior failed23bb45db. Registered Build Mac Colima releases-dagger engine remains running without restart/OOM; available memory/disk and engine logs show fatal client health checks and context-cancelled build. Transport cause remains under diagnosis; no retry or shared-provider restart performed.",
+    "build_log": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-sandbox-owner-identity/original-build.log",
+    "build_log_sha256": "267cfaec61b3f66269f9a16a1452083675d63f534fc4955e651e0603c29c46ea",
+    "timeline_utc": {
+      "queued_at": "2026-11-23T01:26:38+00:00",
+      "started_at": "2026-11-23T01:26:51+00:00",
+      "finished_at": "2026-11-23T01:30:43+00:00"
+    },
+    "own_artifact": false,
+    "publication_verified": false,
+    "observer": "35515 completed exit1; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "failure_packet_manifest_sha256": "fe6e3f4f8532c0fec6cce5b49c77b495f8fc4920b63b101d512ab66cde5fd893",
+    "root_failure_verification_sha256": "a9ae45099fdfb2f0dd54cd1d314317ffd016069ab8a9bbdbcb70a4880001eac6"
   },
   "carries_forward_accepted_cleanup": "911ccdc7bfdff073224247c80cd90c1f8722c4c7"
 }
