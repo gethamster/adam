@@ -816,6 +816,9 @@ impl SessionExecution {
                     // attempts are adopted. This hint grants nothing until owned Continue resolves.
                     let handoff = handoff.with_usage_window(approved_window);
                     if let Some(resumed) = resumed {
+                        super::interrupted_turn::ensure_no_published_outcome(
+                            &deps.session_writable, &resumed,
+                        ).await.map_err(|error| retained_result_failure(&error))?;
                         journal.session_state = resumed.fields.session_state;
                         journal.serialized_context = resumed.fields.serialized_context;
                         // The private applied projection already retained the adapted/staged

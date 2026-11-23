@@ -369,3 +369,110 @@ async fn exhausted_recovery_cannot_treat_malformed_pending_owners_as_an_idle_tur
         }
     }
 }
+
+#[tokio::test]
+async fn exhausted_recovery_never_overwrites_a_published_terminal_turn_outcome() {
+    for kind in [
+        "completed",
+        "failed",
+        "cancelled",
+        "session-completed",
+        "session-failed",
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let result = owner(script_call(move |call| {
+            let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
+            async move {
+                if first {
+                    let value = match kind {
+                        "session-completed" => json!({"type":"session.completed"}),
+                        "session-failed" => json!({"type":"session.failed","data":{"sessionId":"session-1","code":"ORIGINAL_FAILURE","message":"original terminal failure"}}),
+                        "completed" => json!({"type":"turn.completed", "data":{"turnId":"turn_0","sequence":0}}),
+                        "cancelled" => json!({"type":"turn.cancelled", "data":{"turnId":"turn_0","sequence":0}}),
+                        _ => json!({"type":"turn.failed", "data":{"turnId":"turn_0","sequence":0,"code":"ORIGINAL_FAILURE","message":"original terminal failure"}}),
+                    };
+                    let event: StreamEventBody = serde_json::from_value(value)?;
+                    (call.handle_event)(event, None).await?;
+                }
+                Err("private error after the terminal outcome was published".into())
+            }
+        }), 1).await;
+        assert!(
+            result.get("error").is_some(),
+            "an already published outcome must not be replaced: {kind}: {result}"
+        );
+        let events = result["events"].as_array().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event["type"].as_str(),
+                    Some(
+                        "turn.completed"
+                            | "turn.failed"
+                            | "turn.cancelled"
+                            | "session.completed"
+                            | "session.failed"
+                    )
+                ))
+                .count(),
+            1,
+            "{kind}: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| event["data"]["code"] == "TURN_FAILED")
+        );
+        assert!(!result.to_string().contains("private error after"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "published terminal outcomes block retry model admission"
+        );
+    }
+}
+
+#[tokio::test]
+async fn exhausted_recovery_does_not_borrow_a_foreign_turn_terminal_outcome() {
+    for (id, sequence) in [("foreign", 0), ("turn_0", 9)] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let result = owner(
+            script_call(move |call| {
+                let first = seen.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        (call.handle_event)(
+                            StreamEventBody::TurnCompleted(adam_protocol::TurnCompletedData {
+                                turn_id: id.into(),
+                                sequence,
+                            }),
+                            None,
+                        )
+                        .await?;
+                    }
+                    Err("private interrupted owner failure".into())
+                }
+            }),
+            1,
+        )
+        .await;
+        assert!(
+            result.get("error").is_none(),
+            "foreign terminal cannot settle this owner: {result}"
+        );
+        assert_eq!(result["outcome"]["settled"]["isError"], true);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            result["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|event| event["type"] == "turn.failed")
+                .count(),
+            1
+        );
+    }
+}

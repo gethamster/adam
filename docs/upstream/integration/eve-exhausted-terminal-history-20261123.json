@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "source_commit": "d39926ed657799ea9348a5eaf8a7e7d04b751ff7",
+  "gap_keys": [
+    "exhausted-turn-step-recovery"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/exhausted-terminal-history-native/qualification-receipt.json",
+  "worker_receipt_sha256": "899982836f544539ecb985f3c290aeef33ebae4be2a887536faef8ffc76d8ed5",
+  "artifact_manifest_sha256": "e825554e5556aae89b9dfcbe6adfc6997cb4acab8c07c256785132529098ec74",
+  "source_manifest_sha256": "55693a340354fa9c457c89b5ee4af48c7016a0508c60c0ada4b2e77c05b3e74a",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/exhausted-terminal-history-native/source/source.patch",
+  "source_patch_sha256": "4531591e6a903cc187dfa0911f60d3449eda4bc0e7d1a730b7561e4d96365881",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-exhausted-terminal-history-verification.json",
+  "root_verification_sha256": "106f766fc2e8f1cce5322fc4c84ec2c5ebc04b20db6d47c0deadb4251590bede",
+  "acceptance_and_limits": [
+    "Partial exhausted-turn-step-recovery P1 increment; zero whole credit. A real native Workflow/Session owner RED published turn.completed then exhausted four generic harness failures; recovery incorrectly appended step.failed and turn.failed TURN_FAILED for the exact same turn. The original exact native RED and image are retained. No provider/model call or caller authorization is faked to qualify this boundary.",
+    "The native owner reads only its own default Session stream to a captured physical end, in finite128-chunk pages. Each complete/trailing NDJSON line is parsed from strict UTF8 bytes and normalized through the existing persisted-event protocol. Malformed/unknown history, inconsistent/empty pages, read errors and an invalid namespace/owner cannot establish absence of a terminal outcome. There is no new history quota, live following read or public terminal/recovery authority.",
+    "Already-published turn.completed, turn.failed or turn.cancelled must match both retained turn ID and sequence. Session completion or the exact owning session failure also refuses settlement. A private retained failed-attempt result is checked before another harness/model admission, and exhaustion checks again before emitting replacement failure. Native write ownership is reconfirmed after the finite read; a stop observed before emission returns retained state. Foreign turn/sequence terminal controls preserve normal recovery and cannot borrow this refusal.",
+    "Actual compiled native tests cover all five owned terminal dispositions with one harness invocation and no contradictory failure, plus foreign ID/sequence controls with normal four-attempt recoverable failure. Existing history retention, no adapted-input replay, first-call recovery, stop, malformed pending-owner and next-message cases pass. Two pure parsing/identity cases cover wrong source/sequence, missing/malformed history and invalid UTF8.",
+    "559 distinct final cases: Session library457 with two existing fresh-process probes ignored, actual turn-step71, owner31. Strict owning library/integration lint and format pass; three final executable images retained and byte-verified before raw retirement under44GiB. Earlier focused and prior-settlement-only passes are retained and excluded from final counts. One inactive derived old cache image was byte-preserved before bounded cache reuse and is explicitly unqualified.",
+    "This guard refuses contradiction/replay; it does not reconstruct or acknowledge an already-published terminal outcome. Open consent/runtime retirement, Task/control recovery, global owner availability and safe successor/address replacement remain open. No new public wire/Core/private authority schema, dependency/lock, product model/provider selection, SDK consumer, System, tenant or Hamster deployment. Provider evals do not qualify this store/retry boundary and were not added."
+  ],
+  "unresolved": [
+    "reconstructing and acknowledging already-published terminal outcomes",
+    "native retirement of open consent/runtime owners",
+    "Task/control recovery",
+    "global stranded/retired owner availability and safe replacement"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Partial exhausted-turn-step-recovery P1 increment; zero whole credit. A real native Workflow/Session owner RED published turn.completed then exhausted four generic harness failures; recovery incorrectly appended step.failed and turn.failed TURN_FAILED for the exact same turn. The original exact native RED and image are retained. No provider/model call or caller authorization is faked to qualify this boundary. The native owner reads only its own default Session stream to a captured physical end, in finite128-chunk pages. Each complete/trailing NDJSON line is parsed from strict UTF8 bytes and normalized through the existing persisted-event protocol. Malformed/unknown history, inconsistent/empty pages, read errors and an invalid namespace/owner cannot establish absence of a terminal outcome. There is no new history quota, live following read or public terminal/recovery authority. Already-published turn.completed, turn.failed or turn.cancelled must match both retained turn ID and sequence. Session completion or the exact owning session failure also refuses settlement. A private retained failed-attempt result is checked before another harness/model admission, and exhaustion checks again before emitting replacement failure. Native write ownership is reconfirmed after the finite read; a stop observed before emission returns retained state. Foreign turn/sequence terminal controls preserve normal recovery and cannot borrow this refusal. Actual compiled native tests cover all five owned terminal dispositions with one harness invocation and no contradictory failure, plus foreign ID/sequence controls with normal four-attempt recoverable failure. Existing history retention, no adapted-input replay, first-call recovery, stop, malformed pending-owner and next-message cases pass. Two pure parsing/identity cases cover wrong source/sequence, missing/malformed history and invalid UTF8. 559 distinct final cases: Session library457 with two existing fresh-process probes ignored, actual turn-step71, owner31. Strict owning library/integration lint and format pass; three final executable images retained and byte-verified before raw retirement under44GiB. Earlier focused and prior-settlement-only passes are retained and excluded from final counts. One inactive derived old cache image was byte-preserved before bounded cache reuse and is explicitly unqualified. This guard refuses contradiction/replay; it does not reconstruct or acknowledge an already-published terminal outcome. Open consent/runtime retirement, Task/control recovery, global owner availability and safe successor/address replacement remain open. No new public wire/Core/private authority schema, dependency/lock, product model/provider selection, SDK consumer, System, tenant or Hamster deployment. Provider evals do not qualify this store/retry boundary and were not added.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  },
+  "verification_scope": "Native owner, Workflow retry, private checkpoint and Session stream paths are actual compiled code. Harness model calls are scripted through the existing harness_step seam; no live model/provider call or provider eval is qualified."
+}

@@ -10,6 +10,9 @@ use adam_protocol::RunMode;
 use adam_workflow::store::SessionCompletedSource;
 use std::sync::Arc;
 
+#[path = "interrupted_turn_history.rs"]
+mod history;
+
 const MESSAGE: &str = "This turn failed before it finished. Send another message to continue.";
 
 fn fatal(error: impl Into<SessionError>) -> adam_workflow::StepError {
@@ -19,6 +22,16 @@ fn fatal(error: impl Into<SessionError>) -> adam_workflow::StepError {
     } else {
         adam_workflow::StepError::fatal("The interrupted turn could not be settled safely.")
     }
+}
+
+/// A retained failed attempt cannot authorize another model call after the published owner ended.
+pub(super) async fn ensure_no_published_outcome(
+    writer: &adam_workflow::RunWritable,
+    retained: &DurableStepResult,
+) -> SessionResult<()> {
+    let mut turn = retained.fields.session_state.emission_state.clone();
+    turn.turn_id = adam_harness::active_turn_id::active_turn_id(&turn);
+    history::ensure_unsettled(writer, &retained.fields.session_state.session_id, &turn).await
 }
 
 pub(crate) async fn recover(
@@ -104,7 +117,7 @@ pub(crate) async fn recover(
                         if abort.as_ref().is_some_and(|abort| abort.is_cancelled()) {
                             return Ok(retained);
                         }
-                        settle(&retained, &deps, &writable, &log).await
+                        settle(&retained, &deps, &writable, &log, abort.as_ref()).await
                     })
                     .await
                     .map_err(fatal)?;
@@ -174,6 +187,7 @@ async fn settle(
     deps: &super::turn_step::TurnStepDependencies,
     writable: &adam_workflow::RunWritable,
     log: &crate::inline_completion::CompletionLog,
+    abort: Option<&adam_definitions::context::CancelToken>,
 ) -> SessionResult<DurableStepResult> {
     log.check_admission().await?;
     let durable =
@@ -232,6 +246,10 @@ async fn settle(
     );
     let mut emission = retained.fields.session_state.emission_state.clone();
     emission.turn_id = adam_harness::active_turn_id::active_turn_id(&emission);
+    history::ensure_unsettled(writable, &session.session_id, &emission).await?;
+    if abort.is_some_and(adam_definitions::context::CancelToken::is_cancelled) {
+        return Ok(retained.clone());
+    }
     let id = adam_harness::error::create_error_id();
     tracing::error!(error_name="Error",error_id=%id,session_id=%session.session_id,turn_id=%emission.turn_id,"turn failed after native step retries");
     let details = serde_json::json!({"errorId":id})
