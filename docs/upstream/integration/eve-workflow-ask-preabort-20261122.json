@@ -27,5 +27,24 @@
     "hamster_deployment": "excluded_by_user",
     "runtime_sdk_deployed": false
   },
-  "verification": "453 distinct passes: Subagents403, Workflow43 and full Session workflow-body7; zero ignored. Actual native pre-cancel/linked-cancel asks create no reply hook or owner-send step. Pre-fix published hook/send order replays through current cancellation guard: accepted text/responder survives a later abort and owner publication remains once. Four exact source paths, strict three libraries plus owning body target and formatting/diff pass. No new event/schema or journal-position shift. Root verified79 sealed artifacts/three executable images. Owner-ordered withdrawal/statuses/optional signal/steering remain open; zero whole credit; no SDK consumer or Hamster deployment."
+  "verification": "453 distinct passes: Subagents403, Workflow43 and full Session workflow-body7; zero ignored. Actual native pre-cancel/linked-cancel asks create no reply hook or owner-send step. Pre-fix published hook/send order replays through current cancellation guard: accepted text/responder survives a later abort and owner publication remains once. Four exact source paths, strict three libraries plus owning body target and formatting/diff pass. No new event/schema or journal-position shift. Root verified79 sealed artifacts/three executable images. Owner-ordered withdrawal/statuses/optional signal/steering remain open; zero whole credit; no SDK consumer or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "failed_original_component_build",
+    "source_commit": "0e9b332931b652aa0bc97e3bc5d65122fcd865da",
+    "original_build_id": "165ab3316b12205bf90ef167b05c61ce30a57f932ae59f56877ff073869554c1",
+    "failure": "Retained1826-byte log reports Dagger Query HttpError response parsing/unexpected EOF. No Rust compiler diagnostic or component artifact/publication receipt. No root cause beyond observed transport failure is claimed.",
+    "log": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-workflow-ask-preabort/original-build.log",
+    "log_bytes": 1826,
+    "log_sha256": "a8294d4b1829f339abb08abf4da452cec08f012cca8a694099e8cc36c1c31e02",
+    "observer": "21351 completed1; never poll",
+    "manual_retry_or_rebuild": false,
+    "next_changed_source": "6668d899cb91878debc5bcb5088987b4de7ab53e",
+    "next_original_build_id": "da03e5ba151413ada8842f23c57330769009b0345a35baadac7de6aab8915880",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "manifest_sha256": "17433113f3efc46f4abef3270f2138bc462dbf9f47b6345cbed4782192e46966",
+    "files": 11,
+    "bytes": 64022,
+    "at": "2026-11-23T07:25:38.553283+00:00"
+  }
 }
