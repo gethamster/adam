@@ -407,6 +407,26 @@ pub async fn retire_cancelled_questions(
     .await
 }
 
+/// Stops only this active turn's captured approval calls, including accepted but unstarted siblings.
+pub async fn retire_cancelled_approvals(
+    session: &HarnessSession,
+    turn_id: &str,
+    emit: &HarnessEmitFn,
+) -> HarnessResult<HarnessSession> {
+    let Some(held) = crate::prompt_selection::approval_scope_for_turn(session, turn_id)? else {
+        return Ok(session.clone());
+    };
+    retire_cancelled_local_requests(
+        session,
+        turn_id,
+        &held.request_ids,
+        &held.owners,
+        adam_protocol::InputRequestKind::ToolApproval,
+        emit,
+    )
+    .await
+}
+
 /// Withdraws only the active turn's captured budget prompt, without granting a window.
 /// Session verifies the selected native publication owners before entering this operation.
 pub async fn retire_cancelled_session_limit(
@@ -568,8 +588,10 @@ async fn retire_cancelled_local_requests(
     }
 
     let mut remaining = Vec::new();
+    let mut history = session.history.clone();
     let mut events = Vec::new();
     let mut found = BTreeSet::new();
+    let audit = crate::approval_candidates::get_approval_audit_state(session.state.as_ref());
     for mut batch in batches {
         let mut resolutions = Vec::new();
         for request in &batch.requests {
@@ -578,11 +600,38 @@ async fn retire_cancelled_local_requests(
                     return Err(invalid());
                 }
                 found.insert(request.request_id.clone());
+                let response = (kind == adam_protocol::InputRequestKind::ToolApproval)
+                    .then(|| {
+                        audit
+                            .settlements
+                            .iter()
+                            .find(|entry| entry.request_id == request.request_id)
+                    })
+                    .flatten()
+                    .map(|entry| adam_protocol::InputResponse {
+                        request_id: request.request_id.clone(),
+                        option_id: Some(
+                            if entry.outcome
+                                == crate::approval_candidates::ApprovalSettlementOutcome::Allowed
+                            {
+                                "approve"
+                            } else {
+                                "cancel"
+                            }
+                            .into(),
+                        ),
+                        text: entry.text.clone(),
+                    });
                 resolutions.push(InputResolution {
                     request_id: request.request_id.clone(),
                     kind: request.kind,
-                    outcome: InputResolutionOutcome::Ignored,
-                    response: None,
+                    outcome: if response.is_some() {
+                        crate::input_request_resolution::resolve_approval_outcome(response.as_ref())
+                            .status
+                    } else {
+                        InputResolutionOutcome::Ignored
+                    },
+                    response,
                 });
             }
         }
@@ -595,6 +644,59 @@ async fn retire_cancelled_local_requests(
                 step_index: event.step_index,
                 turn_id: event.turn_id.clone(),
             }));
+            let retired = crate::pending_input_batches::PendingInputBatch {
+                requests: batch
+                    .requests
+                    .iter()
+                    .filter(|request| selected.contains_key(&request.request_id))
+                    .cloned()
+                    .collect(),
+                ..batch.clone()
+            };
+            if kind == adam_protocol::InputRequestKind::ToolApproval {
+                let (parts, actions) =
+                    crate::hitl::approval_input_requests::cancelled_call_results(&retired);
+                if retired.requests.len() == batch.requests.len() {
+                    crate::hitl::pending_input_resolution::append_resolved_batch_transcript(
+                        &mut history,
+                        &batch,
+                        parts,
+                    );
+                } else {
+                    batch
+                        .response_messages
+                        .push(adam_protocol::ModelMessage::Tool {
+                            content: parts,
+                            provider_options: None,
+                        });
+                }
+                if let Some(actions) = actions {
+                    for result in actions.results {
+                        events.push(adam_protocol::create_action_result_event(
+                            None,
+                            true,
+                            adam_protocol::RuntimeActionResult::ToolResult(result),
+                            actions.event.sequence,
+                            actions.event.step_index,
+                            actions.event.turn_id.clone(),
+                        ));
+                    }
+                }
+                let retired_calls: BTreeSet<_> = retired
+                    .requests
+                    .iter()
+                    .map(|request| &request.action.call_id)
+                    .collect();
+                batch
+                    .workflow_calls
+                    .retain(|call, _| !retired_calls.contains(call));
+                batch
+                    .turn_tools
+                    .retain(|call, _| !retired_calls.contains(call));
+                batch
+                    .approval_memory
+                    .retain(|id, _| !selected.contains_key(id));
+            }
             batch
                 .requests
                 .retain(|request| !selected.contains_key(&request.request_id));
@@ -615,7 +717,8 @@ async fn retire_cancelled_local_requests(
     for event in &events {
         next = crate::prompt_origins::observe(&next, event)?;
     }
-    next = crate::pending_input_batches::set_pending_input_batches(&next, remaining);
+    next = crate::pending_input_batches::set_pending_input_batches(&next, remaining)
+        .with_history(history);
     for event in events {
         emit(event, None).await?;
     }
@@ -749,12 +852,16 @@ pub async fn withdraw_interactions(
             ));
         }
     }
+    let mut next = session.clone();
+    for event in &events {
+        next = crate::prompt_origins::observe(&next, event)?;
+    }
     if let Some(emit) = emit {
         for event in events {
             emit(event, None).await?;
         }
     }
-    let mut next = remove_pending_input_batches(session, &batches);
+    let mut next = remove_pending_input_batches(&next, &batches);
     for candidate in
         crate::approval_candidates::get_approval_audit_state(next.state.as_ref()).active_candidates
     {
@@ -778,10 +885,10 @@ pub async fn withdraw_interactions(
 
 /// No cancellation/effect claim is inferred here; the Session's strict preflight owns it.
 pub fn retire_execution(session: &HarnessSession) -> HarnessResult<HarnessSession> {
+    let retired = crate::prompt_origins::retain_closed_local_rows(session)?;
     let mut next = crate::coordination::clear_pending_coordination_batch(
-        &session
+        &retired
             .without_state_entry(DEFERRED_STEP_INPUT_KEY)
-            .without_state_entry(crate::prompt_origins::KEY)
             .without_state_entry(crate::held_turn::KEY)
             .without_state_entry(crate::task_prompt_publication::KEY),
     );

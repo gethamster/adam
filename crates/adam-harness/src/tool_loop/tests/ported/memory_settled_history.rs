@@ -202,8 +202,16 @@ async fn actual_approval_request_and_approved_or_declined_work_keep_their_settle
                 .run_step(test_session(), Some(user_input("prepare guarded work")))
                 .await
                 .unwrap();
-            let first = assert_completion(&observed, &parked);
-            assert!(text_of(&first).contains("guarded-call"));
+            assert!(completions(&observed).is_empty());
+            assert!(
+                crate::prompt_selection::current_approval_hold(&parked.session)
+                    .unwrap()
+                    .is_some()
+            );
+            let batch = crate::pending_input_batches::get_pending_input_batches(
+                parked.session.state.as_ref(),
+            );
+            assert!(text_of(&batch[0].response_messages).contains("guarded-call"));
             assert_eq!(events_of(&collector, "input.requested").len(), 1);
             assert_eq!(*effects.lock(), 0);
             let request = pending_ids(&parked.session).into_iter().next().unwrap();
@@ -326,8 +334,9 @@ async fn resolved_real_coordination_retains_the_external_result_before_completio
         runtime_action_results:Some(vec![serde_json::from_value(json!({"kind":"tool-result","callId":batch.tasks[0].call_id,"toolName":batch.tasks[0].tool_name,"output":{"marker":"actual-runtime-result"}})).unwrap()]),
         ..Default::default()
     })).await.unwrap();
-    let history = assert_completion(&observed, &result);
-    assert!(text_of(&history).contains("actual-runtime-result"));
+    assert!(completions(&observed).is_empty(), "the parallel approval still holds this turn");
+    assert!(crate::prompt_selection::current_approval_hold(&result.session).unwrap().is_some());
+    assert!(text_of(&result.session.history).contains("actual-runtime-result"));
     assert!(
         crate::coordination::get_pending_coordination_batch(result.session.state.as_ref())
             .is_none()
@@ -343,7 +352,7 @@ async fn resolved_real_coordination_retains_the_external_result_before_completio
 }
 
 #[tokio::test]
-async fn restricted_followup_preamble_closes_with_held_history_while_input_remains_deferred() {
+async fn restricted_followup_keeps_approval_held_and_input_deferred_until_completion() {
     adam_context::scoped(test_context(), async {
     let effects = StdArc::new(PlMutex::new(0));
     let mut guarded = bash_tool(json!("not approved"), &effects);
@@ -368,7 +377,8 @@ async fn restricted_followup_preamble_closes_with_held_history_while_input_remai
         )
         .await
         .unwrap();
-    assert_completion(&observed, &first);
+    assert!(completions(&observed).is_empty());
+    let held_history = first.session.history.clone();
     let pending = pending_ids(&first.session);
     observed.lock().clear();
     let result = harness
@@ -378,7 +388,10 @@ async fn restricted_followup_preamble_closes_with_held_history_while_input_remai
         )
         .await
         .unwrap();
-    let captured = assert_completion(&observed, &result);
+    assert!(completions(&observed).is_empty());
+    assert_eq!(result.session.history, held_history);
+    assert!(crate::prompt_selection::current_approval_hold(&result.session).unwrap().is_some());
+    let captured = result.session.history.clone();
     assert_eq!(pending_ids(&result.session), pending);
     assert_eq!(
         crate::pending_input_batches::get_deferred_step_input(&result.session)

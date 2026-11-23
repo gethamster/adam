@@ -469,6 +469,37 @@ fn read_recorded_approved_tools_ordered(session: &HarnessSession) -> Vec<String>
         .unwrap_or_default()
 }
 
+/// Cancelling an owner stops captured calls without claiming that a person denied them.
+pub(crate) fn cancelled_call_results(
+    batch: &PendingInputBatch,
+) -> (Vec<ToolContentPart>, Option<ResolvedInputActionBatch>) {
+    let reason = "The owning turn was cancelled before this call started.";
+    let parts = batch
+        .requests
+        .iter()
+        .map(|request| ToolContentPart::ToolResult {
+            tool_call_id: request.action.call_id.clone(),
+            tool_name: request.action.tool_name.clone(),
+            output: ToolResultOutput::ErrorText {
+                value: reason.into(),
+            },
+            provider_options: None,
+        })
+        .collect();
+    let actions = batch.event.clone().map(|event| ResolvedInputActionBatch {
+        event,
+        results: batch.requests.iter().map(|request| ToolResultActionResult {
+            parent_call_id: None,
+            call_id: request.action.call_id.clone(),
+            is_error: Some(true),
+            kind: Default::default(),
+            output: json!({"code":"TOOL_EXECUTION_CANCELLED","message":reason,"tool":{"result":"not_run"}}),
+            tool_name: request.action.tool_name.clone(),
+        }).collect(),
+    });
+    (parts, actions)
+}
+
 fn build_rejected_action_batch(
     batch: &PendingInputBatch,
     responses: &[InputResponse],

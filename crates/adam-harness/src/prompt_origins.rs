@@ -454,6 +454,51 @@ pub(crate) fn is_proxy_request_retired(session: &HarnessSession, id: &str) -> Ha
         .any(|row| row.source == Source::Proxy && row.closed && row.request.request_id == id))
 }
 
+pub(crate) fn retain_closed_local_rows(session: &HarnessSession) -> HarnessResult<HarnessSession> {
+    let mut data = saved(session)?;
+    data.rows
+        .retain(|_, row| row.source == Source::Local && row.closed);
+    if data.rows.is_empty() {
+        Ok(session.without_state_entry(KEY))
+    } else {
+        write(session, data)
+    }
+}
+
+pub(crate) fn record_local_resolutions(
+    session: &HarnessSession,
+    resolved: &[crate::input_request_resolution::ResolvedInputBatch],
+) -> HarnessResult<HarnessSession> {
+    let mut data = saved(session)?;
+    for batch in resolved {
+        for row in data.rows.values_mut() {
+            if row.source == Source::Local
+                && row.event.as_ref() == Some(&batch.event)
+                && batch
+                    .inputs
+                    .iter()
+                    .any(|input| input.request == row.request)
+            {
+                row.closed = true;
+            }
+        }
+    }
+    write(session, data)
+}
+
+/// Closed native local publications are tombstones, not fresh conversation input.
+/// Callers must let a currently pending request with the same id take precedence.
+pub(crate) fn retired_local_request_ids(
+    session: &HarnessSession,
+) -> HarnessResult<BTreeSet<String>> {
+    Ok(saved(session)?
+        .rows
+        .values()
+        .filter(|row| row.source == Source::Local && row.closed)
+        .map(|row| row.request.request_id.clone())
+        .collect())
+}
+
 /// Only the verified native child event path calls this, before authored observation.
 pub(crate) fn observe(
     session: &HarnessSession,

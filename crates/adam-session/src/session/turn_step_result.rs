@@ -125,6 +125,30 @@ pub(super) fn resolve_session_step_result_for_turn(
                 });
             }
 
+            if allow_question_hold
+                && mode == RunMode::Conversation
+                && step_result.settled_turn.is_none()
+                && pending.pending_coordination_call_ids.is_none()
+                && let Some(hold) =
+                    adam_harness::prompt_selection::current_approval_hold(&step_result.session)?
+            {
+                return Ok(DurableStepResult {
+                    action: DurableStepAction::HeldApproval {
+                        turn_id: hold.turn_id,
+                        request_ids: hold.request_ids,
+                        owners: hold.owners,
+                    },
+                    fields: DurableStepResultFields {
+                        workflow_agents: Default::default(),
+                        background_task_context,
+                        background_task_state,
+                        background_tasks,
+                        serialized_context: next_serialized_context,
+                        session_state: next_state,
+                    },
+                });
+            }
+
             // `settled_turn` is the harness's explicit settlement verdict. Pending state may
             // predate this turn, while newly created parks omit the verdict. `usage` carries only
             // this turn's delta: the take marks the totals reported, so a persistent child never

@@ -48,6 +48,37 @@ pub(super) fn compiled_tool() -> adam_compiler::manifest::CompiledToolDefinition
     }
 }
 
+pub(super) fn compiled_approval_tool() -> adam_compiler::manifest::CompiledToolDefinition {
+    adam_compiler::manifest::CompiledToolDefinition {
+        name: "approve_person".into(),
+        source_id: "approve_person".into(),
+        logical_path: "tools/approve_person.rs".into(),
+        requires_approval: true,
+        ..compiled_tool()
+    }
+}
+pub(super) fn approval_tool() -> ToolDefinition {
+    let mut tool = tool();
+    use adam_definitions::approval::{Approval, ApprovalResponseDecision};
+    tool.approval = Some(Approval::Configured {
+        request: Approval::always().request_policy().clone(),
+        response: Some(Arc::new(|context| {
+            Box::pin(async move {
+                Ok(
+                    if context.request.principal.as_ref() == Some(&context.responder) {
+                        ApprovalResponseDecision::Allowed
+                    } else {
+                        ApprovalResponseDecision::Rejected {
+                            reason: "This request requires its original verified principal.".into(),
+                        }
+                    },
+                )
+            })
+        })),
+    });
+    tool
+}
+
 pub(super) fn tool() -> ToolDefinition {
     let body: WorkflowToolExecuteFn = Arc::new(|input, ctx| {
         Box::pin(async move {
@@ -289,6 +320,21 @@ async fn setup_with(
     capability: Option<bool>,
     freeform: bool,
 ) -> (Arc<Engine>, Arc<SessionRuntime>, Prompts, String) {
+    setup_named(capability, freeform, "ask_person").await
+}
+async fn setup_named(
+    capability: Option<bool>,
+    freeform: bool,
+    tool_name: &'static str,
+) -> (Arc<Engine>, Arc<SessionRuntime>, Prompts, String) {
+    setup_named_count(capability, freeform, tool_name, 1).await
+}
+async fn setup_named_count(
+    capability: Option<bool>,
+    freeform: bool,
+    tool_name: &'static str,
+    count: usize,
+) -> (Arc<Engine>, Arc<SessionRuntime>, Prompts, String) {
     CONTROLS.lock().unwrap().clear();
     FACTS.lock().unwrap().clear();
     let adapter = channel();
@@ -307,10 +353,10 @@ async fn setup_with(
         seen.lock().unwrap().push(request.clone());
         if request.tool_results.is_empty() {
             MockModelResponse {
-                tool_calls: vec![MockModelToolCall::new(
-                    "ask_person",
-                    json!({"freeform":freeform}),
-                )],
+                tool_calls: vec![
+                    MockModelToolCall::new(tool_name, json!({"freeform":freeform}));
+                    count
+                ],
                 ..Default::default()
             }
         } else {
@@ -548,3 +594,6 @@ async fn session_channel_without_input_capability_returns_unavailable_without_qu
         assert_eq!(prompts.lock().unwrap().len(), 2);
     }
 }
+
+#[path = "approval_hold.rs"]
+mod approval_hold;

@@ -2190,7 +2190,12 @@ async fn parks_on_both_batches_when_one_step_carries_a_workflow_task_and_an_appr
     );
     assert_eq!(events_of(&collector, "subagent.completed").len(), 1);
 
-    assert_eq!(collector.types().last(), Some(&"session.waiting"));
+    assert!(!collector.types().contains(&"turn.completed"));
+    assert!(
+        crate::prompt_selection::current_approval_hold(&again.session)
+            .unwrap()
+            .is_some()
+    );
 }
 
 // --- compaction -------------------------------------------------------------------------------

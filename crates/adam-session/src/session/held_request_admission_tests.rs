@@ -371,26 +371,26 @@ fn saved_question_owners() -> (HarnessSession, Vec<String>) {
 #[test]
 fn selected_question_owners_require_every_saved_cut_from_the_actual_session_run() {
     let (session, owners) = saved_question_owners();
-    assert!(question_owners_verified(&session, &owners, "session"));
+    assert!(request_owners_verified(&session, &owners, "session"));
     assert!(
-        question_owners_verified(&session, &owners[..1], "session"),
+        request_owners_verified(&session, &owners[..1], "session"),
         "unselected saved owners do not grant or block authority for the selected question",
     );
     let reopened: HarnessSession =
         serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
-    assert!(question_owners_verified(&reopened, &owners, "session"));
+    assert!(request_owners_verified(&reopened, &owners, "session"));
 
     let mut saved = read(&session).unwrap();
     saved.remove(&owners[1]);
     let missing = write(&session, saved).unwrap();
-    assert!(!question_owners_verified(&missing, &owners, "session"));
-    assert!(question_owners_verified(&missing, &owners[..1], "session"));
+    assert!(!request_owners_verified(&missing, &owners, "session"));
+    assert!(request_owners_verified(&missing, &owners[..1], "session"));
 
     let mut saved = read(&session).unwrap();
     saved.get_mut(&owners[1]).unwrap().position = None;
     let unknown = write(&session, saved).unwrap();
-    assert!(!question_owners_verified(&unknown, &owners, "session"));
-    assert!(!question_owners_verified(
+    assert!(!request_owners_verified(&unknown, &owners, "session"));
+    assert!(!request_owners_verified(
         &session.without_state_entry(KEY),
         &owners,
         "session",
@@ -401,7 +401,7 @@ fn selected_question_owners_require_every_saved_cut_from_the_actual_session_run(
 fn selected_question_owners_refuse_empty_duplicate_malformed_and_foreign_claims() {
     let (session, owners) = saved_question_owners();
     for native_run in ["", " ", "another-run"] {
-        assert!(!question_owners_verified(&session, &owners, native_run));
+        assert!(!request_owners_verified(&session, &owners, native_run));
     }
     for selected in [
         Vec::new(),
@@ -411,7 +411,7 @@ fn selected_question_owners_refuse_empty_duplicate_malformed_and_foreign_claims(
         vec![owners[0].clone(), owners[0].clone()],
         vec![owners[0].clone(), "unknown-owner".into()],
     ] {
-        assert!(!question_owners_verified(&session, &selected, "session"));
+        assert!(!request_owners_verified(&session, &selected, "session"));
     }
     for malformed in [
         json!(null),
@@ -425,7 +425,7 @@ fn selected_question_owners_refuse_empty_duplicate_malformed_and_foreign_claims(
             read(&malformed).is_err(),
             "malformed private map must fail decoding"
         );
-        assert!(!question_owners_verified(&malformed, &owners, "session"));
+        assert!(!request_owners_verified(&malformed, &owners, "session"));
     }
     for (session_id, run_id) in [
         ("foreign-session", "session"),
@@ -438,12 +438,12 @@ fn selected_question_owners_refuse_empty_duplicate_malformed_and_foreign_claims(
         saved.get_mut(&owners[1]).unwrap().position =
             Some(InboxPosition::cut(session_id.into(), run_id.into(), 11));
         let foreign = write(&session, saved).unwrap();
-        assert!(!question_owners_verified(&foreign, &owners, "session"));
-        assert!(question_owners_verified(&foreign, &owners[..1], "session"));
+        assert!(!request_owners_verified(&foreign, &owners, "session"));
+        assert!(request_owners_verified(&foreign, &owners[..1], "session"));
     }
     let foreign = HarnessSession {
         session_id: "serialized-foreign-session".into(),
         ..session
     };
-    assert!(!question_owners_verified(&foreign, &owners, "session"));
+    assert!(!request_owners_verified(&foreign, &owners, "session"));
 }

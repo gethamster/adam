@@ -21,13 +21,13 @@ async fn answering_a_question_finishes_its_tool_work_while_an_old_approval_remai
 async fn multiple_unanswered_questions_survive_an_unrelated_tool_turn_then_answer_independently() {
     let mut f = Fixture::new("multiple-old-questions", false);
     f.gate(&["gateA"]).await;
-    // Construct an old serialized Question precondition at the genuinely completed gate T0.
-    // Current runtime fresh Questions stay live; this unit seam does not mint native cuts.
-    let completed = events_of(&f.collector, "turn.completed");
-    let turn = completed.last().unwrap()["data"]["turnId"]
-        .as_str()
+    // Construct old serialized Questions beside the pre-hold approval checkpoint.
+    let turn = get_pending_input_batches(f.session.state.as_ref())[0]
+        .event
+        .as_ref()
         .unwrap()
-        .to_owned();
+        .turn_id
+        .clone();
     for (id, prompt, choices) in [
         (
             "old-color",

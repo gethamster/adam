@@ -43,6 +43,14 @@ pub fn drop_stale_session_limit_continuation_responses(
     pending_request_ids: &HashSet<String>,
     step_input: Option<&StepInput>,
 ) -> Option<StepInput> {
+    drop_retired_request_responses(pending_request_ids, &HashSet::new(), step_input)
+}
+
+pub(crate) fn drop_retired_request_responses(
+    pending_request_ids: &HashSet<String>,
+    retired_request_ids: &HashSet<String>,
+    step_input: Option<&StepInput>,
+) -> Option<StepInput> {
     let step_input = step_input?;
     let responses = step_input.input_responses.clone().unwrap_or_default();
     let attributed = step_input
@@ -51,7 +59,8 @@ pub fn drop_stale_session_limit_continuation_responses(
         .unwrap_or_default();
     let keep = |request_id: &str| {
         pending_request_ids.contains(request_id)
-            || !is_session_limit_continuation_request_id(request_id)
+            || (!is_session_limit_continuation_request_id(request_id)
+                && !retired_request_ids.contains(request_id))
     };
     let retained: Vec<InputResponse> = responses
         .iter()
@@ -480,6 +489,47 @@ mod tests {
             StaleResponseConversion::Unchanged {
                 step_input: Some(step_input),
             }
+        );
+    }
+
+    #[test]
+    fn retired_native_responses_preserve_current_ids_companion_text_and_attribution() {
+        let input = StepInput {
+            message: Some(UserContent::text("new work")),
+            input_responses: Some(vec![
+                response("retired", "approve"),
+                response("reused", "approve"),
+            ]),
+            attributed_input_responses: Some(vec![
+                AttributedInputResponse {
+                    response: response("retired", "approve"),
+                    auth: None,
+                    source_delivery_id: None,
+                },
+                AttributedInputResponse {
+                    response: response("unknown", "approve"),
+                    auth: None,
+                    source_delivery_id: None,
+                },
+            ]),
+            ..Default::default()
+        };
+        let kept = drop_retired_request_responses(
+            &pending(&["reused"]),
+            &pending(&["retired", "reused"]),
+            Some(&input),
+        )
+        .unwrap();
+        assert_eq!(kept.message, input.message);
+        assert_eq!(
+            kept.input_responses,
+            Some(vec![response("reused", "approve")])
+        );
+        assert_eq!(
+            kept.attributed_input_responses.unwrap()[0]
+                .response
+                .request_id,
+            "unknown"
         );
     }
 

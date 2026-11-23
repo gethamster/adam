@@ -131,9 +131,13 @@ async fn preserves_turn_ids_across_recreated_harness_instances_during_tool_conti
         .filter(|event| event.event_type() == "turn.completed")
         .map(|event| serde_json::to_value(event).unwrap())
         .collect();
+    assert!(completed.is_empty(), "the approval is still holding turn_0");
     assert_eq!(
-        completed.last().unwrap(),
-        &json!({ "data": { "sequence": 0, "turnId": "turn_0" }, "type": "turn.completed" })
+        crate::prompt_selection::current_approval_hold(&second.session)
+            .unwrap()
+            .unwrap()
+            .turn_id,
+        "turn_0"
     );
 }
 

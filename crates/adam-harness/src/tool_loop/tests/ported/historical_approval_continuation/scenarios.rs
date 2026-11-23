@@ -69,7 +69,7 @@ async fn a_plain_text_followup_completes_without_consuming_an_old_approval() {
 }
 
 #[tokio::test]
-async fn repeating_a_cancelled_sibling_answer_alone_becomes_new_input_while_a_stays_pending() {
+async fn repeating_a_cancelled_sibling_answer_is_ignored_while_a_stays_pending() {
     let mut f = Fixture::new("stale-sibling-answer", false);
     f.gate(&["gateA"]).await;
     f.calls(&["gateB"]);
@@ -77,15 +77,15 @@ async fn repeating_a_cancelled_sibling_answer_alone_becomes_new_input_while_a_st
     let b = f.response("gateB", "cancel");
     f.answer("B cancelled");
     f.drive(Some(b.clone())).await;
-    f.calls(&["read"]);
-    f.answer("Stale answer acknowledged");
+    let models = f.model.calls();
     let result = f.drive(Some(b)).await;
-    assert_answer(&result, "Stale answer acknowledged");
-    assert_eq!(*f.executions.lock(), vec!["read"]);
+    assert!(result.next.is_park());
+    assert_eq!(f.model.calls(), models);
+    assert!(f.executions.lock().is_empty());
     assert_eq!(f.pending()[0].action.tool_name, "gateA");
     f.answer("Saved A approved");
     f.drive(Some(f.response("gateA", "approve"))).await;
-    assert_eq!(*f.executions.lock(), vec!["read", "gateA"]);
+    assert_eq!(*f.executions.lock(), vec!["gateA"]);
     assert!(f.pending().is_empty());
 }
 

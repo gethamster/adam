@@ -377,18 +377,6 @@ fn unavailable() -> SessionError {
     SessionError::message("The held request admission owner is unavailable.")
 }
 
-/// Verifies selected question publication owners against the actual owning Session run.
-///
-/// The caller selects the current live question and compares its owner claims first. This
-/// read-only check cannot grant authority from a serialized session id or repair unknown cuts.
-pub(crate) fn question_owners_verified(
-    session: &HarnessSession,
-    owners: &[String],
-    native_run_id: &str,
-) -> bool {
-    request_owners_verified(session, owners, native_run_id)
-}
-
 /// Verifies every selected local request publication against the actual owning Session run.
 /// The caller must first select its exact current request kind and descriptor; these saved cuts
 /// cannot establish a request owner by themselves or repair an unknown publication.

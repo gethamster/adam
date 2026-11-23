@@ -291,20 +291,20 @@ async fn refused_and_accepted_old_approval_answers_do_not_settle_the_fresh_quest
     .unwrap();
     assert_eq!(
         count(&collector, "turn.completed"),
-        1,
-        "ordinary approval completion remains unchanged"
+        0,
+        "current approval producers keep their turn live"
     );
     let old_id = pending_ids(&first.session).into_iter().next().unwrap();
     let question = adam_context::scoped(
         context.clone(),
         Box::pin(harness.run_step(
-            first.session,
+            legacy_completed_approval_snapshot(first.session),
             Some(user_input("Ask a color while approval waits")),
         )),
     )
     .await
     .unwrap();
-    assert_held(&question.session, &collector, "turn_1", 1);
+    assert_held(&question.session, &collector, "turn_1", 0);
     let refused = adam_context::scoped(
         context.clone(),
         Box::pin(harness.run_step(
@@ -316,7 +316,7 @@ async fn refused_and_accepted_old_approval_answers_do_not_settle_the_fresh_quest
     .unwrap();
     let refused = adam_context::scoped(context.clone(), Box::pin(settle(&harness, refused))).await;
     assert_eq!(model.calls(), 2);
-    assert_held_with_waits(&refused.session, &collector, "turn_1", 1, 2);
+    assert_held_with_waits(&refused.session, &collector, "turn_1", 0, 1);
     assert!(pending_ids(&refused.session).contains(&old_id));
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     let denied = adam_context::scoped(
@@ -330,7 +330,7 @@ async fn refused_and_accepted_old_approval_answers_do_not_settle_the_fresh_quest
     .unwrap();
     let denied = adam_context::scoped(context.clone(), Box::pin(settle(&harness, denied))).await;
     assert_eq!(model.calls(), 2);
-    assert_held_with_waits(&denied.session, &collector, "turn_1", 1, 2);
+    assert_held_with_waits(&denied.session, &collector, "turn_1", 0, 1);
     assert!(!pending_ids(&denied.session).contains(&old_id));
     assert_eq!(effects.load(Ordering::SeqCst), 0);
     assert_eq!(*checks.lock(), vec!["wrong", "owner"]);
@@ -344,7 +344,7 @@ async fn refused_and_accepted_old_approval_answers_do_not_settle_the_fresh_quest
     assert_eq!(model.calls(), 3);
     assert!(pending_ids(&done.session).is_empty());
     assert_eq!(count(&collector, "turn.started"), 2);
-    assert_eq!(count(&collector, "turn.completed"), 2);
+    assert_eq!(count(&collector, "turn.completed"), 1);
 }
 
 #[tokio::test]

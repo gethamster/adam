@@ -1,5 +1,6 @@
 //! Eve #3564 / e110eb2: durable partial answers must not become runnable work.
-//! Actual harness execution creates every pending request; only model output is scripted.
+//! Actual harness execution creates every pending request; old completed-turn checkpoint
+//! shape is then loaded explicitly, since current approval producers retain their turn.
 
 use super::*;
 use crate::pending_input_batches::get_pending_input_batches;
@@ -217,9 +218,13 @@ impl Fixture {
                 },
             );
         });
-        let result = adam_context::scoped(ctx, self.harness.run_step(self.session.clone(), input))
-            .await
-            .unwrap();
+        let mut result =
+            adam_context::scoped(ctx, self.harness.run_step(self.session.clone(), input))
+                .await
+                .unwrap();
+        if result.next.is_park() {
+            result.session = legacy_completed_approval_snapshot(result.session);
+        }
         // Recover from the public durable encoding at every boundary, not an in-memory alias.
         self.session =
             serde_json::from_value(serde_json::to_value(&result.session).unwrap()).unwrap();

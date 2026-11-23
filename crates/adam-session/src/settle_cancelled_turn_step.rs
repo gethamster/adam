@@ -237,6 +237,18 @@ async fn settle_cancelled_turn_with_log(
             "The cancelled session-limit publication owner is unavailable.",
         ));
     }
+    if let Some(approval) =
+        adam_harness::prompt_selection::approval_scope_for_turn(&session, &owning_turn_id)?
+        && !crate::session::held_request_admission::request_owners_verified(
+            &session,
+            &approval.owners,
+            session_writable.run_id(),
+        )
+    {
+        return Err(SessionError::message(
+            "The cancelled approval publication owner is unavailable.",
+        ));
+    }
     let has_signins =
         adam_harness::clear_context::has_cancelled_signins(&session, &owning_turn_id)?;
     if has_signins && completion_log.is_none() {
@@ -327,6 +339,12 @@ async fn settle_cancelled_turn_with_log(
                 }
             })
         });
+        session = adam_harness::clear_context::retire_cancelled_approvals(
+            &session,
+            &owning_turn_id,
+            &guarded,
+        )
+        .await?;
         session = adam_harness::clear_context::retire_cancelled_questions(
             &session,
             &owning_turn_id,

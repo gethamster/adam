@@ -530,7 +530,19 @@ async fn collided_approvals_keep_their_recorded_call_and_responder_through_resum
     let stale = adam_context::scoped(context.clone(), settle(&harness, stale)).await;
     assert!(stale.next.is_park());
     assert_eq!(effects.lock().len(), 2);
-    let third = pending(&stale.session);
+    assert!(pending(&stale.session).is_empty());
+    assert_eq!(
+        model.calls(),
+        2,
+        "settled native answers cannot become a new request"
+    );
+    let fresh = adam_context::scoped(
+        context.clone(),
+        harness.run_step(stale.session, Some(user_input("Request another gate"))),
+    )
+    .await
+    .unwrap();
+    let third = pending(&fresh.session);
     assert_eq!(third.len(), 1);
     assert_eq!(third[0].action.call_id, "gate_3");
     assert!(
@@ -540,7 +552,7 @@ async fn collided_approvals_keep_their_recorded_call_and_responder_through_resum
     );
     let last = adam_context::scoped(
         context.clone(),
-        harness.run_step(stale.session, Some(answer(&third, "alice"))),
+        harness.run_step(fresh.session, Some(answer(&third, "alice"))),
     )
     .await
     .unwrap();

@@ -298,8 +298,10 @@ fn live_transition(
             return Err(invalid());
         }
     }
-    let paused = matches!(result.action, DurableStepAction::HeldQuestion { .. })
-        || matches!(&result.action,DurableStepAction::Park{pending,settled:None} if pending.has_pending_input_batch || pending.has_pending_authorization);
+    let paused = matches!(
+        result.action,
+        DurableStepAction::HeldQuestion { .. } | DurableStepAction::HeldApproval { .. }
+    ) || matches!(&result.action,DurableStepAction::Park{pending,settled:None} if pending.has_pending_input_batch || pending.has_pending_authorization);
     let mut cancelled = matches!(result.action, DurableStepAction::Cancelled);
     let mut delta = SessionTerminalDelta::default();
     let mut facts = Vec::new();
@@ -824,7 +826,10 @@ fn interaction_facts(
         .emission_state
         .turn_id
         .is_empty()
-        && !matches!(result.action, DurableStepAction::HeldQuestion { .. });
+        && !matches!(
+            result.action,
+            DurableStepAction::HeldQuestion { .. } | DurableStepAction::HeldApproval { .. }
+        );
     if clears {
         for interaction in state
             .terminal

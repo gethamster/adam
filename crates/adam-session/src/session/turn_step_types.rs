@@ -146,6 +146,12 @@ pub enum DurableStepAction {
         request_ids: Vec<String>,
         owners: Vec<String>,
     },
+    /// A live approval waits inside its native owning turn; selectors do not grant consent.
+    HeldApproval {
+        turn_id: String,
+        request_ids: Vec<String>,
+        owners: Vec<String>,
+    },
     Park {
         #[serde(flatten)]
         pending: PendingTurnState,

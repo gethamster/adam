@@ -258,6 +258,76 @@ pub fn question_scope_for_turn(
     }))
 }
 
+/// Current-turn approval selectors. Session must independently verify native publication cuts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalHold {
+    pub turn_id: String,
+    pub request_ids: Vec<String>,
+    pub owners: Vec<String>,
+}
+
+pub fn approval_scope_for_turn(
+    session: &HarnessSession,
+    turn_id: &str,
+) -> HarnessResult<Option<ApprovalHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    if turn_id.is_empty() || emission.turn_id.is_empty() || emission.turn_id != turn_id {
+        return Ok(None);
+    }
+    let rows = crate::prompt_origins::rows(session, &batches(session)?)?;
+    let selected: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row.request.kind == InputRequestKind::ToolApproval
+                && row.source == crate::prompt_origins::Source::Local
+                && !row.closed
+                && row
+                    .event
+                    .as_ref()
+                    .is_some_and(|event| event.turn_id == turn_id)
+        })
+        .collect();
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ApprovalHold {
+        turn_id: turn_id.into(),
+        request_ids: selected
+            .iter()
+            .map(|row| row.request.request_id.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+        owners: selected
+            .iter()
+            .map(|row| row.owner.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    }))
+}
+
+pub fn approval_hold_for_turn(
+    session: &HarnessSession,
+    turn_id: &str,
+) -> HarnessResult<Option<ApprovalHold>> {
+    let Some(scope) = approval_scope_for_turn(session, turn_id)? else {
+        return Ok(None);
+    };
+    let rows = crate::prompt_origins::rows(session, &batches(session)?)?;
+    Ok(rows
+        .iter()
+        .any(|row| {
+            scope.owners.binary_search(&row.owner).is_ok() && !row.closed && row.waiting.is_empty()
+        })
+        .then_some(scope))
+}
+
+pub fn current_approval_hold(session: &HarnessSession) -> HarnessResult<Option<ApprovalHold>> {
+    let emission = crate::emission_state::get_harness_emission_state(session.state.as_ref());
+    approval_hold_for_turn(session, &emission.turn_id)
+}
+
 /// Selectors for a captured budget prompt on the actual unfinished turn. These values are
 /// read-only: Session must verify their persisted native publication before cancellation.
 #[derive(Clone, Debug, PartialEq, Eq)]

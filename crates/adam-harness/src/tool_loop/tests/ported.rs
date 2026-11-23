@@ -6053,3 +6053,29 @@ async fn agent_wide_approval_parks_an_ungated_tool_and_revalidates_current_polic
         }
     }
 }
+
+/// Historical-batch cases load the pre-hold checkpoint shape explicitly. Current producers
+/// keep approvals live; this fixture does not emit a fabricated current completion or native cut.
+fn legacy_completed_approval_snapshot(session: HarnessSession) -> HarnessSession {
+    if crate::prompt_selection::current_approval_hold(&session)
+        .unwrap()
+        .is_none()
+        || crate::prompt_selection::current_question_hold(&session)
+            .unwrap()
+            .is_some()
+        || crate::coordination::get_pending_coordination_batch(session.state.as_ref()).is_some()
+    {
+        return session;
+    }
+    let state = get_harness_emission_state(session.state.as_ref());
+    crate::emission_state::set_harness_emission_state(
+        &session,
+        &HarnessEmissionState {
+            assistant_output_started: None,
+            session_started: state.session_started,
+            sequence: state.sequence + 1,
+            step_index: 0,
+            turn_id: String::new(),
+        },
+    )
+}

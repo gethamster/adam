@@ -137,7 +137,7 @@ use crate::session_limit_enforcement::{
 use crate::session_stream_write_error::throw_if_session_stream_dead;
 use crate::stale_input_responses::{
     StaleResponseConversion, convert_stale_responses_to_user_message,
-    drop_stale_session_limit_continuation_responses,
+    drop_retired_request_responses,
 };
 use crate::step_hooks::{HarnessStepResult, StepContentPart, StepToolCall, emit_step_actions};
 use crate::token_estimate::estimate_tokens;
@@ -1397,16 +1397,22 @@ impl<'a> StepExecution<'a> {
             step_input.as_ref(),
         )?;
         let pending_request_ids = get_pending_input_request_ids(session.state.as_ref());
-        let current_step_input = drop_stale_session_limit_continuation_responses(
+        let retired_request_ids: HashSet<String> =
+            crate::prompt_origins::retired_local_request_ids(&session)?
+                .into_iter()
+                .collect();
+        let current_step_input = drop_retired_request_responses(
             &pending_request_ids,
+            &retired_request_ids,
             typed_step_input.as_ref(),
         );
         if let Some(input) = &typed_step_input {
             let stale = |response: &adam_protocol::InputResponse| {
                 !pending_request_ids.contains(&response.request_id)
-                    && crate::session_limit_continuation::is_session_limit_continuation_request_id(
-                        &response.request_id,
-                    )
+                    && (retired_request_ids.contains(&response.request_id)
+                        || crate::session_limit_continuation::is_session_limit_continuation_request_id(
+                            &response.request_id,
+                        ))
             };
             for (index, response) in input.input_responses.iter().flatten().enumerate() {
                 if stale(response) {
@@ -1419,7 +1425,7 @@ impl<'a> StepExecution<'a> {
                         Some(response),
                         None,
                         crate::usage_handoff::SessionDeliveryDecisionOutcome::Ignored {
-                            reason: "The session-limit request is no longer pending.".into(),
+                            reason: "The input request is no longer pending.".into(),
                         },
                     )?;
                 }
@@ -1440,7 +1446,7 @@ impl<'a> StepExecution<'a> {
                         Some(&entry.response),
                         None,
                         crate::usage_handoff::SessionDeliveryDecisionOutcome::Ignored {
-                            reason: "The session-limit request is no longer pending.".into(),
+                            reason: "The input request is no longer pending.".into(),
                         },
                     )?;
                 }
@@ -1594,11 +1600,15 @@ impl<'a> StepExecution<'a> {
         session = coordinated.session.clone();
         crate::prompt_selection::publish_prompt_view(&session)?;
         if !coordinated.unavailable_requests.is_empty() {
-            let retired = crate::hitl::approval_input_requests::retire_unavailable_approvals(
+            let mut retired = crate::hitl::approval_input_requests::retire_unavailable_approvals(
                 &session,
                 &coordination_messages,
                 &coordinated.unavailable_requests,
             );
+            retired.session = crate::prompt_origins::record_local_resolutions(
+                &retired.session,
+                &retired.resolved_inputs,
+            )?;
             session = replace_session_history(&retired.session, retired.messages.clone());
             crate::applied_session::record(session.clone(), coordinated.step_input.clone());
             emit_resolved_inputs(config, emit.as_ref(), &session.session_id, &retired).await?;
@@ -1947,8 +1957,9 @@ impl<'a> StepExecution<'a> {
             },
         );
         if pending.outcome == ResolutionOutcome::Unresolved {
-            let holds_question =
-                crate::prompt_selection::current_question_hold(&pending.session)?.is_some();
+            let holds_input = crate::prompt_selection::current_question_hold(&pending.session)?
+                .is_some()
+                || crate::prompt_selection::current_approval_hold(&pending.session)?.is_some();
             let holds_budget =
                 crate::input_requests::has_pending_session_limit_input(&pending.session)?;
             let mut parked_session =
@@ -1963,7 +1974,7 @@ impl<'a> StepExecution<'a> {
                 };
             if let Some(emit) = &emit
                 && config.mode == RunMode::Conversation
-                && !holds_question
+                && !holds_input
                 && !holds_budget
                 && pending.deferred_message
                 && has_step_input(input.as_ref())
@@ -2048,7 +2059,7 @@ impl<'a> StepExecution<'a> {
             if resolved_coordination.outcome == CoordinationOutcome::Resolved {
                 if let Some(emit) = &emit
                     && config.mode == RunMode::Conversation
-                    && !holds_question
+                    && !holds_input
                     && !holds_budget
                 {
                     emission_state = emit_turn_epilogue_with_history(
@@ -2069,7 +2080,7 @@ impl<'a> StepExecution<'a> {
                 && get_pending_authorization(pending.session.state.as_ref()).is_none()
                 && let Some(emit) = &emit
                 && config.mode == RunMode::Conversation
-                && !holds_question
+                && !holds_input
                 && !holds_budget
             {
                 // A refused response settles its delivery, not the original request or turn.
@@ -2082,6 +2093,10 @@ impl<'a> StepExecution<'a> {
             return Ok(StepResult::park(pending.session));
         }
 
+        pending.session = crate::prompt_origins::record_local_resolutions(
+            &pending.session,
+            &pending.resolved_inputs,
+        )?;
         emit_resolved_inputs(config, emit.as_ref(), &session.session_id, &pending).await?;
 
         if config.mode == RunMode::Conversation
@@ -4913,8 +4928,9 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
         // A fresh question belongs to the current unfinished turn, not an older stored prompt.
         // Publish the same current-owner scope used by native input selection.
         let scoped = set_harness_emission_state(&parked, &emission_state);
-        let holds_question = crate::prompt_selection::current_question_hold(&scoped)?.is_some();
-        let mut parked = if holds_question { scoped } else { parked };
+        let holds_input = crate::prompt_selection::current_question_hold(&scoped)?.is_some()
+            || crate::prompt_selection::current_approval_hold(&scoped)?.is_some();
+        let mut parked = if holds_input { scoped } else { parked };
         crate::prompt_selection::publish_prompt_view(&parked)?;
         if let Some(emit) = emit {
             emit(
@@ -4927,7 +4943,7 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 None,
             )
             .await?;
-            if config.mode == RunMode::Conversation && !holds_question {
+            if config.mode == RunMode::Conversation && !holds_input {
                 emission_state = emit_turn_epilogue_with_history(
                     emit,
                     &emission_state,
@@ -4939,12 +4955,12 @@ async fn handle_step_result(input: HandleStepResultInput<'_>) -> HarnessResult<S
                 parked = set_harness_emission_state(&parked, &emission_state);
             }
         }
-        let parked = if holds_question && config.mode == RunMode::Conversation {
+        let parked = if holds_input && config.mode == RunMode::Conversation {
             set_harness_emission_state(&parked, &advance_step(&emission_state))
         } else {
             parked
         };
-        let next = if holds_question && config.mode == RunMode::Conversation {
+        let next = if holds_input && config.mode == RunMode::Conversation {
             // Earlier deferred input cannot answer a question that had not been published yet.
             StepNext::Park
         } else if has_runnable_deferred_step_input(&parked)? {

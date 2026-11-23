@@ -391,14 +391,25 @@ impl SessionExecution {
                 turn_id,
                 request_ids,
                 owners,
+            }
+            | DurableStepAction::HeldApproval {
+                turn_id,
+                request_ids,
+                owners,
             } = &result.action
             {
-                self.verify_question_hold(
+                let kind = if matches!(result.action, DurableStepAction::HeldApproval { .. }) {
+                    adam_protocol::InputRequestKind::ToolApproval
+                } else {
+                    adam_protocol::InputRequestKind::Question
+                };
+                self.verify_request_hold(
                     turn,
                     cursor.session_state(),
                     turn_id,
                     request_ids,
                     owners,
+                    kind,
                 )?;
             }
             super::delivery_settlement::settle_completed(
@@ -434,7 +445,7 @@ impl SessionExecution {
                         usage_delta: usage_delta.clone(),
                     });
                 }
-                DurableStepAction::HeldQuestion { .. } => {
+                DurableStepAction::HeldQuestion { .. } | DurableStepAction::HeldApproval { .. } => {
                     if !self
                         .capabilities
                         .as_ref()
@@ -443,8 +454,7 @@ impl SessionExecution {
                     {
                         return Err(SessionError::message(NO_INPUT_CAPABILITY_ERROR_MESSAGE));
                     }
-                    let Some(input) = self.wait_for_held_question(turn, cursor, queue).await?
-                    else {
+                    let Some(input) = self.wait_for_held_input(turn, cursor, queue).await? else {
                         return self.finish_cancelled_turn(cursor).await;
                     };
                     next_step_input = Some(input);
@@ -503,17 +513,18 @@ impl SessionExecution {
         }
     }
 
-    fn verify_question_hold(
+    fn verify_request_hold(
         &self,
         turn: &ActiveTurn,
         state: &crate::durable_session_store::DurableSessionState,
         turn_id: &str,
         request_ids: &[String],
         owners: &[String],
+        kind: adam_protocol::InputRequestKind,
     ) -> SessionResult<()> {
         if turn.maintenance || turn.expected_turn_id != turn_id {
             return Err(SessionError::message(
-                "Question hold does not belong to this active turn.",
+                "Input hold does not belong to this active turn.",
             ));
         }
         let durable = read_durable_session(state)?;
@@ -522,26 +533,47 @@ impl SessionExecution {
             state: durable.state,
             ..Default::default()
         };
-        let live = adam_harness::prompt_selection::question_hold_for_turn(&session, turn_id)?
-            .ok_or_else(|| SessionError::message("The held question is no longer live."))?;
-        if live.request_ids != request_ids
-            || live.owners != owners
-            || !super::held_request_admission::question_owners_verified(
+        let (live_requests, live_owners) = match kind {
+            adam_protocol::InputRequestKind::Question => {
+                let live =
+                    adam_harness::prompt_selection::question_hold_for_turn(&session, turn_id)?
+                        .ok_or_else(|| {
+                            SessionError::message("The held question is no longer live.")
+                        })?;
+                (live.request_ids, live.owners)
+            }
+            adam_protocol::InputRequestKind::ToolApproval => {
+                let live =
+                    adam_harness::prompt_selection::approval_hold_for_turn(&session, turn_id)?
+                        .ok_or_else(|| {
+                            SessionError::message("The held approval is no longer live.")
+                        })?;
+                (live.request_ids, live.owners)
+            }
+            _ => {
+                return Err(SessionError::message(
+                    "This request cannot hold the active turn.",
+                ));
+            }
+        };
+        if live_requests != request_ids
+            || live_owners != owners
+            || !super::held_request_admission::request_owners_verified(
                 &session,
                 owners,
                 &self.ctx.run_id(),
             )
         {
             return Err(SessionError::message(
-                "Question hold requires the exact native publication owner.",
+                "Input hold requires the exact native publication owner.",
             ));
         }
         Ok(())
     }
 
-    /// Questions wait inside their actual owner. The existing queue retains foreign/early text
+    /// Human input waits inside its actual owner. The existing queue retains foreign/early text
     /// and the existing routing path publishes hooks before any descendant answer transport.
-    async fn wait_for_held_question(
+    async fn wait_for_held_input(
         &self,
         turn: &ActiveTurn,
         cursor: &mut SessionStateCursor,
