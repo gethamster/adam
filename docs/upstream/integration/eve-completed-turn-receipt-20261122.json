@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "source_commit": "1d4b0ea5258a7c3955ed7a6cb16251a5e7d4cfbf",
+  "gap_keys": [
+    "exhausted-turn-step-recovery"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/completed-turn-receipt-native/qualification-receipt.json",
+  "worker_receipt_sha256": "c9e9e1223fa520f8f26e1c52836e518efc0e86519723fbde18fcbd5278665deb",
+  "artifact_manifest_sha256": "63587e52e82a7797431696ef5cb0d44e3c8d544f5db3e1746aad6b7e95e7e2d3",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/completed-turn-receipt-native/source/source.patch",
+  "source_patch_sha256": "94ab53d964c1b1d538e4d274cbe4d9d7cd0afb24ffbbd9f894af8b2dadc7ceaf",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-completed-turn-receipt-verification.json",
+  "root_verification_sha256": "addf5a05faf7352390c6c50a4e2a4da6e1bf8fb4651317126dc91ecf140c75ee",
+  "acceptance_and_limits": [
+    "Completed-body recovery increment only: the private input/run/step/attempt-bound receipt is saved after publication and usage completion, before the native StepCompleted event. A retry restores that exact typed durable result before publication/usage admission and never invokes the completed body again.",
+    "Real native owner fixtures prove30 cases including StepCompleted pre-commit interruption (actual attempts1,2 with body once), post-commit ACK loss (attempt1/body once), receipt append after-commit loss reconciled exactly, unknown receipt refusal without retry, steering and caller boundaries. Session454 tests pass; two existing fresh-process-only probes are ignored by their owning target. Strict Session library/owner target and format/diff checks pass.",
+    "No partial-progress or exhaustion epilogue implemented here. The full P1 stays Open: safe TURN_FAILED with correlated ID, accepted input/history preservation across full exhaustion, concurrent stop and next-message recovery still require implementation/qualification. Unwired drafts are excluded from the product patch and retained in private Git history.",
+    "No dependency/Cargo.lock change, provider/model call, SDK consumer, System, tenant or Hamster deployment. Native in-memory workflow store proof does not establish OS/process or disk restart recovery."
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "484 passes: Session library454 (two existing fresh-process-only probes ignored) plus full turn owner30. Strict owning library and owner target, four-file formatting and diff checks pass. Actual native completion pre-commit interruption re-enters attempt2 while completed body runs once; post-commit ACK loss remains attempt1/body once. Exact receipt after-commit reconciliation and unknown-receipt fatal refusal pass. No full exhaustion, next-message, stop-during-retry or partial-progress acceptance is claimed."
+}

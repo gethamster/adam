@@ -96,11 +96,22 @@ fn turn_step_failure(
     }
 }
 
+fn retained_result_failure(error: &SessionError) -> adam_workflow::StepError {
+    if error.is_execution_ownership_lost() {
+        adam_workflow::StepError::OwnershipLost
+    } else {
+        // The body may already have completed effects. Neither an unreadable receipt nor a
+        // failed append proves that replay is safe.
+        adam_workflow::StepError::fatal("The retained turn-step result could not be verified.")
+    }
+}
+
 // Run this phase after the harness future has returned. Keeping its large result across
 // publication and handoff awaits here avoids adding that state beneath harness callbacks.
 fn finish_turn_step_result<'a>(
     step: &'a adam_workflow::StepCtx,
     handoff: &'a crate::usage_handoff::UsageHandoff,
+    checkpoint: &'a super::turn_step_checkpoint::TurnStepCheckpoint,
     publication: Option<&'a super::delivery_publication::DeliveryCapture>,
     prior_title: Option<JsonValue>,
     mut result: SessionResult<DurableStepResult>,
@@ -173,8 +184,13 @@ fn finish_turn_step_result<'a>(
                 );
             }
         }
-        serde_json::to_value(result)
-            .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))
+        let value = serde_json::to_value(result)
+            .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+        checkpoint
+            .save_complete(value.clone())
+            .await
+            .map_err(|error| retained_result_failure(&error))?;
+        Ok(value)
     })
 }
 
@@ -613,21 +629,17 @@ impl SessionExecution {
                     };
                     let mut journal: TurnStepJournalInput = serde_json::from_value(payload.clone())
                         .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
-                    let publication = super::delivery_publication::DeliveryCapture::prepare(
-                        &step,
-                        &payload,
-                        journal
-                            .input
-                            .as_ref()
-                            .map(|input| input.delivery_origins.as_slice())
-                            .unwrap_or_default(),
-                        journal
-                            .input
-                            .as_ref()
-                            .is_some_and(|input| input.control.is_some()),
-                    )
-                    .await
-                    .map_err(super::delivery_publication::step_error)?;
+                    let checkpoint =
+                        super::turn_step_checkpoint::TurnStepCheckpoint::open(&step, &payload)
+                            .await
+                            .map_err(|error| retained_result_failure(&error))?;
+                    if let Some(value) = checkpoint
+                        .load_complete()
+                        .await
+                        .map_err(|error| turn_step_failure(&error, &step))?
+                    {
+                        return Ok(value);
+                    }
                     let handoff = crate::usage_handoff::UsageHandoff::open(
                         &workflow_ctx,
                         &step,
@@ -644,6 +656,21 @@ impl SessionExecution {
                             )
                         }
                     })?;
+                    let publication = super::delivery_publication::DeliveryCapture::prepare(
+                        &step,
+                        &payload,
+                        journal
+                            .input
+                            .as_ref()
+                            .map(|input| input.delivery_origins.as_slice())
+                            .unwrap_or_default(),
+                        journal
+                            .input
+                            .as_ref()
+                            .is_some_and(|input| input.control.is_some()),
+                    )
+                    .await
+                    .map_err(super::delivery_publication::step_error)?;
                     let original_session =
                         read_durable_session(&journal.session_state).map_err(|_| {
                             adam_workflow::StepError::fatal(
@@ -695,6 +722,7 @@ impl SessionExecution {
                     finish_turn_step_result(
                         &step,
                         &handoff,
+                        &checkpoint,
                         publication.as_ref(),
                         prior_title,
                         result,

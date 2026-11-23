@@ -41,6 +41,7 @@ pub mod timeout_workflow;
 pub mod turn;
 pub mod turn_principal;
 pub mod turn_step;
+pub(crate) mod turn_step_checkpoint;
 pub mod turn_step_result;
 pub mod turn_step_types;
 

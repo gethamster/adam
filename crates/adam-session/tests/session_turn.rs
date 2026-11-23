@@ -150,14 +150,33 @@ impl ChildSessionRuntime for Children {
         session_state: &'a DurableSessionState,
         delivery: DeliverHookPayload,
         _receipt_evidence: &'a [adam_session::session::delivery_receipts::DeliveryReceiptEvidence],
-        _publication: adam_session::child_session_runtime::SessionEventPublication,
+        publication: adam_session::child_session_runtime::SessionEventPublication,
     ) -> BoxFuture<'a, SessionResult<RoutedDelivery>> {
         // Only a task-owned answer (eve's mocked `routeDeliverToChildren` in this one test) is
         // addressed to a child; every other delivery is this session's own steering, exactly as
         // the trait's default passthrough leaves it, so ordinary steering tests are unaffected.
         if delivery.task_delivery_id.is_none() {
+            publication.record_remainder_indices(
+                delivery
+                    .payloads
+                    .iter()
+                    .enumerate()
+                    .map(|(payload_index, payload)| {
+                        adam_session::child_session_runtime::RoutedPayloadIndices {
+                            payload_index,
+                            response_indices: (0..payload
+                                .input_responses
+                                .as_ref()
+                                .map_or(0, Vec::len))
+                                .map(Some)
+                                .collect(),
+                        }
+                    })
+                    .collect(),
+            );
             return Box::pin(async move { Ok(RoutedDelivery::passthrough(delivery)) });
         }
+        publication.record_remainder_indices(Vec::new());
         self.routed_deliveries.lock().push(delivery);
         let mut routed_state = session_state.clone();
         routed_state.has_proxy_input_requests = false;
@@ -185,6 +204,7 @@ struct Call {
 struct Session {
     engine: Arc<Engine>,
     inbox: SessionInbox,
+    store: Arc<support::observed_store::ObservedStore>,
 }
 
 impl Session {
@@ -229,6 +249,7 @@ type Script =
 struct TurnRun {
     /// Durable retry/failure diagnostics, excluding intentional request-bearing step inputs.
     diagnostics: Vec<adam_workflow::EventData>,
+    turn_step_attempts: Vec<u32>,
     outcome: JsonValue,
     calls: usize,
     cancelled_descendants: usize,
@@ -279,6 +300,7 @@ async fn run_turn_full(
     let failures: Arc<Mutex<Vec<String>>> = Arc::default();
     let children = Arc::new(Children::default());
     let engine = world.engine.clone();
+    let store = world.store.clone();
     let body_calls = calls.clone();
     let body_failures = failures.clone();
     let body_children = children.clone();
@@ -288,6 +310,7 @@ async fn run_turn_full(
         let failures = body_failures.clone();
         let children = body_children.clone();
         let engine = engine.clone();
+        let store = store.clone();
         let payload = payload.clone();
         let capabilities = capabilities;
         let serialized_context = serialized_context.clone();
@@ -301,6 +324,7 @@ async fn run_turn_full(
             let session = Session {
                 engine,
                 inbox: inbox.clone(),
+                store,
             };
             let runner: TurnStepRunner = Arc::new(move |input| {
                 let index = calls.fetch_add(1, Ordering::SeqCst);
@@ -420,12 +444,24 @@ async fn run_turn_full(
     let settled_calls = calls.load(Ordering::SeqCst);
     world.drive("session-1", 200).await;
     assert_eq!(calls.load(Ordering::SeqCst), settled_calls);
-    let diagnostics = world
+    let events = world
         .engine
         .store()
         .list_events("session-1", 0, 1_000)
         .await
-        .expect("durable turn diagnostics")
+        .expect("durable turn diagnostics");
+    let turn_step_attempts = events
+        .iter()
+        .filter_map(|event| match &event.data {
+            adam_workflow::EventData::StepStarted {
+                step_name: Some(name),
+                attempt: Some(attempt),
+                ..
+            } if name == "turnStep" => Some(*attempt),
+            _ => None,
+        })
+        .collect();
+    let diagnostics = events
         .into_iter()
         .filter_map(|event| match event.data {
             data @ (adam_workflow::EventData::StepRetrying { .. }
@@ -437,6 +473,7 @@ async fn run_turn_full(
     let result = result.unwrap_or_else(|error| panic!("owner failed: {error}; {failures:?}"));
     TurnRun {
         diagnostics,
+        turn_step_attempts,
         outcome: result["outcome"].clone(),
         calls: calls.load(Ordering::SeqCst),
         cancelled_descendants: children.cancelled_descendants.load(Ordering::SeqCst),
@@ -456,6 +493,7 @@ fn delivery(message: &str) -> JsonValue {
 
 fn deliver_payload(value: JsonValue) -> TurnStepPayload {
     TurnStepPayload {
+        delivery_origins: Vec::new(),
         receipt_evidence: Vec::new(),
         control: None,
         delivery: Some(serde_json::from_value::<DeliverHookPayload>(value).expect("delivery")),
@@ -516,7 +554,7 @@ async fn retains_the_durable_steering_signal_across_steps_until_a_correction_use
     });
     let run = run_turn(script, None).await;
     assert!(run.failures.is_empty(), "{:?}", run.failures);
-    assert_eq!(run.calls, 2);
+    assert_eq!(run.calls, 2, "owner error: {:?}", run.error);
 }
 
 async fn gives_precedence_over_generation_steering(kind: &'static str) {
@@ -579,7 +617,12 @@ async fn signals_generation_steering_coalesces_corrections_in_order_and_continue
     });
     let run = run_turn(script, Some(deliver_payload(delivery("2026?")))).await;
     assert!(run.failures.is_empty(), "{:?}", run.failures);
-    assert_eq!(run.outcome["kind"], json!("done"));
+    assert_eq!(
+        run.outcome["kind"],
+        json!("done"),
+        "owner error: {:?}",
+        run.error
+    );
     assert_eq!(run.outcome["output"], json!("Corrected"));
     assert_eq!(run.cancelled_descendants, 0);
 }
@@ -726,7 +769,7 @@ async fn steers_a_continuing_turn_with_user_input_while_retaining_background_not
     });
     let run = run_turn(script, Some(deliver_payload(delivery("Start the work.")))).await;
     assert!(run.failures.is_empty(), "{:?}", run.failures);
-    assert_eq!(run.calls, 2);
+    assert_eq!(run.calls, 2, "owner error: {:?}", run.error);
     assert_eq!(run.pending, 1);
 }
 
@@ -930,9 +973,14 @@ async fn applies_steering_accepted_during_a_blocking_action_before_its_result_co
     });
     let run = run_turn(script, Some(deliver_payload(delivery("Start the work.")))).await;
     assert!(run.failures.is_empty(), "{:?}", run.failures);
-    assert_eq!(run.outcome["kind"], json!("done"));
+    assert_eq!(
+        run.outcome["kind"],
+        json!("done"),
+        "owner error: {:?}",
+        run.error
+    );
     assert_eq!(run.outcome["output"], json!("done"));
-    assert_eq!(run.calls, 2);
+    assert_eq!(run.calls, 2, "owner error: {:?}", run.error);
 }
 
 async fn parks_on_pending_input_only_when_someone_can_answer_it(
@@ -1215,6 +1263,151 @@ async fn another_person_cannot_interrupt_or_join_the_owners_turn() {
     )
     .await;
     assert!(run.failures.is_empty(), "{:?}", run.failures);
-    assert_eq!(run.calls, 2);
+    assert_eq!(run.calls, 2, "owner error: {:?}", run.error);
     assert_eq!(run.next["delivery"]["payloads"][0]["message"], "Bob later");
+}
+
+#[tokio::test]
+async fn committed_turn_body_is_not_replayed_when_its_receipt_ack_is_lost() {
+    let faulted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = faulted.clone();
+    let run = run_turn(
+        Arc::new(move |call| {
+            let faulted = faulted.clone();
+            async move {
+                assert_eq!(call.index, 0, "completed body must not run again");
+                call.session.store.observe_stream_writes_with_after_fault(
+                    "lost receipt ACK request-private",
+                    move |write| {
+                        write.token.as_deref().is_some_and(|name| {
+                            name.starts_with("eve.internal.turn-step-completion.v1.")
+                        }) && write.payload.as_ref().is_some_and(|chunks| {
+                            chunks.as_array().is_some_and(|chunks| !chunks.is_empty())
+                        }) && !faulted.swap(true, Ordering::SeqCst)
+                    },
+                );
+                step_result(
+                    &call.input,
+                    json!({"action":"done","output":"retained body"}),
+                )
+            }
+            .boxed()
+        }),
+        None,
+    )
+    .await;
+    assert!(
+        observed.load(Ordering::SeqCst),
+        "fault must reach a real native append"
+    );
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    assert_eq!(run.calls, 1);
+    assert_eq!(run.error, None);
+    assert_eq!(run.outcome["output"], "retained body");
+    assert_eq!(run.diagnostics.len(), 0);
+    assert!(
+        !serde_json::to_string(&run.diagnostics)
+            .unwrap()
+            .contains("request-private")
+    );
+}
+
+async fn retained_body_survives_native_completion_fault(after_commit: bool) {
+    let faulted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = faulted.clone();
+    let run = run_turn(
+        Arc::new(move |call| {
+            let faulted = faulted.clone();
+            async move {
+                assert_eq!(
+                    call.index, 0,
+                    "journal recovery must not repeat completed effects"
+                );
+                let predicate = move |event: &support::observed_store::Observed| {
+                    event.kind == "step_completed" && !faulted.swap(true, Ordering::SeqCst)
+                };
+                if after_commit {
+                    call.session
+                        .store
+                        .fail_after_when("native completion ACK lost", predicate);
+                } else {
+                    call.session
+                        .store
+                        .fail_when("native completion append interrupted", predicate);
+                }
+                step_result(
+                    &call.input,
+                    json!({"action":"done","output":"completed effect"}),
+                )
+            }
+            .boxed()
+        }),
+        None,
+    )
+    .await;
+    assert!(observed.load(Ordering::SeqCst));
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    assert_eq!(run.calls, 1);
+    assert_eq!(run.error, None);
+    assert_eq!(run.outcome["output"], "completed effect");
+    assert_eq!(
+        run.turn_step_attempts,
+        if after_commit { vec![1] } else { vec![1, 2] }
+    );
+}
+
+#[tokio::test]
+async fn completed_body_survives_native_completion_append_interruption() {
+    retained_body_survives_native_completion_fault(false).await;
+}
+
+#[tokio::test]
+async fn completed_body_survives_native_completion_ack_loss() {
+    retained_body_survives_native_completion_fault(true).await;
+}
+
+#[tokio::test]
+async fn an_unconfirmed_completed_body_receipt_never_authorizes_effect_replay() {
+    let faulted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = faulted.clone();
+    let run = run_turn(
+        Arc::new(move |call| {
+            let faulted = faulted.clone();
+            async move {
+                assert_eq!(call.index, 0);
+                call.session.store.observe_stream_writes_with_fault(
+                    "private storage failure",
+                    move |write| {
+                        let matches = write.token.as_deref().is_some_and(|name| {
+                            name.starts_with("eve.internal.turn-step-completion.v1.")
+                        }) && write
+                            .payload
+                            .as_ref()
+                            .and_then(JsonValue::as_array)
+                            .is_some_and(|chunks| !chunks.is_empty());
+                        if matches {
+                            faulted.store(true, Ordering::SeqCst);
+                        }
+                        matches
+                    },
+                );
+                step_result(
+                    &call.input,
+                    json!({"action":"done","output":"effect completed"}),
+                )
+            }
+            .boxed()
+        }),
+        None,
+    )
+    .await;
+    assert!(observed.load(Ordering::SeqCst));
+    assert_eq!(run.calls, 1);
+    assert_eq!(run.diagnostics.len(), 1);
+    assert!(
+        matches!(&run.diagnostics[0], adam_workflow::EventData::StepFailed{error,..} if error.name.as_deref()==Some("FatalError") && error.code.is_none())
+    );
+    let error = run.error.unwrap();
+    assert!(error.contains("retained turn-step result"));
+    assert!(!error.contains("private storage failure"));
 }
