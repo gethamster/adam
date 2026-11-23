@@ -3174,3 +3174,27 @@ async fn a_dev_hosts_captured_output_and_recorder_reach_the_terminal_renderer() 
         "{appended:?}"
     );
 }
+
+#[test]
+fn a_stranded_session_error_keeps_the_new_session_action_visible() {
+    for width in [48, 100] {
+        let screen = MockScreen::new(width, 24);
+        let renderer = renderer(screen.clone());
+        renderer.begin_prompt(None);
+        run_turn(
+            &renderer,
+            "continue",
+            vec![AgentTUIStreamEvent::Error {
+                error_text: "This session cannot continue on this deployment.".into(),
+                hint: Some("Run /new to start a new session.".into()),
+                detail: None,
+            }],
+        );
+        assert!(screen.contains("cannot continue"));
+        assert!(screen.contains("Run /new"));
+        println!(
+            "[stranded terminal width {width}]\n{}",
+            screen.transcript_snapshot()
+        );
+    }
+}

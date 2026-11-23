@@ -47,11 +47,11 @@ pub enum PromptCommandTarget {
 /// The slash commands the prompt accepts (eve's `PromptCommand`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PromptCommand {
-    /// `/reset` — start a fresh session.
+    /// `/new` (`/reset`) — start a fresh session.
     Reset,
     /// `/cancel` — stop the running turn.
     Cancel,
-    /// `/clear` (`/new`) — clear the current session context.
+    /// `/clear` — clear the current session context.
     Clear,
     /// `/compact` — queue context compaction.
     Compact,
@@ -179,8 +179,8 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
         targets: &[Local],
     },
     PromptCommandSpec {
-        name: "reset",
-        aliases: &[],
+        name: "new",
+        aliases: &["reset"],
         description: "Start a fresh session",
         argument_hint: None,
         takes_argument: false,
@@ -191,7 +191,7 @@ pub const PROMPT_COMMANDS: &[PromptCommandSpec] = &[
     },
     PromptCommandSpec {
         name: "clear",
-        aliases: &["new"],
+        aliases: &[],
         description: "Clear the current session context",
         argument_hint: None,
         takes_argument: false,
@@ -363,8 +363,8 @@ pub fn is_prompt_command_available_for(
 
 /// eve's `parsePromptCommand`: recognizes the slash commands the prompt accepts.
 ///
-/// `/reset` clears the session and transcript; `/cancel` stops the running turn; `/clear` (and
-/// `/new`) clears context; `/compact` queues context compaction; `/exit` (and `/quit`) terminate
+/// `/new` (and `/reset`) starts a fresh session; `/cancel` stops the running turn;
+/// `/clear` clears the current session context; `/compact` queues context compaction; `/exit` (and `/quit`) terminate
 /// the TUI like Ctrl+C; extension commands are dispatched outside the runner. Anything else —
 /// including unknown `/text` — is a normal message.
 #[must_use]
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn bare_commands_and_aliases_parse() {
         assert_eq!(parse_prompt_command("/reset"), Some(PromptCommand::Reset));
-        assert_eq!(parse_prompt_command("  /new  "), Some(PromptCommand::Clear));
+        assert_eq!(parse_prompt_command("  /new  "), Some(PromptCommand::Reset));
         assert_eq!(parse_prompt_command("/quit"), Some(PromptCommand::Exit));
         assert_eq!(parse_prompt_command("/help"), Some(PromptCommand::Help));
     }
@@ -528,7 +528,7 @@ mod tests {
         let lines: Vec<&str> = help.lines().collect();
         assert_eq!(lines.len(), PROMPT_COMMANDS.len());
         assert!(lines[0].starts_with("/model [provider/model]"));
-        assert!(help.contains("/clear (/new)"));
+        assert!(help.contains("/new (/reset)"));
         assert!(help.contains("/exit (/quit)"));
         let column = lines[0].find("Choose a model").expect("description column");
         for line in &lines {

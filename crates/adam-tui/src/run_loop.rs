@@ -1287,6 +1287,10 @@ impl Runtime {
                     () = cancelled.cancelled() => return false,
                 }
                 let outcome = (turn.outcome)();
+                if self.turns.session_stranded() {
+                    signal.cancelled().await;
+                    return false;
+                }
                 self.hooks
                     .enter_pending_connection_authorization(outcome.boundary);
                 if outcome.parked {
@@ -1547,7 +1551,11 @@ impl Runtime {
                     self.report_first_response();
                 }
 
-                let pending = self.turns.pending_input();
+                let pending = if self.turns.session_stranded() {
+                    crate::runner::PendingTurnInput::default()
+                } else {
+                    self.turns.pending_input()
+                };
                 if !pending.is_empty() {
                     let session = AgentTUISessionOptions {
                         title: Some(title.clone()),
@@ -1606,9 +1614,10 @@ impl Runtime {
                     break;
                 }
 
-                if self
-                    .hooks
-                    .enter_pending_connection_authorization(self.turns.turn_boundary())
+                if !self.turns.session_stranded()
+                    && self
+                        .hooks
+                        .enter_pending_connection_authorization(self.turns.turn_boundary())
                 {
                     result = Some(open_turn(&self.turns, TurnRequest::Follow));
                     submitted_prompt = None;
@@ -1618,6 +1627,7 @@ impl Runtime {
                 if let Some(end) = self.turns.turn_end()
                     && end.boundary.is_none()
                     && !end.aborted
+                    && !self.turns.session_stranded()
                 {
                     let notice = match self.turns.session_id() {
                         Some(session_id) => format!(
@@ -1631,10 +1641,12 @@ impl Runtime {
             }
 
             let end = self.turns.turn_end();
-            if let (Some(connection), Some(failure)) = (
-                &self.remote_connection,
-                end.as_ref().and_then(|end| end.dispatch_failure.clone()),
-            ) {
+            if !self.turns.session_stranded()
+                && let (Some(connection), Some(failure)) = (
+                    &self.remote_connection,
+                    end.as_ref().and_then(|end| end.dispatch_failure.clone()),
+                )
+            {
                 connection.report_failure(failure);
             }
 

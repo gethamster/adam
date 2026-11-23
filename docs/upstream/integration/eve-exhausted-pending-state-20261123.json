@@ -33,6 +33,34 @@
   },
   "verification": "Partial exhausted-turn recovery P1 increment; zero whole credit. Before treating a failed native turn as idle, validate retained pending authorization/coordination and modern/legacy input stores using their owning types, reject ambiguous shadowed modern+legacy stores and run existing duplicate/known-kind input invariants. Malformed owner state cannot mean no pending consent/runtime work. Actual compiled-bundle/native Session owner RED retained malformed authorization in a completed model phase, exhausted four secret-bearing failed attempts and incorrectly produced settled TURN_FAILED. GREEN refuses recovery without turn.failed/turn.completed publication or secret-bearing source error. The four-key owner matrix also verifies coordination and modern/legacy input corruption; some existing guards refuse those cases earlier, so only the authorization case asserts all four failed attempts. A valid legacy singleton retains its existing pending status; modern empty collection remains idle. 555 distinct final passes: Session455 (two existing fresh-process probes ignored), full step69 and owner31. Strict owning library/two integration targets and three-file format/diff pass. Integration proof is composed after only a cfg(test) expectation correction in interrupted_turn.rs; the complete production prefix and owner fixture bytes are identical. Library455 and final strict lint include the corrected unit expectation. Earlier focused count failure and legacy-empty unit expectation failure are nonqualifying and retained. The first library check was stopped by the44GiB guard before qualification. One inactive exact prior qualified cancellable-relay executable was byte/hash-verified against retained evidence and removed from the task target, reclaiming198774784 filesystem bytes. Only the remaining library gate was retried; its final corrected run passes. Three final executable images are retained and byte-verified before raw retirement. Existing shared/retained evidence and runtime resources are preserved. No new public API, wire/Core/private authority schema, dependency/lock, product model/provider selection, SDK consumer, System, tenant or Hamster deployment. The fix refuses incomplete state; it does not retire open consent/runtime work, clear uncertain inline completion or grant a new model admission. Task/control recovery and already-published terminal recovery remain open.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "6e7c9df0bec73f8724f754eae3ed9571438e54af",
+    "original_build_id": "68fe76d4c6628872b94862edc3f06e2ef25fa83b22a64f8738327f5b9e2218ed",
+    "signed_generation": 7618,
+    "artifact": {
+      "bytes": 23161262,
+      "sha256": "f0200474ce4733162d77a3d4bbfd9ee2df8b62195093301142f6ea20aff43ef9",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/6e7c9df0bec73f8724f754eae3ed9571438e54af/f0200474ce4733162d77a3d4bbfd9ee2df8b62195093301142f6ea20aff43ef9/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T15:34:44+00:00",
+      "queued": "2026-11-23T15:34:50+00:00",
+      "started": "2026-11-23T15:34:55+00:00",
+      "finished": "2026-11-23T15:38:08+00:00",
+      "independent_publication_observed": "2026-11-23T15:38:42.497477+00:00",
+      "fresh_cli_smoke": "2026-11-23T15:38:48.507052+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 244.507052,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-recovery-stranded-client/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "dfb0115ba61057ae4a599bf8075fd7acad721b5a4cdfc16be3fcb4e39a4adc93",
+    "packet_manifest_sha256": "0cb7757a074cf263513484305aa04a26db837490e737c333bb2ef1328bb6f4d7",
+    "packet_files": 19,
+    "observer": "81950 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "969 native source cases plus five unchanged Rust paths carrying662 prior source cases. CLI packaging does not qualify a deployed SDK consumer."
   }
 }

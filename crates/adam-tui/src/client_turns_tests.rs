@@ -564,6 +564,8 @@ struct FakeServer {
     ids: Mutex<Vec<String>>,
     streams: HashMap<(String, i64), Vec<serde_json::Value>>,
     requests: Mutex<Vec<Recorded>>,
+    stranded: Mutex<HashSet<String>>,
+    reject_reset: Mutex<bool>,
 }
 
 impl FakeServer {
@@ -582,6 +584,18 @@ impl FakeServer {
             .unwrap_or_default()
             .trim_start_matches('/');
         let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+        if let Some(id) = segments.first()
+            && (segments.as_slice() != [*id, "reset"] || *self.reject_reset.lock())
+            && self.stranded.lock().contains(*id)
+        {
+            return ScriptedResponse::json(
+                409,
+                json!({
+                    "code": "session_stranded", "error": "old deployment unavailable",
+                    "eveVersion": "old-release\u{1b}[31m",
+                }),
+            );
+        }
         match segments.as_slice() {
             [] => {
                 let mut ids = self.ids.lock();
@@ -695,6 +709,8 @@ fn server(ids: &[&str], streams: Vec<ScriptedStream>) -> Arc<FakeServer> {
             .map(|((id, start), events)| ((id.to_string(), start), events))
             .collect(),
         requests: Mutex::new(Vec::new()),
+        stranded: Mutex::default(),
+        reject_reset: Mutex::default(),
     })
 }
 
@@ -784,7 +800,8 @@ async fn answers_a_parked_approval_and_streams_the_resumed_turn() {
     ];
     let server = server(
         &["sess_1"],
-        vec![(("sess_1", 0), parked), (("sess_1", 3), resumed)],
+        // Current client stops at the actual input pause before consuming session.waiting.
+        vec![(("sess_1", 0), parked), (("sess_1", 2), resumed)],
     );
     let source = source(server.clone());
     let first = stream(&source, "clean up").await;
@@ -997,6 +1014,7 @@ async fn cancellation_retries_keep_the_original_explicit_turn() {
         Arc::new(Notify::new()),
         signal.clone(),
         Arc::default(),
+        (Arc::default(), Arc::default()),
     );
     assert_eq!(cancellation_posts(&server).len(), 1);
     state.lock().turn_id = Some("turn-later".into());
@@ -1512,4 +1530,261 @@ fn resolving_input_retires_only_the_matched_approval_and_question() {
         !translator.finished(),
         "resolving controls does not end the live turn"
     );
+}
+
+fn assert_stranded_error(events: &[AgentTUIStreamEvent]) {
+    assert_eq!(errors(events), vec![&stranded_event()]);
+    assert!(matches!(
+        events.last(),
+        Some(AgentTUIStreamEvent::Finish { .. })
+    ));
+}
+
+async fn park_then_strand() -> (Arc<FakeServer>, ClientTurnSource) {
+    let server = server(
+        &["sess_1", "sess_2"],
+        vec![
+            (
+                ("sess_1", 0),
+                vec![
+                    json!({"type":"turn.started", "data":{"sequence":0,"turnId":"turn_0"}}),
+                    approval_request("req-a"),
+                    waiting(),
+                ],
+            ),
+            (("sess_2", 0), reply_turn("turn_0", "Fresh.")),
+        ],
+    );
+    let source = source(server.clone());
+    stream(&source, "clean up").await;
+    assert_eq!(source.pending_input().approvals.len(), 1);
+    server.stranded.lock().insert("sess_1".into());
+    (server, source)
+}
+
+#[tokio::test]
+async fn stranded_dispatch_preserves_identity_and_inputs_until_explicit_reset() {
+    for answer in [false, true] {
+        let (server, source) = park_then_strand().await;
+        let events = if answer {
+            bounded(
+                source
+                    .stream_respond(vec![AgentTUIInputResponse {
+                        request_id: "req-a".into(),
+                        option_id: Some("approve".into()),
+                        text: None,
+                    }])
+                    .expect("response stream"),
+            )
+            .await
+        } else {
+            stream(&source, "next prompt").await
+        };
+        assert_stranded_error(&events);
+        assert!(!source.recover_failed_session());
+        assert_eq!(source.session_id().as_deref(), Some("sess_1"));
+        assert_eq!(source.pending_input().approvals[0].approval_id, "req-a");
+        let requests = server.requests.lock().len();
+        assert_stranded_error(&stream(&source, "must stay local").await);
+        assert_eq!(server.requests.lock().len(), requests);
+        assert!(source.follow_idle(CancelSignal::new()).is_none());
+        assert!(!source.recover_failed_session());
+        source.reset().await.expect("explicit reset");
+        assert!(source.pending_input().is_empty());
+        let fresh = stream(&source, "fresh message").await;
+        assert_eq!(completed_texts(&fresh), vec!["Fresh."]);
+        assert_eq!(source.session_id().as_deref(), Some("sess_2"));
+        assert!(server.posts().iter().all(|(path, body)| {
+            path != "/eve/v1/session" || body.as_ref().unwrap().get("inputResponses").is_none()
+        }));
+        assert_eq!(
+            server
+                .posts()
+                .iter()
+                .filter(|(path, _)| path == "/eve/v1/session")
+                .count(),
+            2
+        );
+    }
+}
+
+#[tokio::test]
+async fn stranded_live_and_idle_streams_show_guidance_without_replacing_pending_owner() {
+    for idle in [false, true] {
+        let (server, source) = park_then_strand().await;
+        let events = if idle {
+            let follow = source
+                .follow_idle(CancelSignal::new())
+                .expect("idle source");
+            let turn = follow.next_turn();
+            let events = bounded(turn.result).await;
+            assert!((turn.outcome)().consumed);
+            assert!((turn.outcome)().parked);
+            events
+        } else {
+            bounded(source.stream_current().expect("follow stream")).await
+        };
+        assert_stranded_error(&events);
+        assert!(!source.recover_failed_session());
+        assert_eq!(source.session_id().as_deref(), Some("sess_1"));
+        assert_eq!(source.pending_input().approvals[0].approval_id, "req-a");
+        assert_eq!(
+            server
+                .requests
+                .lock()
+                .iter()
+                .filter(|(_, path, _)| path.contains("/stream"))
+                .count(),
+            2
+        );
+        assert!(source.follow_idle(CancelSignal::new()).is_none());
+    }
+}
+
+#[tokio::test]
+async fn late_stranded_stream_cannot_latch_an_explicitly_replaced_same_id_handle() {
+    let (server, source) = park_then_strand().await;
+    let follow = source
+        .follow_idle(CancelSignal::new())
+        .expect("idle source");
+    let turn = follow.next_turn();
+    source.start_new_session();
+    source.resume("sess_1").expect("explicit attachment");
+    assert!(bounded(turn.result).await.is_empty());
+    assert!(source.state.lock().stranded_session.is_none());
+    assert!(source.pending_input().is_empty());
+    assert_eq!(source.session_id().as_deref(), Some("sess_1"));
+    assert_eq!(server.posts().len(), 1);
+}
+
+#[test]
+fn only_the_exact_remote_stranded_disposition_prevents_automatic_recovery() {
+    let server = server(&[], vec![]);
+    let source = source(server);
+    source.resume("sess_1").unwrap();
+    let observation = SessionObservation {
+        state: source.state.clone(),
+        session_id: "sess_1".into(),
+        pending: source.state.lock().pending_requests.clone(),
+        stream_failed: Arc::default(),
+    };
+    for (status, code) in [
+        (400, "session_stranded"),
+        (409, "other"),
+        (503, "session_stranded"),
+    ] {
+        let error = ClientError::new(status, json!({"code":code}).to_string(), vec![]);
+        assert!(!observation.record(&error));
+    }
+    source.state.lock().failed_session = Some("sess_1".into());
+    assert!(source.recover_failed_session());
+}
+
+#[tokio::test]
+async fn stranded_session_commands_keep_inputs_and_a_failed_explicit_reset_keeps_the_owner() {
+    for command in ["clear", "compact", "cancel"] {
+        let (server, source) = park_then_strand().await;
+        let result = match command {
+            "clear" => source.clear().await,
+            "compact" => source.compact().await,
+            _ => source.cancel_session().await,
+        };
+        let error = result.expect_err("stranded command").to_string();
+        assert!(error.contains(STRANDED_MESSAGE));
+        assert!(error.contains(STRANDED_HINT));
+        assert!(!error.contains("old-release"));
+        assert!(!source.recover_failed_session());
+        assert_eq!(source.pending_input().approvals[0].approval_id, "req-a");
+        let requests = server.requests.lock().len();
+        assert!(source.clear().await.is_err());
+        assert!(source.compact().await.is_err());
+        assert!(source.cancel_session().await.is_err());
+        assert_eq!(server.requests.lock().len(), requests);
+        *server.reject_reset.lock() = true;
+        assert!(
+            source
+                .reset()
+                .await
+                .expect_err("retirement rejected")
+                .to_string()
+                .contains(STRANDED_HINT)
+        );
+        assert_eq!(source.session_id().as_deref(), Some("sess_1"));
+        assert_eq!(source.pending_input().approvals[0].approval_id, "req-a");
+        *server.reject_reset.lock() = false;
+        source
+            .reset()
+            .await
+            .expect("explicit retirement now accepted");
+        assert_eq!(source.session_id(), None);
+        assert!(source.pending_input().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn cooperative_cancel_stops_on_stranding_without_retry_or_implicit_replacement() {
+    let (server, source) = park_then_strand().await;
+    let turn: SharedTurnState = Arc::default();
+    turn.lock().turn_id = Some("turn_0".into());
+    let session = source.state.lock().session.clone();
+    let pending = source.state.lock().pending_requests.clone();
+    spawn_cancellation(
+        turn.clone(),
+        Arc::new(Mutex::new(session)),
+        Arc::new(crate::env::ManualSleeper),
+        Arc::new(Notify::new()),
+        CancelSignal::new(),
+        Arc::default(),
+        (source.state.clone(), pending),
+    );
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+        if !turn.lock().cancel_in_flight {
+            break;
+        }
+    }
+    assert!(!turn.lock().cancel_in_flight);
+    assert!(!source.recover_failed_session());
+    assert_eq!(source.session_id().as_deref(), Some("sess_1"));
+    assert_eq!(source.pending_input().approvals[0].approval_id, "req-a");
+    assert_eq!(
+        server
+            .posts()
+            .iter()
+            .filter(|(path, _)| path.ends_with("/cancel"))
+            .count(),
+        1
+    );
+    assert!(source.state.lock().stranded_session.is_some());
+}
+
+#[tokio::test]
+async fn stranded_runner_returns_to_the_command_prompt_without_reasking_old_approvals() {
+    use crate::runner::harness::{FakeRenderer, options, run};
+    let (server, source) = park_then_strand().await;
+    assert_stranded_error(&stream(&source, "observe rejection").await);
+    let source = Arc::new(source);
+    let renderer = FakeRenderer::submitting(&["must stay here", "/new", "fresh message"]);
+    run(options(&renderer, source.clone(), "Agent"))
+        .await
+        .expect("runner exits");
+    let log = renderer.log.lock();
+    assert!(log.approvals.is_empty());
+    assert!(log.questions.is_empty());
+    assert!(log.stream_events.contains(&stranded_event()));
+    assert_eq!(completed_texts(&log.stream_events), vec!["Fresh."]);
+    assert!(
+        !log.notices
+            .iter()
+            .any(|notice| notice.contains("Lost the event stream"))
+    );
+    assert_eq!(
+        server
+            .posts()
+            .iter()
+            .filter(|(path, _)| path == "/eve/v1/session")
+            .count(),
+        2
+    );
+    assert_eq!(source.session_id().as_deref(), Some("sess_2"));
 }

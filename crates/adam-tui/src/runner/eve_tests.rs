@@ -113,7 +113,7 @@ fn parses_each_prompt_as_its_command() {
     });
     for (prompt, expected) in [
         ("/reset", Some(PromptCommand::Reset)),
-        ("/new", Some(PromptCommand::Clear)),
+        ("/new", Some(PromptCommand::Reset)),
         ("/exit", Some(PromptCommand::Exit)),
         ("/quit", Some(PromptCommand::Exit)),
         ("/deploy", deploy),

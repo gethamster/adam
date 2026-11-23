@@ -31,7 +31,7 @@ fn parses_cancel() {
 /// "parses /new as a context clear"
 #[test]
 fn parses_new_as_a_context_clear() {
-    assert_eq!(parse_prompt_command("/new"), Some(PromptCommand::Clear));
+    assert_eq!(parse_prompt_command("/new"), Some(PromptCommand::Reset));
 }
 
 /// "parses /exit and its /quit alias"

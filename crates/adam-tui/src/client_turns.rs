@@ -10,7 +10,9 @@
 //! admitted with `turnPolicy: "steer"`) and folded by [`EveStreamTranslator`] into the
 //! renderer's [`AgentTUIStreamEvent`] vocabulary, recording what the turn parked on for
 //! [`TurnSource::pending_input`]. A session that fails terminally (`session.failed`, a dispatch
-//! failure, or a user abort) is replaced by a fresh one on the next prompt.
+//! failure, or a user abort) is replaced by a fresh one on the next prompt. A definitive
+//! `session_stranded` rejection instead retains the identity and pending inputs until the user
+//! explicitly starts a new session.
 //!
 //! Against `adam dev`, the client talks to the dev supervisor's public proxy URL, which stays
 //! fixed across rebuild/swap: the durable session lives in the shared store, so a structural
@@ -23,6 +25,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use adam_client::cancel::CancelSignal;
+use adam_client::client_error::ClientError;
+use adam_client::open_stream::OpenStreamError;
 use adam_client::session::ClientSession;
 use adam_client::types::{ClientOptions, HeadersValue, SendTurnOptions, TurnPolicy};
 use adam_client::{Client, ClientSessions};
@@ -827,13 +831,121 @@ impl EveStreamTranslator {
 }
 
 /// [`SteeringSession`] over a live [`ClientSession`]: `send(message, { turnPolicy: "steer" })`.
-struct ClientSteeringSession(ClientSession);
+struct ClientSteeringSession {
+    session: ClientSession,
+    observation: SessionObservation,
+}
+
+const STRANDED_MESSAGE: &str = "This session cannot continue on this deployment.";
+const STRANDED_HINT: &str = "Run /new to start a new session.";
+
+fn restore_pending_inputs(turn: &SharedTurnState, requests: &SharedPendingInputRequests) {
+    let requests = requests.lock();
+    let mut turn = turn.lock();
+    turn.pending = PendingTurnInput {
+        approvals: requests
+            .iter()
+            .filter(|request| request.kind == InputRequestKind::ToolApproval)
+            .map(to_tool_approval_request)
+            .collect(),
+        questions: requests
+            .iter()
+            .filter(|request| request.kind != InputRequestKind::ToolApproval)
+            .map(to_input_question)
+            .collect(),
+    };
+}
+
+fn stranded_event() -> AgentTUIStreamEvent {
+    AgentTUIStreamEvent::Error {
+        error_text: STRANDED_MESSAGE.into(),
+        hint: Some(STRANDED_HINT.into()),
+        detail: None,
+    }
+}
+
+/// Observation is fenced by the exact session and its pending-request store. A late stream
+/// from before an explicit replacement cannot change the new session's recovery policy.
+#[derive(Clone)]
+struct SessionObservation {
+    state: Arc<Mutex<SourceState>>,
+    session_id: String,
+    pending: SharedPendingInputRequests,
+    stream_failed: Arc<Mutex<bool>>,
+}
+
+impl SessionObservation {
+    fn record(&self, error: &ClientError) -> bool {
+        if error.stranded_session().is_none() {
+            return false;
+        }
+        let mut state = self.state.lock();
+        if !state.owns_pending_requests(&self.session_id, &self.pending) {
+            return false;
+        }
+        state.stranded_session = Some((self.session_id.clone(), error.clone()));
+        state.failed_session = None;
+        true
+    }
+
+    fn stranded_error(&self) -> Option<ClientError> {
+        let state = self.state.lock();
+        if !state.owns_pending_requests(&self.session_id, &self.pending) {
+            return None;
+        }
+        state
+            .stranded_session
+            .as_ref()
+            .and_then(|(id, error)| (id == &self.session_id).then(|| error.clone()))
+    }
+
+    fn connection_error(&self, error: ClientError) -> TuiError {
+        if self.record(&error) {
+            TuiError::Connection(format!("{STRANDED_MESSAGE} {STRANDED_HINT}"))
+        } else {
+            TuiError::Connection(error.to_string())
+        }
+    }
+
+    fn control_error(&self, error: adam_client::session_controls::SessionControlError) -> TuiError {
+        match error {
+            adam_client::session_controls::SessionControlError::Client(error) => {
+                self.connection_error(error)
+            }
+            other => TuiError::Connection(other.to_string()),
+        }
+    }
+
+    fn events(
+        &self,
+        mut events: adam_client::message_response::EventStream,
+    ) -> SteeringEventStream {
+        let observation = self.clone();
+        Box::pin(async_stream::stream! {
+            while let Some(event) = events.next().await {
+                match event {
+                    Ok(event) => yield event,
+                    Err(error) => {
+                        if let OpenStreamError::Client(error) = error
+                            && observation.record(&error) {
+                            *observation.stream_failed.lock() = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        })
+    }
+}
 
 #[async_trait::async_trait]
 impl SteeringSession for ClientSteeringSession {
     async fn send(&self, message: &str, signal: CancelSignal) -> TuiResult<SteeringEventStream> {
+        if let Some(error) = self.observation.stranded_error() {
+            return Err(self.observation.connection_error(error));
+        }
         let response = self
-            .0
+            .session
             .send(
                 UserContent::text(message),
                 SendTurnOptions {
@@ -843,19 +955,14 @@ impl SteeringSession for ClientSteeringSession {
                 },
             )
             .await
-            .map_err(|error| TuiError::Connection(error.to_string()))?;
-        Ok(ok_events(response.events()))
+            .map_err(|error| match error {
+                adam_client::session::SessionError::Client(error) => {
+                    self.observation.connection_error(error)
+                }
+                other => TuiError::Connection(other.to_string()),
+            })?;
+        Ok(self.observation.events(response.events()))
     }
-}
-
-/// Drops the transport errors out of an `adam-client` stream: a read failure ends the stream,
-/// which the runner then reports as a lost stream (no boundary).
-fn ok_events(events: adam_client::message_response::EventStream) -> SteeringEventStream {
-    Box::pin(
-        events
-            .take_while(|item| std::future::ready(item.is_ok()))
-            .filter_map(|item| async move { item.ok() }),
-    )
 }
 
 #[derive(Default)]
@@ -863,6 +970,8 @@ struct SourceState {
     session: Option<ClientSession>,
     /// The session id that failed terminally; replaced before the next dispatch.
     failed_session: Option<String>,
+    /// A definitive remote rejection requires an explicit new session; retain identity and inputs.
+    stranded_session: Option<(String, ClientError)>,
     turn: SharedTurnState,
     pending_requests: SharedPendingInputRequests,
     cancel: Option<crate::runner::TurnControlFn>,
@@ -1010,10 +1119,23 @@ impl ClientTurnSource {
             state.turn = Arc::default();
             state.pending_requests = Arc::default();
             state.cancel = None;
+            state.stranded_session = None;
         }
         state.session = Some(session);
         state.failed_session = None;
         Ok(())
+    }
+
+    fn command_session(&self) -> Option<(ClientSession, SessionObservation)> {
+        let state = self.state.lock();
+        let session = state.session.clone()?;
+        let observation = SessionObservation {
+            state: self.state.clone(),
+            session_id: session.session_id().to_string(),
+            pending: state.pending_requests.clone(),
+            stream_failed: Arc::default(),
+        };
+        Some((session, observation))
     }
 
     /// The state of the most recently streamed turn.
@@ -1024,13 +1146,28 @@ impl ClientTurnSource {
 
     /// eve's `#streamTurn` + `#createTUIStreamResult`.
     fn open(&self, input: TurnInput) -> AgentTUIStreamResult {
-        let (source_session, pending_requests, turn_state) = {
+        let (source_session, pending_requests, turn_state, previous_pending, stranded_error) = {
             let mut state = self.state.lock();
             let pending_requests = state.pending_requests.clone();
+            let previous_pending = state.turn.lock().pending.clone();
+            let stranded_error = state.stranded_session.as_ref().and_then(|(id, error)| {
+                state
+                    .session
+                    .as_ref()
+                    .filter(|session| session.session_id() == id)
+                    .map(|_| error.clone())
+            });
             let turn_state: SharedTurnState = Arc::default();
             state.turn = turn_state.clone();
-            (state.session.clone(), pending_requests, turn_state)
+            (
+                state.session.clone(),
+                pending_requests,
+                turn_state,
+                previous_pending,
+                stranded_error,
+            )
         };
+        let cancellation_observation = (self.state.clone(), pending_requests.clone());
         let abort_signal = CancelSignal::new();
         let cancellation_wake = Arc::new(Notify::new());
         // An early key belongs to the first accepted turn even if the merged steering stream
@@ -1059,7 +1196,9 @@ impl ClientTurnSource {
                     signal: Some(signal.clone()),
                     ..SendTurnOptions::default()
                 };
-                let outcome = match (&source_session, input) {
+                let outcome = if let Some(error) = stranded_error {
+                    Err(RemoteProbeError::Client(error))
+                } else { match (&source_session, input) {
                     (None, TurnInput::Prompt(prompt)) => sessions
                         .sessions()
                         .create(UserContent::text(prompt), options)
@@ -1113,31 +1252,52 @@ impl ClientTurnSource {
                         .await
                         .map(|response| (response.events(), session.clone()))
                         .map_err(dispatch_error),
-                };
+                }};
                 let (events, session) = match outcome {
                     Ok(accepted) => accepted,
                     Err(error) => {
-                        // Dispatch failed before any stream opened: surface it inline, then
-                        // recover onto a fresh session before the next prompt.
-                        state.lock().failed_session =
-                            source_session.map(|session| session.session_id().to_string());
+                        let stranded = if let (Some(session), RemoteProbeError::Client(client_error)) = (&source_session, &error) {
+                            SessionObservation {
+                                state: state.clone(),
+                                session_id: session.session_id().to_string(),
+                                pending: pending_requests.clone(),
+                                stream_failed: Arc::default(),
+                            }.record(client_error)
+                        } else { false };
+                        if let Some(session) = &source_session {
+                            let mut current = state.lock();
+                            if !stranded && current.owns_pending_requests(session.session_id(), &pending_requests) {
+                                current.failed_session = Some(session.session_id().to_string());
+                            }
+                        }
                         let error_text = error.message();
                         turn_state.lock().dispatch_failure = Some(error);
-                        yield AgentTUIStreamEvent::Error { error_text, hint: None, detail: None };
+                        if stranded {
+                            turn_state.lock().pending = previous_pending;
+                            yield stranded_event();
+                        } else {
+                            yield AgentTUIStreamEvent::Error { error_text, hint: None, detail: None };
+                        }
                         yield AgentTUIStreamEvent::Finish { usage: None };
                         return;
                     }
                 };
                 *dispatched.lock() = Some(session.clone());
                 cancellation_wake.notify_waiters();
+                let observation = SessionObservation {
+                    state: state.clone(),
+                    session_id: session.session_id().to_string(),
+                    pending: pending_requests.clone(),
+                    stream_failed: Arc::default(),
+                };
                 let merged = SteeringStream::new(
-                    ok_events(events),
-                    Arc::new(ClientSteeringSession(session.clone())),
+                    observation.events(events),
+                    Arc::new(ClientSteeringSession { session: session.clone(), observation: observation.clone() }),
                 );
                 *steering.lock() = Some(merged.clone());
                 let mut wire = merged.events();
                 let mut translator = EveStreamTranslator::new(turn_state.clone(), local_hints)
-                    .with_pending_requests(pending_requests)
+                    .with_pending_requests(pending_requests.clone())
                     .with_observer(observer.clone());
                 while let Some(event) = wire.next().await {
                     if let StreamEventBody::TurnStarted(data) = &event.body {
@@ -1152,8 +1312,14 @@ impl ClientTurnSource {
                         break;
                     }
                 }
-                if turn_state.lock().saw_session_failure {
-                    state.lock().failed_session = Some(session.session_id().to_string());
+                if *observation.stream_failed.lock() {
+                    restore_pending_inputs(&turn_state, &pending_requests);
+                    yield stranded_event();
+                } else if turn_state.lock().saw_session_failure {
+                    let mut current = state.lock();
+                    if current.owns_pending_requests(session.session_id(), &pending_requests) {
+                        current.failed_session = Some(session.session_id().to_string());
+                    }
                 }
                 for out in translator.finish() {
                     yield out;
@@ -1176,6 +1342,7 @@ impl ClientTurnSource {
                     cancellation_wake.clone(),
                     signal.clone(),
                     first_turn.clone(),
+                    cancellation_observation.clone(),
                 );
             }));
             let mut state = self.state.lock();
@@ -1244,6 +1411,7 @@ fn spawn_cancellation(
     wake: Arc<Notify>,
     signal: CancelSignal,
     first_turn: Arc<Mutex<Option<String>>>,
+    observation: (Arc<Mutex<SourceState>>, SharedPendingInputRequests),
 ) {
     let observed_turn_id = {
         let mut state = turn_state.lock();
@@ -1298,8 +1466,20 @@ fn spawn_cancellation(
                 signal: Some(signal.clone()),
                 tasks: None,
             };
-            if let Ok(CancelTurnResult::Accepted { .. }) = current.cancel(Some(options)).await {
-                break;
+            match current.cancel(Some(options)).await {
+                Ok(CancelTurnResult::Accepted { .. }) => break,
+                Err(adam_client::session_controls::SessionControlError::Client(error))
+                    if (SessionObservation {
+                        state: observation.0.clone(),
+                        session_id: current.session_id().to_string(),
+                        pending: observation.1.clone(),
+                        stream_failed: Arc::default(),
+                    })
+                    .record(&error) =>
+                {
+                    break;
+                }
+                _ => {}
             }
             tokio::select! {
                 _ = sleeper.sleep(TURN_CANCEL_RETRY_DELAY) => {},
@@ -1354,15 +1534,18 @@ impl TurnSource for ClientTurnSource {
     }
 
     fn cancel_session(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
-        let session = self.state.lock().session.clone();
+        let session = self.command_session();
         Box::pin(async move {
-            let Some(session) = session else {
+            let Some((session, observation)) = session else {
                 return Ok(SessionCommandStatus::NothingActive);
             };
+            if let Some(error) = observation.stranded_error() {
+                return Err(observation.connection_error(error));
+            }
             match session
                 .cancel(None)
                 .await
-                .map_err(|error| TuiError::Connection(error.to_string()))?
+                .map_err(|error| observation.control_error(error))?
             {
                 CancelTurnResult::Accepted { .. } => Ok(SessionCommandStatus::Accepted),
                 CancelTurnResult::NoActiveTurn => Ok(SessionCommandStatus::NothingActive),
@@ -1371,29 +1554,35 @@ impl TurnSource for ClientTurnSource {
     }
 
     fn clear(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
-        let session = self.state.lock().session.clone();
+        let session = self.command_session();
         Box::pin(async move {
-            let Some(session) = session else {
+            let Some((session, observation)) = session else {
                 return Ok(SessionCommandStatus::NothingActive);
             };
+            if let Some(error) = observation.stranded_error() {
+                return Err(observation.connection_error(error));
+            }
             let result = session
                 .clear()
                 .await
-                .map_err(|error| TuiError::Connection(error.to_string()))?;
+                .map_err(|error| observation.control_error(error))?;
             Ok(maintenance_status(&result))
         })
     }
 
     fn compact(&self) -> RendererFuture<'_, TuiResult<SessionCommandStatus>> {
-        let session = self.state.lock().session.clone();
+        let session = self.command_session();
         Box::pin(async move {
-            let Some(session) = session else {
+            let Some((session, observation)) = session else {
                 return Ok(SessionCommandStatus::NothingActive);
             };
+            if let Some(error) = observation.stranded_error() {
+                return Err(observation.connection_error(error));
+            }
             let result = session
                 .compact()
                 .await
-                .map_err(|error| TuiError::Connection(error.to_string()))?;
+                .map_err(|error| observation.control_error(error))?;
             Ok(maintenance_status(&result))
         })
     }
@@ -1401,14 +1590,14 @@ impl TurnSource for ClientTurnSource {
     /// eve's `#resetCurrentSession`: retires the durable session; the next prompt creates the
     /// new one.
     fn reset(&self) -> RendererFuture<'_, TuiResult<()>> {
-        let session = self.state.lock().session.clone();
+        let session = self.command_session();
         Box::pin(async move {
-            if let Some(session) = session {
+            if let Some((session, observation)) = session {
                 // The run loop words the failure (eve's `Couldn't reset the session: ...`).
                 session
                     .reset(None)
                     .await
-                    .map_err(|error| TuiError::Connection(error.to_string()))?;
+                    .map_err(|error| observation.control_error(error))?;
             }
             self.start_new_session();
             Ok(())
@@ -1418,14 +1607,34 @@ impl TurnSource for ClientTurnSource {
     fn start_new_session(&self) {
         let mut state = self.state.lock();
         state.session = None;
+        state.failed_session = None;
+        state.stranded_session = None;
         state.turn = Arc::default();
         state.pending_requests = Arc::default();
         state.cancel = None;
     }
 
     /// eve's `#recoverFailedSession`: drops the session only when it is the one that failed.
+    fn session_stranded(&self) -> bool {
+        let state = self.state.lock();
+        state.stranded_session.as_ref().is_some_and(|(id, _)| {
+            state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.session_id() == id)
+        })
+    }
+
     fn recover_failed_session(&self) -> bool {
         let mut state = self.state.lock();
+        if state.stranded_session.as_ref().is_some_and(|(id, _)| {
+            state
+                .session
+                .as_ref()
+                .is_some_and(|session| session.session_id() == id)
+        }) {
+            return false;
+        }
         let Some(failed) = state.failed_session.take() else {
             return false;
         };
@@ -1501,7 +1710,16 @@ impl TurnSource for ClientTurnSource {
     fn follow_idle(&self, signal: CancelSignal) -> Option<Box<dyn crate::runner::IdleFollow>> {
         let (session, pending_requests) = {
             let state = self.state.lock();
+            if state.stranded_session.is_some() {
+                return None;
+            }
             (state.session.clone()?, state.pending_requests.clone())
+        };
+        let observation = SessionObservation {
+            state: self.state.clone(),
+            session_id: session.session_id().to_string(),
+            pending: pending_requests.clone(),
+            stream_failed: Arc::default(),
         };
         let wire = session
             .stream(adam_client::types::StreamOptions {
@@ -1510,7 +1728,8 @@ impl TurnSource for ClientTurnSource {
             })
             .ok()?;
         Some(Box::new(ClientIdleFollow {
-            wire: Arc::new(tokio::sync::Mutex::new(ok_events(wire))),
+            wire: Arc::new(tokio::sync::Mutex::new(observation.events(wire))),
+            observation,
             delivered: Arc::default(),
             state: self.state.clone(),
             session_id: session.session_id().to_string(),
@@ -1526,6 +1745,7 @@ impl TurnSource for ClientTurnSource {
 /// (eve's per-turn `#createTUIStreamResult`) and becomes the source's current turn, so a turn
 /// that parks on approvals or questions is what [`TurnSource::pending_input`] reports.
 struct ClientIdleFollow {
+    observation: SessionObservation,
     wire: Arc<tokio::sync::Mutex<SteeringEventStream>>,
     delivered: Arc<std::sync::atomic::AtomicBool>,
     state: Arc<Mutex<SourceState>>,
@@ -1548,6 +1768,7 @@ impl crate::runner::IdleFollow for ClientIdleFollow {
         let consumed = Arc::new(AtomicBool::new(false));
         let events: AgentTUIEventStream = {
             let wire = self.wire.clone();
+            let observation = self.observation.clone();
             let delivered = self.delivered.clone();
             let consumed = consumed.clone();
             let state = self.state.clone();
@@ -1573,7 +1794,13 @@ impl crate::runner::IdleFollow for ClientIdleFollow {
                         break;
                     }
                 }
-                if turn_state.lock().saw_session_failure {
+                if *observation.stream_failed.lock()
+                    && state.lock().owns_pending_requests(&session_id, &pending_requests) {
+                    *observation.stream_failed.lock() = false;
+                    consumed.store(true, Ordering::SeqCst);
+                    restore_pending_inputs(&turn_state, &pending_requests);
+                    yield stranded_event();
+                } else if turn_state.lock().saw_session_failure {
                     let mut current = state.lock();
                     if current.owns_pending_requests(&session_id, &pending_requests) {
                         current.failed_session = Some(session_id);

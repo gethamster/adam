@@ -1138,6 +1138,12 @@ pub trait TurnSource: Send + Sync {
     /// half: `this.#session = undefined`).
     fn start_new_session(&self) {}
 
+    /// Whether this exact session was definitively rejected as stranded. Keep its inputs
+    /// recorded while allowing the user to enter an explicit new-session command.
+    fn session_stranded(&self) -> bool {
+        false
+    }
+
     /// eve's `#recoverFailedSession` identity check: clears the failure marker and, when the
     /// failed session is still current, forgets it. Returns whether a session was replaced, so
     /// the runner can say so.

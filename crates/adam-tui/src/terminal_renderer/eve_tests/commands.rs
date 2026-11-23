@@ -635,7 +635,7 @@ async fn lets_help_choose_a_command_without_retaining_the_drawer() {
         renderer.push_key(TerminalKey::Enter);
     };
     let (choice, ()) = tokio::join!(choosing, driver);
-    assert_eq!(choice.as_deref(), Some("/reset"));
+    assert_eq!(choice.as_deref(), Some("/new"));
     assert!(
         !harness
             .screen
@@ -863,7 +863,7 @@ async fn moves_the_suggestion_highlight_with_arrows_instead_of_recalling_history
     let first = read_command(&harness, "an earlier prompt", &[TerminalKey::Enter]).await;
     assert_eq!(first.as_deref(), Some("an earlier prompt"));
     let second = read_command(&harness, "/", &[TerminalKey::Down, TerminalKey::Enter]).await;
-    assert_eq!(second.as_deref(), Some("/reset"));
+    assert_eq!(second.as_deref(), Some("/new"));
 }
 
 /// "leaves transient commands and setup drawers out of prompt history"

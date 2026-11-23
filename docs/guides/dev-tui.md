@@ -33,8 +33,8 @@ agent, the URL stays the same, so the session carries on against the new build.
 | Command | Description |
 | --- | --- |
 | `/model` | Choose the model, speed, and reasoning. Pass a model ID to set it directly: `/model provider/model-id`. |
-| `/reset` | Start a fresh session. |
-| `/clear` | Clear the session's model-message history. `/new` is an alias. |
+| `/new` | Retire the current session and start a fresh one. `/reset` is an alias. |
+| `/clear` | Clear the current session's model-message history. |
 | `/compact` | Compact the current session's context. |
 | `/cancel` | Cancel the current turn without discarding settled context. |
 | `/login` | Connect a ChatGPT subscription, Claude subscription, or model API key. |
@@ -44,6 +44,13 @@ agent, the URL stays the same, so the session carries on against the new build.
 | `/loglevel` | Choose which server and agent logs appear in the transcript. |
 | `/info` | Show the resolved application, compiled artifacts, discovery diagnostics, and messaging routes. |
 | `/help` | List available commands. |
+
+If the server reports that a session is stranded, the TUI keeps its session ID and pending
+approvals or questions, stops live retries, and shows a `/new` hint. It returns to the command
+prompt without asking for answers the session cannot accept. `/new` retires that exact session
+before the next prompt creates another; a failed retirement keeps the original session. Old
+answers are never submitted to the new session. Recorded history remains available when the
+server serves it.
 | `/exit` | Quit the UI. `/quit` is an alias. |
 
 `/login`, `/model`, `/add`, `/deploy`, `/info`, and `/traces` are available when `adam dev` runs
