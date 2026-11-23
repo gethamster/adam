@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "source_commit": "923f0ca4052c7ab919265e6b6079bc4ce53e07e5",
+  "gap_keys": [
+    "stranded-session-client-recovery"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/client-stranded-retries-native/qualification-receipt.json",
+  "worker_receipt_sha256": "f430da39c05be2981090390cd61f4b5f1c7415349390ad38c4ad06afb39d039b",
+  "artifact_manifest_sha256": "27affa477b66f976851a4065146d43f73227413b9f617aef5de74b2c75b35639",
+  "source_manifest_sha256": "dc0527f961707a7b11cf0ce550099f1b93519c678a43a14e5998b03da6ac933e",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/client-stranded-retries-native/source/source.patch",
+  "source_patch_sha256": "e677aec47ef86e3273ff79654480ded776875d8427e394e9ba4a9f172874ddd2",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-client-stranded-retries-verification.json",
+  "root_verification_sha256": "cd70a257766f9a9689e01b8d5c26c475a7c20f4cf2795ece583e475749144bf6",
+  "acceptance_and_limits": [
+    "Partial stranded-session client P1 increment; zero whole credit. Pinned Eve6fcd4658 open-stream f2d7c547/client-error5857f1d1 primary blobs are Git-SHA1/SHA256 verified and retained. Exact HTTP409 session_stranded produces typed read-only SessionStrandedDetails with optional reported eve_version. Raw HTTP status/body/headers and public error message are preserved. Missing or nonstring optional version remains unknown; wrong-status or other-code responses do not become stranded.",
+    "Native stream opening stops before retry on exact409 session_stranded and on session_version_unsupported regardless configured retryable statuses. The actual following-stream path also stops when a reconnect receives a stranded response, retains the error/details/headers and emits no further request. Source RED retried a stranded response into an unrelated200; GREEN makes one request/no sleeps, while the follower makes only the initial connection plus its one failed reconnect.",
+    "414 distinct final passes: Client library284, Store67 and Session63. Strict owning library/integrations and four-file format/diff pass; three final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source. Existing transient-status, cursor, bounded recorded-history, live Store and answer/source identity tests pass.",
+    "This consumes the serving endpoint's typed disposition. It does not infer retirement from local worker claims, emit a new server error code, check global owner availability, replace a session, end an owner, retarget old answers or implement TUI guidance. Native server-side stranded/retired owner and concurrency-safe address recovery remain open. No new public wire/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment."
+  ],
+  "unresolved": [
+    "server-side stranded/retired owner availability and response classification",
+    "concurrency-safe address recovery",
+    "TUI new-session guidance"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Partial stranded-session client P1 increment; zero whole credit. Pinned Eve6fcd4658 open-stream f2d7c547/client-error5857f1d1 primary blobs are Git-SHA1/SHA256 verified and retained. Exact HTTP409 session_stranded produces typed read-only SessionStrandedDetails with optional reported eve_version. Raw HTTP status/body/headers and public error message are preserved. Missing or nonstring optional version remains unknown; wrong-status or other-code responses do not become stranded. Native stream opening stops before retry on exact409 session_stranded and on session_version_unsupported regardless configured retryable statuses. The actual following-stream path also stops when a reconnect receives a stranded response, retains the error/details/headers and emits no further request. Source RED retried a stranded response into an unrelated200; GREEN makes one request/no sleeps, while the follower makes only the initial connection plus its one failed reconnect. 414 distinct final passes: Client library284, Store67 and Session63. Strict owning library/integrations and four-file format/diff pass; three final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source. Existing transient-status, cursor, bounded recorded-history, live Store and answer/source identity tests pass. This consumes the serving endpoint's typed disposition. It does not infer retirement from local worker claims, emit a new server error code, check global owner availability, replace a session, end an owner, retarget old answers or implement TUI guidance. Native server-side stranded/retired owner and concurrency-safe address recovery remain open. No new public wire/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

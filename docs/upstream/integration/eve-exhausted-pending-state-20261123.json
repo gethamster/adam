@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "source_commit": "e01e2412eff3ec0430d9c913d07845fc878d4331",
+  "gap_keys": [
+    "exhausted-turn-step-recovery"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/exhausted-pending-state-native/qualification-receipt.json",
+  "worker_receipt_sha256": "11351cb7acb3ac5233605d0ebb4f123bd3c2003eabf1b053e020366ab2b8d154",
+  "artifact_manifest_sha256": "0486fa5b3a044e71313416253eb12e537220262c45533dbeaf7bf3883fcf68b6",
+  "source_manifest_sha256": "bcffa4d4b9b02f881e12dd0d45d52caf1c2fed3cf09e9012f68e9b04f9779d6c",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/exhausted-pending-state-native/source/source.patch",
+  "source_patch_sha256": "8cc4eb1495dfffc3aba6651e3e4a3ad0b3edfaa768da0adb17c1d8593d9d1d56",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-exhausted-pending-state-verification.json",
+  "root_verification_sha256": "071687be80a91ae2159821b33b1c9edef1feb051511b1aa99fc9a8a1fb4b3715",
+  "acceptance_and_limits": [
+    "Partial exhausted-turn recovery P1 increment; zero whole credit. Before treating a failed native turn as idle, validate retained pending authorization/coordination and modern/legacy input stores using their owning types, reject ambiguous shadowed modern+legacy stores and run existing duplicate/known-kind input invariants. Malformed owner state cannot mean no pending consent/runtime work.",
+    "Actual compiled-bundle/native Session owner RED retained malformed authorization in a completed model phase, exhausted four secret-bearing failed attempts and incorrectly produced settled TURN_FAILED. GREEN refuses recovery without turn.failed/turn.completed publication or secret-bearing source error. The four-key owner matrix also verifies coordination and modern/legacy input corruption; some existing guards refuse those cases earlier, so only the authorization case asserts all four failed attempts. A valid legacy singleton retains its existing pending status; modern empty collection remains idle.",
+    "555 distinct final passes: Session455 (two existing fresh-process probes ignored), full step69 and owner31. Strict owning library/two integration targets and three-file format/diff pass. Integration proof is composed after only a cfg(test) expectation correction in interrupted_turn.rs; the complete production prefix and owner fixture bytes are identical. Library455 and final strict lint include the corrected unit expectation. Earlier focused count failure and legacy-empty unit expectation failure are nonqualifying and retained.",
+    "The first library check was stopped by the44GiB guard before qualification. One inactive exact prior qualified cancellable-relay executable was byte/hash-verified against retained evidence and removed from the task target, reclaiming198774784 filesystem bytes. Only the remaining library gate was retried; its final corrected run passes. Three final executable images are retained and byte-verified before raw retirement. Existing shared/retained evidence and runtime resources are preserved.",
+    "No new public API, wire/Core/private authority schema, dependency/lock, product model/provider selection, SDK consumer, System, tenant or Hamster deployment. The fix refuses incomplete state; it does not retire open consent/runtime work, clear uncertain inline completion or grant a new model admission. Task/control recovery and already-published terminal recovery remain open."
+  ],
+  "unresolved": [
+    "Task/control recovery",
+    "already-published terminal outcome recovery",
+    "native retirement of open consent/runtime work"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Partial exhausted-turn recovery P1 increment; zero whole credit. Before treating a failed native turn as idle, validate retained pending authorization/coordination and modern/legacy input stores using their owning types, reject ambiguous shadowed modern+legacy stores and run existing duplicate/known-kind input invariants. Malformed owner state cannot mean no pending consent/runtime work. Actual compiled-bundle/native Session owner RED retained malformed authorization in a completed model phase, exhausted four secret-bearing failed attempts and incorrectly produced settled TURN_FAILED. GREEN refuses recovery without turn.failed/turn.completed publication or secret-bearing source error. The four-key owner matrix also verifies coordination and modern/legacy input corruption; some existing guards refuse those cases earlier, so only the authorization case asserts all four failed attempts. A valid legacy singleton retains its existing pending status; modern empty collection remains idle. 555 distinct final passes: Session455 (two existing fresh-process probes ignored), full step69 and owner31. Strict owning library/two integration targets and three-file format/diff pass. Integration proof is composed after only a cfg(test) expectation correction in interrupted_turn.rs; the complete production prefix and owner fixture bytes are identical. Library455 and final strict lint include the corrected unit expectation. Earlier focused count failure and legacy-empty unit expectation failure are nonqualifying and retained. The first library check was stopped by the44GiB guard before qualification. One inactive exact prior qualified cancellable-relay executable was byte/hash-verified against retained evidence and removed from the task target, reclaiming198774784 filesystem bytes. Only the remaining library gate was retried; its final corrected run passes. Three final executable images are retained and byte-verified before raw retirement. Existing shared/retained evidence and runtime resources are preserved. No new public API, wire/Core/private authority schema, dependency/lock, product model/provider selection, SDK consumer, System, tenant or Hamster deployment. The fix refuses incomplete state; it does not retire open consent/runtime work, clear uncertain inline completion or grant a new model admission. Task/control recovery and already-published terminal recovery remain open.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

@@ -315,3 +315,57 @@ async fn exhaustion_never_replays_a_completed_model_phase_and_preserves_its_hist
     assert_eq!(result["second"]["output"], "one completed phase");
     assert_eq!(calls.load(Ordering::SeqCst), 6);
 }
+
+#[tokio::test]
+async fn exhausted_recovery_cannot_treat_malformed_pending_owners_as_an_idle_turn() {
+    for key in [
+        adam_harness::authorization::PENDING_AUTHORIZATION_KEY,
+        adam_harness::coordination::PENDING_COORDINATION_BATCH_KEY,
+        adam_harness::pending_input_batches::PENDING_INPUT_BATCHES_KEY,
+        adam_harness::pending_input_batches::LEGACY_PENDING_INPUT_BATCH_KEY,
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let result = owner(
+            script(move |session, _| {
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return Ok(StepResult::new(
+                        StepNext::Continue,
+                        session.with_state_entry(key, json!({"privatePendingOwner":"malformed"})),
+                    ));
+                }
+                Err("private-exhausted-pending-source".into())
+            }),
+            2,
+        )
+        .await;
+        assert!(
+            result.get("error").is_some(),
+            "malformed {key} must refuse recovery: {result}"
+        );
+        let events = result["events"].as_array().unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|event| event["type"] == "turn.failed" || event["type"] == "turn.completed"),
+            "uncertain owner cannot be reported as settled: {key}: {events:?}"
+        );
+        assert!(
+            !result
+                .to_string()
+                .contains("private-exhausted-pending-source")
+        );
+        let count = calls.load(Ordering::SeqCst);
+        if key == adam_harness::authorization::PENDING_AUTHORIZATION_KEY {
+            assert_eq!(
+                count, 5,
+                "the authorization regression exhausts all four failed attempts after one completed phase"
+            );
+        } else {
+            assert!(
+                (2..=5).contains(&count),
+                "native guards may refuse other malformed owners before further model retries"
+            );
+        }
+    }
+}

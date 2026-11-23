@@ -33,6 +33,26 @@
   },
   "verification": "Partial remote-protocol pre-admission safety increment; zero whole credit. The native receiver cannot honor declared2/3 remote contracts. Delegated creates with a supplied numeric protocolVersion or an eveRemoteProtocol callback marker receive409 with existing REMOTE_AGENT_PROTOCOL_MISMATCH, no sessionId property and no advertised receiver protocolVersion. No automatic downgrade authority is supplied. Malformed supplied version types return400. Refusal occurs after route authentication and pure payload/callback validation, before authored trusted-forwarder/onMessage callbacks, operation/session resolution or create. Original unversioned native delegated callbacks and ordinary nondelegated creates retain their current path. This increment does not claim the full protocol floor or remove supported native clients. Valid RED used a corrected current forwardedPrincipal shape and demonstrated HTTP202 for declared1 instead of refusal. The initial malformed forwardedPrincipal fixture returned400 and is invalid negative evidence. GREEN verifies seven numeric declarations including2/3 and floating representations, five malformed types, callback-marker-only refusal, and zero authored forwarding/message/resolution/create effects. Existing owning route tests exercise native delegated callbacks, cold authenticated answers and retained remote credentials. 200 distinct final passes: Channel library30 and owning Eve route170. Two child-process inspection helper runs repeat an already counted case; they are excluded from the distinct count. Strict owning library/integration and four-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under44GiB. Only docs follow final compiled source; prior sandbox terminal-key source remains unchanged. No new public API/error code, wire event/Core/private authority schema, dependency/lock, model/provider selection, SDK consumer, System, tenant or Hamster deployment. Full2/3 callback/interaction/answer interoperability, negotiated receiving identity and complete owning-consumer migration remain open. This is safe refusal of an unimplemented contract, not implementation of that contract.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "failed",
+    "accepted_source_commit": "b78e79d5686d325a8ced185dc659cbfac4873801",
+    "original_build_id": "d302444d3a588735c648e5de6784bfd640b5f5fc1b1edab1aae9cdc9cbd1b589",
+    "cause": "Rust1.98.0 compiler process crashed with signal11/SIGSEGV while compiling unchanged minimal-lexical0.2.1 for linux/amd64. Cargo exited101 and Dagger propagated it. Exact log captured and verified against managed receipt. Cargo.lock is byte-identical to prior qualified90e10307; no compiler diagnostic attributes this crash to Adam source. Root cause of compiler crash is not established. No manual retry or shared-service mutation.",
+    "build_log": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-terminal-remote-boundaries/original-build.log",
+    "build_log_sha256": "b9f986ad9273db025646fd01038fbddfa75134e7d8910d979f9f21c7c80a8401",
+    "build_log_bytes": 145334,
+    "timeline_utc": {
+      "queued_at": "2026-11-23T15:08:01+00:00",
+      "started_at": "2026-11-23T15:08:13+00:00",
+      "finished_at": "2026-11-23T15:24:03+00:00"
+    },
+    "own_artifact": false,
+    "publication_verified": false,
+    "observer": "78439 completed1; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "carried_forward_by": "next genuine recovery/client Source, pending acceptance",
+    "packet_manifest_sha256": "d67ec3babf11b9d7e8836968ab533adf5679ced7954ecb885a241e8acbdbc6c0",
+    "packet_files": 13,
+    "root_failure_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-terminal-remote-boundaries-publication-failure.json",
+    "root_failure_verification_sha256": "5facbd1934dc251a85c91bb3af77933b6c17794076bdf5f204305182e4cb071e"
   }
 }

@@ -131,6 +131,12 @@ backoff — see [Sessions, runs & streaming](../../concepts/sessions-runs-and-st
 for the exact target values and the note that they need re-verifying against
 `crates/adam-client/src/open_stream.rs` directly.
 
+A `409 session_stranded` response ends live stream opening and reconnect attempts immediately.
+`ClientError::stranded_session()` returns typed details, including the optional reported
+`eve_version`, while preserving the response body and headers. `session_version_unsupported`
+also stops stream retries. Bounded recorded-history reads remain available when the server
+serves them; creating a replacement session is an explicit action.
+
 ## Tail-relative reads
 
 Open a stream manually from a saved cursor, or override it with an explicit `start_index`.

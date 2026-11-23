@@ -2,6 +2,13 @@
 
 use std::fmt;
 
+/// Descriptive metadata from an exact HTTP409 `session_stranded` response.
+/// This server disposition does not authorize replacing a session or forwarding its answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStrandedDetails {
+    pub eve_version: Option<String>,
+}
+
 /// Non-successful HTTP response from the eve server.
 #[derive(Debug, Clone)]
 pub struct ClientError {
@@ -51,6 +58,21 @@ impl ClientError {
             && self.code.as_deref() == Some(adam_protocol::routes::AGENT_INFO_FORBIDDEN_CODE)
     }
 
+    /// A stranded session cannot execute on the serving deployment. Recorded history may remain readable.
+    pub fn stranded_session(&self) -> Option<SessionStrandedDetails> {
+        if self.status != 409 || self.code.as_deref() != Some("session_stranded") {
+            return None;
+        }
+        let eve_version = serde_json::from_str::<serde_json::Value>(&self.body)
+            .ok()
+            .and_then(|body| {
+                body.get("eveVersion")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+        Some(SessionStrandedDetails { eve_version })
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         let name = name.to_ascii_lowercase();
         self.headers
@@ -95,6 +117,55 @@ mod tests {
         assert_eq!(error.to_string(), "Session is not ready.");
         assert_eq!(error.code.as_deref(), Some("session_not_ready"));
         assert_eq!(error.header("content-type"), Some("application/json"));
+    }
+
+    #[test]
+    fn stranded_session_retains_optional_version_and_original_http_details() {
+        for version in [
+            serde_json::json!("old-release"),
+            serde_json::json!(null),
+            serde_json::json!(7),
+        ] {
+            let body=serde_json::json!({"code":"session_stranded","error":"Start a new session.","eveVersion":version}).to_string();
+            let error = ClientError::new(
+                409,
+                body.clone(),
+                vec![("X-Request-Id".into(), "request-id".into())],
+            );
+            assert_eq!(
+                error.stranded_session().unwrap().eve_version,
+                version.as_str().map(str::to_owned)
+            );
+            assert_eq!(error.body, body);
+            assert_eq!(error.header("x-request-id"), Some("request-id"));
+            assert_eq!(error.to_string(), "Start a new session.");
+        }
+    }
+
+    #[test]
+    fn stranded_session_requires_the_exact_conflict_code_and_keeps_missing_version_unknown() {
+        let body = serde_json::json!({"code":"session_stranded","error":"Start a new session."})
+            .to_string();
+        assert_eq!(
+            ClientError::new(409, body.clone(), Vec::new()).stranded_session(),
+            Some(SessionStrandedDetails { eve_version: None })
+        );
+        assert!(
+            ClientError::new(500, body, Vec::new())
+                .stranded_session()
+                .is_none()
+        );
+        for body in [
+            "session_stranded",
+            r#"{"code":"session_not_ready"}"#,
+            r#"{"code":409}"#,
+        ] {
+            assert!(
+                ClientError::new(409, body.into(), Vec::new())
+                    .stranded_session()
+                    .is_none()
+            );
+        }
     }
 
     #[test]

@@ -33,6 +33,26 @@
   },
   "verification": "Partial sandbox stable-upsert/terminal lifecycle P1 increment; zero whole credit. Existing checkpoint-free terminal discovery derives the template-independent live owner key without preparing or validating the current deployment template. Current application/provider namespace and full owner identity are preserved. Valid RED demonstrated zero provider lookups when a replacement bootstrap definition had no source hash. GREEN uses real Workflow/Session finalization with an owning explicit provider: exactly one read-only lookup, exact cleanup target, cleared checkpoint and matching acknowledgement, without create/prewarm/bootstrap. All eight terminal integrations preserve absent/foreign-key/foreign-provider/borrowed-source refusal, existing positional history and already-completed histories. 462 distinct final passes: Session454 (two existing fresh-process probes ignored) plus terminal integration8. Strict owning library/integration and three-file format/diff pass. Two final executable images retained and byte-verified before raw retirement under the shared44GiB bound. Initial fixture compile equality error and prior GREEN are retained but excluded from final test count; only docs follow final code. No new public API, wire/Core/private authority schema, dependency/lock, model/provider selection, Docker daemon mutation, SDK consumer, System, tenant or Hamster deployment. This increment uses the existing provider contract; unchanged previously qualified real Docker owner-key/private-proof checks remain prior evidence, not fresh physical cleanup proof. Default/factory/nonshared terminal lifecycle and historical uncheckpointed resource discovery remain unsupported; no broad lifecycle closure. The unqualified credential-step scheduling prototype is separate and excluded from this source.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "failed",
+    "accepted_source_commit": "b78e79d5686d325a8ced185dc659cbfac4873801",
+    "original_build_id": "d302444d3a588735c648e5de6784bfd640b5f5fc1b1edab1aae9cdc9cbd1b589",
+    "cause": "Rust1.98.0 compiler process crashed with signal11/SIGSEGV while compiling unchanged minimal-lexical0.2.1 for linux/amd64. Cargo exited101 and Dagger propagated it. Exact log captured and verified against managed receipt. Cargo.lock is byte-identical to prior qualified90e10307; no compiler diagnostic attributes this crash to Adam source. Root cause of compiler crash is not established. No manual retry or shared-service mutation.",
+    "build_log": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-terminal-remote-boundaries/original-build.log",
+    "build_log_sha256": "b9f986ad9273db025646fd01038fbddfa75134e7d8910d979f9f21c7c80a8401",
+    "build_log_bytes": 145334,
+    "timeline_utc": {
+      "queued_at": "2026-11-23T15:08:01+00:00",
+      "started_at": "2026-11-23T15:08:13+00:00",
+      "finished_at": "2026-11-23T15:24:03+00:00"
+    },
+    "own_artifact": false,
+    "publication_verified": false,
+    "observer": "78439 completed1; never poll",
+    "hamster_deployment": "excluded_by_user",
+    "carried_forward_by": "next genuine recovery/client Source, pending acceptance",
+    "packet_manifest_sha256": "d67ec3babf11b9d7e8836968ab533adf5679ced7954ecb885a241e8acbdbc6c0",
+    "packet_files": 13,
+    "root_failure_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-terminal-remote-boundaries-publication-failure.json",
+    "root_failure_verification_sha256": "5facbd1934dc251a85c91bb3af77933b6c17794076bdf5f204305182e4cb071e"
   }
 }

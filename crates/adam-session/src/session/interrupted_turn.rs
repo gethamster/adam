@@ -130,6 +130,45 @@ pub(crate) async fn recover(
     ))
 }
 
+// A tolerant projection is useful for display, but cannot prove that failed work has no owner.
+fn validated_pending_state(
+    session: &adam_harness::types::HarnessSession,
+) -> SessionResult<super::pending_turn_state::PendingTurnState> {
+    use adam_harness::pending_input_batches::{
+        LEGACY_PENDING_INPUT_BATCH_KEY, PENDING_INPUT_BATCHES_KEY, PendingInputBatch,
+    };
+    fn checked<T: serde::de::DeserializeOwned>(
+        session: &adam_harness::types::HarnessSession,
+        key: &str,
+    ) -> SessionResult<()> {
+        if let Some(value) = session.state_value(key) {
+            serde_json::from_value::<T>(value.clone())
+                .map_err(|_| SessionError::UnsupportedCheckpoint)?;
+        }
+        Ok(())
+    }
+    checked::<adam_harness::authorization::PendingAuthorizationState>(
+        session,
+        adam_harness::authorization::PENDING_AUTHORIZATION_KEY,
+    )?;
+    checked::<adam_harness::coordination::PendingCoordinationBatch>(
+        session,
+        adam_harness::coordination::PENDING_COORDINATION_BATCH_KEY,
+    )?;
+    checked::<Vec<PendingInputBatch>>(session, PENDING_INPUT_BATCHES_KEY)?;
+    checked::<PendingInputBatch>(session, LEGACY_PENDING_INPUT_BATCH_KEY)?;
+    if session.state_value(PENDING_INPUT_BATCHES_KEY).is_some()
+        && session
+            .state_value(LEGACY_PENDING_INPUT_BATCH_KEY)
+            .is_some()
+    {
+        return Err(SessionError::UnsupportedCheckpoint);
+    }
+    adam_harness::pending_input_batches::try_get_pending_input_batches(session.state.as_ref())
+        .map_err(|_| SessionError::UnsupportedCheckpoint)?;
+    Ok(super::pending_turn_state::derive_pending_state(session))
+}
+
 async fn settle(
     retained: &DurableStepResult,
     deps: &super::turn_step::TurnStepDependencies,
@@ -156,7 +195,7 @@ async fn settle(
         effective.threshold_percent,
     )?;
     session = crate::inline_completion::authorization::fold(log, &session).await?;
-    let pending = super::pending_turn_state::derive_pending_state(&session);
+    let pending = validated_pending_state(&session)?;
     // Open calls/consent require their own native retirement. This bounded increment refuses
     // that incomplete case rather than replacing a held owner with an invented failure.
     if pending.has_pending_authorization
@@ -229,4 +268,44 @@ async fn settle(
     projected.fields.background_task_context = retained.fields.background_task_context.clone();
     projected.fields.background_task_state = retained.fields.background_task_state.clone();
     Ok(projected)
+}
+
+#[cfg(test)]
+mod pending_state_tests {
+    use super::*;
+    use adam_harness::pending_input_batches::{
+        LEGACY_PENDING_INPUT_BATCH_KEY, PENDING_INPUT_BATCHES_KEY,
+    };
+    #[test]
+    fn recovery_distinguishes_empty_collections_from_malformed_or_shadowed_owners() {
+        let empty = adam_harness::types::HarnessSession::default()
+            .with_state_entry(PENDING_INPUT_BATCHES_KEY, serde_json::json!([]));
+        assert_eq!(
+            validated_pending_state(&empty).unwrap(),
+            super::super::pending_turn_state::PendingTurnState::default()
+        );
+        let empty_batch = serde_json::json!({"requests":[],"responseMessages":[]});
+        let shadowed = empty.with_state_entry(LEGACY_PENDING_INPUT_BATCH_KEY, empty_batch.clone());
+        assert!(validated_pending_state(&shadowed).is_err());
+        let legacy = adam_harness::types::HarnessSession::default()
+            .with_state_entry(LEGACY_PENDING_INPUT_BATCH_KEY, empty_batch);
+        assert!(
+            validated_pending_state(&legacy)
+                .unwrap()
+                .has_pending_input_batch,
+            "a valid retained legacy batch keeps its existing pending status"
+        );
+        for malformed in [
+            serde_json::json!({}),
+            serde_json::json!([{}]),
+            serde_json::json!([null]),
+        ] {
+            assert!(
+                validated_pending_state(
+                    &empty.with_state_entry(PENDING_INPUT_BATCHES_KEY, malformed)
+                )
+                .is_err()
+            );
+        }
+    }
 }

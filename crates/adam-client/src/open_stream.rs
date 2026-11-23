@@ -288,8 +288,12 @@ pub async fn open_stream_body(
         let body_text = response.text().await.unwrap_or_default();
         last_body = Some(body_text.clone());
 
-        if !retry_policy.retryable_error_statuses.contains(&status) {
-            return Err(ClientError::new(status, body_text, last_headers).into());
+        let error = ClientError::new(status, body_text, last_headers.clone());
+        if error.stranded_session().is_some()
+            || error.code.as_deref() == Some("session_version_unsupported")
+            || !retry_policy.retryable_error_statuses.contains(&status)
+        {
+            return Err(error.into());
         }
 
         if attempt < open_retry_policy.max_attempts - 1 {
@@ -629,6 +633,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn terminal_session_revision_errors_stop_before_retrying_a_stream_open() {
+        for code in ["session_stranded", "session_version_unsupported"] {
+            let body=serde_json::json!({"ok":false,"code":code,"error":"Start a new session.","eveVersion":"older-release"}).to_string();
+            let transport = ScriptedTransport::new(vec![
+                ScriptedResponse::text(409, &body),
+                ScriptedResponse::text(200, "").header("x-eve-stream-version", "25"),
+            ]);
+            let sleeper = FakeSleeper::new();
+            let result = open_stream_body(
+                OpenStreamInput {
+                    host: "https://agent.example.com".into(),
+                    route_path: "/eve/v1/session/s1/stream".into(),
+                    start_index: 0,
+                    request_tail_index: false,
+                    keep_alive: true,
+                    resolve_headers: no_headers(),
+                    redirect: RedirectPolicy::Follow,
+                    signal: None,
+                    stream_reconnect_policy: None,
+                },
+                &transport,
+                &sleeper,
+            )
+            .await;
+            assert!(
+                matches!(result,Err(OpenStreamError::Client(ref error)) if error.status==409&&error.code.as_deref()==Some(code)),
+                "{code} must remain terminal"
+            );
+            assert_eq!(transport.requests.lock().await.len(), 1);
+            assert_eq!(sleeper.call_count(), 0);
+        }
+    }
+
+    #[tokio::test]
     async fn open_stream_body_exhausts_retries_and_surfaces_the_last_error() {
         let responses: Vec<_> = (0..12)
             .map(|_| ScriptedResponse::text(500, "boom"))
@@ -759,6 +797,33 @@ mod eve_ports {
             events.push(event.unwrap());
         }
         events
+    }
+
+    #[tokio::test]
+    async fn a_live_follower_stops_after_a_stranded_reconnect_and_preserves_its_error() {
+        let body=serde_json::json!({"code":"session_stranded","error":"Start a new session.","eveVersion":"old-release"}).to_string();
+        let transport = Arc::new(ScriptedTransport::new(vec![
+            versioned("\n"),
+            ScriptedResponse::text(409, body).header("x-request-id", "stranded-request"),
+            versioned("\n"),
+        ]));
+        let sleeper = Arc::new(FakeSleeper::new());
+        let stream = follow_stream_iterable(input(0), transport.clone(), sleeper.clone());
+        futures::pin_mut!(stream);
+        let error = stream.next().await.unwrap().unwrap_err();
+        match error {
+            OpenStreamError::Client(error) => {
+                assert_eq!(
+                    error.stranded_session().unwrap().eve_version.as_deref(),
+                    Some("old-release")
+                );
+                assert_eq!(error.header("x-request-id"), Some("stranded-request"));
+            }
+            other => panic!("expected stranded HTTP error: {other}"),
+        }
+        assert!(stream.next().await.is_none());
+        assert_eq!(transport.requests.lock().await.len(), 2);
+        assert_eq!(sleeper.call_count(), 1);
     }
 
     #[tokio::test]
