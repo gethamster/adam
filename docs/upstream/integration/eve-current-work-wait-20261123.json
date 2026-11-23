@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "source_commit": "4af9d6f3b50f7479d09a4b7531065574495576a7",
+  "gap_keys": [
+    "current-session-work-wait-projection"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/task-wait-native/qualification-receipt.json",
+  "worker_receipt_sha256": "be64105c5924dd89670ca0f7ea613302abff2d8d2655ced4fdecf7db07c3637d",
+  "artifact_manifest_sha256": "591abf8ca82e315f6e0e37d3b6d7f2562d2894a5479141f12d69628b719a2631",
+  "source_manifest_sha256": "b6ce0e1d7c3e46de8faa363592179e4e7e1c7e840f92a7d7897d0ce5e69b09fa",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/task-wait-native/source/source.patch",
+  "source_patch_sha256": "d290f8a902d180038c758e772fe4483e0b73a27a454d94afdfb1299e1e28bf40",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-current-work-wait-verification.json",
+  "root_verification_sha256": "0c840608f65d854e5eb3069a4284162217470bc258ee88d9bea74fa923456912",
+  "composed_client": {
+    "source": "40ce3194c75bc074bb14621914723b5491499e01",
+    "packet": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/client-wait-projection-native",
+    "qualification_sha256": "6bad6f997a1ef0730f9e118947a24d8d6c67ccfee0524273fd59e388f7f64a24",
+    "manifest_sha256": "a1bbec53eec35926929ccd7c359acc72870b0717c61ad9363b9765ff39a59790",
+    "sources_match": true,
+    "dependencies_and_protocol_unchanged": true
+  },
+  "acceptance_and_limits": [
+    "Partial current-session-work-wait-projection P1; zero whole credit. Native task_wait is a framework default at every local node alongside existing bare task controls. It remains owner-dispatched, closed against authored replacement, has no inline executor, and advances framework semantic revision50 to51. The native naming adaptation does not claim protocol27 migration or the newer canonical taskId/resumable Task table.",
+    "Optional positive integer timeoutSeconds defaults to30minutes;90seconds and86400seconds are accepted, invalid/null/fractional/string/unknown/zero/overflow input is refused. A journaled call start and one durable sleep determine replay-stable deadlines. Unread verified native results or no working tasks settle first, then the original owner message interrupts, then timeout. Waiting never cancels task work; results still deliver automatically without repeated waits.",
+    "Actual compiled native tool, SessionRuntime, real background workflow owner, continuously scheduled native Engine/MemoryStore worker and channel prove first-of-two completion resumes the same turn while the sibling keeps running and later delivers automatically, owner message interruption, timeout without task cancellation, no-work immediate result, original call result identity, foreign-speaker queuing and stable default/24-hour/one-second deadlines across replay. Eight-context streaming/nonstreaming emitter cases prove preceding root text is Stop while child/callback/schedule narration remains ToolCalls, without manufacturing turn/session completion.",
+    "Routing verifies and consumes task envelopes before model input. The wait retains admitted source selectors, then matches their exact owner-recorded terminal view and an extant queued remainder. It selects only those verified terminal deliveries, retains normal source/receipt routing and releases one result without waiting for the old cohort. Inbox receipt races only the timer; once selected, fenced admission and routing complete outside the race. Stale/duplicate outcomes do not repeatedly release waits.",
+    "Native default-stack regressions exposed by the full existing child/session target were fixed by isolating coordination construction and result/input joining from the large Session poll frame; no thread or test stack limit was raised. The final complete16-case target includes all11 prior approval/question/workflow sign-in/cancellation/replay cases. The separate known pure provider completion stub still re-enters20times for two sign-in callbacks and is not fixed or counted as once-only exchange proof.",
+    "2414 distinct final task-wait passes plus unchanged sealed266-client proof =2680 distinct passes, with two existing ignored Session probes. Full Tools105, Tasks6, Compiler47, Runtime378, compiler integration79, Harness1329, Session454 and actual child-session16 pass. Strict owning libraries and actual integration target, format/diff and exact reviewed Native golden delta pass. The compaction fixture still forces a real summary while leaving room for the longer current framework instructions. Earlier failed and focused probes are retained but excluded from counts.",
+    "The composed client summary removes only authoritative exact-origin settled input/approval cards and exact sign-in attempts, preserving independent attempts to one provider; rejected candidates/unbound completion cannot erase remaining interactions. Remaining human input yields Waiting; clearing it does not invent a terminal boundary. This display projection does not add callback or consent authority.",
+    "Current runtime-call/work fact projection, response transport termination/remaining interaction state, complete saved-history translation, nested-child sign-in and workflow provider-completion replay remain open. No public protocol/Core operation/schema, dependency/lock, product model/provider, SDK consumer, System, tenant or Hamster deployment. Publication and fresh CLI packaging will be verified separately on the original automatic build."
+  ],
+  "unresolved": [
+    "current runtime-call/work fact projection",
+    "response transport remaining interactions",
+    "complete saved-history translation",
+    "nested-child sign-in",
+    "workflow provider-completion replay"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "2680 distinct passes: native task-wait2414 plus unchanged sealed client266. Default30-minute/explicit24-hour/one-second deadlines, no-work immediate return, first-of-two completion, owner message/timeout/foreign-speaker isolation, preserved task lifetime and automatic later results are verified through actual compiled Session/worker/Workflow/channel. Root pre-wait text is delivered as a reply while child/callback/schedule narration stays hidden. Full16-case child target passes default stack; owning libraries, compiler integration, strict libraries/integration and format/diff pass. Admitted result selectors survive verified envelope routing. Client summaries retain only exact-origin unresolved questions/approvals and independent sign-in attempts. Complete runtime work/fact projection and response transport remain open, as do separate nested-child sign-in and provider-completion replay. Partial P1, zero whole credit. No SDK consumer, System, tenant or Hamster deployment.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

@@ -66,6 +66,7 @@ pub fn framework_slot_export(slot: &str) -> Option<Export> {
         "tools/connection_tools" => Export::DynamicTools(Arc::new(tools::connection_tools())),
         "tools/ask_question" => Export::Tool(Arc::new(tools::ask_question())),
         "tools/task_cancel" => Export::Tool(Arc::new(tools::task_cancel())),
+        "tools/task_wait" => Export::Tool(Arc::new(tools::task_wait())),
         "tools/web_search" => Export::WebSearch(WebSearchProvider::Exa),
         "tools/agent" => Export::Tool(Arc::new(tools::agent())),
         "tools/glob" => Export::Tool(Arc::new(tools::glob())),

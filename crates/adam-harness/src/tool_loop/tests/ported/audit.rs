@@ -2407,7 +2407,9 @@ async fn persists_framework_context_across_durable_steps() {
                 }),
             ];
             if scenario == "compaction" {
-                initial.compaction.threshold = 300;
+                // Leave room for current framework instructions while the deliberately long
+                // retained history still requires the real summarizer.
+                initial.compaction.threshold = 1_000;
                 initial.compaction.recent_window_size = 1;
             }
             let initial = set_harness_emission_state(

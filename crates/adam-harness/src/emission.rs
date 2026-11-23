@@ -483,6 +483,28 @@ pub async fn emit_stream_content(
     }
 }
 
+fn message_reason_before_tool(name: &str, tools: &HarnessToolMap) -> AssistantStepFinishReason {
+    let native_wait = tools.get(name).is_some_and(|tool| {
+        matches!(
+            tool.handling(),
+            Some(crate::execute_tool::PreparedToolHandling::Dispatch {
+                target: crate::execute_tool::PreparedDispatchTarget::TaskWait
+            })
+        )
+    });
+    let root_reply = adam_context::current_context().is_some_and(|context| {
+        let guard = context.lock();
+        !guard.has(&adam_context::keys::PARENT_SESSION_KEY)
+            && !guard.has(&adam_context::keys::SESSION_CALLBACK_KEY)
+            && !guard.has(&adam_context::keys::SCHEDULE_ID_KEY)
+    });
+    if native_wait && root_reply {
+        AssistantStepFinishReason::Stop
+    } else {
+        AssistantStepFinishReason::ToolCalls
+    }
+}
+
 async fn consume_stream_content(
     emit: &HarnessEmitFn,
     state: &HarnessEmissionState,
@@ -516,10 +538,13 @@ async fn consume_stream_content(
 
     macro_rules! flush_message {
         () => {
+            flush_message!(AssistantStepFinishReason::ToolCalls);
+        };
+        ($reason:expr) => {
             if !current_message.is_empty() {
                 emit(
                     StreamEventBody::MessageCompleted(MessageCompletedData {
-                        finish_reason: AssistantStepFinishReason::ToolCalls,
+                        finish_reason: $reason,
                         message: Some(current_message.clone()),
                         sequence: state.sequence,
                         step_index: state.step_index,
@@ -598,6 +623,7 @@ async fn consume_stream_content(
         action_inputs: &mut std::collections::HashMap<String, JsonObject>,
         current_message: &mut String,
         projection: RuntimeActionRequestProjection,
+        message_reason: AssistantStepFinishReason,
     ) -> HarnessResult<()> {
         let call_id = projection.action.call_id().to_string();
         if emitted.contains(&call_id) {
@@ -606,7 +632,7 @@ async fn consume_stream_content(
         if !current_message.trim().is_empty() {
             emit(
                 StreamEventBody::MessageCompleted(MessageCompletedData {
-                    finish_reason: AssistantStepFinishReason::ToolCalls,
+                    finish_reason: message_reason,
                     message: Some(current_message.clone()),
                     sequence: state.sequence,
                     step_index: state.step_index,
@@ -699,7 +725,9 @@ async fn consume_stream_content(
                     continue;
                 }
                 provider_batch.flush().await?;
-                flush_message_if_text!();
+                if !current_message.trim().is_empty() {
+                    flush_message!(message_reason_before_tool(&tool_name, tools));
+                }
                 streaming_inputs.insert(id, tool_name);
             }
             HarnessStreamPart::ToolInputDelta { id, delta } => {
@@ -773,6 +801,7 @@ async fn consume_stream_content(
                                 &mut action_inputs,
                                 &mut current_message,
                                 projection,
+                                message_reason_before_tool(&tool_call.tool_name, tools),
                             )
                             .await?;
                             if first {
@@ -2601,3 +2630,7 @@ mod tests {
         assert_eq!(result.is_error, Some(true));
     }
 }
+
+#[cfg(test)]
+#[path = "emission/task_wait_tests.rs"]
+mod task_wait_tests;

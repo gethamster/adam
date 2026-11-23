@@ -665,6 +665,27 @@ impl SessionInputQueue {
         self.take_next_eligible(cohorts, options, None)
     }
 
+    /// Explicit waiting releases one verified terminal delivery without waiting for its cohort.
+    /// Other speakers and controls remain in the ordinary owner queue.
+    pub(super) fn take_task_wait_delivery(
+        &mut self,
+        eligible: &BTreeSet<u64>,
+    ) -> SessionResult<Option<TurnSelection>> {
+        let Some(index) = self.entries.iter().position(|entry| {
+            entry
+                .as_delivery()
+                .is_some_and(|(_, sequence)| eligible.contains(&sequence))
+        }) else {
+            return Ok(None);
+        };
+        match self.take_selection_at(index, &TaskCohorts::new(), None, Some(eligible))? {
+            SessionInputSelection::Turn(selection) => Ok(Some(selection)),
+            _ => Err(crate::error::SessionError::message(
+                "The task wait selected a non-delivery input.",
+            )),
+        }
+    }
+
     pub(super) fn take_next_for_held_caller(
         &mut self,
         cohorts: &TaskCohorts,

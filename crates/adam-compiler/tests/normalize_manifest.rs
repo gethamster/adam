@@ -263,6 +263,7 @@ fn does_not_install_task_update_from_the_framework_registry() {
     let test = TestEnvironment::eve();
     let compiled = compile(&test, vec![], &manifest()).unwrap();
     assert!(tool_names(&compiled).contains(&"task_cancel"));
+    assert!(tool_names(&compiled).contains(&"task_wait"));
     assert!(!tool_names(&compiled).contains(&"task_update"));
     assert!(
         !compiled
@@ -296,17 +297,22 @@ fn allows_an_authored_tool_in_the_agent_slot() {
 }
 
 #[test]
-fn rejects_overriding_closed_framework_tool_task_cancel() {
-    let test = TestEnvironment::eve();
-    let source_registry = registry(vec![module(
-        "tools/task_cancel.ts",
-        Export::Tool(stub_tool("Replacement tool.")),
-    )]);
-    let error = compile(&test, vec![&source_registry], &manifest()).unwrap_err();
-    assert_eq!(
-        error.message(),
-        "The framework \"task_cancel\" tool cannot be overridden. Re-export it from \"eve/tools/task_cancel\" or disable it with disableTool()."
-    );
+fn rejects_overriding_closed_framework_task_controls() {
+    for name in ["task_cancel", "task_wait"] {
+        let test = TestEnvironment::eve();
+        let path = format!("tools/{name}.ts");
+        let source_registry = registry(vec![module(
+            &path,
+            Export::Tool(stub_tool("Replacement tool.")),
+        )]);
+        let error = compile(&test, vec![&source_registry], &manifest()).unwrap_err();
+        assert_eq!(
+            error.message(),
+            format!(
+                "The framework \"{name}\" tool cannot be overridden. Re-export it from \"eve/tools/{name}\" or disable it with disableTool()."
+            )
+        );
+    }
 }
 
 #[test]

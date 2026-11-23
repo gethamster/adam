@@ -51,15 +51,40 @@ pub struct TurnEventSummary {
     pub status: Option<TurnStatus>,
 }
 
+struct PendingInput {
+    request: InputRequest,
+    sequence: u64,
+    step_index: u64,
+    turn_id: String,
+}
+impl PendingInput {
+    fn has_origin(&self, sequence: u64, step_index: u64, turn_id: &str) -> bool {
+        self.sequence == sequence && self.step_index == step_index && self.turn_id == turn_id
+    }
+}
+struct PendingSignIn {
+    attempt_id: Option<String>,
+    sequence: u64,
+    turn_id: String,
+    pending: PendingAuthorization,
+}
+impl PendingSignIn {
+    fn matches(&self, name: &str, attempt: Option<&str>, sequence: u64, turn_id: &str) -> bool {
+        self.pending.name == name
+            && self.attempt_id.as_deref() == attempt
+            && self.sequence == sequence
+            && self.turn_id == turn_id
+    }
+}
+
 /// Reduces one turn's protocol events into their client-facing lifecycle state.
 pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
     let mut boundary: Option<StreamEventBody> = None;
     let mut failure: Option<StreamEventBody> = None;
     let mut message: Option<String> = None;
-    let mut input_requests = Vec::new();
-    // eve keys this by connection name in a `Map`, which iterates in first-insertion order (a
-    // re-announced name keeps its slot); a `BTreeMap` would reorder them alphabetically.
-    let mut pending_authorizations: Vec<PendingAuthorization> = Vec::new();
+    let mut input_requests: Vec<PendingInput> = Vec::new();
+    // Keep publication order while retaining independent attempts to the same provider.
+    let mut pending_authorizations: Vec<PendingSignIn> = Vec::new();
 
     for event in events {
         if event.is_current_turn_boundary_event() {
@@ -77,42 +102,104 @@ pub fn summarize_turn_events(events: &[StreamEvent]) -> TurnEventSummary {
         }
         match &event.body {
             StreamEventBody::InputRequested(data) => {
-                input_requests.extend(data.requests.iter().cloned());
+                for request in &data.requests {
+                    let pending = PendingInput {
+                        request: request.clone(),
+                        sequence: data.sequence,
+                        step_index: data.step_index,
+                        turn_id: data.turn_id.clone(),
+                    };
+                    match input_requests
+                        .iter_mut()
+                        .find(|entry| entry.request.request_id == request.request_id)
+                    {
+                        Some(entry) => *entry = pending,
+                        None => input_requests.push(pending),
+                    }
+                }
+            }
+            StreamEventBody::InputResolved(data) => {
+                input_requests.retain(|entry| {
+                    !entry.has_origin(data.sequence, data.step_index, &data.turn_id)
+                        || !data.resolutions.iter().any(|resolution| {
+                            resolution.request_id == entry.request.request_id
+                                && resolution.kind == entry.request.kind
+                        })
+                });
+            }
+            StreamEventBody::ApprovalSettled(data) => {
+                input_requests.retain(|entry| {
+                    entry.request.kind != adam_protocol::InputRequestKind::ToolApproval
+                        || entry.request.request_id != data.request_id
+                        || !entry.has_origin(data.sequence, data.step_index, &data.turn_id)
+                });
             }
             StreamEventBody::AuthorizationRequired(data) => {
-                let pending = PendingAuthorization {
-                    authorization: data.authorization.clone(),
-                    description: data.description.clone(),
-                    name: data.name.clone(),
-                    webhook_url: data.webhook_url.clone(),
+                let pending = PendingSignIn {
+                    attempt_id: data.attempt_id.clone(),
+                    sequence: data.sequence,
+                    turn_id: data.turn_id.clone(),
+                    pending: PendingAuthorization {
+                        authorization: data.authorization.clone(),
+                        description: data.description.clone(),
+                        name: data.name.clone(),
+                        webhook_url: data.webhook_url.clone(),
+                    },
                 };
-                match pending_authorizations
-                    .iter_mut()
-                    .find(|existing| existing.name == data.name)
-                {
-                    Some(existing) => *existing = pending,
+                match pending_authorizations.iter_mut().find(|entry| {
+                    entry.matches(
+                        &data.name,
+                        data.attempt_id.as_deref(),
+                        data.sequence,
+                        &data.turn_id,
+                    )
+                }) {
+                    Some(entry) => *entry = pending,
                     None => pending_authorizations.push(pending),
                 }
             }
             StreamEventBody::AuthorizationCompleted(data) => {
-                pending_authorizations.retain(|existing| existing.name != data.name);
+                pending_authorizations.retain(|entry| {
+                    !entry.matches(
+                        &data.name,
+                        data.attempt_id.as_deref(),
+                        data.sequence,
+                        &data.turn_id,
+                    )
+                });
+            }
+            StreamEventBody::SessionCompleted | StreamEventBody::SessionFailed(_) => {
+                input_requests.clear();
+                pending_authorizations.clear();
             }
             _ => {}
         }
     }
 
-    let status = boundary.as_ref().map(|b| match b {
-        StreamEventBody::SessionWaiting(_) => TurnStatus::Waiting,
-        StreamEventBody::SessionFailed(_) => TurnStatus::Failed,
-        _ => TurnStatus::Completed,
-    });
+    let status = boundary
+        .as_ref()
+        .map(|b| match b {
+            StreamEventBody::SessionWaiting(_) => TurnStatus::Waiting,
+            StreamEventBody::SessionFailed(_) => TurnStatus::Failed,
+            _ => TurnStatus::Completed,
+        })
+        .or_else(|| {
+            (!input_requests.is_empty() || !pending_authorizations.is_empty())
+                .then_some(TurnStatus::Waiting)
+        });
 
     TurnEventSummary {
         boundary,
         failure,
-        input_requests,
+        input_requests: input_requests
+            .into_iter()
+            .map(|entry| entry.request)
+            .collect(),
         message,
-        pending_authorizations,
+        pending_authorizations: pending_authorizations
+            .into_iter()
+            .map(|entry| entry.pending)
+            .collect(),
         status,
     }
 }
@@ -318,3 +405,6 @@ mod eve_ports {
         assert_eq!(collected, events(vec![waiting()]));
     }
 }
+
+#[cfg(test)]
+mod held_interactions;

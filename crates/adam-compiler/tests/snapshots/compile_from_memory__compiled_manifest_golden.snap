@@ -1,5 +1,6 @@
 ---
 source: crates/adam-compiler/tests/compile_from_memory.rs
+assertion_line: 640
 expression: "serde_json::to_string_pretty(&manifest).unwrap()"
 ---
 {
@@ -11,7 +12,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "sandbox.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50",
+        "revision": "adam@0.0.0-test:compiled-manifest-v51",
         "semanticRevision": "eve:default-sandbox:v1"
       },
       "logicalPath": "sandbox.ts",
@@ -29,7 +30,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/bash.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/bash.ts",
       "owner": {
@@ -46,7 +47,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/read_file.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/read_file.ts",
       "owner": {
@@ -63,7 +64,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/write_file.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/write_file.ts",
       "owner": {
@@ -80,7 +81,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/todo.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/todo.ts",
       "owner": {
@@ -97,7 +98,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/web_fetch.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/web_fetch.ts",
       "owner": {
@@ -114,7 +115,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/load_skill.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/load_skill.ts",
       "owner": {
@@ -131,7 +132,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/connection_tools.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/connection_tools.ts",
       "owner": {
@@ -148,9 +149,26 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/task_cancel.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/task_cancel.ts",
+      "owner": {
+        "feature": "eve:defaults",
+        "kind": "framework"
+      },
+      "usage": {
+        "compile": true,
+        "runtimeEntry": false
+      }
+    },
+    "eve:defaults:tools/task_wait.ts": {
+      "backing": {
+        "kind": "programmatic",
+        "moduleId": "tools/task_wait.ts",
+        "registryId": "eve:defaults",
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
+      },
+      "logicalPath": "tools/task_wait.ts",
       "owner": {
         "feature": "eve:defaults",
         "kind": "framework"
@@ -165,7 +183,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/web_search.ts",
         "registryId": "eve:defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/web_search.ts",
       "owner": {
@@ -182,7 +200,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "tools/agent.ts",
         "registryId": "eve:root-defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "tools/agent.ts",
       "owner": {
@@ -199,7 +217,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "channels/eve.ts",
         "registryId": "eve:root-defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "channels/eve.ts",
       "owner": {
@@ -216,7 +234,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
         "kind": "programmatic",
         "moduleId": "channels/home.ts",
         "registryId": "eve:root-defaults",
-        "revision": "adam@0.0.0-test:compiled-manifest-v50"
+        "revision": "adam@0.0.0-test:compiled-manifest-v51"
       },
       "logicalPath": "channels/home.ts",
       "owner": {
@@ -438,7 +456,7 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
             "kind": "programmatic",
             "moduleId": "agent.ts",
             "registryId": "eve:defaults",
-            "revision": "adam@0.0.0-test:compiled-manifest-v50"
+            "revision": "adam@0.0.0-test:compiled-manifest-v51"
           },
           "form": "direct",
           "layer": "framework-default",
@@ -632,6 +650,30 @@ expression: "serde_json::to_string_pretty(&manifest).unwrap()"
       "name": "task_cancel",
       "requiresApproval": false,
       "sourceId": "eve:defaults:tools/task_cancel.ts",
+      "sourceKind": "module"
+    },
+    {
+      "behavior": {
+        "availability": [],
+        "handling": {
+          "action": "task-wait",
+          "kind": "dispatch"
+        },
+        "shape": {
+          "lifetime": "step",
+          "suspend": "none"
+        }
+      },
+      "description": "Wait silently for a task result or new message.",
+      "hasExecute": false,
+      "hasModelOutputProjection": false,
+      "inputSchema": {
+        "type": "object"
+      },
+      "logicalPath": "tools/task_wait.ts",
+      "name": "task_wait",
+      "requiresApproval": false,
+      "sourceId": "eve:defaults:tools/task_wait.ts",
       "sourceKind": "module"
     },
     {

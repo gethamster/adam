@@ -40,6 +40,9 @@ use crate::session_inbox::inbox::{InboxSubscription, SessionInboxPayload, payloa
 use crate::session_workflow_tool_run::handle_workflow_tool_run_message;
 use crate::tools::workflow::messages::WorkflowToolRunMessage;
 
+mod task_wait;
+use task_wait::{RuntimeWaitResult, TaskWaits, WaitEvent};
+
 /// eve's `NO_INPUT_CAPABILITY_ERROR_MESSAGE`.
 const NO_INPUT_CAPABILITY_ERROR_MESSAGE: &str = "This session cannot request human input, so it cannot wait for a tool approval or question. \
      Sessions started without `capabilities.requestInput`, such as schedules, must not use approval-gated tools.";
@@ -496,6 +499,8 @@ impl SessionExecution {
                 }
                 DurableStepAction::Park { pending, settled } => {
                     if let Some(pending_call_ids) = pending_call_ids {
+                        // Keep owner coordination state off the already deep session/body
+                        // stack; workflow sign-in callbacks resume through this same turn.
                         let runtime_results = self
                             .dispatch_and_wait(
                                 turn,
@@ -508,16 +513,10 @@ impl SessionExecution {
                         let Some(runtime_results) = runtime_results else {
                             return self.finish_cancelled_turn(cursor).await;
                         };
-                        // Steering accepted during the wait is appended ahead of the result in
-                        // the same step, so the model sees it before the blocking action
-                        // resolves.
-                        next_step_input = Some(TurnStepPayload {
-                            runtime_results: Some(runtime_results),
-                            ..self
-                                .take_steering(turn, cursor, queue)
-                                .await?
-                                .unwrap_or_default()
-                        });
+                        next_step_input = Some(
+                            self.input_after_runtime_wait(turn, cursor, queue, runtime_results)
+                                .await?,
+                        );
                         continue;
                     }
                     // eve only refuses a pending input batch: pending authorization always
@@ -956,101 +955,178 @@ impl SessionExecution {
             .collect()
     }
 
+    // Complete runtime result/input joining in its own polling frame. Task input routing can
+    // carry a large future and must not inflate every existing held workflow's turn frame.
+    fn input_after_runtime_wait<'a>(
+        &'a self,
+        turn: &'a ActiveTurn,
+        cursor: &'a mut SessionStateCursor,
+        queue: &'a mut SessionInputQueue,
+        runtime: RuntimeWaitResult,
+    ) -> futures::future::BoxFuture<'a, SessionResult<TurnStepPayload>> {
+        Box::pin(async move {
+            let input = if runtime.waited_for_tasks {
+                match self
+                    .take_task_wait_input(turn, cursor, queue, &runtime.task_deliveries)
+                    .await?
+                {
+                    Some(input) => input,
+                    None => self
+                        .take_steering(turn, cursor, queue)
+                        .await?
+                        .unwrap_or_default(),
+                }
+            } else {
+                self.take_steering(turn, cursor, queue)
+                    .await?
+                    .unwrap_or_default()
+            };
+            Ok(TurnStepPayload {
+                runtime_results: Some(runtime.results),
+                ..input
+            })
+        })
+    }
+
     /// Dispatches the coordination batch and waits for every pending call to report.
-    async fn dispatch_and_wait(
-        &self,
-        turn: &ActiveTurn,
-        cursor: &mut SessionStateCursor,
-        queue: &mut SessionInputQueue,
-        pending_call_ids: &[String],
-        workflow_agents: &std::collections::BTreeMap<
+    fn dispatch_and_wait<'a>(
+        &'a self,
+        turn: &'a ActiveTurn,
+        cursor: &'a mut SessionStateCursor,
+        queue: &'a mut SessionInputQueue,
+        pending_call_ids: &'a [String],
+        workflow_agents: &'a std::collections::BTreeMap<
             String,
             adam_definitions::tool::WorkflowAgentMetadata,
         >,
-    ) -> SessionResult<Option<RuntimeActionResultStepInput>> {
-        let owner = WorkflowToolRunOwner {
-            inbox: session_inbox_hook_token(&session_command_hook_token(&self.session_id)),
-        };
-        let dispatched = dispatch_coordination(
-            &self.ctx,
-            cursor,
-            self.children.as_ref(),
-            &owner,
-            &self.deps,
-            workflow_agents,
-        )
-        .await?;
-        let mut results = dispatched;
-        let mut accepted_at_ms_by_call_id = std::collections::BTreeMap::new();
-        let now_ms = self.ctx.now().timestamp_millis();
-        for result in &results {
-            accepted_at_ms_by_call_id.insert(result.call_id().to_string(), now_ms);
-        }
+    ) -> futures::future::BoxFuture<'a, SessionResult<Option<RuntimeWaitResult>>> {
+        // Construct the coordination future in this separate frame, then poll only its heap
+        // allocation beneath the session loop. Boxing at an async call site still reserves
+        // the large construction temporary in that caller's unoptimized poll frame.
+        Box::pin(async move {
+            let owner = WorkflowToolRunOwner {
+                inbox: session_inbox_hook_token(&session_command_hook_token(&self.session_id)),
+            };
+            let (mut task_waits, mut wait_errors) = TaskWaits::start(&self.ctx, cursor).await?;
+            let waited_for_tasks = task_waits.requested;
+            let dispatched = dispatch_coordination(
+                &self.ctx,
+                cursor,
+                self.children.as_ref(),
+                &owner,
+                &self.deps,
+                workflow_agents,
+            )
+            .await?;
+            let mut results = dispatched;
+            results.append(&mut wait_errors);
+            let mut accepted_at_ms_by_call_id = std::collections::BTreeMap::new();
+            let now_ms = self.ctx.now().timestamp_millis();
+            for result in &results {
+                accepted_at_ms_by_call_id.insert(result.call_id().to_string(), now_ms);
+            }
 
-        let mut interrupted_runs = BTreeSet::new();
-        loop {
-            if let Some(ready) =
-                resolve_runtime_action_results_for_call_ids(pending_call_ids, &results)
-            {
-                return Ok(Some(RuntimeActionResultStepInput {
-                    accepted_at_ms_by_call_id: Some(
-                        ready
-                            .iter()
-                            .map(|result| {
-                                (
-                                    result.call_id().to_string(),
-                                    accepted_at_ms_by_call_id
-                                        .get(result.call_id())
-                                        .copied()
-                                        .unwrap_or(now_ms),
-                                )
-                            })
-                            .collect(),
-                    ),
-                    results: ready,
-                }));
-            }
-            // Human answers route first. Only the remaining owner's model message can
-            // interrupt unfinished execute calls; session-owned Tasks are never selected.
-            self.route_admitted_to_children(turn, cursor, queue).await?;
-            if queue.has_steering_message(
-                &turn.admitted.lock(),
-                turn.caller_call_id.as_deref(),
-                turn.owner.as_ref(),
-            ) {
-                let runs = adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
-                    cursor.session_state().session_state(),
-                    Some(&turn.expected_turn_id),
-                )
-                .map_err(|error| SessionError::message(error.to_string()))?;
-                for run in runs {
-                    if pending_call_ids.contains(&run.call_id)
-                        && !results.iter().any(|result| result.call_id() == run.call_id)
-                        && interrupted_runs.insert(run.address.run_id.clone())
-                    {
-                        // Do not wait for cancellation settlement: an open ask needs this
-                        // same owner to process its withdrawal and acknowledge it first.
-                        crate::tools::workflow::interrupt::interrupt_workflow_tool_run(
-                            &self.ctx,
-                            &run.address,
-                        )
-                        .await?;
+            let mut interrupted_runs = BTreeSet::new();
+            loop {
+                if waited_for_tasks {
+                    task_waits.capture_deliveries(queue);
+                    self.route_admitted_to_children(turn, cursor, queue).await?;
+                    let interrupted = queue.has_steering_message(
+                        &turn.admitted.lock(),
+                        turn.caller_call_id.as_deref(),
+                        turn.owner.as_ref(),
+                    );
+                    let ready = task_waits.resolve_ready(&self.ctx, cursor, queue, interrupted)?;
+                    for result in &ready {
+                        accepted_at_ms_by_call_id.insert(
+                            result.call_id().to_string(),
+                            self.ctx.now().timestamp_millis(),
+                        );
+                    }
+                    results.extend(ready);
+                }
+                if let Some(ready) =
+                    resolve_runtime_action_results_for_call_ids(pending_call_ids, &results)
+                {
+                    return Ok(Some(RuntimeWaitResult {
+                        waited_for_tasks,
+                        task_deliveries: task_waits.eligible_deliveries(cursor, queue)?,
+                        results: RuntimeActionResultStepInput {
+                            accepted_at_ms_by_call_id: Some(
+                                ready
+                                    .iter()
+                                    .map(|result| {
+                                        (
+                                            result.call_id().to_string(),
+                                            accepted_at_ms_by_call_id
+                                                .get(result.call_id())
+                                                .copied()
+                                                .unwrap_or(now_ms),
+                                        )
+                                    })
+                                    .collect(),
+                            ),
+                            results: ready,
+                        },
+                    }));
+                }
+                // Human answers route first. Only the remaining owner's model message can
+                // interrupt unfinished execute calls; session-owned Tasks are never selected.
+                if !waited_for_tasks {
+                    self.route_admitted_to_children(turn, cursor, queue).await?;
+                }
+                if queue.has_steering_message(
+                    &turn.admitted.lock(),
+                    turn.caller_call_id.as_deref(),
+                    turn.owner.as_ref(),
+                ) {
+                    let runs = adam_tasks::workflow_tool_runs::get_blocking_workflow_tool_runs(
+                        cursor.session_state().session_state(),
+                        Some(&turn.expected_turn_id),
+                    )
+                    .map_err(|error| SessionError::message(error.to_string()))?;
+                    for run in runs {
+                        if pending_call_ids.contains(&run.call_id)
+                            && !results.iter().any(|result| result.call_id() == run.call_id)
+                            && interrupted_runs.insert(run.address.run_id.clone())
+                        {
+                            // Do not wait for cancellation settlement: an open ask needs this
+                            // same owner to process its withdrawal and acknowledge it first.
+                            crate::tools::workflow::interrupt::interrupt_workflow_tool_run(
+                                &self.ctx,
+                                &run.address,
+                            )
+                            .await?;
+                        }
                     }
                 }
-            }
-            match self.next_runtime_event(turn, cursor, queue).await? {
-                RuntimeEvent::Cancelled => return Ok(None),
-                RuntimeEvent::InputRouted => {}
-                RuntimeEvent::RuntimeActionResult(incoming) => {
-                    let accepted = self.accept_runtime_results(cursor.session_state(), incoming);
-                    let accepted_at = self.ctx.now().timestamp_millis();
-                    for result in &accepted {
-                        accepted_at_ms_by_call_id.insert(result.call_id().to_string(), accepted_at);
+                let event = if waited_for_tasks {
+                    Box::pin(self.next_task_wait_event(turn, cursor, queue, &mut task_waits))
+                        .await?
+                } else {
+                    // Preserve the existing workflow/child wait's polling depth. The task timer
+                    // scheduler is needed only by actual native task_wait calls.
+                    WaitEvent::Runtime(self.next_runtime_event(turn, cursor, queue).await?)
+                };
+                match event {
+                    WaitEvent::Timeout(id) => {
+                        task_waits.timed_out(&id)?;
+                        continue;
                     }
-                    results.extend(accepted);
-                }
-                RuntimeEvent::Workflow(message) => {
-                    match self
+                    WaitEvent::Runtime(RuntimeEvent::Cancelled) => return Ok(None),
+                    WaitEvent::Runtime(RuntimeEvent::InputRouted) => {}
+                    WaitEvent::Runtime(RuntimeEvent::RuntimeActionResult(incoming)) => {
+                        let accepted =
+                            self.accept_runtime_results(cursor.session_state(), incoming);
+                        let accepted_at = self.ctx.now().timestamp_millis();
+                        for result in &accepted {
+                            accepted_at_ms_by_call_id
+                                .insert(result.call_id().to_string(), accepted_at);
+                        }
+                        results.extend(accepted);
+                    }
+                    WaitEvent::Runtime(RuntimeEvent::Workflow(message)) => {
+                        match self
                         .handle_active_workflow_message(cursor, &message, turn)
                         .await?
                     {
@@ -1073,9 +1149,10 @@ impl SessionExecution {
                         }
                         crate::session_workflow_tool_run::WorkflowMessageOutcome::None => {}
                     }
+                    }
                 }
             }
-        }
+        })
     }
 
     /// The next runtime result or workflow message, admitting inbox traffic while waiting.

@@ -615,6 +615,7 @@ impl Serialize for CompiledToolHandling {
 pub enum DispatchAction {
     SelfAgent,
     TaskCancel,
+    TaskWait,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -28,6 +28,7 @@ pub const LOCAL_DEFAULT_SLOTS: &[&str] = &[
     "tools/load_skill",
     "tools/connection_tools",
     "tools/task_cancel",
+    "tools/task_wait",
     "tools/web_search",
 ];
 
@@ -36,7 +37,7 @@ pub const ROOT_DEFAULT_SLOTS: &[&str] = &["tools/agent", "channels/eve", "channe
 
 /// The revision every framework source carries for one framework build.
 pub fn framework_revision(version: &str) -> String {
-    format!("adam@{version}:compiled-manifest-v50")
+    format!("adam@{version}:compiled-manifest-v51")
 }
 
 /// Builds the framework registry; `resolve` returns the namespace loader for one slot path

@@ -48,6 +48,7 @@ pub enum PreparedDispatchTarget {
         subagent_name: String,
     },
     TaskCancel,
+    TaskWait,
     WorkflowToolCall {
         #[serde(rename = "workflowId")]
         workflow_id: String,

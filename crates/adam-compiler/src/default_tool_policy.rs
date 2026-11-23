@@ -32,6 +32,7 @@ pub fn assert_framework_tool_policy(
     }
     let expected_action = match slot.as_str() {
         "tools/task_cancel" => Some(DispatchAction::TaskCancel),
+        "tools/task_wait" => Some(DispatchAction::TaskWait),
         _ => None,
     };
     if let (Some(expected), CompiledToolEntry::Tool { definition }) = (expected_action, result) {

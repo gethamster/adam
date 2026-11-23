@@ -197,6 +197,7 @@ pub fn prepare_tool_behavior(
                         }
                     }
                     DispatchAction::TaskCancel => PreparedDispatchTarget::TaskCancel,
+                    DispatchAction::TaskWait => PreparedDispatchTarget::TaskWait,
                 };
                 Some(PreparedToolHandling::Dispatch { target })
             }

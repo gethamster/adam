@@ -606,3 +606,7 @@ pub(super) fn compiled_signin_tool() -> adam_compiler::manifest::CompiledToolDef
 pub(super) fn signin_tool() -> ToolDefinition {
     workflow_signin::tool()
 }
+
+#[path = "task_wait.rs"]
+mod task_wait;
+pub(super) use task_wait::{compiled_task_wait, compiled_wait_work, wait_work};

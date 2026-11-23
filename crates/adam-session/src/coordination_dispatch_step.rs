@@ -80,12 +80,17 @@ pub async fn dispatch_coordination(
     let runtime_actions: Vec<RuntimeActionRequest> = batch
         .runtime_actions
         .iter()
+        .filter(|action| action.tool_name != adam_tools::tools::task_wait::TASK_WAIT_TOOL_NAME)
         .cloned()
         .map(RuntimeActionRequest::from)
         .collect();
     if !runtime_actions.is_empty() {
         let cancel = crate::tasks::parent::dispatch::ChildRuntimeTaskCancel { children };
         for action in &batch.runtime_actions {
+            // Waits belong to the active owner loop, where input and durable timers meet.
+            if action.tool_name == adam_tools::tools::task_wait::TASK_WAIT_TOOL_NAME {
+                continue;
+            }
             if !crate::tasks::parent::dispatch::is_task_control_action(action) {
                 results.push(RuntimeActionResult::ToolResult(
                     crate::tasks::parent::control_shared::create_task_control_error(

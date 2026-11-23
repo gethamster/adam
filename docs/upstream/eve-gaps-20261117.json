@@ -2286,6 +2286,21 @@
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/shared/model-summary.ts#L1",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/cli/dev/tui/status-line.ts#L72",
         "https://github.com/vercel/eve/blob/6fcd4658b00d009177bb6bda352ccecf8cc7b685/packages/eve/src/harness/session-machine/waiting.ts#L11"
+      ],
+      "native_wait_and_client_summary_resolution": {
+        "source_commit": "4af9d6f3b50f7479d09a4b7531065574495576a7",
+        "verification": "2680 distinct passes: native task-wait2414 plus unchanged sealed client266. Default30-minute/explicit24-hour/one-second deadlines, no-work immediate return, first-of-two completion, owner message/timeout/foreign-speaker isolation, preserved task lifetime and automatic later results are verified through actual compiled Session/worker/Workflow/channel. Root pre-wait text is delivered as a reply while child/callback/schedule narration stays hidden. Full16-case child target passes default stack; owning libraries, compiler integration, strict libraries/integration and format/diff pass. Admitted result selectors survive verified envelope routing. Client summaries retain only exact-origin unresolved questions/approvals and independent sign-in attempts. Complete runtime work/fact projection and response transport remain open, as do separate nested-child sign-in and provider-completion replay. Partial P1, zero whole credit. No SDK consumer, System, tenant or Hamster deployment.",
+        "evidence": "docs/upstream/integration/eve-current-work-wait-20261123.json",
+        "runtime_sdk_deployed": false,
+        "requested_scope_complete": false,
+        "hamster_deployment": "excluded_by_user"
+      },
+      "remaining_verification": [
+        "current runtime-call/work fact projection",
+        "response transport remaining interactions",
+        "complete saved-history translation",
+        "nested-child sign-in",
+        "workflow provider-completion replay"
       ]
     },
     {
@@ -23439,7 +23454,8 @@
       "eve-4511-80",
       "sandbox-session-key-stable-upsert",
       "exhausted-turn-step-recovery",
-      "same-turn-workflow-human-wait"
+      "same-turn-workflow-human-wait",
+      "current-session-work-wait-projection"
     ],
     "batches": [
       {
@@ -24985,6 +25001,16 @@
           "scope": "Partial workflow receiving-call lifecycle Source publication and fresh CLI packaging. Native869 SDK behavior separately qualified; provider completion re-entry, nested child sign-in and client response remain open. No consumer or tenant deployment.",
           "archive_differs_from_last_verified_7597": false
         }
+      },
+      {
+        "source_commit": "4af9d6f3b50f7479d09a4b7531065574495576a7",
+        "gap_keys": [
+          "current-session-work-wait-projection"
+        ],
+        "evidence": "docs/upstream/integration/eve-current-work-wait-20261123.json",
+        "status": "verified_native_task_wait_and_remaining_interaction_summary",
+        "closed_gap_entries": 0,
+        "note": "2680 distinct passes: native task-wait2414 plus unchanged sealed client266. Default30-minute/explicit24-hour/one-second deadlines, no-work immediate return, first-of-two completion, owner message/timeout/foreign-speaker isolation, preserved task lifetime and automatic later results are verified through actual compiled Session/worker/Workflow/channel. Root pre-wait text is delivered as a reply while child/callback/schedule narration stays hidden. Full16-case child target passes default stack; owning libraries, compiler integration, strict libraries/integration and format/diff pass. Admitted result selectors survive verified envelope routing. Client summaries retain only exact-origin unresolved questions/approvals and independent sign-in attempts. Complete runtime work/fact projection and response transport remain open, as do separate nested-child sign-in and provider-completion replay. Partial P1, zero whole credit. No SDK consumer, System, tenant or Hamster deployment."
       }
     ],
     "git_working_directory_in_progress": {

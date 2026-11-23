@@ -222,6 +222,16 @@ pub fn framework_slot_export(slot: &str) -> Option<Export> {
                 shape: None,
             },
         )),
+        "tools/task_wait" => Export::Tool(stub_native_tool(
+            "Wait silently for a task result or new message.",
+            ToolExecution::Native,
+            CompiledToolBehavior {
+                handling: Some(CompiledToolHandling::Dispatch {
+                    action: DispatchAction::TaskWait,
+                }),
+                ..Default::default()
+            },
+        )),
         "tools/task_cancel" => Export::Tool(stub_native_tool(
             "Cancel a background task.",
             ToolExecution::Native,

@@ -309,13 +309,27 @@ fn apply_task_control_definition(
 ) -> bool {
     if !matches!(
         prepared.dispatch_target(),
-        Some(PreparedDispatchTarget::TaskCancel)
+        Some(PreparedDispatchTarget::TaskCancel | PreparedDispatchTarget::TaskWait)
     ) {
         return false;
     }
-    definition.description = TASK_CANCEL_DESCRIPTION.to_string();
-    definition.input_schema = task_cancel_input_schema();
-    definition.output_schema = Some(task_views_output_schema());
+    if matches!(
+        prepared.dispatch_target(),
+        Some(PreparedDispatchTarget::TaskWait)
+    ) {
+        definition.description = adam_tools::tools::task_wait::TASK_WAIT_DESCRIPTION.to_string();
+        definition.input_schema = adam_tools::tools::task_wait::task_wait_input_schema();
+        definition.output_schema = Some(
+            serde_json::json!({"type":"string"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+    } else {
+        definition.description = TASK_CANCEL_DESCRIPTION.to_string();
+        definition.input_schema = task_cancel_input_schema();
+        definition.output_schema = Some(task_views_output_schema());
+    }
     definition.runtime_action = Some(HarnessRuntimeActionDefinition::TaskControl);
     definition.execute = None;
     true

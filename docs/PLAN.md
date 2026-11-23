@@ -63,9 +63,9 @@ Diagnostics are stable string codes (`discover/module-slot-collision`, `compile/
 Layers `framework-default(0) < extension-package(1) < extension-override(2) < application(3)`; forms `derived(0) < direct(1)`.
 Canonical slot = logical path minus ext, collapsing `connections/<n>/connection`, `sandbox/sandbox`, `skills/<n>/SKILL`.
 Highest wins; losers recorded as shadowed; ties error. Framework defaults are real sources: `tools/{bash,read_file,
-write_file,todo,web_fetch,load_skill,connection_search,ask_question,task_cancel,web_search}`, root-only `tools/agent`,
+write_file,todo,web_fetch,load_skill,connection_search,ask_question,task_cancel,task_wait,web_search}`, root-only `tools/agent`,
 `channels/eve`, `channels/home`. `disable_tool()`/`disable_route()` sentinels delete slots. `connection_search` cannot be
-disabled; `task_cancel` cannot be reimplemented. Extension contributions namespaced into 2nd path segment: `tools/crm__search`.
+disabled; `task_cancel` and `task_wait` cannot be reimplemented. Extension contributions namespaced into 2nd path segment: `tools/crm__search`.
 
 ### Compiled manifest essentials (`compiler/manifest.ts`, strict zod → serde with `deny_unknown_fields`)
 Flattened node tree: root `__root__`, children `parent::sourceId`. `bindings: Record<sourceId, {backing, logicalPath, owner,
@@ -330,7 +330,7 @@ input.requested, session.failed/completed/waiting, authorization.required/comple
 | `adam-compiler` | Composition algebra, default-tool policy, extension namespacing, channel route plan, normalizers, compiled manifest v50 (`deny_unknown_fields`, zod key order), artifacts + compile-metadata sha256s, workspace resources; `ModuleNamespaceLoader` trait with `LinkedLoader` (real) and `JsonLoader` (goldens); framework source registry (`eve:defaults`, `eve:root-defaults`, memory wrapper template) | `compiler/*`, `framework/sources/*` | sha2, indexmap |
 | `adam-macros` | `#[tool]`, `#[workflow_tool]`, `agent!`, `channel!`, `schedule!`, `skill!`, `instructions!`, `hook!`, `memory!`, `sandbox!`, `mcp_connection!`, `openapi_connection!`, `interactive_authorization!`, `subagent_remote!`, `subagent_workspace!`, `dynamic!`, `mount!`, `disable_tool!`, `disable_route!`, `#[eval]`, `eval_config!`, `main!`, `extension!` — all expand to `__adam_default()` | `defineX` functions | syn, quote (no adam deps) |
 | `adam-build` | `[build-dependencies]` crate: `agent()`, `extension()`, `evals()` — run discovery, emit `modules.rs` + `LinkedManifest`, `rerun-if-changed`, eve-worded diagnostics | `compiler/module-map.ts`, `internal/nitro/host/dev-*` (partly) | → discover, compiler |
-| `adam-tools` | Framework default tools with hand-written JSON schemas byte-identical to eve's zod output: `bash, read_file, write_file, glob, grep, todo, web_fetch, web_search, load_skill, ask_question, sleep, agent, agent-router, connection_search, task_cancel, workflow`; `ToolContext` | `public/tools/*`, `tools/*` | → definitions, context, approval, sandbox |
+| `adam-tools` | Framework default tools with hand-written JSON schemas byte-identical to eve's zod output: `bash, read_file, write_file, glob, grep, todo, web_fetch, web_search, load_skill, ask_question, sleep, agent, agent-router, connection_search, task_cancel, task_wait, workflow`; `ToolContext` | `public/tools/*`, `tools/*` | → definitions, context, approval, sandbox |
 | `adam` | Facade crate an agent depends on: prelude, re-exports, `models::{anthropic,openai,google,gateway}` helpers, `entry::run(&LinkedManifest)` with subcommands `serve`, `adam-compile`, `adam-worker`, `adam-info`, `adam-invoke` | `index.ts`, `public/*` | → everything runtime |
 | **Runtime** | | | |
 | `adam-workflow` | Durable engine: `Engine`, `Workflow` trait, `WorkflowCtx`, `StepCtx`, `Hook<P>`, `Streams`, `WorldStore` trait; `SqliteStore`, `PostgresStore`, `MemoryStore`, `ChaosStore`; worker with leases, timers, queues, retention sweep, replay fingerprint, non-determinism detection | `@workflow/*`, `internal/workflow/*`, `execution/workflow-runtime.ts` | sqlx (sqlite+postgres), zstd, tokio (leaf) |

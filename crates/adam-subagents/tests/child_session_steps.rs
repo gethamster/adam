@@ -283,6 +283,9 @@ fn install_bundle_snapshot() {
             "approve_person".into(),
             binding("tools/approve_person.rs", true),
         );
+        for name in ["task_wait", "wait_work"] {
+            bindings.insert(name.into(), binding(&format!("tools/{name}.rs"), true));
+        }
         let manifest = create_compiled_agent_manifest(
             CreateCompiledAgentResourcesInput {
                 agent_root: "/app/agent".into(),
@@ -292,6 +295,8 @@ fn install_bundle_snapshot() {
                     workflow_ask::compiled_tool(),
                     workflow_ask::compiled_approval_tool(),
                     workflow_ask::compiled_signin_tool(),
+                    workflow_ask::compiled_task_wait(),
+                    workflow_ask::compiled_wait_work(),
                 ],
                 sandbox: Some(adam_compiler::manifest::CompiledSandboxDefinition {
                     backend_name: None,
@@ -329,6 +334,17 @@ fn install_bundle_snapshot() {
                 adam_definitions::Export::Tool(Arc::new(workflow_ask::approval_tool())),
             ),
         );
+        for (name, tool) in [
+            ("task_wait", adam_tools::tools::task_wait::task_wait()),
+            ("wait_work", workflow_ask::wait_work()),
+        ] {
+            modules.insert(
+                name.into(),
+                adam_compiler::namespace::ModuleNamespace::default_export(
+                    adam_definitions::Export::Tool(Arc::new(tool)),
+                ),
+            );
+        }
         modules.insert(
             "sandbox".to_string(),
             adam_compiler::namespace::ModuleNamespace::default_export(

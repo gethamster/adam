@@ -2306,8 +2306,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Partial implementation update: workflow-ordered-ask-withdrawal-and-steering shipped at bd065ad6b9c3d867f24d2088e454a9176ed4fb5d, with focused behavior verification in docs/upstream/integration/eve-session-question-routing-20261123.json. This source still contributes open gaps: current-session-work-wait-projection, v27-delivery-line-facts, principal-stable-delivery-coalescing, durable-task-wait-deadline, reusable-workflow-agent-sessions, workflow-serve-lifecycle, task-wait-and-model-guidance, tui-task-lifecycle-projection. Retained blocked disposition until all reviewed requirements are implemented. Hamster deployment excluded.",
+        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/integration/eve-session-question-routing-20261123.json",
           "docs/upstream/integration/eve-session-workflow-steering-20261123.json",
           "docs/upstream/integration/eve-workflow-ask-options-20261123.json",
@@ -2892,8 +2893,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "All40 paths contain product default selection, implicit-init high reasoning, compact model/reasoning/intrinsic-speed summaries, revised task-wait guidance and accompanying framework/self-modification/model/setup/benchmark/docs tests. Native chosen GPT-5.6 Luna Fast remains an explicit product adaptation; review does not authorize changing it to GPT-6. Native init effort is None, summary uses provider/slug@level and priority-only speed, and the framework has no task_wait tool. Those portable contracts are bounded separately; model catalog fixture/mock renames are supporting data. Confirmed remaining behavior: Native init leaves reasoning unset when neither model nor reasoning was supplied, instead of applying high only to the implicit model choice. Native summary retains provider/slug@reasoning and marks only priority mode, without current compact model/level labels or intrinsic-fast indication. No native framework task_wait tool lets the model deliberately withhold a reply until the first task result, new message or timeout while tasks continue.",
+        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-definitions/src/agent.rs:13",
           "crates/adam-cli/src/init.rs:583",
@@ -4974,8 +4976,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Current upstream derives pending work and emits turn.paused when interaction sets change instead of re-emitting turn.waiting. Native proxy routing retains unretired questions and parks the owner after partial answers, preserving execution, but native TurnEventSummary accumulates InputRequested and does not fold resolution/current work into a remaining-interaction view. The current client pending/waiting projection is the residual; copying turn.waiting would be wrong. Confirmed remaining behavior: Current upstream derives pending work and emits turn.paused when interaction sets change instead of re-emitting turn.waiting. Native proxy routing retains unretired questions and parks the owner after partial answers, preserving execution, but native TurnEventSummary accumulates InputRequested and does not fold resolution/current work into a remaining-interaction view. The current client pending/waiting projection is the residual; copying turn.waiting would be wrong.",
+        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-subagents/src/proxied_deliver.rs:223",
           "crates/adam-subagents/src/proxied_deliver.rs:288",
@@ -8815,8 +8818,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Original runtime-turn.waiting publication is obsolete upstream, replaced by waiting derived from open work tables. The surviving behavior remains observable waiting on runtime calls, distinct from human interaction pauses. Native client summary derives status only from terminal/session waiting boundary and lacks a live runtime-call waiting projection; turn dispatch itself waits on native pending call registry. Thus the missing portable contract is current client work/wait status, not emission of an obsolete event. Confirmed remaining behavior: Original runtime-turn.waiting publication is obsolete upstream, replaced by waiting derived from open work tables. The surviving behavior remains observable waiting on runtime calls, distinct from human interaction pauses. Native client summary derives status only from terminal/session waiting boundary and lacks a live runtime-call waiting projection; turn dispatch itself waits on native pending call registry. Thus the missing portable contract is current client work/wait status, not emission of an obsolete event.",
+        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-session/src/session/turn.rs:183",
           "crates/adam-harness/src/tool_loop.rs:3290",
@@ -13608,8 +13612,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "The source posts root text preceding eve__task_wait as a reply, while retaining hidden narration for child/schedule work. Adam has no task-wait tool and its pre-tool message flush always uses ToolCalls, so neither the canonical wait call nor the wait-specific root reply behavior is available. This is not a claim that an already-supported native wait call drops text. Confirmed remaining behavior: Canonical task-wait control and root reply delivery before waiting.",
+        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/emission.rs:407",
           "crates/adam-harness/src/emission.rs:478",
@@ -20635,8 +20640,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Current Eve assigns task_wait a default 30-minute timeout unless explicitly overridden. Native has no canonical task_wait control or timeoutSeconds parser; its older background-work coordination does not expose this bounded wait contract. The missing control/contract is grouped with #4872 rather than claiming a defect in an already-supported task_wait implementation. Confirmed remaining behavior: Canonical task_wait with a default bounded wait and explicit timeout override.",
+        "reason": "Partial native task-wait and remaining-interaction summary verified with2680 tests. Current runtime work/fact projection, response transport and full history projection remain open. See docs/upstream/integration/eve-current-work-wait-20261123.json. Zero whole credit; no SDK consumer or Hamster deployment.",
         "evidence": [
+          "docs/upstream/integration/eve-current-work-wait-20261123.json",
           "docs/upstream/eve-review-20261117.json",
           "crates/adam-harness/src/coordination.rs:1",
           "crates/adam-session/src/session/turn.rs:183",

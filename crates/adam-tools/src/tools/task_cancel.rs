@@ -13,7 +13,8 @@ use crate::schema::{
 
 pub const TASK_CANCEL_TOOL_NAME: &str = "task_cancel";
 /// Framework task-control tool names lowered by the runtime.
-pub const TASK_TOOL_NAMES: &[&str] = &[TASK_CANCEL_TOOL_NAME];
+pub const TASK_TOOL_NAMES: &[&str] =
+    &[TASK_CANCEL_TOOL_NAME, super::task_wait::TASK_WAIT_TOOL_NAME];
 pub const TASK_CANCEL_DESCRIPTION: &str = "Request cooperative cancellation of one or more background tasks. Cancellation is final: a task that finishes after you cancel it stays cancelled. Cancelling an already-finished task changes nothing.";
 
 pub fn task_cancel_input_schema() -> JsonObject {
