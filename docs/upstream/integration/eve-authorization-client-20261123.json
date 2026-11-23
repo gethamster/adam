@@ -43,6 +43,34 @@
   },
   "verification": "395 distinct final passes: client library271, public Session integration60 and AgentStore integration64. Correlated accepted responses, saved tails and actual controlled live Store retain independent native sign-in attempts. Provider, exact optional attempt ID, original turn and sequence select settlement; unidentified/stale completion cannot close a remaining identified attempt. Authorization cards retain attempt/source identity, preserve same-provider same-step siblings and settle only the original card; unrelated challenge URLs remain intact. Structured part identity and all owning constructors are coordinated. EveAuthorizationPart adds attempt_id and sequence and MessagePartIdentity adds Authorization; Rust literal/exhaustive callers need source updates. Server event wire types/status strings remain unchanged. Strict owning library and integration targets, format/diff and three retained final images pass. Browser/deployed SDK consumer, current runtime work/fact projection, complete history, nested-child sign-in and provider completion replay are not claimed. Partial P1, zero whole credit; no Hamster deployment.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "5d504afd9d8290251cb9ef3ae7771929a0470f36",
+    "original_build_id": "5201bb3d4027f2b5e910a2e221ad6e783538969a60bf26b5f03fc7554697d5ee",
+    "signed_generation": 7606,
+    "artifact": {
+      "bytes": 23129905,
+      "sha256": "ec0cbee7fb9576dc85ad2d5368a4a6086bef50b20762c8ad5f668d2c94f7f51f",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/5d504afd9d8290251cb9ef3ae7771929a0470f36/ec0cbee7fb9576dc85ad2d5368a4a6086bef50b20762c8ad5f668d2c94f7f51f/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T12:44:26+00:00",
+      "queued": "2026-11-23T12:44:32+00:00",
+      "started": "2026-11-23T12:44:43+00:00",
+      "finished": "2026-11-23T13:04:22+00:00",
+      "independent_publication_observed": "2026-11-23T13:04:38.975663+00:00",
+      "fresh_cli_smoke": "2026-11-23T13:04:44.514160+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1218.51416,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-authorization-client/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "852d8bccda8232753b53d51ab6a7652ec319576695a914b5518a045ba7eac7e3",
+    "packet_manifest_sha256": "71be4e0215c45affe2570477d846e07b17d1df3dc2428c6003b9967599f07196",
+    "packet_files": 18,
+    "observer": "48642 complete; successful saved verifier and fresh smoke reconciled",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Exact authorization client Source publication and fresh CLI packaging;395 source tests separately qualify SDK semantics; no SDK consumer or tenant deployment."
   }
 }
