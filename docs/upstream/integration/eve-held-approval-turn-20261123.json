@@ -30,6 +30,35 @@
   },
   "verification": "2233 distinct passes: Harness1328, Session454 (two existing ignored), Subagents404, actual full Session/channel10, Session owner31 and cancelled settlement6. Native approval -> authored workflow -> two human asks -> completion stays one turn; partial/refused answers hold exact owner, steering/cancel/reset retire own pending calls, accepted audit survives while unstarted siblings become not_run, foreign text queues and late answers start no generation. Strict three production libraries and owning integration target;25-path format/diff pass. Root verified136 artifacts/six losslessly preserved images. Historical pre-hold checkpoint tests keep caller/resource/replay checks without fake completion or native cuts. SQLite default-stack probe failed before assertion and boxing was reverted; no SQLite claim. Partial held-human P1 only: sign-in owning lifetime and full acceptance remain open. No SDK consumer or Hamster deployment.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified",
+    "accepted_source_commit": "4d735846107b53d10171ac69dc44940158718eef",
+    "original_build_id": "42c270c94cd4180247a7cedf8fd0dcd14e16ca59f9ec006865124e95e452f33f",
+    "signed_generation": 7594,
+    "artifact": {
+      "bytes": 23105368,
+      "sha256": "bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/4d735846107b53d10171ac69dc44940158718eef/bc0ce964dfc6ef998df2cce53d9a750eb5ec2289d79688959639939c7afd36e9/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-23T10:09:39+00:00",
+      "queued": "2026-11-23T10:09:45+00:00",
+      "started": "2026-11-23T10:12:10+00:00",
+      "finished": "2026-11-23T10:37:34+00:00",
+      "independent_publication_observed": "2026-11-23T10:38:10.854212+00:00",
+      "fresh_cli_smoke": "2026-11-23T10:38:15.893597+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1716.893597,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-held-approval-turn/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "4dad8fd89cbab433a0dc57a53522a5f88a99cb59b656fd479f362c0fc1f8d51b",
+    "packet_manifest_sha256": "7c42e7828f42bec4c0f5b4655aac7c9ab7923e6dc242b3f50546e9de2c51bbd7",
+    "packet_files": 17,
+    "observer": "95661 completed0; never poll",
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Partial approval owning-turn Source publication and fresh CLI packaging. Native2233 SDK behavior separately qualified; sign-in owning lifetime remains open. No consumer or tenant deployment.",
+    "archive_differs_from_last_verified_7583": false
   }
 }
