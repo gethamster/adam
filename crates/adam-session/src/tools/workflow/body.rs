@@ -100,20 +100,7 @@ pub async fn execute_workflow_body(
         .clone()
         .unwrap_or_else(|| JsonValue::Object(input.input.clone()));
     let mut report_count = 0;
-    // `executeAuthorizedStep`: a body that ends in `ctx.require_auth` is re-run once the
-    // requester signed in, exactly as eve re-invokes the `"use step"` that raised it.
-    let executed = loop {
-        let attempt = execute(body_input.clone(), tool_ctx.clone()).await;
-        match attempt {
-            Err(ToolError::Authorization(error)) if !abort.is_cancelled() => {
-                match authorization.resolve_body_error(error).await {
-                    Ok(()) => continue,
-                    Err(error) => break Err(ToolError::Authorization(error)),
-                }
-            }
-            other => break other,
-        }
-    };
+    let executed = execute(body_input, tool_ctx.clone()).await;
     authorization.settle(executed.is_ok()).await;
     let outcome = match executed {
         Ok(ToolOutcome::Value(output)) => WorkflowToolRunOutcome::Completed { output },
@@ -193,8 +180,7 @@ struct WorkflowBodyContext {
     /// The callable-agent snapshot the owner resolved at dispatch (`ctx.agents`).
     agents: std::collections::BTreeMap<String, WorkflowAgentMetadata>,
     channel_context: Option<Box<crate::tools::workflow::types::WorkflowToolChannelContext>>,
-    /// Requester authorization (`ctx.get_token` / `ctx.require_auth`), resolved through the
-    /// owning session's stream rather than a live turn context.
+    /// The original requester's native step capability and outer owner-report boundary.
     authorization: SharedWorkflowBodyAuthorization,
 }
 
@@ -295,6 +281,11 @@ impl WorkflowToolContext for WorkflowBodyContext {
     ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
         let target = target.to_string();
         Box::pin(async move {
+            if self.authorization.in_step() {
+                return Err(ToolError::message(
+                    "ctx.agent is only available in the workflow body.",
+                ));
+            }
             let Some(delegate) = crate::tools::workflow::agent_delegate::workflow_agent_delegate()
             else {
                 return Err(ToolError::message(
@@ -307,6 +298,9 @@ impl WorkflowToolContext for WorkflowBodyContext {
         })
     }
     fn agents(&self) -> std::collections::BTreeMap<String, WorkflowAgentMetadata> {
+        if self.authorization.in_step() {
+            return Default::default();
+        }
         self.agents.clone()
     }
     fn ask(
@@ -324,6 +318,11 @@ impl WorkflowToolContext for WorkflowBodyContext {
         options: adam_definitions::tool::WorkflowAskOptions,
     ) -> BoxFuture<'_, Result<ToolInputResponse, ToolError>> {
         Box::pin(async move {
+            if self.authorization.in_step() {
+                return Err(ToolError::message(
+                    "ctx.ask is only available in the workflow body.",
+                ));
+            }
             if self
                 .channel_context
                 .as_ref()
@@ -353,6 +352,11 @@ impl WorkflowToolContext for WorkflowBodyContext {
     }
     fn sleep(&self, ms: u64) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async move {
+            if self.authorization.in_step() {
+                return Err(ToolError::message(
+                    "ctx.sleep is only available in the workflow body.",
+                ));
+            }
             let sleep = self.ctx.sleep(chrono::Duration::milliseconds(ms as i64));
             let cancelled = self.abort.cancelled();
             futures::pin_mut!(sleep, cancelled);
@@ -368,6 +372,11 @@ impl WorkflowToolContext for WorkflowBodyContext {
         &self,
         options: WebhookOptions,
     ) -> Result<Box<dyn WorkflowWebhook>, ToolError> {
+        if self.authorization.in_step() {
+            return Err(ToolError::message(
+                "ctx.create_webhook is only available in the workflow body.",
+            ));
+        }
         Ok(Box::new(create_body_webhook(&self.ctx, options)))
     }
     fn step_with_context(
@@ -397,41 +406,36 @@ impl WorkflowToolContext for WorkflowBodyContext {
         let call_id = self.call_id.clone();
         let tool_name = self.tool_name.clone();
         let abort = self.abort.clone();
-        let future = self.ctx.step(name, input, move |step, input| {
-            let (captured, session, call_id, tool_name, abort, body) = (
-                captured.clone(),
-                session.clone(),
-                call_id.clone(),
-                tool_name.clone(),
-                abort.clone(),
-                body.clone(),
-            );
-            async move {
-                // The actual current step supplies its engine. No body/global runtime fallback.
-                let channel = crate::tools::channel_to::restore(
-                    step.engine().clone(),
-                    captured,
+        let native_body: super::step_auth::authorized_step::NativeStep =
+            Arc::new(move |step, input| {
+                let (captured, session, call_id, tool_name, abort, body) = (
+                    captured.clone(),
+                    session.clone(),
+                    call_id.clone(),
+                    tool_name.clone(),
                     abort.clone(),
-                )
-                .await
-                .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
-                let context = Arc::new(ChannelStepContext {
-                    session,
-                    call_id,
-                    tool_name,
-                    abort,
-                    channel,
-                });
-                body(input, context)
+                    body.clone(),
+                );
+                Box::pin(async move {
+                    // The actual current step supplies its engine. No body/global runtime fallback.
+                    let channel = crate::tools::channel_to::restore(
+                        step.engine().clone(),
+                        captured,
+                        abort.clone(),
+                    )
                     .await
-                    .map_err(|error| adam_workflow::StepError::Failed(error.to_string()))
-            }
-        });
-        Box::pin(async move {
-            future
-                .await
-                .map_err(|error| ToolError::message(error.to_string()))
-        })
+                    .map_err(|error| ToolError::message(error.to_string()))?;
+                    let context = Arc::new(ChannelStepContext {
+                        session,
+                        call_id,
+                        tool_name,
+                        abort,
+                        channel,
+                    });
+                    body(input, context).await
+                })
+            });
+        self.authorization.native_step(name, input, native_body)
     }
 
     fn step(
@@ -440,19 +444,7 @@ impl WorkflowToolContext for WorkflowBodyContext {
         input: JsonValue,
         body: WorkflowStepFn,
     ) -> BoxFuture<'_, Result<JsonValue, ToolError>> {
-        let future = self.ctx.step(name, input, move |_step, input| {
-            let body = body.clone();
-            async move {
-                body(input)
-                    .await
-                    .map_err(|error| adam_workflow::StepError::Failed(error.to_string()))
-            }
-        });
-        Box::pin(async move {
-            future
-                .await
-                .map_err(|error| ToolError::message(error.to_string()))
-        })
+        self.authorization.step(name, input, body)
     }
 }
 

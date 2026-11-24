@@ -266,6 +266,31 @@ The `name` identifies the step in the journal. A step can run more than once if 
 stops before its result is recorded, so pass an idempotency key to the upstream service when a
 duplicate would matter.
 
+### Credentials in a durable step
+
+Pass the original `Arc<dyn WorkflowToolContext>` into `ctx.step` when the step needs
+`ctx.get_token` or `ctx.require_auth`. Calling either method directly from the replayed
+workflow body returns an error. The step keeps the original verified requester; an ambient
+caller or a context captured from another workflow cannot replace it. The JSON input and
+output of `ctx.step` remain unchanged.
+
+A sign-in suspends the step while the body reports the challenge and waits for its callback.
+The provider exchange is reserved durably before dispatch. After completion, the body waits
+for the owner's acknowledgement before another step can expose the credential. The provider
+must retain its refresh grant so that the new step can look up the token; the runtime never
+journals a bearer or carries its token cache between steps. A provider that still requires
+sign-in after an acknowledged completion fails instead of repeating that exchange.
+
+Use one credential operation per step, then perform the protected work after `get_token`
+succeeds. Authored work before a credential lookup can run again when authorization resumes;
+use an idempotency key for effects that must tolerate retries. An exchange or acknowledgement
+whose result cannot be verified refuses further credential work in that invocation. Retained
+step outputs without native completion proof also fail safely.
+
+Keep `ctx.ask`, `ctx.agent`, `ctx.sleep` and `ctx.create_webhook` in the workflow body. They
+cannot create workflow control operations inside a step. Nested `ctx.step` calls compose
+within their actual enclosing native step and share its authorization boundary.
+
 ## Delegate work: `ctx.agent`
 
 Workflow tools can call a subagent and wait for its result:

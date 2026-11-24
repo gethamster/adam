@@ -9,16 +9,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const SIGNIN_WORKFLOW: &str = "workflow//session-channel//signin-person";
 static COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
 
-fn provider(name: &'static str) -> Arc<dyn Authorization> {
+type Grants = Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+static GRANTS: std::sync::OnceLock<Grants> = std::sync::OnceLock::new();
+pub(super) fn reset_provider() {
+    if let Some(grants) = GRANTS.get() {
+        grants.lock().unwrap().clear();
+    }
+    COMPLETIONS.store(0, Ordering::SeqCst);
+}
+fn provider(name: &'static str, grants: Grants) -> Arc<dyn Authorization> {
+    let completed_grants = grants.clone();
     define_interactive_authorization(InteractiveAuthorizationDefinition {
         display_name: Some(name.into()),
         connector: Some(name.into()),
         evict: None,
-        get_token: Arc::new(move |_| {
+        get_token: Arc::new(move |request| {
+            let key = serde_json::to_string(&(name, request.principal)).unwrap();
+            let granted = grants.lock().unwrap().contains(&key);
             Box::pin(async move {
-                // The body must replay its recorded sign-in before its callback token can
-                // be consumed by the native authorization context.
-                Err(ConnectionAuthError::required(name))
+                if granted {
+                    Ok(token())
+                } else {
+                    Err(ConnectionAuthError::required(name))
+                }
             })
         }),
         start_authorization: Arc::new(move |_, _| {
@@ -32,9 +45,12 @@ fn provider(name: &'static str) -> Arc<dyn Authorization> {
                 })
             })
         }),
-        complete_authorization: Arc::new(move |_| {
+        complete_authorization: Arc::new(move |request| {
+            let key = serde_json::to_string(&(name, request.principal)).unwrap();
+            let grants = completed_grants.clone();
             Box::pin(async move {
                 COMPLETIONS.fetch_add(1, Ordering::SeqCst);
+                grants.lock().unwrap().insert(key);
                 Ok(token())
             })
         }),
@@ -63,19 +79,34 @@ pub(super) fn compiled_tool() -> adam_compiler::manifest::CompiledToolDefinition
     }
 }
 pub(super) fn tool() -> ToolDefinition {
-    let body: WorkflowToolExecuteFn = Arc::new(|_, ctx| {
+    // Provider-owned refresh grants survive step context replacement; bearers do not.
+    let grants = GRANTS.get_or_init(Grants::default).clone();
+    let body: WorkflowToolExecuteFn = Arc::new(move |_, ctx| {
+        let grants = grants.clone();
         Box::pin(async move {
             for name in ["workflow-first", "workflow-second"] {
-                let result = ctx
-                    .get_token(
-                        provider(name),
-                        Some(ToolAuthOptions {
-                            auth_key: Some(name.into()),
-                            ..Default::default()
-                        }),
-                    )
-                    .await?;
-                assert_eq!(result.token, "private-workflow-fixture-token");
+                let (original, grants) = (ctx.clone(), grants.clone());
+                ctx.step(
+                    name,
+                    JsonValue::Null,
+                    Arc::new(move |_| {
+                        let (ctx, grants) = (original.clone(), grants.clone());
+                        Box::pin(async move {
+                            let result = ctx
+                                .get_token(
+                                    provider(name, grants),
+                                    Some(ToolAuthOptions {
+                                        auth_key: Some(name.into()),
+                                        ..Default::default()
+                                    }),
+                                )
+                                .await?;
+                            assert_eq!(result.token, "private-workflow-fixture-token");
+                            Ok(JsonValue::Null)
+                        })
+                    }),
+                )
+                .await?;
             }
             let request = |prompt: &str| ToolInputRequest {
                 prompt: prompt.into(),
@@ -161,7 +192,7 @@ async fn workflow_signins_and_partial_questions_hold_one_receiving_turn_until_re
     let partial = events(&runtime, &session).await;
     assert_held(&partial, &turn);
     let second = required(&partial, "workflow-second");
-    assert!(COMPLETIONS.load(Ordering::SeqCst) >= 1);
+    assert_eq!(COMPLETIONS.load(Ordering::SeqCst), 1);
     assert_eq!(
         partial
             .iter()
@@ -207,11 +238,10 @@ async fn workflow_signins_and_partial_questions_hold_one_receiving_turn_until_re
             .count(),
         2
     );
-    // This provider is a pure stub. The runtime currently re-enters completion on body
-    // replay; this journey qualifies turn ownership, not once-only provider I/O.
-    eprintln!(
-        "workflow_provider_completion_entries={}",
-        COMPLETIONS.load(Ordering::SeqCst)
+    assert_eq!(
+        COMPLETIONS.load(Ordering::SeqCst),
+        2,
+        "body replay must not repeat provider exchange"
     );
     let public = serde_json::to_string(&final_events).unwrap();
     assert!(

@@ -2257,8 +2257,9 @@
       "coverage": "complete",
       "review": {
         "status": "blocked",
-        "reason": "Additional scoped native boundary verified in docs/upstream/integration/eve-unproven-workflow-report-20261123.json. Full owning P1 acceptance remains open; zero whole-gap credit. Additional scoped native boundary verified in docs/upstream/integration/eve-remote-create-preflight-20261123.json. Full owning P1 acceptance remains open; zero whole-gap credit. Nested workflow two-sign-in/two-question and partial-answer journey plus exact native SDK human pauses verified with2624 distinct cases. Provider-completion replay remains open. Partial P1, zero whole credit; no Hamster deployment. See docs/upstream/integration/eve-nested-child-signin-20261123.json",
+        "reason": "Additional scoped native boundary verified in docs/upstream/integration/eve-authorized-workflow-steps-20261123.json. Full owning P1 acceptance remains open; zero whole-gap credit. Additional scoped native boundary verified in docs/upstream/integration/eve-unproven-workflow-report-20261123.json. Full owning P1 acceptance remains open; zero whole-gap credit. Additional scoped native boundary verified in docs/upstream/integration/eve-remote-create-preflight-20261123.json. Full owning P1 acceptance remains open; zero whole-gap credit. Nested workflow two-sign-in/two-question and partial-answer journey plus exact native SDK human pauses verified with2624 distinct cases. Provider-completion replay remains open. Partial P1, zero whole credit; no Hamster deployment. See docs/upstream/integration/eve-nested-child-signin-20261123.json",
         "evidence": [
+          "docs/upstream/integration/eve-authorized-workflow-steps-20261123.json",
           "docs/upstream/integration/eve-unproven-workflow-report-20261123.json",
           "docs/upstream/integration/eve-remote-create-preflight-20261123.json",
           "docs/upstream/integration/eve-nested-child-signin-20261123.json",

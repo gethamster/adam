@@ -31,12 +31,24 @@ async fn authorization_without_its_owner_fails_before_waiting_for_a_callback() {
                         }),
                     },
                 );
+                let original = ctx.clone();
                 let result = ctx
-                    .get_token(
-                        provider,
-                        Some(ToolAuthOptions {
-                            auth_key: Some("owner-boundary".into()),
-                            ..Default::default()
+                    .step(
+                        "credential",
+                        Value::Null,
+                        Arc::new(move |_| {
+                            let (ctx, provider) = (original.clone(), provider.clone());
+                            Box::pin(async move {
+                                ctx.get_token(
+                                    provider,
+                                    Some(ToolAuthOptions {
+                                        auth_key: Some("owner-boundary".into()),
+                                        ..Default::default()
+                                    }),
+                                )
+                                .await?;
+                                panic!("an absent owner cannot release a bearer")
+                            })
                         }),
                     )
                     .await;
@@ -119,30 +131,32 @@ async fn required_owner_delivery_reconciles_a_lost_commit_ack_and_completion_ref
                             })
                         }),
                     });
+                let original = ctx.clone();
                 let result = ctx
-                    .get_token(
-                        provider.clone(),
-                        Some(ToolAuthOptions {
-                            auth_key: Some("owner-boundary".into()),
-                            ..Default::default()
+                    .step(
+                        "credential",
+                        Value::Null,
+                        Arc::new(move |_| {
+                            let (ctx, provider) = (original.clone(), provider.clone());
+                            Box::pin(async move {
+                                let options = Some(ToolAuthOptions {
+                                    auth_key: Some("owner-boundary".into()),
+                                    ..Default::default()
+                                });
+                                let error = ctx
+                                    .get_token(provider.clone(), options.clone())
+                                    .await
+                                    .expect_err("no bearer before owner ACK");
+                                assert!(
+                                    ctx.get_token(provider, options).await.is_err(),
+                                    "caught error cannot expose a cached bearer"
+                                );
+                                Err(error.into())
+                            })
                         }),
                     )
                     .await;
-                let error = result.expect_err(
-                    "an unacknowledged completion cannot return a bearer to authored work",
-                );
-                assert!(
-                    ctx.get_token(
-                        provider,
-                        Some(ToolAuthOptions {
-                            auth_key: Some("owner-boundary".into()),
-                            ..Default::default()
-                        })
-                    )
-                    .await
-                    .is_err(),
-                    "catching a report failure must not expose a cached bearer on retry"
-                );
+                let error = result.expect_err("owner exit must fail outside the native step");
                 Ok(ToolOutcome::Value(json!({"error":error.to_string()})))
             })
         }),

@@ -348,6 +348,10 @@ async fn setup_named_count(
     let adapter = channel();
     clear_compiled_runtime_agent_bundle_cache();
     let (engine, runtime) = harness().await;
+    if matches!(tool_name, "signin_person" | "nested_person") {
+        // The compiled bundle is installed once; each test owns a fresh provider account.
+        workflow_signin::reset_provider();
+    }
     // Install the actual tier directly; the unrelated baseline counting decorator does not
     // implement question withdrawal. All owner/proxy/channel operations here are production.
     let tier = adam_subagents::runtime::SubagentChildRuntime::new(SubagentTierConfig::new(

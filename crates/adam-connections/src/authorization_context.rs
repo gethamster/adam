@@ -14,7 +14,9 @@ use adam_definitions::tool::{ToolError, ToolOutcome};
 use adam_protocol::SessionAuthContext;
 use parking_lot::Mutex;
 
-use crate::scoped_authorization::{AuthorizationExecution, PrincipalBinding, ScopedAuthorization};
+use crate::scoped_authorization::{
+    AuthorizationExecution, CompleteAuthorizationFn, PrincipalBinding, ScopedAuthorization,
+};
 
 /// Remembers which anonymous inline provider a scope already used, so a second unnamed provider
 /// is rejected instead of silently sharing the first one's callback URL.
@@ -44,8 +46,18 @@ impl AuthorizationContext {
         scope: impl Into<String>,
         bound_responder: Option<SessionAuthContext>,
     ) -> Self {
+        Self::with_principal_snapshot_and_completion(scope, bound_responder, None)
+    }
+
+    /// A native durable step supplies its completion boundary without changing the requester.
+    #[doc(hidden)]
+    pub fn with_principal_snapshot_and_completion(
+        scope: impl Into<String>,
+        bound_responder: Option<SessionAuthContext>,
+        completion: Option<CompleteAuthorizationFn>,
+    ) -> Self {
         Self {
-            execution: Arc::new(AuthorizationExecution::default()),
+            execution: Arc::new(AuthorizationExecution::new(completion)),
             inline_auth_state: InlineAuthState::default(),
             scope: scope.into(),
             bound_responder,

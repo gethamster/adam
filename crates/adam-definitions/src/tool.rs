@@ -395,7 +395,10 @@ pub trait WorkflowToolContext: ToolContext {
     }
 
     /// Runs `body` as a durable step (a `"use step"` function): at least once, with its result
-    /// journaled so a replayed body never repeats the side effect.
+    /// journaled so a replayed body never repeats a completed step. Capture the original
+    /// `Arc<dyn WorkflowToolContext>` for credential lookup inside the step; credentials are
+    /// unavailable in the replayed body. Authorization can re-enter authored code before a
+    /// successful credential lookup, so protect earlier side effects with idempotency keys.
     fn step(
         &self,
         name: &str,

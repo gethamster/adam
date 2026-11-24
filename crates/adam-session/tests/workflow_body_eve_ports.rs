@@ -579,3 +579,6 @@ async fn copied_call_identity_and_unavailable_sources_refuse_before_the_channel_
 
 #[path = "workflow_body_eve_ports/authorization_owner.rs"]
 mod authorization_owner;
+
+#[path = "workflow_body_eve_ports/authorized_steps.rs"]
+mod authorized_steps;
