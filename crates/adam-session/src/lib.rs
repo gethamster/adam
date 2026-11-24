@@ -9,7 +9,7 @@
 //! Module names mirror eve's file names one-to-one so the two trees can be reviewed side by
 //! side. Two eve families are intentionally absent: `session/handoff*.ts` (adam's engine gives
 //! streams that outlive their run, so a session never has to move its stream to a successor) and
-//! `legacy-session/*` (there is no older adam wire format to import).
+//! `legacy-session/*` (retained events are converted read-only by `adam-protocol::current_history`).
 
 // The session tier is an I/O crate: the `SessionRuntime` ingress, its steps and the workflow-tool
 // bridge all touch the world. Determinism is enforced where it matters — the workflow bodies in

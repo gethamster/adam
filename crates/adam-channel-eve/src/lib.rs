@@ -22,6 +22,7 @@ pub mod activity_observer_request;
 pub mod audience;
 pub mod channel;
 pub mod create_request;
+mod descendant_stream;
 pub mod framework_routes;
 pub mod host_context;
 pub mod request;

@@ -42,7 +42,7 @@ pub async fn snapshot_ndjson_events(
     options: GetEventStreamOptions,
 ) -> Result<EventStream, BoxError> {
     Ok(parse_ndjson_event_chunks(
-        snapshot_chunks(store, run_id, options).await?,
+        snapshot_chunks(store, run_id, options, 256).await?,
     ))
 }
 
@@ -50,6 +50,7 @@ async fn snapshot_chunks(
     store: SharedStore,
     run_id: &str,
     options: GetEventStreamOptions,
+    page_size: u64,
 ) -> Result<BoxStream<'static, Result<Bytes, BoxError>>, BoxError> {
     let name = adam_workflow::stream_name(None);
     let tail = store.stream_info(run_id, &name).await?.tail_index;
@@ -87,7 +88,7 @@ async fn snapshot_chunks(
         state,
         move |(store, run_id, name, mut next, mut buffered, mut budget)| async move {
             if buffered.is_empty() && next < end {
-                let limit = (end - next).min(256) as usize;
+                let limit = (end - next).min(page_size) as usize;
                 let page = store.stream_chunks(&run_id, &name, next, limit).await?;
                 if page.start_index != next || page.chunks.is_empty() || page.chunks.len() > limit {
                     return Err::<_, BoxError>(
@@ -124,7 +125,7 @@ pub async fn snapshot_current_history(
     start_index: Option<i64>,
 ) -> Result<adam_channel::runtime::CurrentHistorySnapshot, BoxError> {
     use adam_protocol::current_history::CurrentHistoryReader;
-    let chunks = snapshot_chunks(store, run_id, GetEventStreamOptions::default()).await?;
+    let chunks = snapshot_chunks(store, run_id, GetEventStreamOptions::default(), 256).await?;
     let mut records = parse_ndjson_stream(chunks, std::convert::identity);
     let mut reader = CurrentHistoryReader::default();
     let mut position = 0_u64;
@@ -174,4 +175,24 @@ pub async fn snapshot_current_history(
         tail_index,
         lines: Box::pin(futures::stream::iter(lines.into_iter().map(Ok))),
     })
+}
+
+/// Reads the selected original event slot, decoding only its required physical prefix.
+/// Single-chunk pages and early cancellation avoid scanning later events for a matching child.
+pub async fn snapshot_history_record(
+    store: SharedStore,
+    run_id: &str,
+    position: u64,
+) -> Result<Option<serde_json::Value>, BoxError> {
+    let chunks = snapshot_chunks(store, run_id, GetEventStreamOptions::default(), 1).await?;
+    let mut records = parse_ndjson_stream(chunks, std::convert::identity);
+    let mut index = 0_u64;
+    while let Some(record) = records.next().await {
+        let record = record?;
+        if index == position {
+            return Ok(Some(record));
+        }
+        index = index.checked_add(1).ok_or("History position overflow.")?;
+    }
+    Ok(None)
 }

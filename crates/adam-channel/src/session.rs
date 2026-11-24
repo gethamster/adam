@@ -422,6 +422,16 @@ impl Session {
             .await
     }
 
+    /// Reads the exact original committed slot used to prove a recorded child relationship.
+    pub async fn get_session_history_record(
+        &self,
+        position: u64,
+    ) -> Result<Option<adam_protocol::JsonValue>, BoxError> {
+        self.runtime
+            .get_session_history_record(&self.id, position)
+            .await
+    }
+
     pub async fn get_event_stream(
         &self,
         options: GetEventStreamOptions,

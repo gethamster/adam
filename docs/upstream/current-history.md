@@ -41,3 +41,31 @@ attachments, imported history, clear and compaction, including every cursor.
 Native tests exercise memory and reopened SQLite stores and the finite HTTP
 response. These checks do not qualify deployed SDK consumers or live protocol
 interoperability.
+
+## Verified local descendants
+
+Profile 27 adds `GET /eve/v1/session/:sessionId/descendants/stream` with a JSON
+`children` query of `{sessionId, position}` hops. Authenticate and authorize the
+root session before interpreting the path or reading child records. Each hop
+must match a child opening in exactly its selected committed source slot. Modern
+sessions read one physical current line; retained sessions decode only the raw
+prefix required to reach the selected original event. An unrelated, unknown or
+missing slot cannot substitute a later opening. Duplicate or malformed current
+introductions are rejected. No derived projection is written back to history.
+
+Paths are limited to eight hops, 4096 UTF-16 code units and 256 code units per
+session ID, with safe nonnegative integral positions. Resolution has a ten-second
+deadline and follows caller cancellation. Cycles return `422`, expired records
+return `410`, and unavailable proofs return `404`. A successful local response
+carries `x-eve-observation-key: ["local","sessionId"]` as JSON. Read offsets for
+the final child retain that child's own namespace. Scheduler session restrictions
+are preserved.
+
+Only canonical local child stream paths are supported. Remote/proxy openings
+return `422` before credential resolution or network forwarding. The existing
+remote subagent route and client/remote protocol guards remain unchanged. The
+native current publisher's full call/task/child lifecycle and live old-session
+follow remain separate requirements; a valid reader of current child facts does
+not establish that every native producer publishes them yet. Public coordinates
+alone never authorize a child read: root authorization and the exact committed
+opening are both required.

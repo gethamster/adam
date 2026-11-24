@@ -257,6 +257,16 @@ pub trait Runtime: Send + Sync {
         Err(crate::delivery::DeliveryRuntimeError::UnsupportedSession.into())
     }
 
+    /// Reads one exact committed observation slot without following the tail or selecting a
+    /// later record. The namespace is the session's native current or retained-history stream.
+    async fn get_session_history_record(
+        &self,
+        _session_id: &str,
+        _position: u64,
+    ) -> Result<Option<adam_protocol::JsonValue>, BoxError> {
+        Err(crate::delivery::DeliveryRuntimeError::UnsupportedSession.into())
+    }
+
     /// Starts a new run from a flat platform-shape input.
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError>;
 

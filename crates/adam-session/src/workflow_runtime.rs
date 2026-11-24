@@ -1211,6 +1211,40 @@ impl Runtime for SessionRuntime {
             .await
     }
 
+    async fn get_session_history_record(
+        &self,
+        id: &str,
+        position: u64,
+    ) -> Result<Option<adam_protocol::JsonValue>, BoxError> {
+        self.assert_history_readable(id).await?;
+        if !self.has_session_publication_baseline(id).await? {
+            return crate::ndjson_stream::snapshot_history_record(
+                self.engine.store().clone(),
+                id,
+                position,
+            )
+            .await;
+        }
+        let name = adam_workflow::store::SESSION_LINES_STREAM;
+        let tail = self.engine.store().stream_info(id, name).await?.tail_index;
+        if tail < 0 || position > tail as u64 {
+            return Ok(None);
+        }
+        let page = self
+            .engine
+            .store()
+            .stream_chunks(id, name, position, 1)
+            .await?;
+        if page.start_index != position || page.chunks.len() != 1 {
+            return Err("Committed session history slot is unavailable.".into());
+        }
+        let bytes = &page.chunks[0];
+        if bytes.len() > adam_protocol::MAX_SESSION_LINE_BYTES {
+            return Err("Committed session history slot exceeds its byte limit.".into());
+        }
+        Ok(Some(serde_json::from_slice(bytes)?))
+    }
+
     async fn describe_authored_tools(
         &self,
         owner: adam_channel::invoke_tool::AuthoredToolRouteOwner,

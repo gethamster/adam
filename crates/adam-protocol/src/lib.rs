@@ -25,6 +25,7 @@ pub mod current_history;
 pub mod delivery;
 pub mod delivery_projection;
 pub mod delivery_receipt;
+pub mod descendant_observation;
 pub mod dev_client_address;
 pub mod errors;
 pub mod event_dedupe;

@@ -275,6 +275,15 @@ impl Runtime for FreshScheduleRuntime {
             .await
     }
 
+    async fn get_session_history_record(
+        &self,
+        id: &str,
+        position: u64,
+    ) -> Result<Option<adam_protocol::JsonValue>, BoxError> {
+        self.require_created(id)?;
+        self.runtime.get_session_history_record(id, position).await
+    }
+
     async fn create_session(&self, input: RunInput) -> Result<RunHandle, BoxError> {
         let input = self.prepare(input)?;
         let handle = self.runtime.create_session(input).await?;

@@ -66,6 +66,22 @@ async fn assert_blocked(h: &Harness, status: StatusCode, history_status: StatusC
         assert_eq!(h.control(control, None).await.status, status, "{control}");
     }
     assert_eq!(h.stream("").await.status, history_status);
+    assert_eq!(
+        h.fire(
+            Method::GET,
+            adam_protocol::routes::EVE_DESCENDANT_STREAM_ROUTE_PATTERN,
+            ChannelRequest::new(
+                Method::GET,
+                "https://eve.test/stream?children=malformed"
+                    .parse()
+                    .unwrap()
+            )
+            .with_header(adam_protocol::EVE_STREAM_VERSION_HEADER, "27")
+        )
+        .await
+        .status,
+        history_status
+    );
     let params = [
         ("parentSessionId", SESSION_ID),
         ("callId", "call"),
@@ -87,6 +103,8 @@ async fn assert_blocked(h: &Harness, status: StatusCode, history_status: StatusC
     );
     assert!(h.runtime.commands().is_empty());
     assert!(h.runtime.stream_calls.lock().is_empty());
+    assert!(h.runtime.history_reads.lock().is_empty());
+    assert!(h.runtime.history_snapshot_reads.lock().is_empty());
 }
 
 #[tokio::test]

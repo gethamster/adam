@@ -89,6 +89,14 @@ pub enum Scripted {
 /// Records what the eve routes dispatch and answers from scripted results.
 #[derive(Default)]
 pub struct MockRuntime {
+    pub history_support: AtomicBool,
+    pub history_wait: AtomicBool,
+    pub history_expired: AtomicBool,
+    pub history_cancelled: Arc<AtomicBool>,
+    pub history_records: Mutex<BTreeMap<(String, u64), JsonValue>>,
+    pub history_reads: Mutex<Vec<(String, u64)>>,
+    pub history_snapshots: Mutex<BTreeMap<String, Vec<JsonValue>>>,
+    pub history_snapshot_reads: Mutex<Vec<String>>,
     /// `(session id, command)` for every fixed-session command.
     pub commands: Mutex<Vec<(String, SessionCommand)>>,
     /// Scripted answers, consumed in order before falling back to "accepted".
@@ -159,6 +167,51 @@ impl Drop for DropFlag {
 
 #[async_trait]
 impl Runtime for MockRuntime {
+    fn supports_delivery_publication(&self) -> bool {
+        self.history_support.load(Ordering::SeqCst)
+    }
+    async fn get_session_history_record(
+        &self,
+        id: &str,
+        position: u64,
+    ) -> Result<Option<JsonValue>, BoxError> {
+        self.history_reads.lock().push((id.into(), position));
+        if self.history_expired.load(Ordering::SeqCst) {
+            return Err(adam_workflow::WorldError::RunExpired(id.into()).into());
+        }
+        if self.history_wait.load(Ordering::SeqCst) {
+            let _guard = DropFlag(self.history_cancelled.clone());
+            return std::future::pending().await;
+        }
+        Ok(self
+            .history_records
+            .lock()
+            .get(&(id.into(), position))
+            .cloned())
+    }
+    async fn get_current_history_snapshot(
+        &self,
+        id: &str,
+        start: Option<i64>,
+    ) -> Result<adam_channel::runtime::CurrentHistorySnapshot, BoxError> {
+        self.history_snapshot_reads.lock().push(id.into());
+        let lines = self
+            .history_snapshots
+            .lock()
+            .get(id)
+            .cloned()
+            .ok_or("missing snapshot")?;
+        let tail_index = lines.len() as i64 - 1;
+        Ok(adam_channel::runtime::CurrentHistorySnapshot {
+            tail_index,
+            lines: Box::pin(futures::stream::iter(
+                lines
+                    .into_iter()
+                    .skip(start.unwrap_or(0).max(0) as usize)
+                    .map(|v| Ok(adam_protocol::ndjson::encode_ndjson_line(&v))),
+            )),
+        })
+    }
     async fn create_session(&self, _input: RunInput) -> Result<RunHandle, BoxError> {
         Err("the eve routes create sessions through RouteSessionCreator".into())
     }

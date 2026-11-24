@@ -20,6 +20,8 @@ pub const EVE_SESSION_CLEAR_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/cl
 pub const EVE_SESSION_END_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/end";
 pub const EVE_SESSION_RESET_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/reset";
 pub const EVE_SESSION_STREAM_ROUTE_PATTERN: &str = "/eve/v1/session/:sessionId/stream";
+pub const EVE_DESCENDANT_STREAM_ROUTE_PATTERN: &str =
+    "/eve/v1/session/:sessionId/descendants/stream";
 pub const EVE_SUBAGENT_STREAM_ROUTE_PATTERN: &str =
     "/eve/v1/session/:parentSessionId/subagents/:callId/:childSessionId/stream";
 pub const EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN: &str = "/eve/v1/dev/schedules/:scheduleId";
@@ -104,6 +106,12 @@ pub fn create_eve_session_reset_route_path(session_id: &str) -> String {
 pub fn create_eve_session_stream_route_path(session_id: &str) -> String {
     format!(
         "{EVE_SESSION_ROUTE_PATH}/{}/stream",
+        encode_uri_component(session_id)
+    )
+}
+pub fn create_eve_descendant_stream_route_path(session_id: &str) -> String {
+    format!(
+        "{EVE_SESSION_ROUTE_PATH}/{}/descendants/stream",
         encode_uri_component(session_id)
     )
 }

@@ -6,6 +6,50 @@ use adam_channel::session::{SessionSendOptions, create_session};
 use adam_protocol::{DeliveryOutcome, StepInput};
 
 const KIND: &str = "native-adapted-consumption";
+
+#[tokio::test]
+async fn exact_history_records_use_the_real_modern_physical_namespace() {
+    let h = harness().await;
+    let admitted = h
+        .runtime
+        .create_delivery(run_input("exact record", "exact-history-record"))
+        .await
+        .unwrap();
+    let id = admitted.receipt.session_id;
+    drive(&h.engine, &id).await;
+    assert!(
+        h.runtime
+            .has_session_publication_baseline(&id)
+            .await
+            .unwrap()
+    );
+    let tail = h.runtime.get_session_line_tail(&id).await.unwrap();
+    assert!(tail >= 0);
+    let mut lines = h
+        .runtime
+        .get_session_lines(&id, Default::default())
+        .await
+        .unwrap();
+    for position in 0..=tail {
+        let raw = lines.next().await.unwrap().unwrap();
+        let expected: Value = serde_json::from_slice(&raw).unwrap();
+        assert!(expected.get("facts").is_some());
+        assert_eq!(
+            h.runtime
+                .get_session_history_record(&id, position as u64)
+                .await
+                .unwrap(),
+            Some(expected)
+        );
+    }
+    assert!(
+        h.runtime
+            .get_session_history_record(&id, tail as u64 + 1)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
 struct SelectiveDelivery;
 impl AdapterBehavior for SelectiveDelivery {
     fn has_deliver(&self) -> bool {

@@ -508,6 +508,10 @@ fn routes(input: Arc<EveChannelInput>, upload_policy: Arc<UploadPolicy>) -> Vec<
         let input = input.clone();
         move |request, args| subagent_stream_route(input.clone(), request, args)
     }));
+    routes.push(get(EVE_DESCENDANT_STREAM_ROUTE_PATTERN, {
+        let input = input.clone();
+        move |request, args| descendant_stream_route(input.clone(), request, args)
+    }));
     routes
 }
 
@@ -1222,6 +1226,28 @@ async fn stream_route(
         return Ok(create_delivery_stream_response(&request, &session).await);
     }
     Ok(create_session_stream_response(&request, &session).await)
+}
+
+async fn descendant_stream_route(
+    input: Arc<EveChannelInput>,
+    request: ChannelRequest,
+    args: RouteHandlerArgs,
+) -> Result<ChannelResponse, BoxError> {
+    let modern = try_response!(delivery_profile(&request));
+    let auth_result = try_response!(session_request_auth(&request, &input.auth).await?);
+    let session_id = try_response!(require_session_id(&args.params));
+    try_response!(
+        require_session_owner_with_expired_metadata(&input, &args, &session_id, &auth_result, true)
+            .await
+    );
+    if !modern {
+        return Ok(crate::descendant_stream::unavailable(
+            "unsupported",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ));
+    }
+    let root = (args.attach_session)(&session_id);
+    Ok(crate::descendant_stream::descendant_stream_response(request, args, root).await)
 }
 
 async fn subagent_stream_route(

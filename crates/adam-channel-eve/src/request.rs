@@ -379,7 +379,9 @@ pub async fn create_session_stream_response(
 }
 
 /// Only native errors carry expiry control; text and serialized error names are ordinary data.
-fn session_history_error_response(error: &(dyn std::error::Error + 'static)) -> ChannelResponse {
+pub(crate) fn session_history_error_response(
+    error: &(dyn std::error::Error + 'static),
+) -> ChannelResponse {
     let mut cause = Some(error);
     for _ in 0..16 {
         let Some(error) = cause else { break };
