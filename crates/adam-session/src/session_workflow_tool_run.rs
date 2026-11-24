@@ -339,6 +339,12 @@ pub async fn record_terminal_task_view(
     if !view.status().is_terminal() {
         return Ok(None);
     }
+    // An inbound/public view cannot end a known current task before its own native owner.
+    if !crate::session::delivery_publication::task_publication::publish_ended(cursor, &entry, &view)
+        .await?
+    {
+        return Ok(None);
+    }
 
     withdraw::withdraw_finished_run_questions(
         cursor,

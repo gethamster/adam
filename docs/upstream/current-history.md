@@ -131,3 +131,37 @@ their existing adapter path; this slice publishes lifecycle and capability
 metadata without copying raw arguments, output, principals or credentials into
 new public facts. Full current human-interaction and client/remote contracts
 remain open.
+
+
+## Native authored background tasks
+
+An authored background tool is distinct from an inline executor. Its initial
+receipt does not settle its call. The actual runner retains cleared execution
+privately; the session publishes `task.started` and its initiating `call.started`
+in one commit after the native turn result has committed the task index and
+before sending Ready. An approved start settles its known interaction in that
+same commit. The original execution caller remains independent of the verified
+approval responder.
+
+The task is an independent root. Its originating model and turn may end while
+its call remains task-owned. Completion, failure and cancellation come from a
+terminal record written by the native task owner before its notification. The
+private record binds the complete terminal view, including output and usage;
+its digest is drift evidence, never execution or caller authority. A premature
+public terminal view cannot end known native work. Observed terminal sources
+are retained on the parent before publication, so cold replay does not require
+inventing an introduction or deriving completion from a missing worker.
+
+Source validation, the physical publication journal and step/attempt writer
+fences remain in force. Parsing is reused only within one immutable native read,
+with exact bytes checked before reuse. Unknown historical task prefixes are not
+backfilled. Public task facts expose lifecycle metadata; raw results, arguments,
+principals and credentials stay out of these new facts.
+
+This slice covers compiled authored background tools at the root agent. Blocking,
+framework, agent, nested and provider-managed call production, task references,
+full human interactions, authoritative retirement and current remote/client
+interoperability remain open. The inherited multi-task fixture's debug coordination
+timeout is retained as a verification limit, with the same failure reproduced on
+canonical source. Native producer proof and component CLI publication do not
+qualify a deployed SDK consumer or tenant.

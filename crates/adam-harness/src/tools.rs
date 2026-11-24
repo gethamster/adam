@@ -88,6 +88,12 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
         )
         .with_output_schema(definition.output_schema.clone());
         tool.execute = wrap_tool_execute(definition, input.background_batch);
+        if definition.is_background() {
+            tool.background_task = Some(crate::execute_tool::PreparedRuntimeWorkflowTask {
+                node_id: definition.node_id.clone(),
+                workflow_id: require_background_workflow_id(definition)?,
+            });
+        }
         tool.requires_completed_answer =
             definition.workflow_id.is_some() || definition.runtime_action.is_some();
         if definition.workflow_id.is_some() && !definition.is_background() {

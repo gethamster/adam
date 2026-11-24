@@ -2,7 +2,7 @@
 use super::model_publication::{atomic_model_line, current_facts, owning_turn};
 use super::{DeliveryCapture, DeliveryState, SourceDetail, invalid, publish_with_detail};
 use crate::error::SessionResult;
-use crate::session::delivery_state::{SourceBinding, publication_owner};
+use crate::session::delivery_state::publication_owner;
 use adam_harness::native_call_publication::{
     NativeCallClearance, NativeCallObservation, NativeCallOutcome, NativeCallTransition,
 };
@@ -13,13 +13,18 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
-struct CallRow {
-    request: RuntimeActionRequest,
-    turn: String,
-    run: String,
-    started: bool,
-    outcome: Option<NativeCallOutcome>,
-    order: usize,
+pub(super) struct CallRow {
+    pub(super) request: RuntimeActionRequest,
+    pub(super) turn: String,
+    pub(super) native_turn: String,
+    pub(super) run: String,
+    pub(super) started: bool,
+    pub(super) background: Option<adam_harness::execute_tool::PreparedRuntimeWorkflowTask>,
+    pub(super) task_id: Option<String>,
+    pub(super) task_run_id: Option<String>,
+    pub(super) cleared: Option<(NativeCallClearance, Option<Box<SessionDeliveryDecision>>)>,
+    pub(super) outcome: Option<NativeCallOutcome>,
+    pub(super) order: usize,
 }
 fn name(request: &RuntimeActionRequest) -> SessionResult<&str> {
     match request {
@@ -32,13 +37,14 @@ fn name(request: &RuntimeActionRequest) -> SessionResult<&str> {
         _ => Err(invalid()),
     }
 }
-fn fact(kind: &str, row: &CallRow, data: JsonValue) -> SessionResult<JsonValue> {
+pub(super) fn fact(kind: &str, row: &CallRow, data: JsonValue) -> SessionResult<JsonValue> {
     Ok(serde_json::to_value(SessionRecord {
         record_type: kind.into(),
         data,
         scope: Some(SessionScope {
             turn_id: Some(row.turn.clone()),
             run_id: Some(row.run.clone()),
+            task_id: row.task_id.clone(),
             ..Default::default()
         }),
     })?)
@@ -60,7 +66,7 @@ fn outcome(value: NativeCallOutcome) -> &'static str {
         NativeCallOutcome::Abandoned => "abandoned",
     }
 }
-fn settled(row: &CallRow, disposition: NativeCallOutcome) -> SessionResult<JsonValue> {
+pub(super) fn settled(row: &CallRow, disposition: NativeCallOutcome) -> SessionResult<JsonValue> {
     fact(
         "call.settled",
         row,
@@ -100,7 +106,7 @@ fn interaction(
     }
     pending.into_keys().next().ok_or_else(invalid)
 }
-fn approved(row: &CallRow, id: &str) -> SessionResult<JsonValue> {
+pub(super) fn approved(row: &CallRow, id: &str) -> SessionResult<JsonValue> {
     fact(
         "interaction.settled",
         row,
@@ -115,7 +121,7 @@ fn closure_outcome(ending: &JsonValue) -> NativeCallOutcome {
     }
 }
 
-fn clearance(
+pub(super) fn clearance(
     state: &DeliveryState,
     row: &CallRow,
     kind: NativeCallClearance,
@@ -170,6 +176,7 @@ fn closures(
         .iter()
         .filter(|(id, r)| {
             r.outcome.is_none()
+                && r.task_id.is_none()
                 && !already.contains(*id)
                 && (turn == Some(r.turn.as_str()) || run == Some(r.run.as_str()))
         })
@@ -177,15 +184,14 @@ fn closures(
     selected.sort_by_key(|(_, r)| std::cmp::Reverse(r.order));
     selected.into_iter().map(|(id, _)| id.clone()).collect()
 }
-fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
+pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
     let mut rows = BTreeMap::<String, CallRow>::new();
     let mut closed = BTreeSet::new();
     for (order, entry) in state.records.iter().enumerate() {
         let SessionJournalRecord::Publication(record) = entry else {
             continue;
         };
-        let binding: SourceBinding =
-            serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+        let binding = state.source_binding(record)?;
         let facts = current_facts(record)?;
         let calls: Vec<_> = facts
             .iter()
@@ -198,12 +204,38 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
         } = &binding.detail
         {
             let owner = publication_owner(state, &binding, record)?;
+            let mut expected = Vec::new();
+            if let NativeCallTransition::BackgroundCleared {
+                request,
+                clearance: kind,
+            } = transition.as_ref()
+            {
+                let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
+                if row.request != *request
+                    || row.background.is_none()
+                    || row.started
+                    || row.outcome.is_some()
+                    || row.cleared.is_some()
+                    || closed.contains(&row.turn)
+                    || !facts.is_empty()
+                    || !record.appends.is_empty()
+                {
+                    return Err(invalid());
+                }
+                clearance(state, row, *kind, decision.as_deref(), order)?;
+                row.cleared = Some((*kind, decision.clone()));
+                continue;
+            }
             if !atomic_model_line(record) {
                 return Err(invalid());
             }
-            let mut expected = Vec::new();
             let call_fact = match transition.as_ref() {
-                NativeCallTransition::Requested { model, request } => {
+                NativeCallTransition::BackgroundCleared { .. } => return Err(invalid()),
+                NativeCallTransition::Requested {
+                    model,
+                    request,
+                    background,
+                } => {
                     name(request)?;
                     let turn = owning_turn(state, model, &owner, order)?;
                     if rows.contains_key(request.call_id())
@@ -215,8 +247,13 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
                     let row = CallRow {
                         request: request.clone(),
                         turn,
+                        native_turn: model.turn_id.clone(),
                         run: model.attempt_id.clone(),
                         started: false,
+                        background: background.clone(),
+                        task_id: None,
+                        task_run_id: None,
+                        cleared: None,
                         outcome: None,
                         order,
                     };
@@ -231,6 +268,8 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
                     let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
                     if row.request != *request
                         || row.started
+                        || row.background.is_some()
+                        || row.task_id.is_some()
                         || row.outcome.is_some()
                         || closed.contains(&row.turn)
                     {
@@ -281,6 +320,11 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, CallRow>> {
             if facts != expected {
                 return Err(invalid());
             }
+        } else if matches!(
+            binding.detail,
+            SourceDetail::TaskStarted { .. } | SourceDetail::TaskEnded { .. }
+        ) {
+            super::task_publication::fold(state, &binding, record, &facts, &mut rows)?;
         } else {
             let mut expected = Vec::new();
             for ending in &facts {
@@ -365,8 +409,57 @@ impl DeliveryCapture {
         let mut decision = None;
         let mut delta = SessionTerminalDelta::default();
         let mut prefix = Vec::new();
+        if let NativeCallTransition::BackgroundCleared {
+            request,
+            clearance: kind,
+        } = &transition
+        {
+            let row = rows.get(request.call_id()).ok_or_else(invalid)?;
+            if row.request != *request
+                || row.background.is_none()
+                || row.started
+                || row.outcome.is_some()
+                || self.0.owner_turn.lock().as_deref() != Some(row.turn.as_str())
+            {
+                return Err(invalid());
+            }
+            if let Some((saved, _)) = &row.cleared {
+                return if saved == kind {
+                    Ok(())
+                } else {
+                    Err(invalid())
+                };
+            }
+            if *kind == NativeCallClearance::AcceptedResponse {
+                let id = interaction(&state, request.call_id(), &row.turn, state.records.len())?;
+                decision = self.0.decisions.lock().iter().rev().find(|d| d.request_id == id && matches!(d.outcome, SessionDeliveryDecisionOutcome::ApprovalSettled { outcome: adam_harness::approval_candidates::ApprovalSettlementOutcome::Allowed, .. })).cloned().map(Box::new);
+            }
+            clearance(&state, row, *kind, decision.as_deref(), state.records.len())?;
+            publish_with_detail(
+                &self.0.step,
+                &self.0.input,
+                *ordinal,
+                delta,
+                Vec::new(),
+                Vec::new(),
+                SourceDetail::NativeCall {
+                    transition: Box::new(transition),
+                    decision,
+                },
+                Vec::new(),
+            )
+            .await?
+            .ok_or_else(invalid)?;
+            *ordinal += 1;
+            return Ok(());
+        }
         let call_fact = match &transition {
-            NativeCallTransition::Requested { model, request } => {
+            NativeCallTransition::BackgroundCleared { .. } => return Err(invalid()),
+            NativeCallTransition::Requested {
+                model,
+                request,
+                background,
+            } => {
                 let turn = owning_turn(&state, model, &owner, state.records.len())?;
                 if rows.contains_key(request.call_id()) {
                     return Err(invalid());
@@ -383,8 +476,13 @@ impl DeliveryCapture {
                 requested(&CallRow {
                     request: request.clone(),
                     turn,
+                    native_turn: model.turn_id.clone(),
                     run: model.attempt_id.clone(),
                     started: false,
+                    background: background.clone(),
+                    task_id: None,
+                    task_run_id: None,
+                    cleared: None,
                     outcome: None,
                     order: state.records.len(),
                 })?
@@ -395,6 +493,8 @@ impl DeliveryCapture {
             } => {
                 let row = rows.get(request.call_id()).ok_or_else(invalid)?;
                 if row.request != *request
+                    || row.background.is_some()
+                    || row.task_id.is_some()
                     || row.outcome.is_some()
                     || self.0.owner_turn.lock().as_deref() != Some(row.turn.as_str())
                 {

@@ -360,7 +360,7 @@ impl SessionExecution {
                         session_state: Some(background_state),
                     })
                     .await?;
-                crate::tasks::parent::delegate::publish_committed_task_receipts(
+                crate::tasks::parent::delegate::publish_committed_task_receipts_with_source(
                     cursor,
                     self.children.as_ref(),
                     super::event_sink::HookTurnCancellation::Active {
@@ -368,6 +368,7 @@ impl SessionExecution {
                         abort: turn.abort.clone(),
                     },
                     result.fields.background_tasks.as_deref().unwrap_or(&[]),
+                    Some(&completed_source),
                 )
                 .await?;
                 self.acknowledge_delegated_tasks(

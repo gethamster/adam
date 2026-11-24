@@ -21,6 +21,12 @@ pub enum NativeCallTransition {
     Requested {
         model: NativeModelStartSource,
         request: RuntimeActionRequest,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background: Option<crate::execute_tool::PreparedRuntimeWorkflowTask>,
+    },
+    BackgroundCleared {
+        request: RuntimeActionRequest,
+        clearance: NativeCallClearance,
     },
     Started {
         request: RuntimeActionRequest,
@@ -68,6 +74,8 @@ type Sink = Arc<dyn SessionDeliveryDecisionSink>;
 fn ordinary(tool: &ModelTool, call: &StepToolCall) -> bool {
     !call.provider_executed
         && tool.execute.is_some()
+        && !tool.requires_completed_answer
+        && tool.background_task.is_none()
         && call.invalid.is_none()
         && tool.prepare_workflow_call.is_none()
         && !matches!(
@@ -75,6 +83,17 @@ fn ordinary(tool: &ModelTool, call: &StepToolCall) -> bool {
             "ask_question" | "final_output" | "load_skill" | "task_cancel" | "task_wait" | "agent"
         )
 }
+fn observed(tool: &ModelTool, call: &StepToolCall) -> bool {
+    ordinary(tool, call)
+        || (!call.provider_executed
+            && call.invalid.is_none()
+            && tool.execute.is_some()
+            && tool
+                .background_task
+                .as_ref()
+                .is_some_and(|task| task.node_id.is_none()))
+}
+
 fn request(call: &StepToolCall) -> HarnessResult<RuntimeActionRequest> {
     Ok(RuntimeActionRequest::ToolCall {
         parent_call_id: None,
@@ -93,7 +112,7 @@ pub(crate) async fn introduce(
     call: &StepToolCall,
 ) -> HarnessResult<()> {
     let Some(sink) =
-        sink.filter(|sink| sink.native_call_publication_enabled() && ordinary(tool, call))
+        sink.filter(|sink| sink.native_call_publication_enabled() && observed(tool, call))
     else {
         return Ok(());
     };
@@ -103,6 +122,7 @@ pub(crate) async fn introduce(
     sink.publish_native_call(&NativeCallObservation(NativeCallTransition::Requested {
         model,
         request: request(call)?,
+        background: tool.background_task.clone(),
     }))
     .await
 }
@@ -131,11 +151,18 @@ pub(crate) async fn start(
     clearance: NativeCallClearance,
 ) -> HarnessResult<Option<NativeCallHandle>> {
     let Some(sink) =
-        sink.filter(|sink| sink.native_call_publication_enabled() && ordinary(tool, call))
+        sink.filter(|sink| sink.native_call_publication_enabled() && observed(tool, call))
     else {
         return Ok(None);
     };
     let request = request(call)?;
+    if tool.background_task.is_some() {
+        sink.publish_native_call(&NativeCallObservation(
+            NativeCallTransition::BackgroundCleared { request, clearance },
+        ))
+        .await?;
+        return Ok(None);
+    }
     sink.publish_native_call(&NativeCallObservation(NativeCallTransition::Started {
         request: request.clone(),
         clearance,
@@ -153,7 +180,7 @@ pub(crate) async fn reject(
     call: &StepToolCall,
 ) -> HarnessResult<()> {
     if let Some(sink) =
-        sink.filter(|sink| sink.native_call_publication_enabled() && ordinary(tool, call))
+        sink.filter(|sink| sink.native_call_publication_enabled() && observed(tool, call))
     {
         sink.publish_native_call(&NativeCallObservation(NativeCallTransition::Settled {
             request: request(call)?,

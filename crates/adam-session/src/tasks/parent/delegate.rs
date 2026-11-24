@@ -86,13 +86,24 @@ pub fn prepare_background_task(input: PrepareBackgroundTaskInput<'_>) -> Backgro
     }
 }
 
-/// Publishes only receipts retained by the exact invocation now present in the committed index.
-/// Old completed step results omit the receipt and are never backfilled from their output JSON.
+/// Publishes retained receipt data without acquiring native task-introduction authority.
 pub async fn publish_committed_task_receipts(
     cursor: &mut crate::session::state_cursor::SessionStateCursor,
     children: &dyn crate::child_session_runtime::ChildSessionRuntime,
     cancellation: crate::session::event_sink::HookTurnCancellation,
     tasks: &[StartedBackgroundTask],
+) -> crate::error::SessionResult<()> {
+    publish_committed_task_receipts_with_source(cursor, children, cancellation, tasks, None).await
+}
+
+/// Publishes only receipts retained by the exact invocation now present in the committed index.
+/// Old completed step results omit the receipt and are never backfilled from their output JSON.
+pub(crate) async fn publish_committed_task_receipts_with_source(
+    cursor: &mut crate::session::state_cursor::SessionStateCursor,
+    children: &dyn crate::child_session_runtime::ChildSessionRuntime,
+    cancellation: crate::session::event_sink::HookTurnCancellation,
+    tasks: &[StartedBackgroundTask],
+    source: Option<&adam_workflow::store::SessionCompletedSource>,
 ) -> crate::error::SessionResult<()> {
     for task in tasks {
         let Some(receipt) = &task.receipt else {
@@ -127,6 +138,14 @@ pub async fn publish_committed_task_receipts(
             return Err(crate::error::SessionError::message(
                 "Committed task receipt differs from its invocation.",
             ));
+        }
+        if !task.reference
+            && let Some(source) = source
+        {
+            crate::session::delivery_publication::task_publication::publish_started(
+                cursor, source, &entry,
+            )
+            .await?;
         }
         cursor
             .publish_task_result(children, receipt.clone(), cancellation.clone())

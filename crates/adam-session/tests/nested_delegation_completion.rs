@@ -38,6 +38,9 @@ mod bundle;
 mod host;
 use host::{Fixture, Globals, Notices};
 
+#[path = "nested_delegation_completion/current_tasks.rs"]
+mod current_tasks;
+
 type Gates = Arc<Mutex<BTreeMap<String, String>>>;
 
 fn schema() -> JsonObject {
@@ -45,7 +48,12 @@ fn schema() -> JsonObject {
         .as_object().unwrap().clone()
 }
 
-fn background_tool(gates: Gates) -> ToolDefinition {
+type CurrentTaskProbe = Arc<Mutex<Option<std::sync::Weak<SessionRuntime>>>>;
+fn background_tool_with_probe(
+    gates: Gates,
+    probe: Option<CurrentTaskProbe>,
+    approval: bool,
+) -> ToolDefinition {
     let mut tool = ToolDefinition::new(
         "Gated worker",
         schema(),
@@ -57,8 +65,50 @@ fn background_tool(gates: Gates) -> ToolDefinition {
         workflow_id: "workflow//nested-completion//worker".into(),
         execute: Arc::new(move |input, ctx| {
             let gates = gates.clone();
+            let probe = probe.clone();
             Box::pin(async move {
+                if let Some(probe) = probe {
+                    let session_id = ctx.session().id.clone();
+                    ctx.step(
+                        "observeCommittedTaskStart",
+                        Value::Null,
+                        Arc::new(move |_| {
+                            let probe = probe.clone();
+                            let session_id = session_id.clone();
+                            Box::pin(async move {
+                                let runtime = probe
+                                    .lock()
+                                    .unwrap()
+                                    .as_ref()
+                                    .and_then(std::sync::Weak::upgrade)
+                                    .expect("native task observer installed before dispatch");
+                                let lines = current_tasks::lines(&runtime, &session_id).await;
+                                let facts = current_tasks::facts(&lines);
+                                let start = facts
+                                    .iter()
+                                    .find(|f| f["type"] == "task.started")
+                                    .expect("task introduction must commit before body effect");
+                                assert!(facts.iter().any(|f| f["type"] == "call.started"
+                                    && f["data"]["taskId"] == start["data"]["taskId"]));
+                                assert!(!facts.iter().any(|f| f["type"] == "task.ended"));
+                                Ok(Value::Null)
+                            })
+                        }),
+                    )
+                    .await?;
+                }
                 let label = input["label"].as_str().expect("worker label").to_string();
+                if label.starts_with("CURRENT") {
+                    assert_eq!(
+                        ctx.session()
+                            .auth
+                            .current
+                            .as_ref()
+                            .map(|a| a.principal_id.as_str()),
+                        Some("alice"),
+                        "background work keeps its original execution caller"
+                    );
+                }
                 let gate = ctx.create_webhook(WebhookOptions::default())?;
                 gate.get_conflict().await?;
                 gates
@@ -68,6 +118,7 @@ fn background_tool(gates: Gates) -> ToolDefinition {
                 tokio::select! {
                     result = gate.next() => {
                         result?;
+                        if label == "CURRENT_FAIL" { return Err(adam_definitions::ToolError::message("actual workflow task failure")); }
                         Ok(ToolOutcome::Value(json!(format!("{label}_DONE"))))
                     }
                     _ = ctx.abort().cancelled() => Err(adam_definitions::ToolError::Cancelled),
@@ -75,6 +126,23 @@ fn background_tool(gates: Gates) -> ToolDefinition {
             })
         }),
     };
+    if approval {
+        use adam_definitions::approval::{Approval, ApprovalResponseDecision};
+        tool.approval = Some(Approval::Configured {
+            request: Approval::always().request_policy().clone(),
+            response: Some(Arc::new(|ctx| {
+                Box::pin(async move {
+                    Ok(if ctx.responder.principal_id == "bob" {
+                        ApprovalResponseDecision::Allowed
+                    } else {
+                        ApprovalResponseDecision::Rejected {
+                            reason: "The fixture requires Bob's verified response.".into(),
+                        }
+                    })
+                })
+            })),
+        });
+    }
     adam_session::register_workflow_tools([&Arc::new(tool.clone())]);
     tool
 }

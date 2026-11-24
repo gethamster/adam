@@ -2,7 +2,7 @@
 
 use super::{DeliveryCapture, DeliveryState, SourceDetail, invalid, publish_with_detail};
 use crate::error::SessionResult;
-use crate::session::delivery_state::{SourceBinding, publication_owner};
+use crate::session::delivery_state::publication_owner;
 use adam_harness::usage_handoff::{
     ModelAttemptFact, ModelAttemptOutcome, NativeModelStartSource, ProviderCallOwner,
 };
@@ -125,8 +125,7 @@ fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, ModelRow>> {
         let SessionJournalRecord::Publication(record) = record else {
             continue;
         };
-        let binding: SourceBinding =
-            serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+        let binding = state.source_binding(record)?;
         let facts = current_facts(record)?;
         for fact in &facts {
             if fact["type"] == "turn.started"
@@ -267,12 +266,27 @@ pub(super) fn owning_turn(
     owner: &ProviderCallOwner,
     before: usize,
 ) -> SessionResult<String> {
-    let rows = rows(state)?;
-    let row = rows.get(&source.attempt_id).ok_or_else(invalid)?;
-    if row.source != *source || row.owner != *owner || row.order >= before {
-        return Err(invalid());
+    // DeliveryState validates the model fold before any call fold. Join the exact private
+    // introduction here instead of replaying every model for each call in that same read.
+    let mut found = None;
+    for record in state.records.iter().take(before) {
+        let adam_workflow::store::SessionJournalRecord::Publication(record) = record else {
+            continue;
+        };
+        let binding = state.source_binding(record)?;
+        if let SourceDetail::ModelStarted { model, owner_turn } = &binding.detail
+            && model.attempt_id == source.attempt_id
+        {
+            if found.is_some()
+                || model != source
+                || publication_owner(state, &binding, record)? != *owner
+            {
+                return Err(invalid());
+            }
+            found = Some(owner_turn.clone());
+        }
     }
-    Ok(row.owner_turn.clone())
+    found.ok_or_else(invalid)
 }
 
 pub(super) fn validate(state: &DeliveryState) -> SessionResult<()> {

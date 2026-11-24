@@ -8,6 +8,15 @@ use adam_definitions::agent::ModelRouting;
 use adam_definitions::source_ref::ModuleSourceRef;
 use adam_runtime::runtime_session::BundledCompiledArtifacts;
 pub async fn install_bundle(gates: Gates) {
+    install_bundle_with_probe(gates, None).await;
+}
+pub async fn install_bundle_with_probe(gates: Gates, probe: Option<CurrentTaskProbe>) {
+    install(gates, probe, false).await;
+}
+pub async fn install_approval_bundle(gates: Gates, probe: CurrentTaskProbe) {
+    install(gates, Some(probe), true).await;
+}
+async fn install(gates: Gates, probe: Option<CurrentTaskProbe>, approval: bool) {
     {
         let config = CompiledAgentDefinition {
             has_approval: false,
@@ -84,7 +93,7 @@ pub async fn install_bundle(gates: Gates) {
                 logical_path,
                 name: name.into(),
                 output_schema: None,
-                requires_approval: false,
+                requires_approval: approval,
                 source_id: name.into(),
                 workflow_program: None,
                 web_search_layout: false,
@@ -92,7 +101,11 @@ pub async fn install_bundle(gates: Gates) {
             tool_modules.insert(
                 name.into(),
                 adam_compiler::namespace::ModuleNamespace::default_export(
-                    adam_definitions::Export::Tool(Arc::new(background_tool(gates.clone()))),
+                    adam_definitions::Export::Tool(Arc::new(background_tool_with_probe(
+                        gates.clone(),
+                        probe.clone(),
+                        approval,
+                    ))),
                 ),
             );
         }

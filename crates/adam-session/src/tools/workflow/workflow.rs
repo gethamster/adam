@@ -973,6 +973,20 @@ impl BackgroundOwner {
     /// Delivers the task's current view (`notifyTaskParent({ view })`); a terminal view rides in
     /// the task envelope so the parent records it.
     async fn notify_view(&self) -> Result<(), WorkflowError> {
+        if self.view.status().is_terminal() {
+            let summary = crate::session::delivery_publication::task_publication::terminal_summary(
+                &self.view,
+            )
+            .map_err(|e| WorkflowError::failed(e.to_string()))?;
+            // This plain native output is distinct from authored step result envelopes.
+            self.ctx
+                .step(
+                    "recordNativeTaskTerminal",
+                    summary,
+                    |_step, input| async move { Ok(input) },
+                )
+                .await?;
+        }
         self.notify_parent(TaskParentNotification::View {
             view: self.view.clone(),
             update: None,

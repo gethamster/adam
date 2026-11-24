@@ -41,6 +41,7 @@ pub(crate) struct DeliveryState {
     pub records: Vec<SessionJournalRecord>,
     pub events: Vec<Event>,
     pub steps: Vec<Step>,
+    parsed_bindings: BTreeMap<(String, Option<u32>, u64), (Vec<u8>, SourceBinding)>,
 }
 
 pub(crate) fn invalid() -> SessionError {
@@ -48,6 +49,25 @@ pub(crate) fn invalid() -> SessionError {
 }
 
 impl DeliveryState {
+    // Scoped to one immutable native read. Exact bytes key the parsed evidence; nothing is
+    // retained across a writer fence or used to skip source/ownership validation.
+    pub(crate) fn source_binding<'a>(
+        &'a self,
+        record: &adam_workflow::store::PublicationRecord,
+    ) -> SessionResult<std::borrow::Cow<'a, SourceBinding>> {
+        match self.parsed_bindings.get(&(
+            record.key.step_id.clone(),
+            record.key.attempt,
+            record.key.ordinal,
+        )) {
+            Some((bytes, binding)) if *bytes == record.binding => {
+                Ok(std::borrow::Cow::Borrowed(binding))
+            }
+            _ => Ok(std::borrow::Cow::Owned(
+                serde_json::from_slice(&record.binding).map_err(|_| invalid())?,
+            )),
+        }
+    }
     pub(crate) async fn load(store: &SharedStore, run_id: &str) -> SessionResult<Option<Self>> {
         let info = store
             .stream_info(run_id, PUBLICATION_RECEIPTS_STREAM)
@@ -113,6 +133,7 @@ impl DeliveryState {
         let Some(terminal) = SessionTerminalState::fold(run_id, &records, &events, &steps)? else {
             return Err(invalid());
         };
+        let mut parsed_bindings = BTreeMap::new();
         for record in &records {
             if let SessionJournalRecord::Publication(record) = record {
                 let binding: SourceBinding =
@@ -149,9 +170,18 @@ impl DeliveryState {
                 if transition.source != serde_json::to_value(&binding)? {
                     return Err(invalid());
                 }
+                parsed_bindings.insert(
+                    (
+                        record.key.step_id.clone(),
+                        record.key.attempt,
+                        record.key.ordinal,
+                    ),
+                    (record.binding.clone(), binding),
+                );
             }
         }
         let state = Self {
+            parsed_bindings,
             terminal,
             records,
             events,
@@ -334,6 +364,13 @@ pub(crate) fn ingress_projection(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum SourceDetail {
+    TaskStarted {
+        entry: Box<adam_tasks::workflow_tool_runs::WorkflowToolRun>,
+        run_input: Box<crate::tools::workflow::types::WorkflowToolRunInput>,
+    },
+    TaskEnded {
+        task_id: String,
+    },
     NativeCall {
         transition: Box<adam_harness::native_call_publication::NativeCallTransition>,
         decision: Option<Box<adam_harness::usage_handoff::SessionDeliveryDecision>>,
@@ -560,8 +597,7 @@ impl NativeCallProjection {
             let SessionJournalRecord::Publication(record) = row else {
                 continue;
             };
-            let binding: SourceBinding =
-                serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+            let binding = state.source_binding(record)?;
             match &binding.detail {
                 SourceDetail::CallCoverage { owner } => {
                     if projection.coverage
@@ -876,8 +912,7 @@ impl DeliveryState {
                 let SessionJournalRecord::Publication(record) = row else {
                     continue;
                 };
-                let binding: SourceBinding =
-                    serde_json::from_slice(&record.binding).map_err(|_| invalid())?;
+                let binding = self.source_binding(record)?;
                 if let SourceDetail::Normalized { event, .. } = &binding.detail
                     && (NativeCallEvent::from_event(&event.body).is_some()
                         || matches!(
@@ -1783,6 +1818,7 @@ mod native_call_projection_tests {
             spec_version: 1,
         };
         DeliveryState {
+            parsed_bindings: Default::default(),
             terminal: SessionTerminalState {
                 schema: 1,
                 session_run_id: "run".into(),

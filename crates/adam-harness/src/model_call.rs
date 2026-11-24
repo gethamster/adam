@@ -85,6 +85,9 @@ pub struct ModelTool {
     pub execute: Option<WrappedExecuteFn>,
     /// Trusted inline completion deadline after abort; absent for ordinary tools.
     pub completion_on_abort_ms: Option<u32>,
+    /// Compiled background dispatch metadata, never an admission or caller capability.
+    #[doc(hidden)]
+    pub background_task: Option<crate::execute_tool::PreparedRuntimeWorkflowTask>,
     pub on_input_available: Option<OnInputAvailableFn>,
     /// Workflow admission waits for a completed provider answer, including its approval gate.
     pub requires_completed_answer: bool,
@@ -104,6 +107,7 @@ impl ModelTool {
             spec: ToolSpec::function(name, description, input_schema),
             execute: None,
             completion_on_abort_ms: None,
+            background_task: None,
             on_input_available: None,
             requires_completed_answer: false,
             prepare_workflow_call: None,
@@ -117,6 +121,7 @@ impl ModelTool {
             spec,
             execute: None,
             completion_on_abort_ms: None,
+            background_task: None,
             on_input_available: None,
             requires_completed_answer: false,
             prepare_workflow_call: None,

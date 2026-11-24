@@ -527,7 +527,7 @@ impl SessionDeliveryDecisionSink for CallSink {
                 "publication retains its explicit sink in the provider/executor task"
             );
             match observation.transition() {
-                NativeCallTransition::Requested { model, request } => {
+                NativeCallTransition::Requested { model, request, .. } => {
                     assert_eq!(
                         model.attempt_id,
                         model_attempt_id("session", "step-1", 1, "turn", 0, 0)
@@ -552,7 +552,8 @@ impl SessionDeliveryDecisionSink for CallSink {
                     assert_eq!(self.effects.load(Ordering::SeqCst), 1);
                     self.settled.fetch_add(1, Ordering::SeqCst);
                 }
-                NativeCallTransition::Declined { .. } => {
+                NativeCallTransition::BackgroundCleared { .. }
+                | NativeCallTransition::Declined { .. } => {
                     panic!("no decline in this executor fixture")
                 }
             }

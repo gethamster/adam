@@ -3,6 +3,8 @@
 mod call_publication;
 #[path = "model_publication.rs"]
 mod model_publication;
+#[path = "task_publication.rs"]
+pub(crate) mod task_publication;
 use super::delivery_state::{
     DeliveryState, NativeCallBinding, NativeCallEvent, NativeCallProjection, NativeProviderCall,
     SourceBinding, SourceDetail, invalid,
