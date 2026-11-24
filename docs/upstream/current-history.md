@@ -205,3 +205,47 @@ older manual engine-driver stack aborts are retained as unqualified setup eviden
 worker-backed native SQLite journeys use default stacks. The inherited multi-task
 debug timeout also remains outside qualification. Native proof and CLI publication
 do not establish a deployed SDK consumer or tenant.
+
+
+## Native task-owned questions
+
+A compiled root authored background workflow may ask after its originating turn
+ends. The actual task owner records each own `ctx.ask()` request before forwarding
+it. A parent observes that exact completed source at a finite child journal cut
+before introducing the question. Copied task IDs, source strings, request cards
+and notifications cannot replace that native producer record. Current interaction
+facts use task scope; the private transition retains original turn lineage and an
+optional task owner independently. Ending a turn does not retire a live task's
+question. Older turn-owned transitions omit that optional field unchanged.
+
+The task owner records its own accepted answer after the native delivery step
+acknowledges the one-shot hook, before its body can finish. The parent verifies
+that exact completed owner record before an existing proxy callback may retire
+the prompt and before current answer settlement. The verified responder remains
+the answerer; the workflow keeps its original execution caller. Forwarding to a
+task controller is not this acknowledgement. Native question withdrawal and task
+termination settle their known questions once. Cold SQLite reopens preserve the
+committed prefix and original ownership.
+
+New current question facts contain presentation and the accepted response, not
+the original tool action, arguments, raw result, credentials or principal context.
+Unknown historical tasks do not acquire introductions. This slice does not qualify
+all individual-signal/multiple-question combinations, claimed descendant prompts,
+remote/current-client interoperability or authoritative global retirement. Source
+qualification and component CLI publication do not establish a deployed SDK or
+tenant.
+
+
+A standing approval may settle while another approval in the same batch remains
+pending. The actual harness still rechecks the retained workflow and arguments
+before dispatch. Current call publication then references the original private
+allowed-response receipt and preserves its existing settlement rather than
+requiring a second response or settling that interaction again. A public approved
+fact does not authorize execution.
+
+The native journal retains its existing bytes and framing. Its encoder's
+discriminator-first records deserialize directly into their strict record type,
+avoiding Serde's intermediate buffers for large private byte arrays. Other field
+orders and malformed inputs use the canonical deserializer. Native indices,
+ranges, source bytes, receipts and writer ownership are revalidated as before;
+there is no global state cache or new journal format.

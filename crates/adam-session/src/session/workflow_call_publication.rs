@@ -119,7 +119,9 @@ fn start_facts(
     let mut facts = Vec::new();
     let mut data = json!({"callId":row.request.call_id()});
     if let Some(proof) = proof {
-        if let Some(id) = proof["interactionId"].as_str() {
+        if let Some(id) = proof["interactionId"].as_str()
+            && !super::call_publication::approval_was_settled(state, id, before)?
+        {
             facts.push(approved(row, id)?);
         }
         data["clearedBy"] = proof;

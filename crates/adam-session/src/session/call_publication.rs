@@ -110,6 +110,7 @@ fn interaction(
                 pending.insert(id, ());
             } else if fact["type"] == "interaction.settled"
                 && let Some(id) = fact["data"]["interactionId"].as_str()
+                && fact["data"]["outcome"] != "approved"
             {
                 pending.remove(id);
             }
@@ -119,6 +120,67 @@ fn interaction(
         return Err(invalid());
     }
     pending.into_keys().next().ok_or_else(invalid)
+}
+pub(super) fn approval_was_settled(
+    state: &DeliveryState,
+    id: &str,
+    before: usize,
+) -> SessionResult<bool> {
+    for record in state.records.iter().take(before) {
+        let SessionJournalRecord::Publication(record) = record else {
+            continue;
+        };
+        if current_facts(record)?.iter().any(|fact| {
+            fact["type"] == "interaction.settled"
+                && fact["data"]["interactionId"] == id
+                && fact["data"]["outcome"] == "approved"
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+fn prior_approval_decision(
+    state: &DeliveryState,
+    id: &str,
+    before: usize,
+) -> SessionResult<Option<Box<SessionDeliveryDecision>>> {
+    let mut found = None;
+    for record in state.records.iter().take(before) {
+        let SessionJournalRecord::Publication(record) = record else {
+            continue;
+        };
+        let binding = state.source_binding(record)?;
+        let decisions: Vec<&SessionDeliveryDecision> = match &binding.detail {
+            SourceDetail::Decisions { decisions } => decisions.iter().collect(),
+            SourceDetail::NativeCall {
+                decision: Some(decision),
+                ..
+            } => vec![decision.as_ref()],
+            _ => continue,
+        };
+        for decision in decisions {
+            if decision.request_id != id
+                || !matches!(
+                    decision.outcome,
+                    SessionDeliveryDecisionOutcome::ApprovalSettled {
+                        outcome:
+                            adam_harness::approval_candidates::ApprovalSettlementOutcome::Allowed,
+                        ..
+                    }
+                )
+            {
+                continue;
+            }
+            if decision.selector.is_none()
+                || found.as_deref().is_some_and(|prior| prior != decision)
+            {
+                return Err(invalid());
+            }
+            found = Some(Box::new(decision.clone()));
+        }
+    }
+    Ok(found)
 }
 pub(super) fn approved(row: &CallRow, id: &str) -> SessionResult<JsonValue> {
     fact(
@@ -324,7 +386,9 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
                     let proof = clearance(state, row, *kind, decision.as_deref(), order)?;
                     let mut data = json!({"callId":request.call_id()});
                     if let Some(proof) = proof {
-                        if let Some(id) = proof["interactionId"].as_str() {
+                        if let Some(id) = proof["interactionId"].as_str()
+                            && !approval_was_settled(state, id, order)?
+                        {
                             expected.push(approved(row, id)?);
                         }
                         data["clearedBy"] = proof;
@@ -497,6 +561,9 @@ impl DeliveryCapture {
             if *kind == NativeCallClearance::AcceptedResponse {
                 let id = interaction(&state, request.call_id(), &row.turn, state.records.len())?;
                 decision = self.0.decisions.lock().iter().rev().find(|d| d.request_id == id && matches!(d.outcome, SessionDeliveryDecisionOutcome::ApprovalSettled { outcome: adam_harness::approval_candidates::ApprovalSettlementOutcome::Allowed, .. })).cloned().map(Box::new);
+                if decision.is_none() {
+                    decision = prior_approval_decision(&state, &id, state.records.len())?;
+                }
             }
             clearance(&state, row, *kind, decision.as_deref(), state.records.len())?;
             publish_with_detail(
@@ -578,12 +645,17 @@ impl DeliveryCapture {
                     let id =
                         interaction(&state, request.call_id(), &row.turn, state.records.len())?;
                     decision = self.0.decisions.lock().iter().rev().find(|d| d.request_id == id && matches!(d.outcome, SessionDeliveryDecisionOutcome::ApprovalSettled { outcome: adam_harness::approval_candidates::ApprovalSettlementOutcome::Allowed, .. })).cloned().map(Box::new);
+                    if decision.is_none() {
+                        decision = prior_approval_decision(&state, &id, state.records.len())?;
+                    }
                 }
                 let proof =
                     clearance(&state, row, *kind, decision.as_deref(), state.records.len())?;
                 let mut data = json!({"callId":request.call_id()});
                 if let Some(proof) = proof {
-                    if let Some(id) = proof["interactionId"].as_str() {
+                    if let Some(id) = proof["interactionId"].as_str()
+                        && !approval_was_settled(&state, id, state.records.len())?
+                    {
                         let interaction = state
                             .terminal
                             .interactions

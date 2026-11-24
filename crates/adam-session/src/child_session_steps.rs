@@ -116,6 +116,12 @@ impl StepChildSessionRuntime {
         let recorded = self.ctx.step(name, input, move |step, _input| {
             let (inner, op, original) = (inner.clone(), op.clone(), original.clone());
             async move {
+                if modern && step.step_name == "acceptTaskAuthorizationEvent" {
+                    let delivery:TaskAuthorizationEventDelivery=serde_json::from_value(_input["delivery"].clone()).map_err(|e|StepError::fatal(e.to_string()))?;
+                    if !crate::session::task_interactions::allows_answer(&step,&delivery).await.map_err(|e|StepError::fatal(e.to_string()))? {
+                        return Ok(serde_json::json!({"ok":SessionStateTransition::default(),"relayAdmission":null,"nativeStepId":step.step_id,"nativeTaskResolutionRefused":true}));
+                    }
+                }
                 let recorder = crate::session::held_request_admission::HeldRequestAdmission::new(original.session_id.clone(), &step);
                 let _guard = recorder.guard();
                 let result = recorder.scope(op(inner)).await.and_then(|transition| recorder.fold_transition(transition));
@@ -133,7 +139,19 @@ impl StepChildSessionRuntime {
                 .get("relayAdmission")
                 .is_some_and(|value| !value.is_null())
         {
+            let (input, admission) = crate::session::task_interactions::observe_questions(
+                &self.ctx,
+                &original_input,
+                &recorded,
+            )
+            .await?;
             crate::session::delivery_settlement::publish_relay_admission(
+                &self.ctx, &input, &admission,
+            )
+            .await?;
+        }
+        if modern && name == "acceptTaskAuthorizationEvent" && recorded.get("ok").is_some() {
+            crate::session::task_interactions::publish_answer(
                 &self.ctx,
                 &original_input,
                 &recorded,

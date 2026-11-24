@@ -35,6 +35,7 @@ pub mod prompt_reconciliation;
 pub(crate) mod provider_call_ids;
 pub mod route_selected_delivery;
 pub mod state_cursor;
+pub(crate) mod task_interactions;
 pub mod timeout;
 pub mod timeout_control;
 pub mod timeout_steps;

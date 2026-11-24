@@ -234,7 +234,10 @@ pub struct SessionTerminalTurn {
 #[serde(deny_unknown_fields)]
 pub struct SessionTerminalInteraction {
     pub interaction_id: String,
+    /// Original native turn lineage, independent of a task's current lifetime.
     pub turn_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
     pub settled: bool,
 }
 
@@ -370,9 +373,11 @@ pub enum SessionJournalRecord {
     NativeTerminal(SessionNativePublicationRecord),
 }
 
+mod journal_decode;
+
 impl SessionJournalRecord {
     pub fn decode(bytes: &[u8], index: u64) -> StoreResult<Self> {
-        let record: Self = serde_json::from_slice(bytes)
+        let record = journal_decode::decode(bytes)
             .map_err(|error| WorldError::Storage(format!("Invalid Session journal: {error}")))?;
         let (appends, ranges, close) = match &record {
             Self::Publication(record) => {
@@ -1258,6 +1263,7 @@ impl SessionTerminalState {
                 .iter()
                 .any(|turn| turn.turn_id == interaction.turn_id)
                 || interaction.interaction_id.is_empty()
+                || interaction.task_id.as_ref().is_some_and(String::is_empty)
             {
                 return Err(session_error("interaction lacks an actual native turn"));
             }
@@ -1266,7 +1272,10 @@ impl SessionTerminalState {
                 .iter_mut()
                 .find(|existing| existing.interaction_id == interaction.interaction_id)
             {
-                if existing.settled || existing.turn_id != interaction.turn_id {
+                if existing.settled
+                    || existing.turn_id != interaction.turn_id
+                    || existing.task_id != interaction.task_id
+                {
                     return Err(session_error(
                         "interaction owner differs or already settled",
                     ));
@@ -1501,7 +1510,12 @@ pub(crate) fn validate_session_transition(
                     .and_then(JsonValue::as_str);
                 if !transition.terminal.interactions.iter().any(|entry| {
                     Some(entry.interaction_id.as_str()) == id
-                        && Some(entry.turn_id.as_str()) == turn
+                        && (if let Some(task) = entry.task_id.as_deref() {
+                            turn.is_none() && fact["scope"]["taskId"].as_str() == Some(task)
+                        } else {
+                            Some(entry.turn_id.as_str()) == turn
+                                && fact["scope"].get("taskId").is_none()
+                        })
                         && entry.settled == (kind == "interaction.settled")
                 }) {
                     return Err(session_error("interaction differs from private transition"));
@@ -1993,7 +2007,18 @@ pub(crate) fn prepare_session_native_record(
     };
     for interaction in &state.interactions {
         if !interaction.settled {
-            facts.push(session_fact("interaction.settled",serde_json::json!({"interactionId":interaction.interaction_id,"outcome":"withdrawn"}),Some(&interaction.turn_id))?);
+            let mut value = session_fact(
+                "interaction.settled",
+                serde_json::json!({"interactionId":interaction.interaction_id,"outcome":"withdrawn"}),
+                interaction
+                    .task_id
+                    .is_none()
+                    .then_some(interaction.turn_id.as_str()),
+            )?;
+            if let Some(task) = &interaction.task_id {
+                value["scope"] = serde_json::json!({"taskId":task});
+            }
+            facts.push(value);
         }
     }
     let mut data = serde_json::json!({"outcome":outcome});
@@ -2516,7 +2541,7 @@ mod ownership_metadata_tests {
     fn ownership_metadata_keeps_lifecycle_correlation_and_checked_attempt_rules() {
         let owned = owner(2);
         let start = CreateEvent::new(
-            Some("step".into()),
+            Some("step"),
             EventData::StepStarted {
                 step_name: Some("turnStep".into()),
                 attempt: Some(2),
@@ -2624,14 +2649,14 @@ mod publication_tests {
         for event in [
             CreateEvent::new(None, EventData::RunStarted {}),
             CreateEvent::new(
-                Some("publisher".into()),
+                Some("publisher"),
                 EventData::StepCreated {
                     step_name: "publish".into(),
                     input: input.clone(),
                 },
             ),
             CreateEvent::new(
-                Some("publisher".into()),
+                Some("publisher"),
                 EventData::StepStarted {
                     step_name: Some("publish".into()),
                     attempt: Some(1),

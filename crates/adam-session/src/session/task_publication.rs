@@ -160,7 +160,9 @@ fn start_facts(
     let (kind, decision) = row.cleared.as_ref().ok_or_else(invalid)?;
     let proof = clearance(state, row, *kind, decision.as_deref(), before)?;
     let mut facts = Vec::new();
-    if let Some(id) = proof.as_ref().and_then(|p| p["interactionId"].as_str()) {
+    if let Some(id) = proof.as_ref().and_then(|p| p["interactionId"].as_str())
+        && !super::call_publication::approval_was_settled(state, id, before)?
+    {
         facts.push(approved(row, id)?);
     }
     facts.push(task_fact("task.started", &entry.task.task_id, json!({"taskId":entry.task.task_id,"startedBy":{"callId":entry.call_id},"kind":entry.task.metadata.kind,"name":entry.task.metadata.name}))?);
@@ -173,7 +175,12 @@ fn start_facts(
     facts.push(fact("call.started", &owned, data)?);
     Ok(facts)
 }
-fn end_facts(row: &CallRow, summary: &JsonValue) -> SessionResult<Vec<JsonValue>> {
+fn end_facts(
+    state: &DeliveryState,
+    before: usize,
+    row: &CallRow,
+    summary: &JsonValue,
+) -> SessionResult<Vec<JsonValue>> {
     let task = row.task_id.as_deref().ok_or_else(invalid)?;
     let outcome = match summary["outcome"].as_str() {
         Some("completed") => NativeCallOutcome::Completed,
@@ -181,14 +188,16 @@ fn end_facts(row: &CallRow, summary: &JsonValue) -> SessionResult<Vec<JsonValue>
         Some("cancelled") => NativeCallOutcome::Interrupted,
         _ => return Err(invalid()),
     };
-    Ok(vec![
+    let mut facts = super::super::task_interactions::withdrawals(state, task, before)?;
+    facts.extend([
         settled(row, outcome)?,
         task_fact(
             "task.ended",
             task,
             json!({"taskId":task,"outcome":summary["outcome"]}),
         )?,
-    ])
+    ]);
+    Ok(facts)
 }
 pub(super) fn fold(
     state: &DeliveryState,
@@ -240,7 +249,7 @@ pub(super) fn fold(
                 || source.output["childSource"]["input"] != *summary
                 || source.output["childSource"]["output"] != *summary
                 || row.outcome.is_some()
-                || facts != end_facts(row, summary)?
+                || facts != end_facts(state, state.records.iter().position(|r| matches!(r, adam_workflow::store::SessionJournalRecord::Publication(p) if p.key == record.key)).ok_or_else(invalid)?, row, summary)?
             {
                 return Err(invalid());
             }
@@ -473,12 +482,30 @@ pub(crate) async fn publish_ended(
                 if row.outcome.is_some() {
                     return Ok(());
                 }
-                let facts = end_facts(row, &source.output["summary"])?;
+                let facts = end_facts(&state, state.records.len(), row, &source.output["summary"])?;
+                let mut delta = SessionTerminalDelta::default();
+                for fact in &facts {
+                    if fact["type"] != "interaction.settled" {
+                        continue;
+                    }
+                    let interaction = state
+                        .terminal
+                        .interactions
+                        .iter()
+                        .find(|i| fact["data"]["interactionId"] == i.interaction_id && !i.settled)
+                        .ok_or_else(invalid)?;
+                    delta
+                        .interactions
+                        .push(adam_workflow::store::SessionTerminalInteraction {
+                            settled: true,
+                            ..interaction.clone()
+                        });
+                }
                 publish_with_detail(
                     &step,
                     &input,
                     0,
-                    SessionTerminalDelta::default(),
+                    delta,
                     facts,
                     vec![source],
                     SourceDetail::TaskEnded {

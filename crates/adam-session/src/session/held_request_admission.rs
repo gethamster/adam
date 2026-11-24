@@ -226,7 +226,10 @@ impl HeldRequestAdmission {
                             state.session_state(),
                         );
                         if !routes.get(&request.request_id).is_some_and(|route| {
-                            route.request_owner.is_some() && route.remote_interaction.is_none()
+                            (route.request_owner.is_some()
+                                || (route.task_id.is_some()
+                                    && route.kind == adam_protocol::InputRequestKind::Question))
+                                && route.remote_interaction.is_none()
                         }) {
                             continue;
                         }
@@ -257,7 +260,10 @@ impl HeldRequestAdmission {
                             original.session_state(),
                         );
                         if !routes.get(&resolution.request_id).is_some_and(|route| {
-                            route.request_owner.is_some() && route.remote_interaction.is_none()
+                            (route.request_owner.is_some()
+                                || (route.task_id.is_some()
+                                    && route.kind == adam_protocol::InputRequestKind::Question))
+                                && route.remote_interaction.is_none()
                         }) {
                             continue;
                         }

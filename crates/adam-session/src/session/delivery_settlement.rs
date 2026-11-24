@@ -476,9 +476,15 @@ fn live_transition(
                 .terminal
                 .interactions
                 .iter()
-                .filter(|interaction| interaction.turn_id == turn.turn_id && !interaction.settled)
+                .filter(|interaction| {
+                    interaction.turn_id == turn.turn_id
+                        && interaction.task_id.is_none()
+                        && !interaction.settled
+                })
                 .chain(delta.interactions.iter().filter(|interaction| {
-                    interaction.turn_id == turn.turn_id && !interaction.settled
+                    interaction.turn_id == turn.turn_id
+                        && interaction.task_id.is_none()
+                        && !interaction.settled
                 }))
                 .map(|interaction| serde_json::json!({"interactionId":interaction.interaction_id}))
                 .collect::<Vec<_>>();
@@ -791,6 +797,7 @@ fn interaction_facts(
                         .interactions
                         .push(adam_workflow::store::SessionTerminalInteraction {
                             interaction_id: request.request_id.clone(),
+                            task_id: None,
                             turn_id: owner.into(),
                             settled: false,
                         });
@@ -821,6 +828,7 @@ fn interaction_facts(
                     .interactions
                     .push(adam_workflow::store::SessionTerminalInteraction {
                         interaction_id: id.clone(),
+                        task_id: None,
                         turn_id: owner.into(),
                         settled: false,
                     });
@@ -842,12 +850,14 @@ fn interaction_facts(
                 | DurableStepAction::HeldAuthorization { .. }
         );
     if clears {
-        for interaction in state
-            .terminal
-            .interactions
-            .iter()
-            .filter(|interaction| interaction.turn_id == owner && !interaction.settled)
-        {
+        for interaction in state.terminal.interactions.iter().filter(|interaction| {
+            interaction.turn_id == owner && interaction.task_id.is_none() && !interaction.settled
+        }) {
+            if super::task_interactions::interaction_owner(state, &interaction.interaction_id)?
+                .is_some()
+            {
+                continue;
+            }
             let remains = batches.iter().any(|batch| {
                 batch
                     .requests
@@ -873,6 +883,7 @@ fn interaction_facts(
         let Some(interaction) = state.terminal.interactions.iter().find(|interaction| {
             interaction.interaction_id == decision.request_id
                 && interaction.turn_id == owner
+                && interaction.task_id.is_none()
                 && !interaction.settled
         }) else {
             continue;
@@ -1062,7 +1073,7 @@ pub(crate) async fn publish_relay_admission(
     let recorded = workflow.step("publishRelayedInput", serde_json::to_value(source)?, |step,input| async move {
         let result = async {
             let source:SessionCompletedSource = serde_json::from_value(input.clone())?;
-            super::delivery_state::verify_relay_source(&step,&source,&["runProxySubagentEvent","emitRecordedTaskInputRequest","emitTaskInputRequestReplaced","emitFinishedRunQuestionWithdrawn","acceptTaskAuthorizationEvent"]).await?;
+            super::delivery_state::verify_relay_source(&step,&source,&["runProxySubagentEvent","emitRecordedTaskInputRequest","emitTaskInputRequestReplaced","emitFinishedRunQuestionWithdrawn","acceptTaskAuthorizationEvent","observeNativeTaskQuestions"]).await?;
             let admission:crate::child_session_runtime::NativeRelayAdmission = serde_json::from_value(source.output.get("relayAdmission").cloned().ok_or_else(invalid)?)?;
             if admission.session_id != step.run_id {return Err(invalid());}
             let Some(state)=DeliveryState::load(step.engine.store(),&step.run_id).await? else{return Err(invalid());};
@@ -1074,25 +1085,39 @@ pub(crate) async fn publish_relay_admission(
             for request in &admission.requests {
                 super::delivery_state::validate_relay_request(request)?;
                 if request.request.kind!=adam_protocol::InputRequestKind::Question{continue;}
-                let Some(owner)=owner.as_ref() else{continue;}; // Explicit native no-live owner; never invent a turn.
-                if !state.terminal.turns.iter().any(|turn|turn.turn_id==*owner&&!turn.settled){return Err(invalid());}
-                has_live_question=true;
+                let task_owner=super::task_interactions::request_owner(&state,request,true)?;
+                let request_owner=task_owner.as_ref().map(|task|&task.turn_id).or(owner.as_ref());
+                let Some(owner)=request_owner else{continue;};
+                if task_owner.is_none() {
+                    if !state.terminal.turns.iter().any(|turn|turn.turn_id==*owner&&!turn.settled){return Err(invalid());}
+                    has_live_question=true;
+                }
                 if let Some(existing)=state.terminal.interactions.iter().find(|interaction|interaction.interaction_id==request.request.request_id){
                     if existing.turn_id!=*owner||existing.settled{return Err(invalid());}
                     continue;
                 }
-                delta.interactions.push(adam_workflow::store::SessionTerminalInteraction{interaction_id:request.request.request_id.clone(),turn_id:owner.clone(),settled:false});
-                facts.push(fact("interaction.opened",serde_json::json!({"interactionId":request.request.request_id,"subject":{"turnId":owner,"callId":request.request.action.call_id},"request":request.request}),Some(owner))?);
+                delta.interactions.push(adam_workflow::store::SessionTerminalInteraction{interaction_id:request.request.request_id.clone(),turn_id:owner.clone(),task_id:task_owner.as_ref().map(|task|task.task_id.clone()),settled:false});
+                let shown_request=if task_owner.is_some(){
+                    let mut value=serde_json::to_value(&request.request)?;
+                    let object=value.as_object_mut().ok_or_else(invalid)?;object.remove("action");object.remove("requestId");value
+                }else{serde_json::to_value(&request.request)?};
+                let data=serde_json::json!({"interactionId":request.request.request_id,"subject":if let Some(task)=task_owner.as_ref(){serde_json::json!({"taskId":task.task_id})}else{serde_json::json!({"turnId":owner,"callId":request.request.action.call_id})},"request":shown_request});
+                facts.push(if let Some(task)=task_owner.as_ref(){super::task_interactions::fact("interaction.opened",task,data)?}else{fact("interaction.opened",data,Some(owner))?});
             }
             for resolution in &admission.resolutions {
                 if resolution.request.request.kind!=adam_protocol::InputRequestKind::Question{continue;}
                 // A relayed legacy "answered" card can itself describe forwarding. Only a
                 // parent-owned ask decision or exact withdrawal may settle modern ownership.
+                let task_owner=super::task_interactions::request_owner(&state,&resolution.request,false)?;
+                // A task's own answer is observed from its native ACK marker; forwarding and
+                // copied authorization data cannot settle its current interaction.
+                if task_owner.is_some(){continue;}
                 if resolution.outcome!=adam_protocol::InputResolutionOutcome::Ignored
-                    && resolution.request.route.answer_hook.is_none(){continue;}
+                    && resolution.request.route.answer_hook.is_none() && task_owner.is_none(){continue;}
                 let Some(owner)=super::delivery_state::relay_interaction_owner(&state,&resolution.request)? else{continue;};
-                delta.interactions.push(adam_workflow::store::SessionTerminalInteraction{interaction_id:resolution.request.request.request_id.clone(),turn_id:owner.clone(),settled:true});
-                facts.push(fact("interaction.settled",serde_json::json!({"interactionId":resolution.request.request.request_id,"outcome":relay_resolution_outcome(resolution.outcome),"response":resolution.response}),Some(&owner))?);
+                delta.interactions.push(adam_workflow::store::SessionTerminalInteraction{interaction_id:resolution.request.request.request_id.clone(),turn_id:owner.clone(),task_id:task_owner.as_ref().map(|task|task.task_id.clone()),settled:true});
+                let data=serde_json::json!({"interactionId":resolution.request.request.request_id,"outcome":relay_resolution_outcome(resolution.outcome),"response":resolution.response});
+                facts.push(if let Some(task)=task_owner.as_ref(){super::task_interactions::fact("interaction.settled",task,data)?}else{fact("interaction.settled",data,Some(&owner))?});
             }
             if has_live_question {
                 pause_relay_intakes(&state,owner.as_deref().ok_or_else(invalid)?,&mut delta,&mut facts)?;
@@ -1296,6 +1321,7 @@ pub(crate) async fn publish_relay_answer_facts(
                     .interactions
                     .push(adam_workflow::store::SessionTerminalInteraction {
                         interaction_id: answer.request.request.request_id.clone(),
+                        task_id: None,
                         turn_id: owner.clone(),
                         settled: true,
                     });

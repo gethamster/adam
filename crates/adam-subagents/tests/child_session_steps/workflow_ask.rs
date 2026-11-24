@@ -15,8 +15,8 @@ use serde_json::json;
 
 const WORKFLOW: &str = "workflow//session-channel//ask-person";
 const CHANNEL: &str = "workflow-ask-channel";
-static CONTROLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-static FACTS: Mutex<Vec<StreamEventBody>> = Mutex::new(Vec::new());
+pub(super) static CONTROLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+pub(super) static FACTS: Mutex<Vec<StreamEventBody>> = Mutex::new(Vec::new());
 
 pub(super) fn compiled_tool() -> adam_compiler::manifest::CompiledToolDefinition {
     adam_compiler::manifest::CompiledToolDefinition {
@@ -79,8 +79,29 @@ pub(super) fn approval_tool() -> ToolDefinition {
     tool
 }
 
+pub(super) fn compiled_background_tool() -> adam_compiler::manifest::CompiledToolDefinition {
+    adam_compiler::manifest::CompiledToolDefinition {
+        name: "ask_background".into(),
+        source_id: "ask_background".into(),
+        logical_path: "tools/ask_background.rs".into(),
+        behavior: None,
+        execution: Some(serde_json::from_value(json!("background")).unwrap()),
+        ..compiled_tool()
+    }
+}
+pub(super) fn background_tool() -> ToolDefinition {
+    tool_with_background(true)
+}
 pub(super) fn tool() -> ToolDefinition {
-    let body: WorkflowToolExecuteFn = Arc::new(|input, ctx| {
+    tool_with_background(false)
+}
+fn tool_with_background(background: bool) -> ToolDefinition {
+    let workflow = if background {
+        "workflow//session-channel//ask-background"
+    } else {
+        WORKFLOW
+    };
+    let body: WorkflowToolExecuteFn = Arc::new(move |input, ctx| {
         Box::pin(async move {
             let freeform = input["freeform"].as_bool().unwrap_or(true);
             let control = ctx.create_webhook(WebhookOptions::default())?;
@@ -99,6 +120,42 @@ pub(super) fn tool() -> ToolDefinition {
                 }),
             )
             .await?;
+            if background {
+                control.next().await?;
+                assert_eq!(
+                    ctx.session()
+                        .auth
+                        .current
+                        .as_ref()
+                        .map(|a| a.principal_id.as_str()),
+                    Some("human")
+                );
+                let answer = ctx
+                    .ask(ToolInputRequest {
+                        allow_freeform: Some(true),
+                        display: None,
+                        options: None,
+                        prompt: "Task question after turn".into(),
+                    })
+                    .await?;
+                assert_eq!(
+                    ctx.session()
+                        .auth
+                        .current
+                        .as_ref()
+                        .map(|a| a.principal_id.as_str()),
+                    Some("human")
+                );
+                if answer.status == adam_protocol::ToolInputResponseStatus::Answered {
+                    assert_eq!(
+                        answer.responder.as_ref().map(|r| r.principal_id.as_str()),
+                        Some("bob")
+                    );
+                }
+                return Ok(ToolOutcome::Value(serde_json::to_value(answer).map_err(
+                    |error| adam_definitions::ToolError::message(error.to_string()),
+                )?));
+            }
             let signal = CancelToken::new();
             let first = ctx.ask_with_options(
                 ToolInputRequest {
@@ -143,7 +200,7 @@ pub(super) fn tool() -> ToolDefinition {
             ))
         })
     });
-    adam_session::tools::registry::register_workflow(WORKFLOW, body.clone());
+    adam_session::tools::registry::register_workflow(workflow, body.clone());
     let mut tool = ToolDefinition::new(
         "Ask two independent questions.",
         json!({"type":"object","properties":{"freeform":{"type":"boolean"}},"additionalProperties":false})
@@ -152,11 +209,18 @@ pub(super) fn tool() -> ToolDefinition {
             .clone(),
         Arc::new(|_, _| panic!("workflow must be admitted durably")),
     );
-    tool.execution = ToolExecution::Workflow {
-        workflow_id: WORKFLOW.into(),
-        execute: body,
+    tool.execution = if background {
+        ToolExecution::Background {
+            workflow_id: workflow.into(),
+            execute: body,
+        }
+    } else {
+        ToolExecution::Workflow {
+            workflow_id: workflow.into(),
+            execute: body,
+        }
     };
-    tool.behavior = Some(CompiledToolBehavior {
+    tool.behavior = (!background).then(|| CompiledToolBehavior {
         handling: Some(CompiledToolHandling::WorkflowTool {
             workflow_id: WORKFLOW.into(),
         }),
@@ -181,7 +245,7 @@ impl AdapterBehavior for Channel {
         })
     }
 }
-fn channel() -> ChannelAdapter {
+pub(super) fn channel() -> ChannelAdapter {
     let adapter = ChannelAdapter {
         kind: CHANNEL.into(),
         state: None,
@@ -192,7 +256,7 @@ fn channel() -> ChannelAdapter {
     adam_runtime::compiled_agent_cache::register_framework_adapter(adapter.clone());
     adapter
 }
-fn actor() -> SessionAuthContext {
+pub(super) fn actor() -> SessionAuthContext {
     serde_json::from_value(
         json!({"attributes":{},"authenticator":"fixture","principalId":"human","principalType":"user"}),
     )

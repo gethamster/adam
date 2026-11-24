@@ -2198,12 +2198,24 @@ pub(crate) fn relay_owner_turn(
 pub(crate) fn validate_relay_request(
     request: &crate::child_session_runtime::NativeRelayRequest,
 ) -> SessionResult<()> {
-    let owner = request.route.request_owner.as_ref().ok_or_else(invalid)?;
+    let owner_valid = match request.route.request_owner.as_ref() {
+        Some(owner) => {
+            !owner.call_id.is_empty()
+                && !owner.child_session_id.is_empty()
+                && owner.turn_id == request.event.turn_id
+        }
+        None => {
+            request
+                .route
+                .task_id
+                .as_ref()
+                .is_some_and(|id| !id.is_empty())
+                && request.request.kind == adam_protocol::InputRequestKind::Question
+        }
+    };
     if request.request.request_id.is_empty()
         || request.route.kind != request.request.kind
-        || owner.call_id.is_empty()
-        || owner.child_session_id.is_empty()
-        || owner.turn_id != request.event.turn_id
+        || !owner_valid
         || request.route.child_continuation_token.is_empty()
         || request.route.remote_interaction.is_some()
         || request
@@ -2224,6 +2236,19 @@ pub(crate) fn relay_interaction_owner(
     request: &crate::child_session_runtime::NativeRelayRequest,
 ) -> SessionResult<Option<String>> {
     validate_relay_request(request)?;
+    if let Some(owner) = super::task_interactions::request_owner(state, request, false)? {
+        return Ok(state
+            .terminal
+            .interactions
+            .iter()
+            .any(|i| {
+                i.interaction_id == request.request.request_id
+                    && i.task_id.as_ref() == Some(&owner.task_id)
+                    && i.turn_id == owner.turn_id
+                    && !i.settled
+            })
+            .then_some(owner.turn_id));
+    }
     let mut owners = BTreeSet::new();
     for record in &state.records {
         let SessionJournalRecord::Publication(record) = record else {
@@ -2236,7 +2261,9 @@ pub(crate) fn relay_interaction_owner(
                 step.step_id == source.step_id
                     && matches!(
                         step.step_name.as_str(),
-                        "runProxySubagentEvent" | "emitRecordedTaskInputRequest"
+                        "runProxySubagentEvent"
+                            | "emitRecordedTaskInputRequest"
+                            | "observeNativeTaskQuestions"
                     )
             }) {
                 continue;
@@ -2300,7 +2327,9 @@ pub(crate) fn native_relay_parent(
             && step.status == StepStatus::Completed
             && matches!(
                 step.step_name.as_str(),
-                "runProxySubagentEvent" | "emitRecordedTaskInputRequest"
+                "runProxySubagentEvent"
+                    | "emitRecordedTaskInputRequest"
+                    | "observeNativeTaskQuestions"
             )
     }) {
         let Some(output) = native.output.as_ref() else {

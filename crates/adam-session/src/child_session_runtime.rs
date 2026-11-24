@@ -73,7 +73,9 @@ impl NativeRelayRequest {
         })?;
         let request = adam_harness::prompt_selection::retained_proxy_request(session, id, &event)?;
         if route.kind != request.kind
-            || route.request_owner.is_none()
+            || (route.request_owner.is_none()
+                && !(route.task_id.is_some()
+                    && route.kind == adam_protocol::InputRequestKind::Question))
             || route.remote_interaction.is_some()
         {
             return Err(crate::error::SessionError::message(

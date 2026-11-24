@@ -775,6 +775,55 @@ impl BackgroundOwner {
                 self.answer_receipts.push(report);
             }
         }
+        // A task's own one-shot ask has now acknowledged its native hook delivery. Publish
+        // that decision from this owner before its body can finish and retire the task.
+        if outcome.is_delivered()
+            && answer_hook_run_id.is_some()
+            && matches!(&batch.message.request, WorkflowToolRequest::Ask { .. })
+        {
+            let resolutions = answer
+                .input_responses
+                .iter()
+                .filter(|response| request_ids.contains(&response.request_id))
+                .map(|response| adam_protocol::InputResolution {
+                    request_id: response.request_id.clone(),
+                    kind: adam_protocol::InputRequestKind::Question,
+                    outcome: adam_protocol::InputResolutionOutcome::Answered,
+                    response: Some(response.clone()),
+                })
+                .collect();
+            let from = &batch.message.from;
+            let event = adam_protocol::SubagentAuthorizationEventHookPayload {
+                input_source: None,
+                call_id: from.call_id.clone(),
+                child_session_id: from.run_id.clone(),
+                kind: Default::default(),
+                subagent_name: from.tool_name.clone(),
+                event: adam_protocol::SubagentAuthorizationEvent::InputResolved(
+                    adam_protocol::InputResolvedData {
+                        sequence: from.sequence,
+                        step_index: from.step_index,
+                        turn_id: from.turn_id.clone(),
+                        resolutions,
+                    },
+                ),
+            };
+            let event =
+                super::owner_inbox::workflow_tool_run_authorization_payload(&batch.message, &event);
+            self.ctx
+                .step(
+                    "recordNativeTaskQuestionResolution",
+                    serde_json::json!({"taskId":self.view.task_id,"event":event}),
+                    |_step, input| async move { Ok(input) },
+                )
+                .await?;
+            self.notify_parent(TaskParentNotification::Authorization {
+                task_id: self.view.task_id.clone(),
+                hook_payload: event,
+                answer_receipts: Vec::new(),
+            })
+            .await?;
+        }
         // A child may reject this responder after accepting the delivery. Keep its approval
         // outstanding until approval.settled, while ordinary questions and the workflow's own
         // one-shot answer hooks finish as soon as they are delivered.
@@ -913,7 +962,19 @@ impl BackgroundOwner {
                                         && (request.kind != adam_protocol::InputRequestKind::ToolApproval || resolution.outcome == adam_protocol::InputResolutionOutcome::Ignored)
                                 }))
                         })
-                    }).map(|resolution| resolution.request_id.clone()).collect();
+                    }).map(|resolution| resolution.request_id.clone()).collect::<Vec<_>>();
+                    if event.child_session_id == message.from.run_id && !request_ids.is_empty() {
+                        let event = super::owner_inbox::workflow_tool_run_authorization_payload(
+                            &message, event,
+                        );
+                        self.ctx
+                            .step(
+                                "recordNativeTaskQuestionResolution",
+                                serde_json::json!({"taskId":task_id,"event":event}),
+                                |_step, input| async move { Ok(input) },
+                            )
+                            .await?;
+                    }
                     self.apply_transition(TaskTransitionCommand::Command(TaskCommand::Answered {
                         request_ids,
                     }));
@@ -974,6 +1035,19 @@ impl BackgroundOwner {
                     return Ok(());
                 }
                 self.pending_inputs = pending;
+                if matches!(&message.request, WorkflowToolRequest::Ask { .. }) {
+                    for request in workflow_tool_run_input_requests(&message)
+                        .map_err(|e| WorkflowError::failed(e.to_string()))?
+                    {
+                        self.ctx
+                            .step(
+                                "recordNativeTaskQuestionOpened",
+                                serde_json::json!({"taskId":task_id,"request":request}),
+                                |_step, input| async move { Ok(input) },
+                            )
+                            .await?;
+                    }
+                }
                 self.notify_parent(TaskParentNotification::Request {
                     task_id,
                     request: message,

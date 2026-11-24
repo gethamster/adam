@@ -276,6 +276,10 @@ fn install_bundle_snapshot() {
         bindings.insert("sandbox".to_string(), binding("sandbox.rs", true));
         bindings.insert("ask_person".into(), binding("tools/ask_person.rs", true));
         bindings.insert(
+            "ask_background".into(),
+            binding("tools/ask_background.rs", true),
+        );
+        bindings.insert(
             "nested_person".into(),
             binding("tools/nested_person.rs", true),
         );
@@ -297,6 +301,7 @@ fn install_bundle_snapshot() {
                 bindings,
                 tools: vec![
                     workflow_ask::compiled_tool(),
+                    workflow_ask::compiled_background_tool(),
                     workflow_ask::compiled_approval_tool(),
                     workflow_ask::compiled_signin_tool(),
                     workflow_ask::compiled_nested_tool(),
@@ -325,6 +330,12 @@ fn install_bundle_snapshot() {
             "ask_person".into(),
             adam_compiler::namespace::ModuleNamespace::default_export(
                 adam_definitions::Export::Tool(Arc::new(workflow_ask::tool())),
+            ),
+        );
+        modules.insert(
+            "ask_background".into(),
+            adam_compiler::namespace::ModuleNamespace::default_export(
+                adam_definitions::Export::Tool(Arc::new(workflow_ask::background_tool())),
             ),
         );
         modules.insert(
@@ -391,6 +402,11 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// One engine + session runtime with the real subagent tier installed behind [`Counting`].
 async fn harness() -> (Arc<Engine>, Arc<SessionRuntime>) {
+    harness_with_store(Arc::new(MemoryStore::new())).await
+}
+async fn harness_with_store(
+    store: adam_workflow::store::SharedStore,
+) -> (Arc<Engine>, Arc<SessionRuntime>) {
     install_bundle_snapshot();
     install_default_model_resolver(Arc::new(MockResolver(MockModel::respond(|_| {
         "Hello from the mock".to_string()
@@ -398,7 +414,7 @@ async fn harness() -> (Arc<Engine>, Arc<SessionRuntime>) {
     let registry = WorkflowRegistry::new();
     register_session_workflows(&registry);
     let engine = Engine::new(
-        Arc::new(MemoryStore::new()),
+        store,
         registry,
         EngineConfig {
             // Every drive below starts from a parked run, so the body replays from its journal.
@@ -654,3 +670,6 @@ async fn reset_while_driving(
     }
     reset.await.expect("join").expect("reset");
 }
+
+#[path = "child_session_steps/current_task_questions.rs"]
+mod current_task_questions;

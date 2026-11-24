@@ -43,8 +43,7 @@
   "unresolved": [
     "framework/agent/nested/provider-managed and task-reference production",
     "full current human/client/remote interoperability and authoritative retirement",
-    "inherited multi-task timeout and manual-driver default-stack setup aborts remain unqualified",
-    "original component publication for this source increment"
+    "inherited multi-task timeout and manual-driver default-stack setup aborts remain unqualified"
   ],
   "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
   "requested_scope": {
@@ -53,6 +52,33 @@
   },
   "verification": "Scoped compiled root authored blocking-workflow call producer for v27-delivery-line-facts; zero whole-gap credit. Twelve pinned current-family/transition primaries verified by Git blob and SHA256. The actual worker-backed SQLite probe reproduces the body executing without its current call admission before the fix. Actual model admission publishes the allocated call identity. The real request-time policy branch or verified approved continuation retains exact compiled workflow clearance privately. Completed native dispatch source, original request arguments, workflow target, owning turn and original authenticated requester must agree before call.started commits and engine.start may run. Human-approved interaction settlement and clearedBy share that physical commit. Public drafts/admission hashes/receipts/model/history/context confer no execution, caller or credential authority. The native workflow owner records its exact terminal outcome before notification. Private digests bind the full typed message and output without copying raw output/principals/credentials into new current facts. A forged inbound outcome cannot synthesize that owner record or prematurely release live owned work. Completion, failure and native cancellation settle known calls once; exact parent start and finite child completed-source proofs govern adoption and cold replay. No unknown historical introduction or global retirement is inferred. Actual worker/SQLite journeys prove start visible inside the body before its first effect, forged completion refusal, completion across cold reopen, approved and declined continuations, failure/cancellation and stable final prefixes after another reopen. Verified Bob is admitted by the authored response policy while the workflow body retains original Alice. A pre-commit call.started fault causes zero workflow launches/effects and no automatic model retry, including cold recovery. A committed lost ACK recovers exact owned framing, launches one workflow and settles once. Existing native approval, task, entry and receipt paths remain verified. 1843 distinct passing cases: Harness1337, Session464, actual entry22, held approval1, task receipts7 and12 selected worker/SQLite owning cases. Two existing ignored Session probes are excluded. One inherited multi-task coordination-timeout case is explicitly filtered, with its exact canonical fef4223d failure retained in the sealed parent packet; no full aggregate qualification is claimed. Two older manual-driver probes overflowed default stacks before assertions; those setup aborts, diagnostics and images are unqualified, not behavioral RED. Default stacks were never increased. All final selected gates compile the exact final Native head: strict Harness/Session production libraries, all affected owning targets, formatting/diff and Adam/CLI compilation pass. Existing native boundary and execution-owner failures propagate through coordination rather than becoming ordinary model tool errors. Uncertain native backend starts fail critically and refuse retry body launch. One bounded44GiB shared Cargo lane, default stacks and byte-verified gzip image retirement are retained. Framework controls, agent/nested/provider-managed production, task references, full human interactions/current client/remote interoperability and authoritative retirement remain open. Constructors default optional ModelTool.blocking_workflow to None; direct Rust literals require it. No dependency/lock, vendored source, product model/provider, service or release configuration changes. Canonical main, original automatic component publication and fresh actual Linux CLI are the endpoint; no manual publication retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15 and unfinished480.",
   "cli_component_publication": {
-    "status": "pending_original_automatic_build"
+    "status": "qualified_original_automatic_build",
+    "accepted_source_commit": "a650c8a40d0d795dd58527a262077edd913c81c7",
+    "original_build_id": "cd1cb38802118627290f6e097d37f32aa5e77f77ef579c6a4c8993721eb16993",
+    "signed_generation": 8222,
+    "artifact": {
+      "bytes": 23178117,
+      "sha256": "4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4",
+      "uri": "https://dl.tryhamster.dev/releases/components/adam/local-linux-x86_64/a650c8a40d0d795dd58527a262077edd913c81c7/4b2b6989088ff551033577d28e7f7cd158501d82b8b52c738ef8f89c29b859d4/adam-v0.1.30-x86_64-unknown-linux-gnu.tar.gz"
+    },
+    "remote_and_saved_local_signatures_verified": true,
+    "source_tree_recipe_archive_binding_verified": true,
+    "fresh_actual_linux_cli_smoke": true,
+    "timeline_utc": {
+      "commit": "2026-11-24T21:52:41+00:00",
+      "queued": "2026-11-24T21:52:47+00:00",
+      "started": "2026-11-24T22:20:29+00:00",
+      "finished": "2026-11-24T22:24:03+00:00",
+      "independent_publication_observed": "2026-11-24T22:24:18.411314+00:00",
+      "fresh_cli_smoke": "2026-11-24T22:24:23.624242+00:00"
+    },
+    "commit_to_cli_packaging_smoke_seconds": 1902.624242,
+    "publication_proof": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/batch-native-blocking-workflow-calls/managed-adam-publication-proof.json",
+    "publication_proof_sha256": "c34acfb4466fbc16e00dad2bf6103b69d770dc7a0353081666713f5029bcb026",
+    "packet_manifest_sha256": "bc8f73ec3f7625c72990f8caaeb14f039f3067fe2719d9e3cbfa456fe611be6b",
+    "packet_files": 18,
+    "whole_gap_credit": 0,
+    "hamster_deployment": "excluded_by_user",
+    "scope": "Original automatic Adam component publication and fresh CLI packaging only. Native SDK semantics and System/tenant/Hamster deployment are separate and not claimed."
   }
 }

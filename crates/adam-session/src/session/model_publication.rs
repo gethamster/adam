@@ -74,7 +74,7 @@ fn outcome(value: ModelAttemptOutcome) -> &'static str {
     }
 }
 
-pub(super) fn current_facts(record: &PublicationRecord) -> SessionResult<Vec<JsonValue>> {
+pub(crate) fn current_facts(record: &PublicationRecord) -> SessionResult<Vec<JsonValue>> {
     let mut facts = Vec::new();
     for append in &record.appends {
         if append.name != SESSION_LINES_STREAM {
