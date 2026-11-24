@@ -6,7 +6,7 @@ use super::delivery_state::{
 use crate::error::SessionResult;
 use adam_harness::usage_handoff::{
     ProviderCallCommit, ProviderCallDescriptor, ProviderCallLookup, ProviderCallOwner,
-    ProviderCallSource, WeakProviderCallEmitFn,
+    ProviderCallSource, SessionDeliveryContent, WeakProviderCallEmitFn,
 };
 use adam_protocol::{CommitLine, JsonValue, SessionRecord, SessionScope, StoredSessionLine};
 use adam_workflow::store::{
@@ -482,7 +482,7 @@ impl DeliveryCapture {
         consume: bool,
     ) -> futures::future::BoxFuture<'a, SessionResult<Option<Self>>> {
         Box::pin(async move {
-            begin_step(step, input, origins, consume, u64::MAX).await?;
+            begin_step(step, input, origins, consume, &[], u64::MAX).await?;
             Self::open(step, input).await
         })
     }
@@ -583,12 +583,12 @@ impl DeliveryCapture {
 
     pub(super) fn native_consume_deliveries<'a>(
         &'a self,
-        sources: &'a [(String, usize)],
+        content: &'a [SessionDeliveryContent],
     ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
         Box::pin(async move {
             self.ensure_live()
                 .map_err(|error| self.harness_failure(error))?;
-            if sources.is_empty() {
+            if content.is_empty() {
                 return Ok(());
             }
             let original: super::turn_step_types::TurnStepJournalInput =
@@ -596,13 +596,18 @@ impl DeliveryCapture {
                     adam_harness::HarnessError::message("Invalid native consumption source.")
                 })?;
             let mut origins = Vec::new();
-            for (event, index) in sources {
+            for item in content {
+                adam_protocol::validate_session_history(
+                    item.history.as_deref().unwrap_or_default(),
+                )
+                .map_err(|error| adam_harness::HarnessError::message(error.to_string()))?;
                 let origin = original
                     .input
                     .as_ref()
                     .and_then(|input| {
                         input.delivery_origins.iter().find(|origin| {
-                            &origin.event_id == event && origin.payload_index == *index
+                            origin.event_id == item.source_event_id
+                                && origin.payload_index == item.payload_index
                         })
                     })
                     .ok_or_else(|| {
@@ -618,9 +623,18 @@ impl DeliveryCapture {
                 origins.push(origin.clone());
             }
             let capture = self.clone();
+            let content = content.to_vec();
             let handle = tokio::spawn(async move {
                 let mut ordinal = capture.0.ordinal.lock().await;
-                begin_step(&capture.0.step, &capture.0.input, &origins, true, *ordinal).await?;
+                begin_step(
+                    &capture.0.step,
+                    &capture.0.input,
+                    &origins,
+                    true,
+                    &content,
+                    *ordinal,
+                )
+                .await?;
                 *ordinal += 1;
                 let state =
                     DeliveryState::load(capture.0.step.engine.store(), &capture.0.step.run_id)
@@ -1195,6 +1209,7 @@ pub(crate) async fn begin_step(
     input: &JsonValue,
     origins: &[super::delivery_state::DeliveryOrigin],
     consume: bool,
+    content: &[SessionDeliveryContent],
     ordinal: u64,
 ) -> SessionResult<()> {
     let Some(state) = DeliveryState::load(step.engine.store(), &step.run_id).await? else {
@@ -1216,6 +1231,24 @@ pub(crate) async fn begin_step(
         .find(|turn| !turn.settled)
         .map(|turn| turn.turn_id.clone())
         .unwrap_or_else(|| step.step_id.clone());
+    let mut content_by_delivery = std::collections::BTreeMap::new();
+    for item in content {
+        let origin = origins
+            .iter()
+            .find(|origin| {
+                origin.event_id == item.source_event_id
+                    && origin.payload_index == item.payload_index
+            })
+            .ok_or_else(invalid)?;
+        let id = state
+            .origin_ids(std::slice::from_ref(origin))?
+            .into_iter()
+            .next()
+            .ok_or_else(invalid)?;
+        if content_by_delivery.insert(id, item).is_some() {
+            return Err(invalid());
+        }
+    }
     let ids = state.origin_ids(origins)?;
     for id in ids {
         let delivery = state
@@ -1235,11 +1268,18 @@ pub(crate) async fn begin_step(
                     delivery_id: id.clone(),
                     turn_id: owner_turn.clone(),
                 });
-            facts.push(fact(
-                "delivery.consumed",
-                serde_json::json!({"deliveryId":id,"turnId":owner_turn,"parts":[]}),
-                Some(&owner_turn),
-            )?);
+            let retained = content_by_delivery.get(&id);
+            let parts = retained
+                .map(|content| content.parts.as_slice())
+                .unwrap_or_default();
+            let mut data = serde_json::json!({"deliveryId":id,"turnId":owner_turn,"parts":parts});
+            if let Some(history) = retained
+                .and_then(|content| content.history.as_ref())
+                .filter(|history| !history.is_empty())
+            {
+                data["history"] = serde_json::to_value(history)?;
+            }
+            facts.push(fact("delivery.consumed", data, Some(&owner_turn))?);
         }
     }
     if !delta.consumed.is_empty()
@@ -1264,7 +1304,11 @@ pub(crate) async fn begin_step(
                 .last()
                 .map(|turn| turn.turn_id.as_str())
         };
-        facts.push(fact(
+        let position = facts
+            .iter()
+            .position(|fact| fact["type"] == "delivery.consumed")
+            .ok_or_else(invalid)?;
+        facts.insert(position, fact(
             "turn.started",
             serde_json::json!({"turnId":owner_turn,"cause":{"deliveryId":delta.consumed.first().ok_or_else(invalid)?.delivery_id},"follows":follows}),
             Some(&owner_turn),

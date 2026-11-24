@@ -186,11 +186,18 @@ data properties; roles must be `user` or `assistant`, text must be a string, and
 ID must be a string. A read error does not authorize resending or executing work.
 
 The native built-in runner commits delivery consumption only for input retained by the
-adapter. A payload dropped there settles as ignored without starting a public turn.
+adapter. Its `delivery.consumed` fact contains the retained message's public text/file parts
+and nonempty imported history. Adapter replacements are reflected in that fact; raw payload
+content is not substituted back in. Inline files expose renderable metadata without their
+bytes, and absent or empty history is omitted. Each queued payload keeps its own delivery
+identity and content. A new public turn starts before its first consumption fact in the same
+atomic commit. A payload dropped by the adapter settles as ignored without starting a turn.
 
-Public imported-history fact emission, approval-sensitive consumption timing and current-client history
-projection are still being ported; native model-history support does not establish complete
-stream-27 parity.
+This content handoff does not authenticate a caller or authorize an answer. Native source and
+publication fences remain required. Custom step runners keep their explicit existing
+consumption contract; Adam does not infer adapter content for them. Approval-sensitive
+consumption timing and current-client history projection remain incomplete; native content
+emission does not establish complete stream-27 parity.
 
 A fixed session handle (`attach_session`) is pinned: every call targets exactly one durable ID. It
 never creates, follows, or resolves a replacement.

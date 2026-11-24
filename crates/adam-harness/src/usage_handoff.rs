@@ -62,6 +62,17 @@ pub struct SessionDeliveryDecision {
     pub outcome: SessionDeliveryDecisionOutcome,
 }
 
+/// Public content retained by the actual adapter for one native ingress source.
+/// This transient data cannot restore caller or publication authority from serialized input.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionDeliveryContent {
+    pub source_event_id: String,
+    pub payload_index: usize,
+    pub parts: Vec<adam_protocol::MessageReceivedPart>,
+    pub history: Option<Vec<adam_protocol::SessionHistoryMessage>>,
+}
+
 /// A completed maintenance operation observed before its native source step returns.
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -260,7 +271,7 @@ pub trait SessionDeliveryDecisionSink: Send + Sync {
     /// Source coordinates remain data and must belong to the immutable owning native step.
     fn consume_deliveries<'a>(
         &'a self,
-        _sources: &'a [(String, usize)],
+        _content: &'a [SessionDeliveryContent],
     ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
         Box::pin(async { Ok(()) })
     }

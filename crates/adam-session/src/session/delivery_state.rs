@@ -1137,9 +1137,9 @@ impl adam_harness::usage_handoff::SessionDeliveryDecisionSink
     }
     fn consume_deliveries<'a>(
         &'a self,
-        sources: &'a [(String, usize)],
+        content: &'a [adam_harness::usage_handoff::SessionDeliveryContent],
     ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
-        self.native_consume_deliveries(sources)
+        self.native_consume_deliveries(content)
     }
     fn record_maintenance(
         &self,

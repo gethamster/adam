@@ -20,6 +20,26 @@ impl AdapterBehavior for SelectiveDelivery {
         Box::pin(async move {
             if payload.message == Some(UserContent::text("drop before turn")) {
                 Ok(None)
+            } else if payload.message == Some(UserContent::text("project before turn")) {
+                let mut input = default_deliver_result(payload).unwrap();
+                input.message = Some(UserContent::Parts(vec![
+                    adam_protocol::UserContentPart::Text {
+                        text: "adapter-retained message".into(),
+                        provider_options: None,
+                    },
+                    adam_protocol::UserContentPart::File {
+                        data: adam_protocol::FileData::Bytes(b"private-inline-file".to_vec()),
+                        filename: Some("fixture.txt".into()),
+                        media_type: "text/plain".into(),
+                        provider_options: None,
+                    },
+                ]));
+                input.history = Some(vec![adam_protocol::SessionHistoryMessage {
+                    id: Some("adapter-history".into()),
+                    role: adam_protocol::SessionHistoryRole::Assistant,
+                    text: "adapter-retained history".into(),
+                }]);
+                Ok(Some(input))
             } else {
                 Ok(default_deliver_result(payload))
             }
@@ -130,6 +150,23 @@ async fn check_native() {
         next.receipt().delivery_id
     );
     assert_eq!(
+        consumed[0]["data"]["parts"],
+        json!([{"type":"text","text":"accepted after drop"}])
+    );
+    assert!(consumed[0]["data"].get("history").is_none());
+    let started = after
+        .iter()
+        .position(|fact| fact["type"] == "turn.started")
+        .unwrap();
+    let consumed_position = after
+        .iter()
+        .position(|fact| fact["type"] == "delivery.consumed")
+        .unwrap();
+    assert!(
+        started < consumed_position,
+        "a public consumption must follow its owning turn start"
+    );
+    assert_eq!(
         first.result::<Value>(Default::default()).await.unwrap(),
         original
     );
@@ -138,4 +175,136 @@ async fn check_native() {
 #[tokio::test]
 async fn dropped_adapter_input_never_consumes_or_starts_a_turn_and_next_message_works() {
     Box::pin(check_native()).await;
+}
+
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded native fixture observation outside workflow execution"
+)]
+async fn actual_adapter_content_owns_public_consumption_without_echoing_raw_history_or_file_bytes()
+{
+    let h = harness().await;
+    let mut input = run_input("project before turn", "adapter-content");
+    input.adapter = ChannelAdapter::bare(KIND);
+    input.input.history = Some(vec![adam_protocol::SessionHistoryMessage {
+        id: Some("raw-history".into()),
+        role: adam_protocol::SessionHistoryRole::User,
+        text: "raw history must not be echoed".into(),
+    }]);
+    let admitted = h.runtime.create_delivery(input).await.unwrap();
+    let receipt = admitted.receipt.clone();
+    let delivery = adam_channel::delivery::create_delivery(admitted, h.runtime.clone()).unwrap();
+    drive(&h.engine, &receipt.session_id).await;
+    let original = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        delivery.result::<Value>(Default::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(original.outcome, DeliveryOutcome::Handled);
+    assert!(
+        original
+            .reply
+            .as_deref()
+            .unwrap()
+            .contains("adapter-retained message")
+    );
+    let before = physical_facts(&h, &receipt.session_id).await;
+    let consumed: Vec<_> = before
+        .iter()
+        .filter(|fact| fact["type"] == "delivery.consumed")
+        .collect();
+    assert_eq!(consumed.len(), 1);
+    let fact = &consumed[0]["data"];
+    assert_eq!(fact["deliveryId"], receipt.delivery_id);
+    assert_eq!(
+        fact["parts"],
+        json!([{"type":"text","text":"adapter-retained message"},{"type":"file","mediaType":"text/plain","filename":"fixture.txt","size":19}])
+    );
+    assert_eq!(
+        fact["history"],
+        json!([{"id":"adapter-history","role":"assistant","text":"adapter-retained history"}])
+    );
+    assert!(
+        !fact.to_string().contains("private-inline-file")
+            && !fact.to_string().contains("raw history")
+    );
+    drive(&h.engine, &receipt.session_id).await;
+    assert_eq!(
+        delivery.result::<Value>(Default::default()).await.unwrap(),
+        original
+    );
+    assert_eq!(physical_facts(&h, &receipt.session_id).await, before);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "bounded native fixture observation outside workflow execution"
+)]
+async fn queued_adapter_content_stays_with_each_delivery_and_empty_history_is_omitted() {
+    let h = harness().await;
+    let mut input = run_input("drop before turn", "adapter-content-batch");
+    input.adapter = ChannelAdapter::bare(KIND);
+    let first = h.runtime.create_delivery(input).await.unwrap();
+    let id = first.receipt.session_id.clone();
+    drive(&h.engine, &id).await;
+    let session = create_session(id.clone(), h.runtime.clone(), Default::default());
+    let mut deliveries = Vec::new();
+    for (index, message) in ["first retained", "second retained", "empty history"]
+        .into_iter()
+        .enumerate()
+    {
+        let history = if index == 2 {
+            Vec::new()
+        } else {
+            vec![adam_protocol::SessionHistoryMessage {
+                id: Some(format!("source-{index}")),
+                role: adam_protocol::SessionHistoryRole::User,
+                text: format!("imported-{index}"),
+            }]
+        };
+        let delivery = session
+            .send_delivery(
+                message,
+                SessionSendOptions {
+                    history: Some(history.clone()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        deliveries.push((delivery, message, history));
+    }
+    drive(&h.engine, &id).await;
+    let before = physical_facts(&h, &id).await;
+    let consumed: Vec<_> = before
+        .iter()
+        .filter(|fact| fact["type"] == "delivery.consumed")
+        .collect();
+    assert_eq!(consumed.len(), 3);
+    for (delivery, message, history) in &deliveries {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            delivery.result::<Value>(Default::default()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.outcome, DeliveryOutcome::Handled);
+        let fact = &consumed
+            .iter()
+            .find(|fact| fact["data"]["deliveryId"] == delivery.receipt().delivery_id)
+            .unwrap()["data"];
+        assert_eq!(fact["parts"], json!([{"type":"text","text":message}]));
+        if history.is_empty() {
+            assert!(fact.get("history").is_none());
+        } else {
+            assert_eq!(fact["history"], serde_json::to_value(history).unwrap());
+        }
+    }
+    drive(&h.engine, &id).await;
+    assert_eq!(physical_facts(&h, &id).await, before);
 }
