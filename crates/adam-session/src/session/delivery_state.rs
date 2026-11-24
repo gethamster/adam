@@ -151,12 +151,14 @@ impl DeliveryState {
                 }
             }
         }
-        Ok(Some(Self {
+        let state = Self {
             terminal,
             records,
             events,
             steps,
-        }))
+        };
+        super::delivery_publication::validate_model_publications(&state)?;
+        Ok(Some(state))
     }
 
     pub(crate) fn origin_ids(&self, origins: &[DeliveryOrigin]) -> SessionResult<Vec<String>> {
@@ -331,6 +333,13 @@ pub(crate) fn ingress_projection(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum SourceDetail {
+    ModelStarted {
+        owner_turn: String,
+        model: adam_harness::usage_handoff::NativeModelStartSource,
+    },
+    ModelTerminals {
+        models: Vec<adam_harness::usage_handoff::ModelAttemptFact>,
+    },
     Transition,
     Normalized {
         event: Box<adam_protocol::StreamEvent>,
@@ -487,7 +496,7 @@ fn descriptor(call: &NativeProviderCall) -> ProviderCallDescriptor {
     ProviderCallDescriptor::from_native(call.source.clone(), call.owner.clone())
 }
 
-fn publication_owner(
+pub(crate) fn publication_owner(
     state: &DeliveryState,
     binding: &SourceBinding,
     record: &adam_workflow::store::PublicationRecord,
@@ -1039,6 +1048,18 @@ mod coordinate_tests {
 impl adam_harness::usage_handoff::SessionDeliveryDecisionSink
     for super::delivery_publication::DeliveryCapture
 {
+    fn begin_model_attempt<'a>(
+        &'a self,
+        observation: &'a adam_harness::model_call::AttemptUsage,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
+        self.native_begin_model(observation)
+    }
+    fn end_model_attempt<'a>(
+        &'a self,
+        observation: &'a adam_harness::model_call::AttemptUsage,
+    ) -> futures::future::BoxFuture<'a, adam_harness::HarnessResult<()>> {
+        self.native_end_model(observation)
+    }
     fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
         self.native_provider_available()
             .then(|| self.native_provider_owner())

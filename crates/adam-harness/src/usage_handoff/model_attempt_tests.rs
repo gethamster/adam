@@ -365,3 +365,135 @@ async fn completed_or_unadmitted_models_cannot_be_relabelled_failed_and_legacy_h
         })
         .await;
 }
+
+struct AdmissionSink {
+    calls: Arc<AtomicUsize>,
+    starts: AtomicUsize,
+    reject: bool,
+}
+impl SessionDeliveryDecisionSink for AdmissionSink {
+    fn record(
+        &self,
+        _input: &crate::types::StepInput,
+        _decision: SessionDeliveryDecision,
+    ) -> HarnessResult<()> {
+        Err(HarnessError::message(
+            "unexpected delivery decision in model admission fixture",
+        ))
+    }
+    fn begin_model_attempt<'a>(
+        &'a self,
+        observation: &'a AttemptUsage,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+        Box::pin(async move {
+            assert!(
+                CURRENT.try_with(|_| ()).is_err(),
+                "the provider pump has no ambient capture"
+            );
+            assert_eq!(
+                self.calls.load(Ordering::SeqCst),
+                0,
+                "publication precedes provider effect"
+            );
+            let source = observation.native_model_start_source().unwrap();
+            assert_eq!(source.ordinal, 0);
+            assert_eq!(source.model_id, "native-reference");
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.reject {
+                Err(HarnessError::message("refused native model start"))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn refused_model_start_prevents_provider_effect_without_stealing_observer_claims() {
+    use crate::model_call::{ModelCallSettings, run_model_step};
+    use futures::StreamExt;
+    for reject in [false, true] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let sink = Arc::new(AdmissionSink {
+            calls: calls.clone(),
+            starts: AtomicUsize::new(0),
+            reject,
+        });
+        let capture = UsageHandoffCapture::for_step("session", "step-1", 1, vec![], vec![])
+            .unwrap()
+            .with_delivery_decision_sink(sink.clone());
+        capture
+            .scope(async {
+                let observation = AttemptUsage::reserve(owner(0)).unwrap();
+                observation.set_model_reference("native-reference").unwrap();
+                observation.mark_public_start();
+                let id = current_model_attempt_id("session", "turn", 0, 0).unwrap();
+                let settings = ModelCallSettings {
+                    model: Arc::new(CountModel(calls.clone())),
+                    usage_observation: Some(observation),
+                    inline_completion_journal: None,
+                    instructions: vec![],
+                    tools: Default::default(),
+                    approval_resume_tools: Default::default(),
+                    approval_resume_contexts: Default::default(),
+                    headers: Default::default(),
+                    reasoning: None,
+                    provider_options: None,
+                    max_output_tokens: None,
+                    abort: adam_definitions::context::CancelToken::new(),
+                    approvals_enabled: false,
+                };
+                let (stream, result) = run_model_step(settings, vec![]).into_parts();
+                let _: Vec<_> = stream.collect().await;
+                assert!(result.wait().await.is_err());
+                assert_eq!(sink.starts.load(Ordering::SeqCst), 1);
+                assert_eq!(calls.load(Ordering::SeqCst), usize::from(!reject));
+                assert_eq!(
+                    claim_native_model_start(&id),
+                    Some(true),
+                    "the new publisher cannot take instrumentation's claim"
+                );
+                let snapshot = capture.snapshot();
+                assert_eq!(snapshot.models.len(), usize::from(!reject));
+                assert!(
+                    snapshot.observations.is_empty(),
+                    "no usage receipt is unknown spend, not zero spend"
+                );
+            })
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn terminal_source_survives_paid_drain_but_cannot_change_after_model_sealing() {
+    let sink = Arc::new(AdmissionSink {
+        calls: Arc::new(AtomicUsize::new(0)),
+        starts: AtomicUsize::new(0),
+        reject: false,
+    });
+    let capture = UsageHandoffCapture::for_step("session", "step-1", 1, vec![], vec![])
+        .unwrap()
+        .with_delivery_decision_sink(sink);
+    let observation = capture
+        .scope(async {
+            let observation = AttemptUsage::reserve(owner(0)).unwrap();
+            observation.set_model_reference("native-reference").unwrap();
+            observation.mark_public_start();
+            observation
+        })
+        .await;
+    observation.admit_provider().await.unwrap();
+    paid(&observation);
+    assert!(observation.take_for_call().is_some());
+    observation.mark_model_terminal(ModelAttemptOutcome::Failed);
+    let terminal = observation.native_model_terminal_source().unwrap();
+    assert_eq!(terminal.outcome, ModelAttemptOutcome::Failed);
+    assert!(observation.take_for_call().is_none());
+    assert_eq!(capture.snapshot().models, vec![terminal]);
+    assert!(observation.native_model_terminal_source().is_none());
+    observation.mark_model_terminal(ModelAttemptOutcome::Completed);
+    assert_eq!(
+        capture.snapshot().models[0].outcome,
+        ModelAttemptOutcome::Failed
+    );
+}

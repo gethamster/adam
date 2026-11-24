@@ -1298,10 +1298,10 @@ async fn drive(
         }
         opened = async {
             if let Some(observation) = &settings.usage_observation {
-                observation.mark_provider_admitted();
+                observation.admit_provider().await?;
             }
-            settings.model.stream(request).await
-        } => opened.map_err(HarnessError::from),
+            settings.model.stream(request).await.map_err(HarnessError::from)
+        } => opened,
         () = tokio::time::sleep_until(output_deadline) => {
             provider_abort.cancel();
             Err(HarnessError::ModelStreamStalled)

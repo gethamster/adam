@@ -197,6 +197,34 @@ impl UsageHandoff {
         &self.capture
     }
 
+    /// Reads the actual sealed collector without changing paid-receipt persistence policy.
+    pub(crate) async fn model_publication_source(
+        &self,
+        expected: &StepCtx,
+    ) -> SessionResult<(BTreeMap<u32, u32>, Vec<ModelAttemptFact>)> {
+        if expected.run_id != self.step.run_id
+            || expected.step_id != self.step.step_id
+            || expected.attempt != self.step.attempt
+        {
+            return Err(invalid());
+        }
+        self.ensure_current().await?;
+        let snapshot = self.capture.snapshot();
+        let mut reserved = self
+            .prior
+            .iter()
+            .map(|(attempt, record)| (*attempt, record.reserved))
+            .collect::<BTreeMap<_, _>>();
+        reserved.insert(self.step.attempt, snapshot.reserved);
+        let mut models = self
+            .prior
+            .values()
+            .flat_map(|record| record.models.iter().flatten().cloned())
+            .collect::<Vec<_>>();
+        models.extend(snapshot.models);
+        Ok((reserved, models))
+    }
+
     /// Only the selected original checkpoint's usage slot changes; no failed history is adopted.
     pub(crate) fn adopt(&self, state: &DurableSessionState) -> SessionResult<DurableSessionState> {
         let mut durable = read_durable_session(state)?;

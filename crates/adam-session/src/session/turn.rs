@@ -166,6 +166,11 @@ fn finish_turn_step_result<'a>(
                 )
             });
         }
+        if let Some(publication) = publication
+            && let Err(error) = publication.finish_models(handoff).await
+        {
+            return Err(retained_result_failure(&error));
+        }
         let result = result.map_err(|error| turn_step_failure(&error, step))?;
         // eve's turn step tags the run with the title it derived for a top-level
         // session's first message (`setEveAttributes({ "$eve.title": title })`), which

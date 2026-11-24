@@ -4016,6 +4016,7 @@ impl<'a> ModelCallState<'a> {
                     .await?;
                 }
                 if let Some(observation) = &usage_observation {
+                    observation.set_model_reference(model_reference.id())?;
                     observation.mark_public_start();
                 }
                 if !opts.accepted_work_only
@@ -4204,7 +4205,7 @@ impl<'a> ModelCallState<'a> {
             }
             throw_if_session_stream_dead(error)?;
         }
-        match outcome {
+        let result = match outcome {
             Ok(result) => {
                 if let Some(attempt) = &attempt {
                     match &result.interrupted {
@@ -4233,7 +4234,11 @@ impl<'a> ModelCallState<'a> {
                 self.generation.check()?;
                 Err(rethrow_no_output_as_empty_response(error))
             }
+        };
+        if let Some(observation) = &usage_observation {
+            observation.publish_terminal().await?;
         }
+        result
     }
 
     /// `onLanguageModelCallEnd`: registers completed background calls.

@@ -47,6 +47,7 @@ impl UsageOwner {
 pub struct AttemptUsage {
     owner: Arc<UsageOwner>,
     state: Arc<Mutex<Observation>>,
+    publisher: Option<Arc<dyn crate::usage_handoff::SessionDeliveryDecisionSink>>,
 }
 
 #[derive(Default)]
@@ -61,6 +62,9 @@ struct Observation {
 
 #[derive(Default)]
 struct ModelLifecycle {
+    ordinal: Option<u32>,
+    model_id: Option<String>,
+    start_reserved: bool,
     attempt_id: Option<String>,
     public_started: bool,
     admitted: bool,
@@ -90,7 +94,121 @@ impl AttemptUsage {
                 },
                 ..Default::default()
             })),
+            publisher: crate::usage_handoff::current_session_delivery_sink(),
         }
+    }
+
+    pub(crate) fn bind_native_ordinal(&self, ordinal: u32) -> crate::HarnessResult<()> {
+        let mut state = self.state.lock();
+        if state.model.ordinal.is_some() {
+            return Err(crate::HarnessError::message(
+                "The native model observation was already reserved.",
+            ));
+        }
+        state.model.ordinal = Some(ordinal);
+        Ok(())
+    }
+
+    pub(crate) fn set_model_reference(&self, model_id: &str) -> crate::HarnessResult<()> {
+        let mut state = self.state.lock();
+        if state
+            .model
+            .model_id
+            .as_deref()
+            .is_some_and(|old| old != model_id)
+            || state.model.start_reserved
+        {
+            return Err(crate::HarnessError::message(
+                "The native model reference changed after admission.",
+            ));
+        }
+        state.model.model_id = Some(model_id.into());
+        Ok(())
+    }
+
+    /// Reads only the source reserved by this actual native provider-admission branch.
+    #[doc(hidden)]
+    pub fn native_model_start_source(
+        &self,
+    ) -> Option<crate::usage_handoff::NativeModelStartSource> {
+        let UsageOwner::Turn(owner) = self.owner.as_ref() else {
+            return None;
+        };
+        if owner.purpose != AttemptUsagePurpose::Model {
+            return None;
+        }
+        let state = self.state.lock();
+        let model = &state.model;
+        if !model.public_started || !model.start_reserved || model.sealed || state.sealed {
+            return None;
+        }
+        Some(crate::usage_handoff::NativeModelStartSource {
+            ordinal: model.ordinal?,
+            attempt_id: model.attempt_id.clone()?,
+            turn_id: owner.turn_id.clone(),
+            step_index: owner.step_index,
+            attempt_index: owner.attempt_index,
+            model_id: model.model_id.clone()?,
+        })
+    }
+
+    pub(crate) async fn admit_provider(&self) -> crate::HarnessResult<()> {
+        if let Some(publisher) = &self.publisher {
+            let native = {
+                let mut state = self.state.lock();
+                if state.model.attempt_id.is_some() && state.model.public_started {
+                    if state.model.start_reserved || state.model.sealed {
+                        return Err(crate::HarnessError::message(
+                            "The native model admission could not be reserved.",
+                        ));
+                    }
+                    state.model.start_reserved = true;
+                    true
+                } else {
+                    false
+                }
+            };
+            if native {
+                publisher.begin_model_attempt(self).await?;
+            }
+        }
+        self.mark_provider_admitted();
+        Ok(())
+    }
+
+    /// Reads a real observed terminal without sealing or consuming paid usage.
+    #[doc(hidden)]
+    pub fn native_model_terminal_source(&self) -> Option<crate::usage_handoff::ModelAttemptFact> {
+        let UsageOwner::Turn(owner) = self.owner.as_ref() else {
+            return None;
+        };
+        let state = self.state.lock();
+        let model = &state.model;
+        if owner.purpose != AttemptUsagePurpose::Model
+            || !model.public_started
+            || !model.admitted
+            || !model.start_reserved
+            || model.sealed
+        {
+            return None;
+        }
+        Some(crate::usage_handoff::ModelAttemptFact {
+            ordinal: model.ordinal?,
+            attempt_id: model.attempt_id.clone()?,
+            turn_id: owner.turn_id.clone(),
+            step_index: owner.step_index,
+            attempt_index: owner.attempt_index,
+            outcome: model.terminal?,
+        })
+    }
+
+    pub(crate) async fn publish_terminal(&self) -> crate::HarnessResult<()> {
+        if self.native_model_terminal_source().is_some()
+            && let Some(publisher) = &self.publisher
+        {
+            publisher.end_model_attempt(self).await?;
+        }
+        Ok(())
     }
 
     pub(crate) fn mark_public_start(&self) {
@@ -438,6 +556,7 @@ impl SummaryUsage {
                         ordinal,
                     }),
                     state: Arc::default(),
+                    publisher: None,
                 };
                 crate::usage_handoff::reserve(&observation)?;
                 Ok(observation)

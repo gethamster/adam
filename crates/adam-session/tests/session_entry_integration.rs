@@ -26,6 +26,9 @@ mod imported_history;
 #[path = "session_entry_integration/adapted_consumption.rs"]
 mod adapted_consumption;
 
+#[path = "session_entry_integration/current_work.rs"]
+mod current_work;
+
 use std::sync::Arc;
 
 use adam_channel::adapter::ChannelAdapter;
@@ -166,6 +169,13 @@ impl adam_model::LanguageModel for FixtureModel {
             if mock
                 .user_messages
                 .iter()
+                .any(|message| message == "__native_model_hold__")
+            {
+                return futures::future::pending().await;
+            }
+            if mock
+                .user_messages
+                .iter()
                 .any(|message| message == "__native_model_failure__")
                 && mock.last_user_message.as_deref() != Some("healthy after failed turn")
             {
@@ -177,6 +187,27 @@ impl adam_model::LanguageModel for FixtureModel {
                     body: String::new(),
                     data: None,
                 });
+            }
+            if mock
+                .user_messages
+                .iter()
+                .any(|message| message == "__native_retry_failure__")
+            {
+                static CALLS: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                let first = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                if first {
+                    return Err(adam_model::ModelError::ApiCall {
+                        retryable: Some(true),
+                        provider: "mock".into(),
+                        status: 503,
+                        message: "Native retry fixture".into(),
+                        body: String::new(),
+                        data: None,
+                    });
+                }
+                let model = MockModel::respond(|_| MockModelResponse::from("retry recovered"));
+                return adam_model::LanguageModel::stream(&model, request).await;
             }
             adam_model::LanguageModel::stream(&self.0, request).await
         })

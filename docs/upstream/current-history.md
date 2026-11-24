@@ -69,3 +69,29 @@ follow remain separate requirements; a valid reader of current child facts does
 not establish that every native producer publishes them yet. Public coordinates
 alone never authorize a child read: root authorization and the exact committed
 opening are both required.
+
+
+## Native model production
+
+Modern native sessions publish `model.requested` and `model.started` in one
+owned commit before the actual provider branch runs. The opaque native attempt
+supplies the stable run ID and selected model reference. Its native turn identity
+is distinct from the published turn; the owning session writer binds that turn.
+Public events, context values and model-provided identifiers cannot create this
+observation or grant writer authority.
+
+Observed completed and failed attempts publish `model.settled` before a later
+provider attempt can start. A retry retains the failed outcome of its predecessor.
+Turn settlement closes any still-open known model before closing its turn;
+unknown owner retirement is not inferred. These commits use the existing private
+source journal, serialized publication ordinal and step/attempt writer fence.
+Reading history never backfills missing model introductions.
+
+Model lifecycle is independent of paid usage: draining a verified usage receipt
+does not close the model observation, and a missing receipt remains unknown spend.
+The publisher preserves the instrumentation observer's separate start claim.
+Actual native session tests cover completion, nonretryable failure, retry ordering,
+provider cancellation and SQLite reopen without republication. Admission tests
+verify rejection before the provider effect and preservation of observer claims.
+Full call/task/child production and current client/remote interoperability remain
+open; these model facts do not establish those broader P1 requirements.

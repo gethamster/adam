@@ -189,6 +189,21 @@ pub type WeakProviderCallEmitFn = std::sync::Weak<
 /// Serialized decisions and selectors remain data until that owner validates their sources.
 #[doc(hidden)]
 pub trait SessionDeliveryDecisionSink: Send + Sync {
+    /// Observes actual native admission before the provider effect; the opaque observation
+    /// cannot be restored from model input, a public event, or serialized context.
+    fn begin_model_attempt<'a>(
+        &'a self,
+        _observation: &'a AttemptUsage,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+    /// Publishes an observed disposition before a later provider attempt can start.
+    fn end_model_attempt<'a>(
+        &'a self,
+        _observation: &'a AttemptUsage,
+    ) -> futures::future::BoxFuture<'a, HarnessResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
     fn provider_call_owner(&self) -> Option<ProviderCallOwner> {
         None
     }
@@ -478,6 +493,19 @@ pub struct ModelAttemptFact {
     pub outcome: ModelAttemptOutcome,
 }
 
+/// Native model-start data. Serialized copies are evidence, never an admission capability.
+#[doc(hidden)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeModelStartSource {
+    pub ordinal: u32,
+    pub attempt_id: String,
+    pub turn_id: String,
+    pub step_index: u64,
+    pub attempt_index: u32,
+    pub model_id: String,
+}
+
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -734,6 +762,7 @@ impl UsageHandoffCapture {
         {
             return Err(unavailable());
         }
+        observation.bind_native_ordinal(state.observations.len() as u32)?;
         state.observations.push(observation.clone());
         Ok(())
     }
