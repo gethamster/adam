@@ -88,6 +88,9 @@ pub struct ModelTool {
     /// Compiled background dispatch metadata, never an admission or caller capability.
     #[doc(hidden)]
     pub background_task: Option<crate::execute_tool::PreparedRuntimeWorkflowTask>,
+    /// Compiled blocking workflow metadata; the actual native gate owns its clearance.
+    #[doc(hidden)]
+    pub blocking_workflow: Option<crate::execute_tool::PreparedRuntimeWorkflowTask>,
     pub on_input_available: Option<OnInputAvailableFn>,
     /// Workflow admission waits for a completed provider answer, including its approval gate.
     pub requires_completed_answer: bool,
@@ -108,6 +111,7 @@ impl ModelTool {
             execute: None,
             completion_on_abort_ms: None,
             background_task: None,
+            blocking_workflow: None,
             on_input_available: None,
             requires_completed_answer: false,
             prepare_workflow_call: None,
@@ -122,6 +126,7 @@ impl ModelTool {
             execute: None,
             completion_on_abort_ms: None,
             background_task: None,
+            blocking_workflow: None,
             on_input_available: None,
             requires_completed_answer: false,
             prepare_workflow_call: None,
@@ -1511,7 +1516,18 @@ async fn drive(
                         );
                     }
                     if let Some(prepare) = &tool.prepare_workflow_call {
-                        admitted_workflow_tasks.push(prepare(&call)?.task.admitted());
+                        let draft = prepare(&call)?;
+                        crate::native_call_publication::clear_workflow(
+                            native_reference_sink.as_ref(),
+                            &draft.task,
+                            if matches!(&status, Some(ApprovalStatus::Approved { .. })) {
+                                crate::native_call_publication::NativeCallClearance::RequestPolicy
+                            } else {
+                                crate::native_call_publication::NativeCallClearance::Unrestricted
+                            },
+                        )
+                        .await?;
+                        admitted_workflow_tasks.push(draft.task.admitted());
                     }
                     if let Some(execute) = tool.execute.clone() {
                         let clearance = if matches!(&status, Some(ApprovalStatus::Approved { .. }))

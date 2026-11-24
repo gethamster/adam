@@ -107,6 +107,27 @@ impl Fixture {
         notices: Notices,
         timeout: Option<i64>,
     ) -> Self {
+        Self::open_with_fault_mode(path, model, notices, timeout, None)
+            .await
+            .0
+    }
+    pub async fn open_with_call_start_fault(
+        path: &Path,
+        model: MockModel,
+        notices: Notices,
+        mode: adam_workflow::testing::ChaosMode,
+    ) -> (Self, Arc<adam_workflow::testing::ChaosStore>) {
+        let (fixture, fault) =
+            Self::open_with_fault_mode(path, model, notices, None, Some(mode)).await;
+        (fixture, fault.expect("requested native fault store"))
+    }
+    async fn open_with_fault_mode(
+        path: &Path,
+        model: MockModel,
+        notices: Notices,
+        timeout: Option<i64>,
+        mode: Option<adam_workflow::testing::ChaosMode>,
+    ) -> (Self, Option<Arc<adam_workflow::testing::ChaosStore>>) {
         install_default_model_resolver(Arc::new(MockResolver(model)));
         set_default_child_session_runtime(Arc::new(notices));
         let clock = Arc::new(adam_workflow::SystemClock);
@@ -116,10 +137,28 @@ impl Fixture {
                 .expect("SQLite fixture")
                 .with_clock(clock.clone()),
         );
+        let fault = mode.map(|mode| {
+            Arc::new(
+                adam_workflow::testing::ChaosStore::new(
+                    store.clone() as Arc<dyn WorldStore>,
+                    usize::MAX,
+                    mode,
+                )
+                .with_stream_event_failures(
+                    adam_workflow::store::SESSION_LINES_STREAM,
+                    "call.started",
+                    1,
+                ),
+            )
+        });
+        let shared: Arc<dyn WorldStore> = match &fault {
+            Some(fault) => fault.clone(),
+            None => store.clone(),
+        };
         let registry = WorkflowRegistry::new();
         register_session_workflows(&registry);
         let engine = Engine::with_clock(
-            store.clone() as Arc<dyn WorldStore>,
+            shared,
             registry,
             EngineConfig {
                 park_after: Duration::ZERO,
@@ -137,13 +176,16 @@ impl Fixture {
             },
         );
         let worker = engine.spawn_worker();
-        Self {
-            worker,
-            runtime,
-            engine,
-            clock,
-            store,
-        }
+        (
+            Self {
+                worker,
+                runtime,
+                engine,
+                clock,
+                store,
+            },
+            fault,
+        )
     }
     pub async fn start(
         &self,
@@ -209,11 +251,17 @@ impl Fixture {
             "{result:?}"
         );
     }
+    pub async fn settle(&self) {
+        self.settle_with_failure(false).await;
+    }
+    pub async fn settle_with_refusal(&self) {
+        self.settle_with_failure(true).await;
+    }
     #[expect(
         clippy::disallowed_methods,
         reason = "bounded native host coordination outside workflow bodies"
     )]
-    pub async fn settle(&self) {
+    async fn settle_with_failure(&self, allow_failed: bool) {
         let result = tokio::time::timeout(Duration::from_secs(20), async {
             let mut last = None;
             let mut stable = 0;
@@ -229,9 +277,10 @@ impl Fixture {
                     .unwrap()
                     .data;
                 assert!(
-                    !runs
-                        .iter()
-                        .any(|run| run.status == adam_workflow::RunStatus::Failed),
+                    allow_failed
+                        || !runs
+                            .iter()
+                            .any(|run| run.status == adam_workflow::RunStatus::Failed),
                     "failed native run: {runs:?}"
                 );
                 let mut active = false;

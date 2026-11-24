@@ -53,6 +53,7 @@ fn background_tool_with_probe(
     gates: Gates,
     probe: Option<CurrentTaskProbe>,
     approval: bool,
+    background: bool,
 ) -> ToolDefinition {
     let mut tool = ToolDefinition::new(
         "Gated worker",
@@ -61,29 +62,30 @@ fn background_tool_with_probe(
             Box::pin(async { unreachable!("background tool must never execute inline") })
         }),
     );
-    tool.execution = ToolExecution::Background {
-        workflow_id: "workflow//nested-completion//worker".into(),
-        execute: Arc::new(move |input, ctx| {
-            let gates = gates.clone();
-            let probe = probe.clone();
-            Box::pin(async move {
-                if let Some(probe) = probe {
-                    let session_id = ctx.session().id.clone();
-                    ctx.step(
-                        "observeCommittedTaskStart",
-                        Value::Null,
-                        Arc::new(move |_| {
-                            let probe = probe.clone();
-                            let session_id = session_id.clone();
-                            Box::pin(async move {
-                                let runtime = probe
-                                    .lock()
-                                    .unwrap()
-                                    .as_ref()
-                                    .and_then(std::sync::Weak::upgrade)
-                                    .expect("native task observer installed before dispatch");
-                                let lines = current_tasks::lines(&runtime, &session_id).await;
-                                let facts = current_tasks::facts(&lines);
+    let execute: adam_definitions::tool::WorkflowToolExecuteFn = Arc::new(move |input, ctx| {
+        let gates = gates.clone();
+        let probe = probe.clone();
+        Box::pin(async move {
+            if let Some(probe) = probe {
+                let session_id = ctx.session().id.clone();
+                let call_id = ctx.call_id().to_owned();
+                ctx.step(
+                    "observeCommittedTaskStart",
+                    Value::Null,
+                    Arc::new(move |_| {
+                        let probe = probe.clone();
+                        let session_id = session_id.clone();
+                        let call_id = call_id.clone();
+                        Box::pin(async move {
+                            let runtime = probe
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .and_then(std::sync::Weak::upgrade)
+                                .expect("native task observer installed before dispatch");
+                            let lines = current_tasks::lines(&runtime, &session_id).await;
+                            let facts = current_tasks::facts(&lines);
+                            if background {
                                 let start = facts
                                     .iter()
                                     .find(|f| f["type"] == "task.started")
@@ -91,41 +93,68 @@ fn background_tool_with_probe(
                                 assert!(facts.iter().any(|f| f["type"] == "call.started"
                                     && f["data"]["taskId"] == start["data"]["taskId"]));
                                 assert!(!facts.iter().any(|f| f["type"] == "task.ended"));
-                                Ok(Value::Null)
-                            })
-                        }),
-                    )
-                    .await?;
+                            } else {
+                                assert!(
+                                    facts.iter().any(|f| f["type"] == "call.started"
+                                        && f["data"]["callId"] == call_id),
+                                    "blocking call start must commit before body effect: {facts:?}"
+                                );
+                                assert!(!facts.iter().any(|f| f["type"] == "call.settled"
+                                    && f["data"]["callId"] == call_id));
+                            }
+                            Ok(Value::Null)
+                        })
+                    }),
+                )
+                .await?;
+            }
+            let label = input["label"].as_str().expect("worker label").to_string();
+            if label.starts_with("CURRENT") {
+                assert_eq!(
+                    ctx.session()
+                        .auth
+                        .current
+                        .as_ref()
+                        .map(|a| a.principal_id.as_str()),
+                    Some("alice"),
+                    "background work keeps its original execution caller"
+                );
+            }
+            let gate = ctx.create_webhook(WebhookOptions::default())?;
+            gate.get_conflict().await?;
+            gates
+                .lock()
+                .unwrap()
+                .insert(label.clone(), gate.token().into());
+            tokio::select! {
+                result = gate.next() => {
+                    result?;
+                    if label == "CURRENT_FAIL" { return Err(adam_definitions::ToolError::message("actual workflow task failure")); }
+                    Ok(ToolOutcome::Value(json!(format!("{label}_DONE"))))
                 }
-                let label = input["label"].as_str().expect("worker label").to_string();
-                if label.starts_with("CURRENT") {
-                    assert_eq!(
-                        ctx.session()
-                            .auth
-                            .current
-                            .as_ref()
-                            .map(|a| a.principal_id.as_str()),
-                        Some("alice"),
-                        "background work keeps its original execution caller"
-                    );
-                }
-                let gate = ctx.create_webhook(WebhookOptions::default())?;
-                gate.get_conflict().await?;
-                gates
-                    .lock()
-                    .unwrap()
-                    .insert(label.clone(), gate.token().into());
-                tokio::select! {
-                    result = gate.next() => {
-                        result?;
-                        if label == "CURRENT_FAIL" { return Err(adam_definitions::ToolError::message("actual workflow task failure")); }
-                        Ok(ToolOutcome::Value(json!(format!("{label}_DONE"))))
-                    }
-                    _ = ctx.abort().cancelled() => Err(adam_definitions::ToolError::Cancelled),
-                }
-            })
-        }),
+                _ = ctx.abort().cancelled() => Err(adam_definitions::ToolError::Cancelled),
+            }
+        })
+    });
+    tool.execution = if background {
+        ToolExecution::Background {
+            workflow_id: "workflow//nested-completion//worker".into(),
+            execute,
+        }
+    } else {
+        ToolExecution::Workflow {
+            workflow_id: "workflow//nested-completion//worker".into(),
+            execute,
+        }
     };
+    if !background {
+        tool.behavior = Some(adam_definitions::tool::CompiledToolBehavior {
+            handling: Some(adam_definitions::tool::CompiledToolHandling::WorkflowTool {
+                workflow_id: "workflow//nested-completion//worker".into(),
+            }),
+            ..Default::default()
+        });
+    }
     if approval {
         use adam_definitions::approval::{Approval, ApprovalResponseDecision};
         tool.approval = Some(Approval::Configured {
@@ -670,3 +699,6 @@ async fn expiry_reports_only_unreported_usage_for_an_actual_unanswered_nested_pr
     terminal_usage_case(true, true).await;
     terminal_usage_case(true, false).await;
 }
+
+#[path = "nested_delegation_completion/current_blocking.rs"]
+mod current_blocking;

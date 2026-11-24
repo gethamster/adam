@@ -20,11 +20,25 @@ pub(super) struct CallRow {
     pub(super) run: String,
     pub(super) started: bool,
     pub(super) background: Option<adam_harness::execute_tool::PreparedRuntimeWorkflowTask>,
+    pub(super) blocking: Option<adam_harness::execute_tool::PreparedRuntimeWorkflowTask>,
+    pub(super) workflow_input: Option<Box<crate::tools::workflow::types::WorkflowToolRunInput>>,
+    pub(super) requester: Option<adam_protocol::SessionAuthContext>,
+    pub(super) clearance_owner: Option<adam_harness::usage_handoff::ProviderCallOwner>,
     pub(super) task_id: Option<String>,
     pub(super) task_run_id: Option<String>,
     pub(super) cleared: Option<(NativeCallClearance, Option<Box<SessionDeliveryDecision>>)>,
     pub(super) outcome: Option<NativeCallOutcome>,
     pub(super) order: usize,
+}
+fn requester(input: &JsonValue) -> SessionResult<Option<adam_protocol::SessionAuthContext>> {
+    input
+        .get("serializedContext")
+        .and_then(|c| c.get(adam_context::keys::AUTH_KEY.name()))
+        .filter(|v| !v.is_null())
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(Into::into)
 }
 fn name(request: &RuntimeActionRequest) -> SessionResult<&str> {
     match request {
@@ -208,11 +222,32 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
             if let NativeCallTransition::BackgroundCleared {
                 request,
                 clearance: kind,
+            }
+            | NativeCallTransition::WorkflowCleared {
+                request,
+                clearance: kind,
+                ..
             } = transition.as_ref()
             {
+                if let NativeCallTransition::WorkflowCleared { workflow, .. } = transition.as_ref()
+                    && rows
+                        .get(request.call_id())
+                        .and_then(|r| r.blocking.as_ref())
+                        != Some(workflow)
+                {
+                    return Err(invalid());
+                }
                 let row = rows.get_mut(request.call_id()).ok_or_else(invalid)?;
                 if row.request != *request
-                    || row.background.is_none()
+                    || match transition.as_ref() {
+                        NativeCallTransition::BackgroundCleared { .. } => {
+                            row.background.is_none() || row.blocking.is_some()
+                        }
+                        NativeCallTransition::WorkflowCleared { .. } => {
+                            row.blocking.is_none() || row.background.is_some()
+                        }
+                        _ => true,
+                    }
                     || row.started
                     || row.outcome.is_some()
                     || row.cleared.is_some()
@@ -224,19 +259,25 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
                 }
                 clearance(state, row, *kind, decision.as_deref(), order)?;
                 row.cleared = Some((*kind, decision.clone()));
+                row.clearance_owner = Some(owner.clone());
                 continue;
             }
             if !atomic_model_line(record) {
                 return Err(invalid());
             }
             let call_fact = match transition.as_ref() {
-                NativeCallTransition::BackgroundCleared { .. } => return Err(invalid()),
+                NativeCallTransition::BackgroundCleared { .. }
+                | NativeCallTransition::WorkflowCleared { .. } => return Err(invalid()),
                 NativeCallTransition::Requested {
                     model,
                     request,
                     background,
+                    blocking,
                 } => {
                     name(request)?;
+                    if background.is_some() && blocking.is_some() {
+                        return Err(invalid());
+                    }
                     let turn = owning_turn(state, model, &owner, order)?;
                     if rows.contains_key(request.call_id())
                         || closed.contains(&turn)
@@ -251,6 +292,10 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
                         run: model.attempt_id.clone(),
                         started: false,
                         background: background.clone(),
+                        blocking: blocking.clone(),
+                        workflow_input: None,
+                        requester: requester(&binding.original_input)?,
+                        clearance_owner: None,
                         task_id: None,
                         task_run_id: None,
                         cleared: None,
@@ -269,6 +314,7 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
                     if row.request != *request
                         || row.started
                         || row.background.is_some()
+                        || row.blocking.is_some()
                         || row.task_id.is_some()
                         || row.outcome.is_some()
                         || closed.contains(&row.turn)
@@ -320,6 +366,11 @@ pub(super) fn rows(state: &DeliveryState) -> SessionResult<BTreeMap<String, Call
             if facts != expected {
                 return Err(invalid());
             }
+        } else if matches!(
+            &binding.detail,
+            SourceDetail::WorkflowStarted { .. } | SourceDetail::WorkflowEnded { .. }
+        ) {
+            super::workflow_call_publication::fold(state, &binding, record, &facts, &mut rows)?;
         } else if matches!(
             binding.detail,
             SourceDetail::TaskStarted { .. } | SourceDetail::TaskEnded { .. }
@@ -412,11 +463,24 @@ impl DeliveryCapture {
         if let NativeCallTransition::BackgroundCleared {
             request,
             clearance: kind,
+        }
+        | NativeCallTransition::WorkflowCleared {
+            request,
+            clearance: kind,
+            ..
         } = &transition
         {
+            if let NativeCallTransition::WorkflowCleared { workflow, .. } = &transition {
+                let Some(row) = rows.get(request.call_id()) else {
+                    return Ok(());
+                };
+                if row.blocking.as_ref() != Some(workflow) {
+                    return Err(invalid());
+                }
+            }
             let row = rows.get(request.call_id()).ok_or_else(invalid)?;
             if row.request != *request
-                || row.background.is_none()
+                || (row.background.is_none() && row.blocking.is_none())
                 || row.started
                 || row.outcome.is_some()
                 || self.0.owner_turn.lock().as_deref() != Some(row.turn.as_str())
@@ -454,11 +518,13 @@ impl DeliveryCapture {
             return Ok(());
         }
         let call_fact = match &transition {
-            NativeCallTransition::BackgroundCleared { .. } => return Err(invalid()),
+            NativeCallTransition::BackgroundCleared { .. }
+            | NativeCallTransition::WorkflowCleared { .. } => return Err(invalid()),
             NativeCallTransition::Requested {
                 model,
                 request,
                 background,
+                blocking,
             } => {
                 let turn = owning_turn(&state, model, &owner, state.records.len())?;
                 if rows.contains_key(request.call_id()) {
@@ -480,6 +546,10 @@ impl DeliveryCapture {
                     run: model.attempt_id.clone(),
                     started: false,
                     background: background.clone(),
+                    blocking: blocking.clone(),
+                    workflow_input: None,
+                    requester: requester(&self.0.input)?,
+                    clearance_owner: None,
                     task_id: None,
                     task_run_id: None,
                     cleared: None,
@@ -494,6 +564,7 @@ impl DeliveryCapture {
                 let row = rows.get(request.call_id()).ok_or_else(invalid)?;
                 if row.request != *request
                     || row.background.is_some()
+                    || row.blocking.is_some()
                     || row.task_id.is_some()
                     || row.outcome.is_some()
                     || self.0.owner_turn.lock().as_deref() != Some(row.turn.as_str())

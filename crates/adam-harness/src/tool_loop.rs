@@ -801,6 +801,13 @@ async fn dispatch_approved_workflow_calls(
                 .ok_or_else(|| HarnessError::message("Workflow approval provenance is missing."))?
                 .task
                 .clone();
+            let sink = crate::usage_handoff::current_session_delivery_sink();
+            crate::native_call_publication::clear_workflow(
+                sink.as_ref(),
+                &task,
+                crate::native_call_publication::NativeCallClearance::AcceptedResponse,
+            )
+            .await?;
             tasks.push(task.admitted());
         }
         if tasks.is_empty() && terminal_parts.is_empty() {

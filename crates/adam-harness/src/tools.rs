@@ -97,6 +97,10 @@ pub fn build_tool_set(input: BuildToolSetInput<'_>) -> HarnessResult<ModelToolSe
         tool.requires_completed_answer =
             definition.workflow_id.is_some() || definition.runtime_action.is_some();
         if definition.workflow_id.is_some() && !definition.is_background() {
+            tool.blocking_workflow = Some(crate::execute_tool::PreparedRuntimeWorkflowTask {
+                node_id: definition.node_id.clone(),
+                workflow_id: definition.workflow_id.clone().expect("workflow checked"),
+            });
             let captured = definition.clone();
             tool.prepare_workflow_call = Some(Arc::new(move |call| {
                 let definitions = [(captured.name.clone(), captured.clone())]

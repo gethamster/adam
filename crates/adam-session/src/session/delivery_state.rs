@@ -364,6 +364,13 @@ pub(crate) fn ingress_projection(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum SourceDetail {
+    WorkflowStarted {
+        call_id: String,
+        input: Box<crate::tools::workflow::types::WorkflowToolRunInput>,
+    },
+    WorkflowEnded {
+        call_id: String,
+    },
     TaskStarted {
         entry: Box<adam_tasks::workflow_tool_runs::WorkflowToolRun>,
         run_input: Box<crate::tools::workflow::types::WorkflowToolRunInput>,

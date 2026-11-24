@@ -209,6 +209,8 @@ fn normalized(
                     decisions: incoming,
                 } => decisions.extend(incoming),
                 SourceDetail::Transition
+                | SourceDetail::WorkflowStarted { .. }
+                | SourceDetail::WorkflowEnded { .. }
                 | SourceDetail::TaskStarted { .. }
                 | SourceDetail::TaskEnded { .. }
                 | SourceDetail::NativeCall { .. }

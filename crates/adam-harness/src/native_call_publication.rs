@@ -23,6 +23,13 @@ pub enum NativeCallTransition {
         request: RuntimeActionRequest,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         background: Option<crate::execute_tool::PreparedRuntimeWorkflowTask>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blocking: Option<crate::execute_tool::PreparedRuntimeWorkflowTask>,
+    },
+    WorkflowCleared {
+        request: RuntimeActionRequest,
+        workflow: crate::execute_tool::PreparedRuntimeWorkflowTask,
+        clearance: NativeCallClearance,
     },
     BackgroundCleared {
         request: RuntimeActionRequest,
@@ -76,6 +83,7 @@ fn ordinary(tool: &ModelTool, call: &StepToolCall) -> bool {
         && tool.execute.is_some()
         && !tool.requires_completed_answer
         && tool.background_task.is_none()
+        && tool.blocking_workflow.is_none()
         && call.invalid.is_none()
         && tool.prepare_workflow_call.is_none()
         && !matches!(
@@ -90,6 +98,13 @@ fn observed(tool: &ModelTool, call: &StepToolCall) -> bool {
             && tool.execute.is_some()
             && tool
                 .background_task
+                .as_ref()
+                .is_some_and(|task| task.node_id.is_none()))
+        || (!call.provider_executed
+            && call.invalid.is_none()
+            && tool.prepare_workflow_call.is_some()
+            && tool
+                .blocking_workflow
                 .as_ref()
                 .is_some_and(|task| task.node_id.is_none()))
 }
@@ -123,6 +138,7 @@ pub(crate) async fn introduce(
         model,
         request: request(call)?,
         background: tool.background_task.clone(),
+        blocking: tool.blocking_workflow.clone(),
     }))
     .await
 }
@@ -217,5 +233,33 @@ pub(crate) async fn declined(
         },
         settlement: settlement.clone(),
     }))
+    .await
+}
+
+/// Called only after the actual native workflow branch has passed its policy/recheck.
+pub(crate) async fn clear_workflow(
+    sink: Option<&Sink>,
+    task: &adam_protocol::WorkflowTaskRequest,
+    clearance: NativeCallClearance,
+) -> HarnessResult<()> {
+    let Some(sink) = sink.filter(|s| s.native_call_publication_enabled() && task.node_id.is_none())
+    else {
+        return Ok(());
+    };
+    sink.publish_native_call(&NativeCallObservation(
+        NativeCallTransition::WorkflowCleared {
+            request: RuntimeActionRequest::ToolCall {
+                parent_call_id: None,
+                call_id: task.call_id.clone(),
+                input: task.input.clone(),
+                tool_name: task.tool_name.clone(),
+            },
+            workflow: crate::execute_tool::PreparedRuntimeWorkflowTask {
+                node_id: task.node_id.clone(),
+                workflow_id: task.workflow_id.clone(),
+            },
+            clearance,
+        },
+    ))
     .await
 }

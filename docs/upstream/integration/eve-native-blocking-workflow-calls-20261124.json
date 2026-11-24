@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "source_commit": "163933a7e33ea92b79960442ede44f57e82deb71",
+  "gap_keys": [
+    "v27-delivery-line-facts"
+  ],
+  "whole_gap_credit": 0,
+  "scope_complete": false,
+  "worker_receipt": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-blocking-call-lifecycle/qualification-receipt.json",
+  "worker_receipt_sha256": "2af3d7ce34b1e12544d3ce19862a1e13b740c9a0134a92644f932ec6e618a514",
+  "artifact_manifest_sha256": "21fd316204e9737be931cac2ad3b1b76cda2af5ee8294c6c1d33dc247671f432",
+  "source_manifest_sha256": "f2cb86d5cc887926c764a6bdfd8c13d82dd4c79a8ceb4da2b5234518a43df560",
+  "source_patch": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-blocking-call-lifecycle/source/source.patch",
+  "source_patch_sha256": "328673324dd12652c4ed0ff9f97a687a85b1c487aae801c77d3bd11e298a8f45",
+  "root_verification": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/root-native-blocking-workflow-calls-verification.json",
+  "root_verification_sha256": "ab20eeee9e543f1dc640ddbf23003af048adaa82b95a182d74d32ae6dd30ef7e",
+  "acceptance_and_limits": [
+    "Scoped compiled root authored blocking-workflow call producer for v27-delivery-line-facts; zero whole-gap credit. Twelve pinned current-family/transition primaries verified by Git blob and SHA256. The actual worker-backed SQLite probe reproduces the body executing without its current call admission before the fix.",
+    "Actual model admission publishes the allocated call identity. The real request-time policy branch or verified approved continuation retains exact compiled workflow clearance privately. Completed native dispatch source, original request arguments, workflow target, owning turn and original authenticated requester must agree before call.started commits and engine.start may run. Human-approved interaction settlement and clearedBy share that physical commit. Public drafts/admission hashes/receipts/model/history/context confer no execution, caller or credential authority.",
+    "The native workflow owner records its exact terminal outcome before notification. Private digests bind the full typed message and output without copying raw output/principals/credentials into new current facts. A forged inbound outcome cannot synthesize that owner record or prematurely release live owned work. Completion, failure and native cancellation settle known calls once; exact parent start and finite child completed-source proofs govern adoption and cold replay. No unknown historical introduction or global retirement is inferred.",
+    "Actual worker/SQLite journeys prove start visible inside the body before its first effect, forged completion refusal, completion across cold reopen, approved and declined continuations, failure/cancellation and stable final prefixes after another reopen. Verified Bob is admitted by the authored response policy while the workflow body retains original Alice. A pre-commit call.started fault causes zero workflow launches/effects and no automatic model retry, including cold recovery. A committed lost ACK recovers exact owned framing, launches one workflow and settles once. Existing native approval, task, entry and receipt paths remain verified.",
+    "1843 distinct passing cases: Harness1337, Session464, actual entry22, held approval1, task receipts7 and12 selected worker/SQLite owning cases. Two existing ignored Session probes are excluded. One inherited multi-task coordination-timeout case is explicitly filtered, with its exact canonical fef4223d failure retained in the sealed parent packet; no full aggregate qualification is claimed. Two older manual-driver probes overflowed default stacks before assertions; those setup aborts, diagnostics and images are unqualified, not behavioral RED. Default stacks were never increased.",
+    "All final selected gates compile the exact final Native head: strict Harness/Session production libraries, all affected owning targets, formatting/diff and Adam/CLI compilation pass. Existing native boundary and execution-owner failures propagate through coordination rather than becoming ordinary model tool errors. Uncertain native backend starts fail critically and refuse retry body launch. One bounded44GiB shared Cargo lane, default stacks and byte-verified gzip image retirement are retained.",
+    "Framework controls, agent/nested/provider-managed production, task references, full human interactions/current client/remote interoperability and authoritative retirement remain open. Constructors default optional ModelTool.blocking_workflow to None; direct Rust literals require it. No dependency/lock, vendored source, product model/provider, service or release configuration changes. Canonical main, original automatic component publication and fresh actual Linux CLI are the endpoint; no manual publication retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15 and unfinished480."
+  ],
+  "external_evidence": [
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-blocking-focused-images-1",
+      "manifest_sha256": "cf7308179a0cab1d7779fb6fcd5025adca9d5d39dc25c75a3614a165f7764503",
+      "files": 6,
+      "bytes": 222041921,
+      "reason": "Focused, failed and manual-driver setup-abort images retained and excluded from final distinct count; relocation mapping retained."
+    },
+    {
+      "directory": "/Users/andrew/.local/share/adam-upstream-reviews/2026-11-18-p1-boundaries/evidence/native-blocking-focused-images-2",
+      "manifest_sha256": "08391dd843f5f41f286a2e464a6f9a790125cd85d6531f9f0764bfc7bbbf296c",
+      "files": 1,
+      "bytes": 36755899,
+      "reason": "Focused, failed and manual-driver setup-abort images retained and excluded from final distinct count; relocation mapping retained."
+    }
+  ],
+  "composed_evidence": [],
+  "unresolved": [
+    "framework/agent/nested/provider-managed and task-reference production",
+    "full current human/client/remote interoperability and authoritative retirement",
+    "inherited multi-task timeout and manual-driver default-stack setup aborts remain unqualified",
+    "original component publication for this source increment"
+  ],
+  "register_url": "https://chatgpt.com/space/page_7ae59c6e89188191be24755fd909eef8",
+  "requested_scope": {
+    "hamster_deployment": "excluded_by_user",
+    "runtime_sdk_deployed": false
+  },
+  "verification": "Scoped compiled root authored blocking-workflow call producer for v27-delivery-line-facts; zero whole-gap credit. Twelve pinned current-family/transition primaries verified by Git blob and SHA256. The actual worker-backed SQLite probe reproduces the body executing without its current call admission before the fix. Actual model admission publishes the allocated call identity. The real request-time policy branch or verified approved continuation retains exact compiled workflow clearance privately. Completed native dispatch source, original request arguments, workflow target, owning turn and original authenticated requester must agree before call.started commits and engine.start may run. Human-approved interaction settlement and clearedBy share that physical commit. Public drafts/admission hashes/receipts/model/history/context confer no execution, caller or credential authority. The native workflow owner records its exact terminal outcome before notification. Private digests bind the full typed message and output without copying raw output/principals/credentials into new current facts. A forged inbound outcome cannot synthesize that owner record or prematurely release live owned work. Completion, failure and native cancellation settle known calls once; exact parent start and finite child completed-source proofs govern adoption and cold replay. No unknown historical introduction or global retirement is inferred. Actual worker/SQLite journeys prove start visible inside the body before its first effect, forged completion refusal, completion across cold reopen, approved and declined continuations, failure/cancellation and stable final prefixes after another reopen. Verified Bob is admitted by the authored response policy while the workflow body retains original Alice. A pre-commit call.started fault causes zero workflow launches/effects and no automatic model retry, including cold recovery. A committed lost ACK recovers exact owned framing, launches one workflow and settles once. Existing native approval, task, entry and receipt paths remain verified. 1843 distinct passing cases: Harness1337, Session464, actual entry22, held approval1, task receipts7 and12 selected worker/SQLite owning cases. Two existing ignored Session probes are excluded. One inherited multi-task coordination-timeout case is explicitly filtered, with its exact canonical fef4223d failure retained in the sealed parent packet; no full aggregate qualification is claimed. Two older manual-driver probes overflowed default stacks before assertions; those setup aborts, diagnostics and images are unqualified, not behavioral RED. Default stacks were never increased. All final selected gates compile the exact final Native head: strict Harness/Session production libraries, all affected owning targets, formatting/diff and Adam/CLI compilation pass. Existing native boundary and execution-owner failures propagate through coordination rather than becoming ordinary model tool errors. Uncertain native backend starts fail critically and refuse retry body launch. One bounded44GiB shared Cargo lane, default stacks and byte-verified gzip image retirement are retained. Framework controls, agent/nested/provider-managed production, task references, full human interactions/current client/remote interoperability and authoritative retirement remain open. Constructors default optional ModelTool.blocking_workflow to None; direct Rust literals require it. No dependency/lock, vendored source, product model/provider, service or release configuration changes. Canonical main, original automatic component publication and fresh actual Linux CLI are the endpoint; no manual publication retry or SDK-consumer/System/tenant/Hamster deployment. Whole closures168, remaining P1s15 and unfinished480.",
+  "cli_component_publication": {
+    "status": "pending_original_automatic_build"
+  }
+}

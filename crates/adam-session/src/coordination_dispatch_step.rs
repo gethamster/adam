@@ -144,6 +144,9 @@ pub async fn dispatch_coordination(
         {
             Ok(None) => {}
             Ok(Some(result)) => results.push(RuntimeActionResult::ToolResult(result)),
+            Err(error) if error.is_boundary_hook() || error.is_execution_ownership_lost() => {
+                return Err(error);
+            }
             Err(error) => results.push(RuntimeActionResult::ToolResult(ToolResultActionResult {
                 parent_call_id: None,
                 call_id: task.call_id.clone(),

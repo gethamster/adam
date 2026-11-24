@@ -552,7 +552,8 @@ impl SessionDeliveryDecisionSink for CallSink {
                     assert_eq!(self.effects.load(Ordering::SeqCst), 1);
                     self.settled.fetch_add(1, Ordering::SeqCst);
                 }
-                NativeCallTransition::BackgroundCleared { .. }
+                NativeCallTransition::WorkflowCleared { .. }
+                | NativeCallTransition::BackgroundCleared { .. }
                 | NativeCallTransition::Declined { .. } => {
                     panic!("no decline in this executor fixture")
                 }

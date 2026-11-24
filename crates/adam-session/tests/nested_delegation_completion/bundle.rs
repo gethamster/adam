@@ -11,12 +11,19 @@ pub async fn install_bundle(gates: Gates) {
     install_bundle_with_probe(gates, None).await;
 }
 pub async fn install_bundle_with_probe(gates: Gates, probe: Option<CurrentTaskProbe>) {
-    install(gates, probe, false).await;
+    install(gates, probe, false, true).await;
 }
 pub async fn install_approval_bundle(gates: Gates, probe: CurrentTaskProbe) {
-    install(gates, Some(probe), true).await;
+    install(gates, Some(probe), true, true).await;
 }
-async fn install(gates: Gates, probe: Option<CurrentTaskProbe>, approval: bool) {
+pub async fn install_blocking_bundle(
+    gates: Gates,
+    probe: Option<CurrentTaskProbe>,
+    approval: bool,
+) {
+    install(gates, probe, approval, false).await;
+}
+async fn install(gates: Gates, probe: Option<CurrentTaskProbe>, approval: bool, background: bool) {
     {
         let config = CompiledAgentDefinition {
             has_approval: false,
@@ -81,11 +88,18 @@ async fn install(gates: Gates, probe: Option<CurrentTaskProbe>, approval: bool) 
             bindings.insert(name.into(), binding(&logical_path, true));
             tools.push(CompiledToolDefinition {
                 available_in_subagents: None,
-                behavior: None,
+                behavior: (!background).then(|| adam_definitions::tool::CompiledToolBehavior {
+                    handling: Some(adam_definitions::tool::CompiledToolHandling::WorkflowTool {
+                        workflow_id: "workflow//nested-completion//worker".into(),
+                    }),
+                    ..Default::default()
+                }),
                 description: name.into(),
-                execution: Some(
-                    serde_json::from_value(json!("background")).expect("background execution"),
-                ),
+                execution: if background {
+                    Some(serde_json::from_value(json!("background")).expect("background execution"))
+                } else {
+                    None
+                },
                 export_name: None,
                 has_execute: true,
                 has_model_output_projection: false,
@@ -105,6 +119,7 @@ async fn install(gates: Gates, probe: Option<CurrentTaskProbe>, approval: bool) 
                         gates.clone(),
                         probe.clone(),
                         approval,
+                        background,
                     ))),
                 ),
             );

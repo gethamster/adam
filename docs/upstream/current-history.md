@@ -165,3 +165,43 @@ interoperability remain open. The inherited multi-task fixture's debug coordinat
 timeout is retained as a verification limit, with the same failure reproduced on
 canonical source. Native producer proof and component CLI publication do not
 qualify a deployed SDK consumer or tenant.
+
+
+## Native blocking workflow calls
+
+Compiled authored blocking workflows receive `call.requested` from the actual
+model admission. The native request-time gate or verified approved continuation
+retains its exact compiled clearance privately. Before creating the workflow run,
+the owner checks that clearance's completed native turn result, committed
+coordination task, workflow/input and original requester. It commits
+`call.started` first; a human-approved start settles its known interaction and
+references it in the same physical commit. The workflow body cannot execute
+before this acknowledgement.
+
+A workflow owner records its exact terminal outcome before notifying the parent.
+The record binds the full typed message with a private digest; new current facts
+contain only lifecycle metadata. An inbound message cannot synthesize that native
+record, change its output, or release owned work prematurely. Completion, failure
+and native cancellation settle the known call once, preserving original identities
+and the physical prefix across SQLite reopen. Caller identity remains the original
+requester's when a separately permitted responder approves the action.
+
+Native publication failures remain critical through coordination dispatch. An
+uncertain native start is not converted into an ordinary tool error that invites
+another model admission; a retried uncertain start refuses another body launch.
+Actual SQLite/ChaosStore controls refuse a before-commit `call.started` write
+with zero workflow launches or effects and no autonomous model retry. A lost
+acknowledgement after commit recovers the exact owned framing, starts one workflow
+and publishes one terminal result, including after cold reopen.
+Admission hashes remain integrity data, not execution or caller authority.
+Unknown historical call prefixes are not backfilled. Constructors default the
+optional `ModelTool.blocking_workflow` metadata to None; direct Rust struct
+literals must include that field.
+
+This slice covers compiled root authored blocking workflows. Agent, nested,
+framework and provider-managed production, task references, the full human and
+current client/remote contracts and authoritative retirement remain open. The
+older manual engine-driver stack aborts are retained as unqualified setup evidence;
+worker-backed native SQLite journeys use default stacks. The inherited multi-task
+debug timeout also remains outside qualification. Native proof and CLI publication
+do not establish a deployed SDK consumer or tenant.

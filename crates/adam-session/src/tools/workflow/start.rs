@@ -97,24 +97,48 @@ pub async fn start_workflow_task(
         initial_view: None,
         activity_observer: None,
     };
+    let native_started =
+        crate::session::delivery_publication::workflow_call_publication::publish_started(
+            cursor,
+            &input.task,
+            &run_input,
+        )
+        .await
+        .map_err(crate::session::delivery_publication::workflow_call_publication::boundary)?;
     let payload = serde_json::to_value(&run_input)?;
     let started = ctx
-        .step("startWorkflowToolRun", payload, |step, input| async move {
-            let handle = step
-                .engine()
-                .start(
-                    &crate::tools::workflow::start::workflow_tool_run_workflow_id(),
-                    input,
-                    StartOptions::default(),
-                )
-                .await
-                .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
-            Ok(JsonValue::String(handle.run_id().to_string()))
-        })
+        .step(
+            "startWorkflowToolRun",
+            payload,
+            move |step, input| async move {
+                if native_started && step.attempt != 1 {
+                    return Err(adam_workflow::StepError::fatal(
+                        "A prior native workflow start has an uncertain outcome.",
+                    ));
+                }
+                let handle = step
+                    .engine()
+                    .start(
+                        &crate::tools::workflow::start::workflow_tool_run_workflow_id(),
+                        input,
+                        StartOptions::default(),
+                    )
+                    .await
+                    .map_err(|error| adam_workflow::StepError::fatal(error.to_string()))?;
+                Ok(JsonValue::String(handle.run_id().to_string()))
+            },
+        )
         .await;
     let run_id = match started {
         Ok(value) => value.as_str().unwrap_or_default().to_string(),
         Err(error) => {
+            if native_started {
+                return Err(
+                    crate::session::delivery_publication::workflow_call_publication::boundary(
+                        error.into(),
+                    ),
+                );
+            }
             return Ok(Some(ToolResultActionResult {
                 parent_call_id: None,
                 call_id: input.task.call_id.clone(),

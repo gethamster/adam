@@ -52,7 +52,7 @@ pub(crate) fn terminal_summary(view: &TaskView) -> SessionResult<JsonValue> {
         json!({"taskId":view.task_id,"kind":view.metadata.kind,"name":view.metadata.name,"outcome":outcome,"viewDigest":view_digest}),
     )
 }
-fn task_owner(
+pub(super) fn task_owner(
     state: &DeliveryState,
     binding: &SourceBinding,
     record: &PublicationRecord,

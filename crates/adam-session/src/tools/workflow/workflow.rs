@@ -157,6 +157,19 @@ pub async fn workflow_tool_run_workflow(
     // `createBlockingWorkflow().handleMessage`: the terminal outcome must reach the waiting turn;
     // only a cancelled outcome may find its owner already gone.
     let if_present = matches!(outcome, WorkflowToolRunOutcome::Cancelled { .. });
+    let message = WorkflowToolRunOutcomeMessage {
+        from: from.clone(),
+        result: outcome.clone(),
+    };
+    let summary =
+        crate::session::delivery_publication::workflow_call_publication::terminal_summary(&message)
+            .map_err(|e| WorkflowError::failed(e.to_string()))?;
+    ctx.step(
+        "recordNativeWorkflowTerminal",
+        summary,
+        |_step, input| async move { Ok(input) },
+    )
+    .await?;
     resume_owner_hook_step(
         &ctx,
         &input.owner.inbox,

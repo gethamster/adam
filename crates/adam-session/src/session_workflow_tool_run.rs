@@ -167,6 +167,13 @@ async fn handle_workflow_tool_run_outcome(
     {
         return Ok(WorkflowMessageOutcome::None);
     }
+    if !crate::session::delivery_publication::workflow_call_publication::publish_ended(
+        cursor, &recorded, message,
+    )
+    .await?
+    {
+        return Ok(WorkflowMessageOutcome::None);
+    }
     let result = workflow_tool_run_outcome_to_tool_result(message);
 
     withdraw::withdraw_finished_run_questions(cursor, children, &recorded.address.run_id, None)
